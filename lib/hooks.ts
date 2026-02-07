@@ -13,6 +13,77 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ensureSessionInitialized } from "./state/state"
 
+/**
+ * Extract token usage from the last assistant message and update context awareness state.
+ *
+ * Counts all tokens the model processes:
+ *   count = input + cache.read + cache.write + output + reasoning
+ * against contextLimit (model.limit.context), matching the TUI display.
+ *
+ * For Anthropic, input/cache.read/cache.write are disjoint partitions of total input
+ * (per Anthropic docs: total_input = input_tokens + cache_read + cache_creation).
+ * cache.write MUST be included — excluding it causes dramatic underreporting,
+ * especially with DCP active (DCP's message modifications invalidate prefix caches,
+ * shifting tokens from cache.read to cache.write).
+ */
+function updateContextUsage(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+): void {
+    if (!config.contextAwareness.enabled) {
+        return
+    }
+
+    if (state.modelContextLimit === undefined || state.modelContextLimit === 0) {
+        return // No model limits captured yet
+    }
+
+    // Find the last assistant message with token data
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i]
+        if (msg.info.role !== "assistant") continue
+
+        const assistantInfo = msg.info as any
+        if (assistantInfo.tokens?.input != null && assistantInfo.tokens.input > 0) {
+            const inputTokens = assistantInfo.tokens.input
+            const cacheRead = assistantInfo.tokens?.cache?.read ?? 0
+            const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0
+            const outputTokens = assistantInfo.tokens?.output ?? 0
+            const reasoning = assistantInfo.tokens?.reasoning ?? 0
+            const count = inputTokens + cacheRead + cacheWrite + outputTokens + reasoning
+
+            const contextLimit = state.modelContextLimit
+            const pct = Math.round((count / contextLimit) * 100)
+
+            state.contextAwareness.lastTokenCount = count
+            state.contextAwareness.lastUsagePct = pct
+
+            // Re-arm advisory when utilization drops below advisory threshold
+            // (e.g., after compression or compaction)
+            if (
+                state.contextAwareness.advisoryShown &&
+                pct < config.contextAwareness.thresholds.advisory
+            ) {
+                state.contextAwareness.advisoryShown = false
+                logger.debug("Advisory re-armed — utilization dropped below threshold", {
+                    pct,
+                    threshold: config.contextAwareness.thresholds.advisory,
+                })
+            }
+
+            logger.debug("Context usage updated", {
+                count,
+                contextLimit,
+                pct,
+                breakdown: { inputTokens, cacheRead, cacheWrite, outputTokens, reasoning },
+            })
+            return
+        }
+    }
+}
+
 const INTERNAL_AGENT_SIGNATURES = [
     "You are a title generator",
     "You are a helpful AI assistant tasked with summarizing conversations",
@@ -47,6 +118,7 @@ export function createSystemPromptHandler(
             prune: config.tools.prune.permission !== "deny",
             distill: config.tools.distill.permission !== "deny",
             compress: config.tools.compress.permission !== "deny",
+            contextAwareness: config.contextAwareness.enabled,
         }
 
         if (!flags.prune && !flags.distill && !flags.compress) {
@@ -70,6 +142,7 @@ export function createChatMessageTransformHandler(
             return
         }
 
+        updateContextUsage(state, config, logger, output.messages)
         syncToolCache(state, config, logger, output.messages)
         buildToolIdList(state, output.messages, logger)
 

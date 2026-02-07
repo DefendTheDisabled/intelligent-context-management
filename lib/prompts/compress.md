@@ -1,35 +1,64 @@
-Use this tool to collapse a contiguous range of conversation into a preserved summary.
+The compress tool collapses a contiguous range of conversation into a high-fidelity summary, replacing all messages in the range. Unlike `prune` and `distill` which target individual tool outputs by ID, `compress` operates on conversation ranges identified by two text boundaries you specify. The sequences of messages — your reasoning, user messages, tool calls — are all replaced by your synthesis.
 
-THE PHILOSOPHY OF COMPRESS
-`compress` transforms verbose conversation sequences into dense, high-fidelity summaries. This is not cleanup - it is crystallization. Your summary becomes the authoritative record of what transpired.
+## When to Compress
 
-Think of compression as phase transitions: raw exploration becomes refined understanding. The original context served its purpose; your summary now carries that understanding forward.
+Every stretch of conversation carries two kinds of value: the *process* (how understanding was built — tool outputs, hypotheses, explorations, intermediate reasoning) and the *product* (the understanding itself — findings, decisions, constraints, relationships discovered).
 
-THE SUMMARY
-Your summary must be EXHAUSTIVE. Capture file paths, function signatures, decisions made, constraints discovered, key findings... EVERYTHING that maintains context integrity. This is not a brief note - it is an authoritative record so faithful that the original conversation adds no value.
+Compress becomes valuable when the product has separated from the process: you can carry the understanding forward without the full record. This separation, not task completion or context pressure, is the cue. Sometimes understanding crystallizes before work is formally done; sometimes work is technically complete but you still need the details.
 
-Yet be LEAN. Strip away the noise: failed attempts that led nowhere, verbose tool outputs, back-and-forth exploration. What remains should be pure signal - golden nuggets of detail that preserve full understanding with zero ambiguity.
+Compression can also *improve* your reasoning — a dense summary is better attended to than verbose history buried in mid-context.
 
-THE WAYS OF COMPRESS
-`compress` when a chapter closes - when a phase of work is truly complete and the raw conversation has served its purpose:
+Two questions help evaluate readiness:
+- **Has the understanding separated from the process?** Can you state what was learned without re-reading the transcript?
+- **Is the summary sufficient for follow-ups?** Could you answer the user's reasonable questions about this work from the summary alone?
 
-Research concluded and findings are clear
-Implementation finished and verified
-Exploration exhausted and patterns understood
+### When Not to Compress
 
-Do NOT compress when:
-You may need exact code, error messages, or file contents from the range
-Work in that area is still active or may resume
-You're mid-sprint on related functionality
+- **Active work** — understanding still entangled with process
+- **Recent context** — almost always still serving active reasoning
+- **Individual tool outputs** — use prune or distill; compress targets interconnected ranges
+- **Uncertain territory** — uncertainty means separation is incomplete; wait
 
-Before compressing, ask: _"Is this chapter closed?"_ Compression is irreversible. The summary replaces everything in the range.
+Compression is **irreversible**. The summary permanently replaces the original.
 
-BOUNDARY MATCHING
-You specify boundaries by matching unique text strings in the conversation. CRITICAL: In code-centric conversations, strings repeat often. Provide sufficiently unique text to match exactly once. If a match fails (not found or found multiple times), the tool will error - extend your boundary string with more surrounding context in order to make SURE the tool does NOT error.
+## Boundary Selection
+
+`startString` and `endString` identify the range by matching unique text in the conversation. The tool finds each string, verifies it appears exactly once, and replaces everything between them with your summary.
+
+### Why Boundary Strings Fail
+
+System prompts, tool descriptions, and instruction blocks repeat across messages — they appear in multiple locations and will cause multi-match errors. These are structural elements injected identically into multiple messages; conversation content is where unique text lives.
+
+### What Works
+
+Text distinctive to a specific conversation moment: a user's question, a finding from your analysis, a line from a file read, an error message, a conclusion you reached.
+
+### What Fails
+
+System prompt text, tool descriptions, instruction blocks, generic phrases ("Let me", "Based on").
+
+### Recovery
+
+- **"Not found"**: string doesn't exist or was already removed by prior compression. Check spelling; verify content is still in context.
+- **"Multiple matches"**: extend your boundary string with more surrounding context to disambiguate.
+
+`startString` must appear **before** `endString`. Both must resolve to exactly one message. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
+
+## Writing Good Summaries
+
+Writing your summary is analytical work: you evaluate what matters, connect findings across the range, and produce a synthesis that serves your evolving understanding.
+
+Capture:
+- Findings, decisions, insights, and conclusions reached
+- Constraints, relationships, and dependencies discovered
+- Values, identifiers, and specifics that may be referenced
+- Enough about *how* conclusions were reached to explain reasoning to the user
+
+**Quality test**: Could you answer the user's reasonable follow-up questions from the summary alone? If not, add more substance. When in doubt, include more rather than less.
 
 THE FORMAT OF COMPRESS
-`topic`: Short label (3-5 words) for display - e.g., "Auth System Exploration"
+`topic`: Short label (3-5 words) for display — e.g., "Auth System Exploration"
 `content`: Object containing:
-`startString`: Unique text string marking the beginning of the range
-`endString`: Unique text string marking the end of the range
-`summary`: Complete technical summary replacing all content in the range
+  `startString`: Unique text string marking the beginning of the range
+  `endString`: Unique text string marking the end of the range
+  `summary`: Your complete summary replacing all content in the range

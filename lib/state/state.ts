@@ -64,6 +64,12 @@ export function createSessionState(): SessionState {
         currentTurn: 0,
         variant: undefined,
         modelContextLimit: undefined,
+        contextAwareness: {
+            lastTokenCount: null,
+            lastUsagePct: null,
+            advisoryShown: false,
+            usableCapacity: null,
+        },
     }
 }
 
@@ -87,6 +93,12 @@ export function resetSessionState(state: SessionState): void {
     state.currentTurn = 0
     state.variant = undefined
     state.modelContextLimit = undefined
+    state.contextAwareness = {
+        lastTokenCount: null,
+        lastUsagePct: null,
+        advisoryShown: false,
+        usableCapacity: null,
+    }
 }
 
 export async function ensureSessionInitialized(
@@ -126,5 +138,8 @@ export async function ensureSessionInitialized(
     state.stats = {
         pruneTokenCounter: persisted.stats?.pruneTokenCounter || 0,
         totalPruneTokens: persisted.stats?.totalPruneTokens || 0,
+    }
+    if (persisted.contextAwareness?.usableCapacity != null) {
+        state.contextAwareness.usableCapacity = persisted.contextAwareness.usableCapacity
     }
 }

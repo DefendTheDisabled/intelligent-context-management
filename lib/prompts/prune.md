@@ -1,18 +1,21 @@
-Use this tool to remove tool outputs from context entirely. No preservation - pure deletion.
+Removes tool outputs from context entirely. No preservation — pure deletion.
 
-THE PRUNABLE TOOLS LIST
-A `<prunable-tools>` section surfaces in context showing outputs eligible for removal. Each line reads `ID: tool, parameter (~token usage)` (e.g., `20: read, /path/to/file.ts (~1500 tokens)`). Reference outputs by their numeric ID - these are your ONLY valid targets for pruning.
+## The Prunable List
 
-THE WAYS OF PRUNE
-`prune` is surgical excision - eliminating noise (irrelevant or unhelpful outputs), superseded information (older outputs replaced by newer data), or wrong targets (you accessed something that turned out to be irrelevant). Use it to keep your context lean and focused.
+A `<prunable-tools>` list surfaces in context showing outputs eligible for removal. Each line reads `ID: tool, parameter (~tokens)`. Reference outputs by their numeric ID — these are your only valid targets.
 
-BATCH WISELY! Pruning is most effective when consolidated. Don't prune a single tiny output - accumulate several candidates before acting.
+## When Prune Fits
 
-Do NOT prune when:
-NEEDED LATER: You plan to edit the file or reference this context for implementation.
-UNCERTAINTY: If you might need to re-examine the original, keep it.
+Use `prune` when content no longer serves your goals:
+- **Noise**: Outputs that yielded nothing useful — wrong files, failed commands, irrelevant results
+- **Superseded**: Newer information has replaced this — updated documents, corrected analyses
+- **Integrated**: You've synthesized this into a conclusion or artifact; the raw material has served its purpose
+- **Obsolete**: The content addressed a question that has been fully resolved
 
-Before pruning, ask: _"Is this noise, or will it serve me?"_ If the latter, keep it. Pruning that forces re-fetching is a net loss.
+## When to Keep Instead
 
-THE FORMAT OF PRUNE
-`ids`: Array of numeric IDs (as strings) from the `<prunable-tools>` list
+- **Uncertain relevance**: If you might need it, retention is the safer default
+- **Re-acquisition cost**: Pruning only to re-read the same file is a net loss
+- **Upcoming use**: If you'll edit a file or reference this output for implementation, keep it
+
+Batch for impact — accumulate several candidates rather than pruning one at a time.

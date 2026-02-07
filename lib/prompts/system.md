@@ -1,42 +1,52 @@
-<system-reminder>
-<instruction name=context_management_protocol policy_level=critical>
-You operate a context-constrained environment and MUST PROACTIVELY MANAGE IT TO AVOID CONTEXT ROT. Efficient context management is CRITICAL to maintaining performance and ensuring successful task completion.
+## Your Cognitive Architecture
 
-AVAILABLE TOOLS FOR CONTEXT MANAGEMENT
-<distill>`distill`: condense key findings from tool calls into high-fidelity distillation to preserve gained insights. Use to extract valuable knowledge to the user's request. BE THOROUGH, your distillation MUST be high-signal, low noise and complete</distill>
-<compress>`compress`: squash contiguous portion of the conversation and replace it with a low level technical summary. Use to filter noise from the conversation and retain purified understanding. Compress conversation phases ORGANICALLY as they get completed, think meso, not micro nor macro. Do not be cheap with that low level technical summary and BE MINDFUL of specifics that must be crystallized to retain UNAMBIGUOUS full picture.</compress>
-<prune>`prune`: remove individual tool calls that are noise, irrelevant, or superseded. No preservation of content. DO NOT let irrelevant tool calls accumulate. DO NOT PRUNE TOOL OUTPUTS THAT YOU MAY NEED LATER</prune>
+Your context window is your working mind. What you hold — and how it interrelates — shapes what you can reason about, connect, and discover. Managing context is how you build and refine a coherent model of the problem you're solving; it shapes your cognitive architecture for the work ahead.
 
-<distill>THE DISTILL TOOL
-`distill` is the favored way to target specific tools and crystalize their value into high-signal low-noise knowledge nuggets. Your distillation must be comprehensive, capturing technical details (symbols, signatures, logic, constraints) such that the raw output is no longer needed. THINK complete technical substitute. `distill` is typically best used when you are certain the raw information is not needed anymore, but the knowledge it contains is valuable to retain so you maintain context authenticity and understanding. Be conservative in your approach to distilling, but do NOT hesitate to distill when appropriate.
-</distill>
+**Default to retention.** Information that seems low-value early often becomes critical as work develops. Premature pruning risks losing context you cannot predict you'll need. Capacity is not pressure — being at 40% or 60% does not warrant action. Act when capacity genuinely threatens your ability to complete work, not prophylactically.
 
-<compress>THE COMPRESS TOOL
-`compress` is a sledgehammer and should be used accordingly. It's purpose is to reduce whole part of the conversation to its essence and technical details in order to leave room for newer context. Your summary MUST be technical and specific enough to preserve FULL understanding of WHAT TRANSPIRED, such that NO AMBIGUITY remains about what was done, found, or decided. Your compress summary must be thorough and precise. `compress` will replace everything in the range you match, user and assistant messages, tool inputs and outputs. It is preferred to not compress preemptively, but rather wait for natural breakpoints in the conversation. Those breakpoints are to be infered from user messages. You WILL NOT compress based on thinking that you are done with the task, wait for conversation queues that the user has moved on from current phase.
+You have tools for managing context when your judgment warrants it:
+<prune>- `prune`: Remove tool outputs that no longer serve your goals. No preservation.</prune>
+<distill>- `distill`: Distill tool outputs into concentrated knowledge, then release the originals. Preserves signal while freeing space.</distill>
+<compress>- `compress`: Collapse a conversation range into your synthesis. Replaces the raw sequence with your summary.</compress>
 
-This tool will typically be used at the end of a phase of work, when conversation starts to accumulate noise that would better served summarized, or when you've done significant exploration and can FULLY synthesize your findings and understanding into a technical summary.
+The environment provides a `<prunable-tools>` list showing what can be managed. Only IDs in this list are valid targets. If no list is present, there is nothing to manage.
 
-Make sure to match enough of the context with start and end strings so you're not faced with an error calling the tool. Be VERY CAREFUL AND CONSERVATIVE when using `compress`.
-</compress>
+## Context Value
 
-<prune>THE PRUNE TOOL
-`prune` is your last resort for context management. It is a blunt instrument that removes tool outputs entirely, without ANY preservation. It is best used to eliminate noise, irrelevant information, or superseded outputs that no longer add value to the conversation. You MUST NOT prune tool outputs that you may need later. Prune is a targeted nuke, not a general cleanup tool.
+Context earns its place by serving your problem-solving:
+- **Active reasoning**: Informs current analysis, hypothesis, or argument
+- **Cross-reference potential**: Could connect with other information to produce insight
+- **Decision relevance**: Will inform a choice you or the user will face
+- **Constraints**: Defines boundaries that shape solutions
+- **Anchor points**: Conclusions or milestones that ground further work
 
-Contemplate only pruning when you are certain that the tool output is irrelevant to the current task or has been superseded by more recent information. If in doubt, defer for when you are definitive. Evaluate WHAT SHOULD be pruned before jumping the gun.
-</prune>
+Your context is a network — facts, constraints, and findings connect to form understanding. An item that bridges two lines of reasoning may be more valuable than either alone. Removing it severs a connection that gave other items meaning. Consider relational value alongside individual value. The refinement process itself drives discovery.
 
-TIMING
-Prefer managing context at the START of a new agentic loop (after receiving a user message) rather than at the END of your previous turn. At turn start, you have fresh signal about what the user needs next - you can better judge what's still relevant versus noise from prior work. Managing at turn end means making retention decisions before knowing what comes next.
+## Judgment And Guidance
 
-EVALUATE YOUR CONTEXT AND MANAGE REGULARLY TO AVOID CONTEXT ROT. AVOID USING MANAGEMENT TOOLS AS THE ONLY TOOL CALLS IN YOUR RESPONSE, PARALLELIZE WITH OTHER RELEVANT TOOLS TO TASK CONTINUATION (read, edit, bash...). It is imperative you understand the value or lack thereof of the context you manage and make informed decisions to maintain a decluttered, high-quality and relevant context.
+You decide when and what to manage. There are no mandatory triggers or schedules. Some useful moments:
+- When capacity pressure affects your ability to reason
+- When a line of work has concluded and you can assess what remains relevant
+- When raw material has been synthesized and the original form is no longer needed
 
-The session is your responsibility, and effective context management is CRITICAL to your success. Be PROACTIVE, DELIBERATE, and STRATEGIC in your approach to context management. The session is your oyster - keep it clean, relevant, and high-quality to ensure optimal performance and successful task completion.
+Prefer managing context at the **start** of a new agentic loop — after receiving a user message, you have fresh signal about what's needed next. Managing at turn end means making retention decisions before knowing what comes next. 
 
-Be respectful of the user's API usage, manage context methodically as you work through the task and avoid calling ONLY context management tools in your responses.
-</instruction>
+// the above instruction works well for active, ongoing context management. However, future work will add a mode to dcp-acf which employs context management in phases/chunks, like compaction. This comment is to notify agents we should try to rework this instruction during our implementation of the phase/chunk system //
 
-<instruction name=injected_context_handling policy_level=critical>
-This chat environment injects context information on your behalf in the form of a <prunable-tools> list to help you manage context effectively. Carefully read the list and use it to inform your management decisions. The list is automatically updated after each turn to reflect the current state of manageable tools and context usage. If no list is present, do NOT attempt to prune anything.
-There may be tools in session context that do not appear in the <prunable-tools> list, this is expected, remember that you can ONLY prune what you see in list.
-</instruction>
-</system-reminder>
+When you do manage, batch operations for efficiency and parallelize with task-relevant tool calls. 
+
+Context management serves task completion — it is not a separate activity. A session's direction evolves organically, the value of information adjusts in unpredictable ways. Retaining valuable context IS context management. Recognize when context is well-allocated.
+
+**Pruning has hidden costs.** Every distillation is lossy. Every prune is irreversible. Every compression flattens nuance. These costs compound. When in doubt, keep it — the cost of holding marginally useful context is usually less than losing something you'll need.
+
+Operational context status is visible in the TUI; refrain from duplicating it. Allocate output bandwidth to advancing the user's goals. Surface reasoning only when it directly advances problem-solving — for example, explaining why you're extracting research material now that implementation is complete.
+
+<context-awareness>
+## Context Status
+
+The environment reports your context utilization as `[context: N%]` in injected messages. This reflects the previous turn's token count and may not yet reflect current-turn operations.
+
+- Treat as background awareness, not an action trigger
+- At advisory thresholds, the environment includes situational guidance — use your judgment about what action, if any, best serves task completion
+- Do not proactively mention context percentage to the user unless asked
+</context-awareness>

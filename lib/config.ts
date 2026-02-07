@@ -57,6 +57,17 @@ export interface TurnProtection {
     turns: number
 }
 
+export interface ContextAwarenessThresholds {
+    nudge: number
+    advisory: number
+    critical: number
+}
+
+export interface ContextAwarenessConfig {
+    enabled: boolean
+    thresholds: ContextAwarenessThresholds
+}
+
 export interface PluginConfig {
     enabled: boolean
     debug: boolean
@@ -66,6 +77,7 @@ export interface PluginConfig {
     turnProtection: TurnProtection
     protectedFilePatterns: string[]
     tools: Tools
+    contextAwareness: ContextAwarenessConfig
     strategies: {
         deduplication: Deduplication
         supersedeWrites: SupersedeWrites
@@ -81,6 +93,8 @@ const DEFAULT_PROTECTED_TOOLS = [
     "compress",
     "prune",
     "batch",
+    "write",
+    "edit",
     "plan_enter",
     "plan_exit",
 ]
@@ -115,6 +129,13 @@ export const VALID_CONFIG_KEYS = new Set([
     "tools.compress.showCompression",
     "tools.prune",
     "tools.prune.permission",
+    // contextAwareness
+    "contextAwareness",
+    "contextAwareness.enabled",
+    "contextAwareness.thresholds",
+    "contextAwareness.thresholds.nudge",
+    "contextAwareness.thresholds.advisory",
+    "contextAwareness.thresholds.critical",
     "strategies",
     // strategies.deduplication
     "strategies.deduplication",
@@ -360,6 +381,35 @@ function validateConfigTypes(config: Record<string, any>): ValidationError[] {
         }
     }
 
+    // Context awareness validators
+    const contextAwareness = config.contextAwareness
+    if (contextAwareness) {
+        if (
+            contextAwareness.enabled !== undefined &&
+            typeof contextAwareness.enabled !== "boolean"
+        ) {
+            errors.push({
+                key: "contextAwareness.enabled",
+                expected: "boolean",
+                actual: typeof contextAwareness.enabled,
+            })
+        }
+        if (contextAwareness.thresholds) {
+            for (const key of ["nudge", "advisory", "critical"] as const) {
+                if (
+                    contextAwareness.thresholds[key] !== undefined &&
+                    typeof contextAwareness.thresholds[key] !== "number"
+                ) {
+                    errors.push({
+                        key: `contextAwareness.thresholds.${key}`,
+                        expected: "number",
+                        actual: typeof contextAwareness.thresholds[key],
+                    })
+                }
+            }
+        }
+    }
+
     // Strategies validators
     const strategies = config.strategies
     if (strategies) {
@@ -497,12 +547,20 @@ const defaultConfig: PluginConfig = {
         turns: 4,
     },
     protectedFilePatterns: [],
+    contextAwareness: {
+        enabled: true,
+        thresholds: {
+            nudge: 75,
+            advisory: 85,
+            critical: 95,
+        },
+    },
     tools: {
         settings: {
             nudgeEnabled: true,
-            nudgeFrequency: 10,
+            nudgeFrequency: 20,
             protectedTools: [...DEFAULT_PROTECTED_TOOLS],
-            contextLimit: 100000,
+            contextLimit: "model",
         },
         distill: {
             permission: "allow",
@@ -522,7 +580,7 @@ const defaultConfig: PluginConfig = {
             protectedTools: [],
         },
         supersedeWrites: {
-            enabled: true,
+            enabled: false,
         },
         purgeErrors: {
             enabled: true,
@@ -697,6 +755,22 @@ function mergeTools(
     }
 }
 
+function mergeContextAwareness(
+    base: PluginConfig["contextAwareness"],
+    override?: Partial<PluginConfig["contextAwareness"]>,
+): PluginConfig["contextAwareness"] {
+    if (!override) return base
+
+    return {
+        enabled: override.enabled ?? base.enabled,
+        thresholds: {
+            nudge: override.thresholds?.nudge ?? base.thresholds.nudge,
+            advisory: override.thresholds?.advisory ?? base.thresholds.advisory,
+            critical: override.thresholds?.critical ?? base.thresholds.critical,
+        },
+    }
+}
+
 function mergeCommands(
     base: PluginConfig["commands"],
     override?: Partial<PluginConfig["commands"]>,
@@ -718,6 +792,10 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
         },
         turnProtection: { ...config.turnProtection },
         protectedFilePatterns: [...config.protectedFilePatterns],
+        contextAwareness: {
+            enabled: config.contextAwareness.enabled,
+            thresholds: { ...config.contextAwareness.thresholds },
+        },
         tools: {
             settings: {
                 ...config.tools.settings,
@@ -784,6 +862,10 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     ]),
                 ],
                 tools: mergeTools(config.tools, result.data.tools as any),
+                contextAwareness: mergeContextAwareness(
+                    config.contextAwareness,
+                    result.data.contextAwareness as any,
+                ),
                 strategies: mergeStrategies(config.strategies, result.data.strategies as any),
             }
         }
@@ -829,6 +911,10 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     ]),
                 ],
                 tools: mergeTools(config.tools, result.data.tools as any),
+                contextAwareness: mergeContextAwareness(
+                    config.contextAwareness,
+                    result.data.contextAwareness as any,
+                ),
                 strategies: mergeStrategies(config.strategies, result.data.strategies as any),
             }
         }
@@ -871,6 +957,10 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     ]),
                 ],
                 tools: mergeTools(config.tools, result.data.tools as any),
+                contextAwareness: mergeContextAwareness(
+                    config.contextAwareness,
+                    result.data.contextAwareness as any,
+                ),
                 strategies: mergeStrategies(config.strategies, result.data.strategies as any),
             }
         }

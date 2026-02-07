@@ -10,17 +10,24 @@ export interface ToolFlags {
     distill: boolean
     compress: boolean
     prune: boolean
+    contextAwareness?: boolean
 }
 
 function processConditionals(template: string, flags: ToolFlags): string {
-    const tools = ["distill", "compress", "prune"] as const
+    const conditionalTags = ["distill", "compress", "prune", "context-awareness"] as const
+    const flagMap: Record<string, boolean> = {
+        distill: flags.distill,
+        compress: flags.compress,
+        prune: flags.prune,
+        "context-awareness": flags.contextAwareness ?? true,
+    }
     let result = template
     // Strip comments: // ... //
     result = result.replace(/\/\/.*?\/\//g, "")
-    // Process tool conditionals
-    for (const tool of tools) {
-        const regex = new RegExp(`<${tool}>([\\s\\S]*?)</${tool}>`, "g")
-        result = result.replace(regex, (_, content) => (flags[tool] ? content : ""))
+    // Process conditional tags
+    for (const tag of conditionalTags) {
+        const regex = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g")
+        result = result.replace(regex, (_, content) => (flagMap[tag] ? content : ""))
     }
     // Collapse multiple blank/whitespace-only lines to single blank line
     return result.replace(/\n([ \t]*\n)+/g, "\n\n").trim()

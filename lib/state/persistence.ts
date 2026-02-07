@@ -17,11 +17,16 @@ export interface PersistedPrune {
     messageIds: string[]
 }
 
+export interface PersistedContextAwareness {
+    usableCapacity: number | null
+}
+
 export interface PersistedSessionState {
     sessionName?: string
     prune: PersistedPrune
     compressSummaries: CompressSummary[]
     stats: SessionStats
+    contextAwareness?: PersistedContextAwareness
     lastUpdated: string
 }
 
@@ -63,6 +68,9 @@ export async function saveSessionState(
             },
             compressSummaries: sessionState.compressSummaries,
             stats: sessionState.stats,
+            contextAwareness: {
+                usableCapacity: sessionState.contextAwareness.usableCapacity,
+            },
             lastUpdated: new Date().toISOString(),
         }
 

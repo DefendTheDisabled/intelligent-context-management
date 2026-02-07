@@ -13,10 +13,42 @@ import { getFilePathsFromParameters, isProtected } from "../protected-file-patte
 import { getLastUserMessage, isMessageCompacted } from "../shared-utils"
 import { getCurrentTokenUsage } from "../strategies/utils"
 
+// Utility: format raw token counts for display (e.g., 168432 → "168K")
+export const formatTokenCount = (tokens: number): string => {
+    if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
+    return `${tokens}`
+}
+
+// Build context status string based on current utilization
+const buildContextStatus = (state: SessionState, config: PluginConfig): string => {
+    if (!config.contextAwareness.enabled) return ""
+    if (state.contextAwareness.lastTokenCount === null || state.contextAwareness.lastUsagePct === null)
+        return ""
+    if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return ""
+
+    const pct = state.contextAwareness.lastUsagePct
+    const used = formatTokenCount(state.contextAwareness.lastTokenCount)
+    const limit = formatTokenCount(state.modelContextLimit)
+    const advisoryThreshold = config.contextAwareness.thresholds.advisory
+    const criticalThreshold = config.contextAwareness.thresholds.critical
+
+    if (pct >= criticalThreshold) {
+        state.contextAwareness.advisoryShown = true
+        return `[context: ${used}/${limit} tokens (${pct}%) — approaching context capacity. Exceeding limits or triggering auto-compaction may cause context degradation requiring session recovery. Evaluate your context allocation to preserve task performance.]`
+    }
+
+    if (pct >= advisoryThreshold && !state.contextAwareness.advisoryShown) {
+        state.contextAwareness.advisoryShown = true
+        return `[context: ${used}/${limit} tokens (${pct}%) — context approaching advisory threshold. Remaining capacity: ${formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)} tokens. Auto-compaction occurs near capacity and is lossy. Consider whether context allocation serves your current goals.]`
+    }
+
+    return `[context: ${used}/${limit} tokens (${pct}%)]`
+}
+
 // XML wrappers
 export const wrapPrunableTools = (content: string): string => {
     return `<prunable-tools>
-The following tools have been invoked and are available for pruning. This list does not mandate immediate action. Consider your current goals and the resources you need before pruning valuable tool inputs or outputs. Consolidate your prunes for efficiency; it is rarely worth pruning a single tiny tool output. Keep the context free of noise.
+The following tool outputs are in your context. No action is needed unless context management would genuinely serve your current work. If you do prune, batch for efficiency.
 ${content}
 </prunable-tools>`
 }
@@ -169,41 +201,80 @@ export const insertPruneToolContext = (
     const pruneEnabled = config.tools.prune.permission !== "deny"
     const distillEnabled = config.tools.distill.permission !== "deny"
     const compressEnabled = config.tools.compress.permission !== "deny"
+    const anyToolEnabled = pruneEnabled || distillEnabled || compressEnabled
 
-    if (!pruneEnabled && !distillEnabled && !compressEnabled) {
+    // Context status is independent of tool enablement — agent needs awareness even
+    // if all pruning tools are denied
+    const contextStatus = buildContextStatus(state, config)
+
+    if (!anyToolEnabled && !contextStatus) {
         return
     }
 
-    const pruneOrDistillEnabled = pruneEnabled || distillEnabled
     const contentParts: string[] = []
 
-    if (state.lastToolPrune) {
-        logger.debug("Last tool was prune - injecting cooldown message")
-        contentParts.push(getCooldownMessage(config))
-    } else {
-        if (pruneOrDistillEnabled) {
-            const prunableToolsList = buildPrunableToolsList(state, config, logger)
-            if (prunableToolsList) {
-                // logger.debug("prunable-tools: \n" + prunableToolsList)
-                contentParts.push(prunableToolsList)
+    // Context status always comes first (if available)
+    if (contextStatus) {
+        contentParts.push(contextStatus)
+        logger.debug("Context status injected", { status: contextStatus })
+    }
+
+    if (anyToolEnabled) {
+        if (state.lastToolPrune) {
+            logger.debug("Last tool was prune - injecting cooldown message")
+            contentParts.push(getCooldownMessage(config))
+        } else {
+            const pruneOrDistillEnabled = pruneEnabled || distillEnabled
+
+            if (pruneOrDistillEnabled) {
+                const prunableToolsList = buildPrunableToolsList(state, config, logger)
+                if (prunableToolsList) {
+                    contentParts.push(prunableToolsList)
+                }
             }
-        }
 
-        if (compressEnabled) {
-            const compressContext = buildCompressContext(state, messages)
-            // logger.debug("compress-context: \n" + compressContext)
-            contentParts.push(compressContext)
-        }
+            if (compressEnabled) {
+                const compressContext = buildCompressContext(state, messages)
+                contentParts.push(compressContext)
+            }
 
-        if (shouldInjectCompressNudge(config, state, messages)) {
-            logger.info("Inserting compress nudge - token usage exceeds contextLimit")
-            contentParts.push(renderCompressNudge())
-        } else if (
-            config.tools.settings.nudgeEnabled &&
-            state.nudgeCounter >= config.tools.settings.nudgeFrequency
-        ) {
-            logger.info("Inserting prune nudge message")
-            contentParts.push(getNudgeString(config))
+            // Nudge logic: compress-nudge (token-gated) takes priority over general nudge (count-gated)
+            if (shouldInjectCompressNudge(config, state, messages)) {
+                logger.info("Inserting compress nudge - token usage exceeds contextLimit")
+                contentParts.push(renderCompressNudge())
+                // Reset counter after compress nudge fires (periodic, not persistent)
+                state.nudgeCounter = 0
+            } else {
+                // General nudge: gated on BOTH tool count AND context utilization.
+                // Tool count alone can trigger nudges at low utilization (e.g., 30%),
+                // which contradicts the conservation principle. Require at least 50%
+                // context usage (or configurable nudge threshold) before nudging.
+                const meetsToolCountThreshold =
+                    state.nudgeCounter >= config.tools.settings.nudgeFrequency
+                const nudgeUtilizationGate = config.contextAwareness.enabled
+                    ? config.contextAwareness.thresholds.nudge
+                    : 50
+                const currentPct = state.contextAwareness.lastUsagePct ?? 0
+                const meetsUtilizationThreshold =
+                    !config.contextAwareness.enabled || currentPct >= nudgeUtilizationGate
+
+                if (
+                    config.tools.settings.nudgeEnabled &&
+                    meetsToolCountThreshold &&
+                    meetsUtilizationThreshold
+                ) {
+                    logger.info("Inserting prune nudge message", {
+                        nudgeCounter: state.nudgeCounter,
+                        nudgeFrequency: config.tools.settings.nudgeFrequency,
+                        contextPct: currentPct,
+                    })
+                    contentParts.push(getNudgeString(config))
+                    // Reset counter after nudge fires so it becomes periodic, not persistent.
+                    // Without this, the nudge fires every turn once threshold is reached,
+                    // creating unrelenting pressure that drives premature pruning.
+                    state.nudgeCounter = 0
+                }
+            }
         }
     }
 

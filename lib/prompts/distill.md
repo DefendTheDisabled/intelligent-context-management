@@ -1,28 +1,32 @@
-Use this tool to distill relevant findings from a selection of raw tool outputs into preserved knowledge, in order to denoise key bits and parts of context.
+Use this tool to distill tool outputs into concentrated knowledge, replacing the originals with your distillation. Preserves signal while freeing space.
 
-THE PRUNABLE TOOLS LIST
-A <prunable-tools> will show in context when outputs are available for distillation (you don't need to look for it). Each entry follows the format `ID: tool, parameter (~token usage)` (e.g., `20: read, /path/to/file.ts (~1500 tokens)`). You MUST select outputs by their numeric ID. THESE ARE YOUR ONLY VALID TARGETS.
+## The Prunable List
 
-THE PHILOSOPHY OF DISTILLATION
-`distill` is your favored instrument for transforming raw tool outputs into preserved knowledge. This is not mere summarization; it is high-fidelity extraction that makes the original output obsolete.
+A `<prunable-tools>` list surfaces in context showing outputs eligible for distillation. Each line reads `ID: tool, parameter (~tokens)`. Reference outputs by their numeric ID — these are your only valid targets.
 
-Your distillation must be COMPLETE. Capture function signatures, type definitions, business logic, constraints, configuration values... EVERYTHING essential. Think of it as creating a high signal technical substitute so faithful that re-fetching the original would yield no additional value. Be thorough; be comprehensive; leave no ambiguity, ensure that your distillation stands alone, and is designed for easy retrieval and comprehension.
+## When Distill Fits
 
-AIM FOR IMPACT. Distillation is most powerful when applied to outputs that contain signal buried in noise. A single line requires no distillation; a hundred lines of API documentation do. Make sure the distillation is meaningful.
+`distill` is your favored instrument for transforming raw tool outputs into a high-fidelity extraction that makes the original output obsolete. 
 
-THE WAYS OF DISTILL
-`distill` when you have extracted the essence from tool outputs and the raw form has served its purpose.
-Here are some examples:
-EXPLORATION: You've read extensively and grasp the architecture. The original file contents are no longer needed; your understanding, synthesized, is sufficient.
-PRESERVATION: Valuable technical details (signatures, logic, constraints) coexist with noise. Preserve the former; discard the latter.
+Use `distill` when raw tool outputs contain valuable information that you've absorbed and can concentrate:
+- **Synthesis point**: You've gathered what you need and can distill the signal
+- **Signal in noise**: Verbose content contains valuable specifics buried in scaffolding
+- **Evidence preservation**: You need to retain facts, relationships, or constraints while releasing surrounding material
 
-Not everything should be distilled. Prefer keeping raw outputs when:
-PRECISION MATTERS: You will edit the file, grep for exact strings, or need line-accurate references. Distillation sacrifices precision for essence.
-UNCERTAINTY REMAINS: If you might need to re-examine the original, defer. Distillation is irreversible; be certain before you commit.
+## When to Keep Raw Instead
 
-Before distilling, ask yourself: _"Will I need the raw output for upcoming work?"_ If you plan to edit a file you just read, keep it intact. Distillation is for completed exploration, not active work.
+- **Precision needed**: If you'll edit the file, grep for exact strings, or need line-accurate references, keep the original
+- **Uncertain**: If you might need to re-examine the raw output, defer — distillation is irreversible
+- **Active work**: If the output feeds work still in progress, keep it intact
 
-THE FORMAT OF DISTILL
-`targets`: Array of objects, each containing:
-`id`: Numeric ID (as string) from the `<prunable-tools>` list
-`distillation`: Complete technical substitute for that tool output
+## Distillation Quality
+
+**What to preserve**: Specific facts and values, relationships between concepts, constraints and requirements, key findings, anything needed to reconstruct reasoning.
+
+**What to release**: Formatting scaffolding, redundant restatements, intermediate dead-end exploration, verbose explanations where the core point is captured.
+
+**Quality test**: Could you reconstruct the reasoning that led to your conclusions from this distillation? If not, add more substance.
+
+Distillation is refinement, not mere compression. The distillation itself may surface connections not visible in the raw form. Each distillation should be a complete technical substitute — faithful enough that re-fetching the original would yield no additional value.
+
+Batch for impact — distill several outputs together rather than one at a time.

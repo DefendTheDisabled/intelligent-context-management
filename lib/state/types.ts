@@ -31,6 +31,13 @@ export interface Prune {
     messageIds: Set<string>
 }
 
+export interface ContextAwareness {
+    lastTokenCount: number | null
+    lastUsagePct: number | null
+    advisoryShown: boolean
+    usableCapacity: number | null
+}
+
 export interface SessionState {
     sessionId: string | null
     isSubAgent: boolean
@@ -45,4 +52,5 @@ export interface SessionState {
     currentTurn: number
     variant: string | undefined
     modelContextLimit: number | undefined
+    contextAwareness: ContextAwareness
 }

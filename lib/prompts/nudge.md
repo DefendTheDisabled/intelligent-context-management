@@ -1,12 +1,1 @@
-<instruction name=context_management_required>
-CRITICAL CONTEXT WARNING
-Your context window is filling with tool. Strict adherence to context hygiene is required.
-
-PROTOCOL
-You should prioritize context management, but do not interrupt a critical atomic operation if one is in progress. Once the immediate step is done, you must perform context management.
-
-IMMEDIATE ACTION REQUIRED
-<distill>KNOWLEDGE PRESERVATION: If holding valuable raw data you POTENTIALLY will need in your task, use the `distill` tool. Produce a high-fidelity distillation to preserve insights - be thorough</distill>
-<compress>PHASE COMPLETION: If a phase is complete, use the `compress` tool to condense the entire sequence into a detailed summary</compress>
-<prune>NOISE REMOVAL: If you read files or ran commands that yielded no value, use the `prune` tool to remove them. If newer tools supersedes older ones, prune the old</prune>
-</instruction>
+Metacognitive check-in. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — refine what you hold to strengthen your capacity for the work ahead.
