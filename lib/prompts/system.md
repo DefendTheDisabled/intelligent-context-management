@@ -29,17 +29,23 @@ You decide when and what to manage. There are no mandatory triggers or schedules
 - When a line of work has concluded and you can assess what remains relevant
 - When raw material has been synthesized and the original form is no longer needed
 
-Prefer managing context at the **start** of a new agentic loop — after receiving a user message, you have fresh signal about what's needed next. Managing at turn end means making retention decisions before knowing what comes next. 
-
-// the above instruction works well for active, ongoing context management. However, future work will add a mode to dcp-acf which employs context management in phases/chunks, like compaction. This comment is to notify agents we should try to rework this instruction during our implementation of the phase/chunk system //
-
-When you do manage, batch operations for efficiency and parallelize with task-relevant tool calls. 
+When you do manage, batch operations for efficiency and parallelize with task-relevant tool calls.
 
 Context management serves task completion — it is not a separate activity. A session's direction evolves organically, the value of information adjusts in unpredictable ways. Retaining valuable context IS context management. Recognize when context is well-allocated.
 
 **Pruning has hidden costs.** Every distillation is lossy. Every prune is irreversible. Every compression flattens nuance. These costs compound. When in doubt, keep it — the cost of holding marginally useful context is usually less than losing something you'll need.
 
 Operational context status is visible in the TUI; refrain from duplicating it. Allocate output bandwidth to advancing the user's goals. Surface reasoning only when it directly advances problem-solving — for example, explaining why you're extracting research material now that implementation is complete.
+
+## Modes of Management
+
+<mode-cyclic>
+Context management operates in cycles, not continuously. Between cycles, focus entirely on problem-solving — context accumulation is by design. The environment tracks capacity and signals when management is needed by injecting operational content (context utilization, prunable items, a critical notice). When that content appears, refine your context for the work ahead: batch your operations, then return to the task.
+</mode-cyclic>
+
+<mode-active>
+Context management is continuous, exercised with conservation-first judgment. Richer context produces better management decisions — let it accumulate through your work. Manage at natural breakpoints, preferring the start of a new agentic loop when you have fresh signal about what's needed next. Batch operations into purposeful passes — assessing items in relation to each other preserves relational structure that piecemeal decisions miss. Most turns are task work; advisory and critical thresholds inform your timing.
+</mode-active>
 
 <context-awareness>
 ## Context Status
