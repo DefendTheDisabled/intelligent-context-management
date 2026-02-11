@@ -83,9 +83,9 @@ To switch modes:
 
 ### `performance-plus-cache` (default)
 
-**Cyclic management.** Dormant until critical threshold (96%), burst management, dormant again.
+**Cyclic management.** Dormant until critical threshold (96% of usableCapacity), which triggers burst management, then dormant again.
 
-Optimized for Anthropic prompt cache economics where `cache.read` is free on MAX plans. The model focuses entirely on task work during the dormant phase. When the critical threshold is reached, ICM injects operational content (context utilization, prunable items list, critical notice). The model manages context in a concentrated burst, then returns to task work.
+Optimized for prompt cache economics where `cache.read` is free or cheap (e.g. Claude MAX plan). The model focuses entirely on task work during the dormant phase. When the critical threshold is reached, ICM injects operational content (context utilization, prunable items list, critical notice). The model manages context in a concentrated burst, then returns to task work.
 
 ```
  0%                                      96%    100%
@@ -116,7 +116,7 @@ Reserved for future development. Currently falls back to `performance-plus-cache
 
 ## Threshold System
 
-ICM uses independently configurable thresholds. Any threshold set to `0` is disabled.
+ICM uses independently configurable thresholds, expressed as percentages of `usableCapacity` (see [Dual-Denominator System](#dual-denominator-system) below). Any threshold set to `0` is disabled.
 
 | Threshold | Purpose | Default (perf+cache) | Default (max-task) | Re-arms? |
 |-----------|---------|---------------------|-------------------|----------|
@@ -136,13 +136,17 @@ Activation is a **one-time state transition**. Once ICM activates, it stays acti
 
 ### Performance Cap
 
-An absolute token count (default: 185K) that triggers activation and a one-shot performance cap notice when operational injection is occurring. Protects against performance degradation on models with larger context windows where percentage thresholds would fire too late.
+An absolute token count (default: 185K) that triggers activation and a one-shot performance cap notice when operational injection is occurring. Protects against performance degradation on models with very large context windows where percentage-based thresholds (computed against usableCapacity) may not fire until well past the point where reasoning quality degrades.
 
-| Model | Context Window | 96% Critical | 185K Cap | Which Fires First? |
-|-------|---------------|-------------|----------|-------------------|
-| Claude Opus (200K) | 200K | 192K | 185K | Cap |
-| Future 256K model | 256K | 246K | 185K | Cap — essential |
-| Future 512K model | 512K | 491K | 185K | Cap — critical |
+Percentage thresholds are computed against `usableCapacity` (contextLimit minus thinking/output budget), not the full context window. For current models this means critical fires well before the cap. The cap becomes essential as context windows grow:
+
+| Model | Context Window | Usable Capacity† | 96% Critical fires at | 185K Cap | Which Fires First? |
+|-------|---------------|------------------|----------------------|----------|-------------------|
+| Claude Opus (200K) | 200K | ~168K | ~161K | 185K | Critical |
+| Future 256K model | 256K | ~224K | ~215K | 185K | Cap |
+| Future 512K model | 512K | ~480K | ~461K | 185K | Cap — critical |
+
+† Usable capacity varies by model and thinking budget. Values shown assume ~32K thinking reservation.
 
 ### Dual-Denominator System
 
