@@ -7,9 +7,20 @@ Usage: opencode-find-session <search-term> [--exact] [--json]
 """
 
 import json
+import os
 import argparse
 from pathlib import Path
 from datetime import datetime
+
+
+def resolve_storage(override=None):
+    """Resolve OpenCode storage path: CLI arg > env var > default."""
+    if override:
+        return Path(override)
+    env = os.environ.get("OPENCODE_STORAGE")
+    if env:
+        return Path(env)
+    return Path.home() / ".local/share/opencode/storage"
 
 
 def get_all_sessions(storage: Path) -> list[dict]:
@@ -28,7 +39,7 @@ def get_all_sessions(storage: Path) -> list[dict]:
         
         for session_file in app_dir.glob("*.json"):
             try:
-                session = json.loads(session_file.read_text())
+                session = json.loads(session_file.read_text(encoding="utf-8"))
                 session_id = session_file.stem
                 
                 # Get last modified time from message directory
@@ -119,9 +130,13 @@ def main():
         action="store_true",
         help="Show all sessions (ignore search term)"
     )
+    parser.add_argument(
+        "--storage", type=str, default=None,
+        help="OpenCode storage path (default: $OPENCODE_STORAGE or ~/.local/share/opencode/storage)"
+    )
     args = parser.parse_args()
     
-    storage = Path.home() / ".local/share/opencode/storage"
+    storage = resolve_storage(args.storage)
     
     if not storage.exists():
         print("Error: OpenCode storage not found at", storage)

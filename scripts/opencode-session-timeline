@@ -7,10 +7,21 @@ Usage: opencode-session-timeline [--session ID] [--json] [--no-color]
 """
 
 import json
+import os
 import argparse
 from pathlib import Path
 from typing import Optional
 from datetime import datetime
+
+
+def resolve_storage(override=None):
+    """Resolve OpenCode storage path: CLI arg > env var > default."""
+    if override:
+        return Path(override)
+    env = os.environ.get("OPENCODE_STORAGE")
+    if env:
+        return Path(env)
+    return Path.home() / ".local/share/opencode/storage"
 
 # DCP tool names (tools that prune context and reduce cache)
 DCP_TOOLS = {
@@ -63,7 +74,7 @@ def get_session_messages(storage: Path, session_id: str) -> list[dict]:
     messages = []
     for msg_file in message_dir.glob("*.json"):
         try:
-            msg = json.loads(msg_file.read_text())
+            msg = json.loads(msg_file.read_text(encoding="utf-8"))
             msg["_file"] = str(msg_file)
             msg["_id"] = msg_file.stem
             # Extract timing info
@@ -86,7 +97,7 @@ def get_message_parts(storage: Path, message_id: str) -> list[dict]:
     parts = []
     for part_file in parts_dir.glob("*.json"):
         try:
-            part = json.loads(part_file.read_text())
+            part = json.loads(part_file.read_text(encoding="utf-8"))
             part["_file"] = str(part_file)
             part["_id"] = part_file.stem
             parts.append(part)
@@ -151,7 +162,7 @@ def get_session_title(storage: Path, session_id: str) -> str:
         s_file = s_dir / f"{session_id}.json"
         if s_file.exists():
             try:
-                sess = json.loads(s_file.read_text())
+                sess = json.loads(s_file.read_text(encoding="utf-8"))
                 return sess.get("title", "Untitled")
             except (json.JSONDecodeError, IOError):
                 pass
@@ -381,9 +392,13 @@ def main():
         "--no-color", action="store_true",
         help="Disable colored output"
     )
+    parser.add_argument(
+        "--storage", type=str, default=None,
+        help="OpenCode storage path (default: $OPENCODE_STORAGE or ~/.local/share/opencode/storage)"
+    )
     args = parser.parse_args()
     
-    storage = Path.home() / ".local/share/opencode/storage"
+    storage = resolve_storage(args.storage)
     
     if not storage.exists():
         print("Error: OpenCode storage not found at", storage)

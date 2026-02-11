@@ -5,12 +5,24 @@ Usage: opencode-token-stats [--sessions N] [--json]
 """
 
 import json
+import os
 import argparse
 from pathlib import Path
 from datetime import datetime
 
-def analyze_sessions(num_sessions=10, output_json=False, session_id=None):
-    storage = Path.home() / ".local/share/opencode/storage"
+
+def resolve_storage(override=None):
+    """Resolve OpenCode storage path: CLI arg > env var > default."""
+    if override:
+        return Path(override)
+    env = os.environ.get("OPENCODE_STORAGE")
+    if env:
+        return Path(env)
+    return Path.home() / ".local/share/opencode/storage"
+
+
+def analyze_sessions(num_sessions=10, output_json=False, session_id=None, storage_path=None):
+    storage = resolve_storage(storage_path)
     message_dir = storage / "message"
     part_dir = storage / "part"
     session_dir = storage / "session"
@@ -57,7 +69,7 @@ def analyze_sessions(num_sessions=10, output_json=False, session_id=None):
             if parts_path.exists():
                 for part_file in parts_path.glob("*.json"):
                     try:
-                        part = json.loads(part_file.read_text())
+                        part = json.loads(part_file.read_text(encoding="utf-8"))
                         if part.get("type") == "step-finish" and "tokens" in part:
                             t = part["tokens"]
                             totals["input"] += t.get("input", 0)
@@ -84,7 +96,7 @@ def analyze_sessions(num_sessions=10, output_json=False, session_id=None):
             s_file = s_dir / f"{session_id}.json"
             if s_file.exists():
                 try:
-                    sess = json.loads(s_file.read_text())
+                    sess = json.loads(s_file.read_text(encoding="utf-8"))
                     title = sess.get("title", "Untitled")[:60]
                     created = sess.get("createdAt")
                 except (json.JSONDecodeError, KeyError):
@@ -187,9 +199,10 @@ def main():
     parser.add_argument("--sessions", "-n", type=int, default=10, help="Number of recent sessions to analyze (default: 10)")
     parser.add_argument("--session", "-s", type=str, default=None, help="Analyze specific session ID")
     parser.add_argument("--json", "-j", action="store_true", help="Output as JSON instead of formatted text")
+    parser.add_argument("--storage", type=str, default=None, help="OpenCode storage path (default: $OPENCODE_STORAGE or ~/.local/share/opencode/storage)")
     args = parser.parse_args()
 
-    analyze_sessions(num_sessions=args.sessions, output_json=args.json, session_id=args.session)
+    analyze_sessions(num_sessions=args.sessions, output_json=args.json, session_id=args.session, storage_path=args.storage)
 
 if __name__ == "__main__":
     main()

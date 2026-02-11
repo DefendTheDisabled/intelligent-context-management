@@ -7,11 +7,22 @@ Usage: opencode-dcp-stats [--sessions N] [--min-messages M] [--json] [--verbose]
 """
 
 import json
+import os
 import argparse
 from pathlib import Path
 from datetime import datetime
 from collections import defaultdict
 from typing import Optional
+
+
+def resolve_storage(override=None):
+    """Resolve OpenCode storage path: CLI arg > env var > default."""
+    if override:
+        return Path(override)
+    env = os.environ.get("OPENCODE_STORAGE")
+    if env:
+        return Path(env)
+    return Path.home() / ".local/share/opencode/storage"
 
 # DCP tool names (across different plugin versions)
 DCP_TOOLS = {
@@ -33,7 +44,7 @@ def get_session_messages(storage: Path, session_id: str) -> list[dict]:
     messages = []
     for msg_file in message_dir.glob("*.json"):
         try:
-            msg = json.loads(msg_file.read_text())
+            msg = json.loads(msg_file.read_text(encoding="utf-8"))
             msg["_file"] = msg_file
             msg["_id"] = msg_file.stem
             messages.append(msg)
@@ -52,7 +63,7 @@ def get_message_parts(storage: Path, message_id: str) -> list[dict]:
     parts = []
     for part_file in parts_dir.glob("*.json"):
         try:
-            part = json.loads(part_file.read_text())
+            part = json.loads(part_file.read_text(encoding="utf-8"))
             part["_file"] = part_file
             part["_id"] = part_file.stem
             parts.append(part)
@@ -239,9 +250,9 @@ def analyze_session(storage: Path, session_id: str) -> dict:
     return result
 
 
-def analyze_sessions(num_sessions: int = 20, min_messages: int = 5, output_json: bool = False, verbose: bool = False, session_id: str = None):
+def analyze_sessions(num_sessions: int = 20, min_messages: int = 5, output_json: bool = False, verbose: bool = False, session_id: str = None, storage_path: str = None):
     """Analyze DCP impact across recent sessions."""
-    storage = Path.home() / ".local/share/opencode/storage"
+    storage = resolve_storage(storage_path)
     message_dir = storage / "message"
     session_dir = storage / "session"
     
@@ -301,7 +312,7 @@ def analyze_sessions(num_sessions: int = 20, min_messages: int = 5, output_json:
             s_file = s_dir / f"{session_id}.json"
             if s_file.exists():
                 try:
-                    sess = json.loads(s_file.read_text())
+                    sess = json.loads(s_file.read_text(encoding="utf-8"))
                     title = sess.get("title", "Untitled")[:50]
                 except (json.JSONDecodeError, IOError):
                     pass
@@ -474,6 +485,8 @@ def main():
                         help="Output as JSON")
     parser.add_argument("--verbose", "-v", action="store_true",
                         help="Show detailed per-event breakdown")
+    parser.add_argument("--storage", type=str, default=None,
+                        help="OpenCode storage path (default: $OPENCODE_STORAGE or ~/.local/share/opencode/storage)")
     args = parser.parse_args()
     
     analyze_sessions(
@@ -481,7 +494,8 @@ def main():
         min_messages=args.min_messages,
         output_json=args.json,
         verbose=args.verbose,
-        session_id=args.session
+        session_id=args.session,
+        storage_path=args.storage
     )
 
 
