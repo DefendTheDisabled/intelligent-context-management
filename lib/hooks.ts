@@ -163,18 +163,52 @@ const INTERNAL_AGENT_SIGNATURES = [
     "Summarize what was done in this conversation",
 ]
 
+// Match OpenCode core's SessionPrompt.OUTPUT_TOKEN_MAX (session/prompt.ts, session/llm.ts)
+// This is the cap on output token reservation used by isOverflow() to compute usable input capacity.
+const OUTPUT_TOKEN_MAX = 32_000
+
+/**
+ * Compute usableCapacity matching OpenCode core's isOverflow() logic exactly.
+ *
+ * From opencode/src/session/compaction.ts:
+ *   const output = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
+ *   const usable = model.limit.input || context - output
+ *
+ * This ensures ICM's threshold percentages are computed against the same denominator
+ * OpenCode uses to determine when to auto-compact, so the two systems stay aligned.
+ */
+function computeUsableCapacity(model: {
+    limit: { context: number; output: number; input?: number }
+}): number {
+    const context = model.limit.context
+    const output = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
+    return model.limit.input || context - output
+}
+
 export function createSystemPromptHandler(
     state: SessionState,
     logger: Logger,
     config: PluginConfig,
 ) {
     return async (
-        input: { sessionID?: string; model: { limit: { context: number } } },
+        input: {
+            sessionID?: string
+            model: { limit: { context: number; output: number; input?: number } }
+        },
         output: { system: string[] },
     ) => {
         if (input.model?.limit?.context) {
             state.modelContextLimit = input.model.limit.context
-            logger.debug("Cached model context limit", { limit: state.modelContextLimit })
+
+            // Compute usableCapacity from model limits — matches OpenCode core isOverflow()
+            const usable = computeUsableCapacity(input.model)
+            state.contextAwareness.usableCapacity = usable
+            logger.debug("Cached model limits", {
+                contextLimit: state.modelContextLimit,
+                usableCapacity: usable,
+                modelOutputLimit: input.model.limit.output,
+                modelInputLimit: input.model.limit.input,
+            })
         }
 
         if (state.isSubAgent) {
