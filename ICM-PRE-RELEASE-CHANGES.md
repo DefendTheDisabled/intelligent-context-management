@@ -6,9 +6,9 @@ Tracking document for DCP→ICM transition work required before initial release.
 
 ICM is forked from tarquinen's DCP. He built the foundation — tools, strategies, plugin architecture, command system, configuration infrastructure. That work is credited and that credit is permanent.
 
-**Rename for functional coherence, not ego.** Where "DCP" is user-facing and creates confusion (commands, config files, UI, notifications), it becomes ICM. Where "DCP" is attribution — author fields, heritage acknowledgments, code comments noting origin — it stays. The goal is a plugin that works coherently as ICM while making abundantly clear who built the house it stands on.
+**Rename for functional coherence, not authorship confusion.** Where "DCP" is user-facing and creates confusion (commands, config files, UI, notifications), it becomes ICM. Tarquinen's credit lives where it belongs: README heritage section, git history, LICENSE. The `author` field reflects who built ICM, not who built the upstream it forked from — standard open-source practice.
 
-If and when tarquinen considers merging ICM back into DCP, the attribution trail should make it obvious: this is his project, extended.
+If and when tarquinen considers merging ICM back into DCP, the attribution trail should make it obvious: ICM was built on his foundation.
 
 ---
 
@@ -18,14 +18,14 @@ If and when tarquinen considers merging ICM back into DCP, the attribution trail
 
 | Item | Current (DCP) | Target (ICM) | Notes |
 |------|---------------|--------------|-------|
-| `package.json` name | `@tarquinen/opencode-dcp` | TBD — new package name | |
+| `package.json` name | `@tarquinen/opencode-dcp` | `@defendthedisabled/intelligent-context-management` | |
 | `package.json` version | `2.0.0` | `1.0.0` | ICM's own versioning |
 | `package.json` description | "...pruning obsolete tool outputs..." | Rewrite for ICM | |
 | `package.json` keywords | `pruning, optimization` | Add `context-management, icm` | Keep existing relevant keywords |
-| `package.json` repository | tarquinen's DCP repo URL | ICM repo URL when created | |
-| `package.json` bugs | tarquinen's DCP issues URL | ICM issues URL when created | |
-| `package.json` homepage | tarquinen's DCP readme URL | ICM homepage when created | |
-| **`package.json` author** | **`tarquinen`** | **KEEP — add ICM contributor** | **Credit stays.** Add `contributors` field |
+| `package.json` repository | tarquinen's DCP repo URL | `https://github.com/DefendTheDisabled/intelligent-context-management` | |
+| `package.json` bugs | tarquinen's DCP issues URL | `https://github.com/DefendTheDisabled/intelligent-context-management/issues` | |
+| `package.json` homepage | tarquinen's DCP readme URL | `https://github.com/DefendTheDisabled/intelligent-context-management#readme` | |
+| `package.json` author | `tarquinen` | `defendthedisabled` | ICM author is its builder. Tarquinen credited via README heritage + git history. |
 | `package.json` script `"dcp"` | `"dcp": "tsx scripts/print.ts"` | `"icm": "tsx scripts/print.ts"` | Dev convenience script |
 | `package-lock.json` name | `@tarquinen/opencode-dcp` | Regenerates from package.json | |
 
@@ -114,7 +114,6 @@ These items **stay as-is** to preserve tarquinen's credit:
 
 | Item | Value | Why Retained |
 |------|-------|-------------|
-| `package.json` author | `"tarquinen"` | He created the project. Add `contributors` for ICM. |
 | `package.json` license | `"AGPL-3.0-or-later"` | His license choice, respected. |
 | `LICENSE` file | Full AGPL text | Unchanged. |
 | Git history | All DCP commits | Foundation record. Never rewritten. |
@@ -172,6 +171,22 @@ Suggested order for implementing these changes:
 8. **Documentation** — CONTRIBUTING.md, scripts/README.md (already done: README.md)
 9. **Migration logic** — config fallback, state fallback, command alias
 10. **Final pass** — grep for remaining `dcp`/`DCP` references, verify build, verify README accuracy
+
+---
+
+## Bugfixes (Pre-Release)
+
+### usableCapacity never computed — thresholds fired against wrong denominator
+
+**Commit**: `4f3c01f` | **File**: `lib/hooks.ts`
+
+**Bug**: `state.contextAwareness.usableCapacity` was initialized to `null`, persisted, and consumed with a `?? contextLimit` fallback — but never computed. All threshold comparisons used `contextLimit` (200K for Opus) as denominator instead of `usableCapacity` (168K). Result: ICM saw 83% when OpenCode core saw ~99%, so auto-compaction fired before ICM ever activated.
+
+**Root cause**: Task 4.0 ("Implement dual-denominator system") was marked complete but only the consumer code was written (the `?? contextLimit` fallback in hooks.ts and inject.ts). The producer code — the actual computation `contextLimit - min(model.limit.output, 32000)` — was never implemented.
+
+**Fix**: Added `computeUsableCapacity()` to hooks.ts, replicating OpenCode core's `isOverflow()` logic exactly. Computed in the system prompt hook (where `model.limit.output` is available via the full `Provider.Model` object) and stored in `state.contextAwareness.usableCapacity`. Consumers now receive the computed value instead of falling through to `contextLimit`.
+
+**Validation**: Partner audit confirmed all 12 validation items pass — logic match, type correctness, execution order, persistence, edge cases, and math check (166K tokens: 83% broken → 99% fixed).
 
 ---
 

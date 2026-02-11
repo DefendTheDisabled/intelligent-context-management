@@ -1,9 +1,9 @@
 {
     "$schema": "https://json.schemastore.org/package.json",
-    "name": "@tarquinen/opencode-dcp",
-    "version": "2.0.0",
+    "name": "@defendthedisabled/intelligent-context-management",
+    "version": "1.0.0",
     "type": "module",
-    "description": "OpenCode plugin that optimizes token usage by pruning obsolete tool outputs from conversation context",
+    "description": "OpenCode plugin for intelligent, threshold-activated context window management with conservation-first philosophy",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "scripts": {
@@ -17,26 +17,28 @@
         "test": "node --import tsx --test tests/*.test.ts",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
-        "dcp": "tsx scripts/print.ts"
+        "icm": "tsx scripts/print.ts"
     },
     "keywords": [
         "opencode",
         "opencode-plugin",
         "plugin",
         "context",
+        "context-management",
+        "icm",
         "pruning",
         "optimization",
         "tokens"
     ],
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/Tarquinen/opencode-dynamic-context-pruning.git"
+        "url": "git+https://github.com/DefendTheDisabled/intelligent-context-management.git"
     },
     "bugs": {
-        "url": "https://github.com/Tarquinen/opencode-dynamic-context-pruning/issues"
+        "url": "https://github.com/DefendTheDisabled/intelligent-context-management/issues"
     },
-    "homepage": "https://github.com/Tarquinen/opencode-dynamic-context-pruning#readme",
-    "author": "tarquinen",
+    "homepage": "https://github.com/DefendTheDisabled/intelligent-context-management#readme",
+    "author": "defendthedisabled",
     "license": "AGPL-3.0-or-later",
     "peerDependencies": {
         "@opencode-ai/plugin": ">=0.13.7"
