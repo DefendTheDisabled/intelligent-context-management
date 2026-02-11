@@ -1,5 +1,7 @@
 # Intelligent Context Management (ICM)
 
+> **Status: v1.0.0 — In Development.** Feature-complete, pending runtime testing and initial release. Not yet published as a package.
+
 A conservation-first context management plugin for [OpenCode](https://github.com/anomalyco/opencode). Forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning), redesigned with a fundamentally different philosophy: context is cognitive architecture, not debt.
 
 ## What ICM Does
@@ -26,12 +28,14 @@ ICM shares DCP's tools and automatic strategies but redesigns when and why manag
 
 ## Installation
 
+> **Not yet published.** ICM is under active development and not yet available as an npm package. The package name and publication details will be determined before initial release. The instructions below describe the intended installation once published.
+
 Add to your OpenCode config:
 
 ```jsonc
 // opencode.jsonc
 {
-    "plugin": ["@tarquinen/opencode-dcp@latest"]  // ICM is currently published under the DCP package name
+    "plugin": ["<package-name>@latest"]  // Package name TBD
 }
 ```
 
@@ -47,6 +51,24 @@ It is recommended to disable OpenCode's built-in `compaction.prune` when using I
 ```
 
 Auto-compaction remains active as a failsafe.
+
+### For Development / Local Testing
+
+Clone the repo and link locally:
+
+```bash
+cd intelligent-context-management-v1.0.0
+npm install && npm run build
+```
+
+Then reference the local path in your OpenCode config:
+
+```jsonc
+// opencode.jsonc
+{
+    "plugin": ["./path/to/intelligent-context-management-v1.0.0"]
+}
+```
 
 ## Modes of Management
 
@@ -163,7 +185,7 @@ Session history is never modified — strategies replace content with placeholde
 
 ## Commands
 
-ICM provides a `/dcp` slash command with subcommands:
+ICM provides a `/dcp` slash command with subcommands (command name inherited from DCP; may be renamed in a future release):
 
 | Command | Description |
 |---------|-------------|
@@ -213,9 +235,9 @@ ICM is disabled for subagents. Subagent context management would interfere with 
 
 ## Configuration
 
-ICM uses `dcp.jsonc` (or `dcp.json`) for configuration:
+ICM currently uses `dcp.jsonc` (or `dcp.json`) for configuration (config file naming inherited from DCP; may be renamed before release):
 
-- **Global**: `~/.config/opencode/dcp.jsonc` — created automatically on first run
+- **Global**: `~/.config/opencode/dcp.jsonc`
 - **Config dir**: `$OPENCODE_CONFIG_DIR/dcp.jsonc` — if `OPENCODE_CONFIG_DIR` is set
 - **Project**: `.opencode/dcp.jsonc` — in your project's `.opencode` directory
 
@@ -387,9 +409,11 @@ The `protectedFilePatterns` array accepts glob patterns matched against tool par
 }
 ```
 
-## Heritage
+## Heritage and Status
 
 ICM is forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning) by [tarquinen](https://github.com/Tarquinen). DCP's tools, automatic strategies, command system, configuration infrastructure, and plugin architecture form the foundation that ICM builds on. The redesign introduces the conservation-first philosophy, threshold-activated management, modes of management, and cache-aware design — a different project with a different philosophy built on an excellent foundation.
+
+ICM is currently in active development. Several artifacts inherited from DCP have not yet been renamed (config file `dcp.jsonc`, `/dcp` command, package metadata). These will be addressed before initial release. A partnership/merge with DCP upstream will be proposed once ICM has been validated in real-world use.
 
 ## License
 
