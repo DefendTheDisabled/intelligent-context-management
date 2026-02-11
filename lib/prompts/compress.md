@@ -31,15 +31,15 @@ System prompts, tool descriptions, and instruction blocks repeat across messages
 
 ### What Works
 
-Text distinctive to a specific conversation moment: a user's question, a finding from your analysis, a line from a file read, an error message, a conclusion you reached.
+Text distinctive to a specific conversation moment: assistant responses, the user's own words in their messages, a finding from your analysis, a conclusion you reached, a line from a file read, an error message. Previous compress summaries are also reliable targets.
 
 ### What Fails
 
-System prompt text, tool descriptions, instruction blocks, generic phrases ("Let me", "Based on").
+System prompt text, tool descriptions, instruction blocks, generic phrases ("Let me", "Based on"). Strings that span across message or tool-call boundaries (the stored structure may split where your view appears continuous). Substrings of serialized JSON objects that span multiple keys (key ordering may differ between what you see and what is stored).
 
 ### Recovery
 
-- **"Not found"**: string doesn't exist or was already removed by prior compression. Check spelling; verify content is still in context.
+- **"Not found"**: string doesn't exist, was already removed by prior compression, or spans a message boundary in the stored data. Check spelling; verify content is still in context; try a string from within a single message.
 - **"Multiple matches"**: extend your boundary string with more surrounding context to disambiguate.
 
 `startString` must appear **before** `endString`. Both must resolve to exactly one message. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
