@@ -134,20 +134,6 @@ Activation is a **one-time state transition**. Once ICM activates, it stays acti
 
 > **Note:** Activation alone does not trigger operational injection. Injection requires at least one configured threshold (advisory or critical) to be met. To replicate DCP's always-visible behavior, set `activation: 0` **and** `advisory` to a low value (e.g., `1`).
 
-### Performance Cap
-
-An absolute token count (default: 185K) that triggers activation and a one-shot performance cap notice when operational injection is occurring. Protects against performance degradation on models with very large context windows where percentage-based thresholds (computed against usableCapacity) may not fire until well past the point where reasoning quality degrades.
-
-Percentage thresholds are computed against `usableCapacity` (contextLimit minus thinking/output budget), not the full context window. For current models this means critical fires well before the cap. The cap becomes essential as context windows grow:
-
-| Model | Context Window | Usable Capacity† | 96% Critical fires at | 185K Cap | Which Fires First? |
-|-------|---------------|------------------|----------------------|----------|-------------------|
-| Claude Opus (200K) | 200K | ~168K | ~161K | 185K | Critical |
-| Future 256K model | 256K | ~224K | ~215K | 185K | Cap |
-| Future 512K model | 512K | ~480K | ~461K | 185K | Cap — critical |
-
-† Usable capacity varies by model and thinking budget. Values shown assume ~32K thinking reservation.
-
 ### Dual-Denominator System
 
 ICM uses two percentage calculations internally:
@@ -156,6 +142,20 @@ ICM uses two percentage calculations internally:
 - **`displayPct`**: Computed against `contextLimit` (model's full context window). Shown to the model as `[context: N%]`. Matches the TUI display.
 
 This ensures thresholds fire at the same effective capacity across models with different thinking budgets while the model sees percentages consistent with what the TUI reports.
+
+### Performance Cap
+
+An absolute token count (user configurable - default: 185K) that triggers activation and a one-shot performance cap notice when operational injection is occurring. Protects against performance degradation on models with very large context windows where percentage-based thresholds (computed against usableCapacity) may not fire until well past the point where reasoning quality degrades.
+
+Percentage thresholds are computed against `usableCapacity`, this means critical fires well before the cap. The cap becomes essential as context windows grow:
+
+| Model | Context Window | Usable Capacity† | 96% Critical fires at | 185K Cap | Which Fires First? |
+|-------|---------------|------------------|----------------------|----------|-------------------|
+| Claude Opus (200K) | 200K | ~168K | ~161K | 185K | Critical |
+| Future 256K model | 256K | ~224K | ~215K | 185K | Cap |
+| Future 512K model | 512K | ~480K | ~461K | 185K | Cap — critical |
+
+† Usable capacity varies by model and thinking budget. Values shown assume ~32K thinking reservation.
 
 ## Tools
 

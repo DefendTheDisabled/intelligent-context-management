@@ -137,6 +137,27 @@ The `/dcp` → `/icm` command rename will break muscle memory. Consider register
 
 ---
 
+## New Features (Pre-Release)
+
+### 10. `/icm modes` — In-Session Mode Switching
+
+Add a new subcommand `/icm modes <mode>` (or `/icm mode <mode>`) that lets users switch between management modes during a live session without restarting OpenCode.
+
+| Subcommand | Effect |
+|------------|--------|
+| `/icm modes task` | Switch to `max-task-performance` (activation=85, advisory=90, critical=96) |
+| `/icm modes cache` | Switch to `performance-plus-cache` (activation=96, advisory=0, critical=96) |
+| `/icm modes coding` | Switch to `max-coding-performance` (reserved — falls back to cache for now) |
+| `/icm modes` | Show current mode and threshold settings |
+
+**Implementation notes:**
+- Update `mode` in runtime config and re-resolve thresholds via `MODE_THRESHOLD_DEFAULTS`
+- Reset threshold-dependent state flags (advisoryShown, criticalActive) on mode switch so new thresholds take effect cleanly
+- Do NOT reset `activated` — activation is a one-time session-level transition
+- Needs new command handler in `lib/commands/` and routing in `lib/hooks.ts`
+
+---
+
 ## Execution Order
 
 Suggested order for implementing these changes:
@@ -165,4 +186,5 @@ Suggested order for implementing these changes:
 - [ ] Scripts and tests
 - [ ] Documentation
 - [ ] Migration logic
+- [ ] `/icm modes` in-session mode switching
 - [ ] Final verification pass
