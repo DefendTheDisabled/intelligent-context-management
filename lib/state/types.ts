@@ -7,6 +7,11 @@ export interface WithParts {
 
 export type ToolStatus = "pending" | "running" | "completed" | "error"
 
+export type ManagementMode =
+    | "performance-plus-cache"
+    | "max-task-performance"
+    | "max-coding-performance"
+
 export interface ToolParameterEntry {
     tool: string
     parameters: any
@@ -34,7 +39,12 @@ export interface Prune {
 export interface ContextAwareness {
     lastTokenCount: number | null
     lastUsagePct: number | null
+    activated: boolean
+    criticalActive: boolean
     advisoryShown: boolean
+    criticalShown: boolean
+    performanceCapTriggered: boolean
+    performanceCapShown: boolean
     usableCapacity: number | null
 }
 

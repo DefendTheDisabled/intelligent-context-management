@@ -3,6 +3,7 @@ import { join, dirname } from "path"
 import { homedir } from "os"
 import { parse } from "jsonc-parser"
 import type { PluginInput } from "@opencode-ai/plugin"
+import type { ManagementMode } from "./state/types"
 
 export interface Deduplication {
     enabled: boolean
@@ -58,6 +59,7 @@ export interface TurnProtection {
 }
 
 export interface ContextAwarenessThresholds {
+    activation: number
     nudge: number
     advisory: number
     critical: number
@@ -65,7 +67,9 @@ export interface ContextAwarenessThresholds {
 
 export interface ContextAwarenessConfig {
     enabled: boolean
+    mode: ManagementMode
     thresholds: ContextAwarenessThresholds
+    performanceCap: number
 }
 
 export interface PluginConfig {
@@ -132,7 +136,10 @@ export const VALID_CONFIG_KEYS = new Set([
     // contextAwareness
     "contextAwareness",
     "contextAwareness.enabled",
+    "contextAwareness.mode",
+    "contextAwareness.performanceCap",
     "contextAwareness.thresholds",
+    "contextAwareness.thresholds.activation",
     "contextAwareness.thresholds.nudge",
     "contextAwareness.thresholds.advisory",
     "contextAwareness.thresholds.critical",
@@ -394,8 +401,33 @@ function validateConfigTypes(config: Record<string, any>): ValidationError[] {
                 actual: typeof contextAwareness.enabled,
             })
         }
+        if (contextAwareness.mode !== undefined) {
+            const validModes = [
+                "performance-plus-cache",
+                "max-task-performance",
+                "max-coding-performance",
+            ]
+            if (!validModes.includes(contextAwareness.mode)) {
+                errors.push({
+                    key: "contextAwareness.mode",
+                    expected:
+                        '"performance-plus-cache" | "max-task-performance" | "max-coding-performance"',
+                    actual: JSON.stringify(contextAwareness.mode),
+                })
+            }
+        }
+        if (
+            contextAwareness.performanceCap !== undefined &&
+            typeof contextAwareness.performanceCap !== "number"
+        ) {
+            errors.push({
+                key: "contextAwareness.performanceCap",
+                expected: "number",
+                actual: typeof contextAwareness.performanceCap,
+            })
+        }
         if (contextAwareness.thresholds) {
-            for (const key of ["nudge", "advisory", "critical"] as const) {
+            for (const key of ["activation", "nudge", "advisory", "critical"] as const) {
                 if (
                     contextAwareness.thresholds[key] !== undefined &&
                     typeof contextAwareness.thresholds[key] !== "number"
@@ -407,6 +439,28 @@ function validateConfigTypes(config: Record<string, any>): ValidationError[] {
                     })
                 }
             }
+            // Range validation: thresholds must be 0-100
+            for (const key of ["activation", "nudge", "advisory", "critical"] as const) {
+                const val = contextAwareness.thresholds[key]
+                if (typeof val === "number" && (val < 0 || val > 100)) {
+                    errors.push({
+                        key: `contextAwareness.thresholds.${key}`,
+                        expected: "number between 0 and 100",
+                        actual: String(val),
+                    })
+                }
+            }
+        }
+        // performanceCap must be non-negative
+        if (
+            typeof contextAwareness.performanceCap === "number" &&
+            contextAwareness.performanceCap < 0
+        ) {
+            errors.push({
+                key: "contextAwareness.performanceCap",
+                expected: "non-negative number",
+                actual: String(contextAwareness.performanceCap),
+            })
         }
     }
 
@@ -549,16 +603,19 @@ const defaultConfig: PluginConfig = {
     protectedFilePatterns: [],
     contextAwareness: {
         enabled: true,
+        mode: "performance-plus-cache",
         thresholds: {
+            activation: 96,
             nudge: 75,
-            advisory: 85,
-            critical: 95,
+            advisory: 0,
+            critical: 96,
         },
+        performanceCap: 185000,
     },
     tools: {
         settings: {
             nudgeEnabled: true,
-            nudgeFrequency: 20,
+            nudgeFrequency: 30,
             protectedTools: [...DEFAULT_PROTECTED_TOOLS],
             contextLimit: "model",
         },
@@ -755,19 +812,53 @@ function mergeTools(
     }
 }
 
+// Mode-dependent threshold defaults
+const MODE_THRESHOLD_DEFAULTS: Record<
+    ManagementMode,
+    { activation: number; advisory: number; critical: number }
+> = {
+    "performance-plus-cache": { activation: 96, advisory: 0, critical: 96 },
+    "max-task-performance": { activation: 85, advisory: 90, critical: 96 },
+    "max-coding-performance": { activation: 96, advisory: 0, critical: 96 }, // fallback to performance-plus-cache
+}
+
+function resolveMode(mode: string | undefined): ManagementMode {
+    if (mode === "max-coding-performance") {
+        // Reserved for future; fall back to performance-plus-cache
+        return "performance-plus-cache"
+    }
+    if (mode === "max-task-performance") {
+        return "max-task-performance"
+    }
+    return "performance-plus-cache"
+}
+
 function mergeContextAwareness(
     base: PluginConfig["contextAwareness"],
     override?: Partial<PluginConfig["contextAwareness"]>,
 ): PluginConfig["contextAwareness"] {
     if (!override) return base
 
+    // Resolve mode first — it determines threshold defaults
+    const mode = resolveMode(override.mode ?? base.mode)
+    const modeDefaults = MODE_THRESHOLD_DEFAULTS[mode]
+
     return {
         enabled: override.enabled ?? base.enabled,
+        mode,
         thresholds: {
+            // User-explicit thresholds override mode defaults.
+            // If user provides override.thresholds but not a specific key,
+            // use mode defaults (not base defaults from prior merge layer).
+            activation:
+                override.thresholds?.activation ?? (override.mode ? modeDefaults.activation : base.thresholds.activation),
             nudge: override.thresholds?.nudge ?? base.thresholds.nudge,
-            advisory: override.thresholds?.advisory ?? base.thresholds.advisory,
-            critical: override.thresholds?.critical ?? base.thresholds.critical,
+            advisory:
+                override.thresholds?.advisory ?? (override.mode ? modeDefaults.advisory : base.thresholds.advisory),
+            critical:
+                override.thresholds?.critical ?? (override.mode ? modeDefaults.critical : base.thresholds.critical),
         },
+        performanceCap: override.performanceCap ?? base.performanceCap,
     }
 }
 
@@ -794,7 +885,9 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
         protectedFilePatterns: [...config.protectedFilePatterns],
         contextAwareness: {
             enabled: config.contextAwareness.enabled,
+            mode: config.contextAwareness.mode,
             thresholds: { ...config.contextAwareness.thresholds },
+            performanceCap: config.contextAwareness.performanceCap,
         },
         tools: {
             settings: {

@@ -67,7 +67,12 @@ export function createSessionState(): SessionState {
         contextAwareness: {
             lastTokenCount: null,
             lastUsagePct: null,
+            activated: false,
+            criticalActive: false,
             advisoryShown: false,
+            criticalShown: false,
+            performanceCapTriggered: false,
+            performanceCapShown: false,
             usableCapacity: null,
         },
     }
@@ -96,9 +101,14 @@ export function resetSessionState(state: SessionState): void {
     state.contextAwareness = {
         lastTokenCount: null,
         lastUsagePct: null,
+        activated: false,
+        criticalActive: false,
         advisoryShown: false,
-        usableCapacity: null,
-    }
+        criticalShown: false,
+            performanceCapTriggered: false,
+            performanceCapShown: false,
+            usableCapacity: null,
+        }
 }
 
 export async function ensureSessionInitialized(
@@ -141,5 +151,14 @@ export async function ensureSessionInitialized(
     }
     if (persisted.contextAwareness?.usableCapacity != null) {
         state.contextAwareness.usableCapacity = persisted.contextAwareness.usableCapacity
+    }
+    if (persisted.contextAwareness?.activated === true) {
+        state.contextAwareness.activated = true
+    }
+    if (persisted.contextAwareness?.criticalActive === true) {
+        state.contextAwareness.criticalActive = true
+    }
+    if (persisted.contextAwareness?.performanceCapTriggered === true) {
+        state.contextAwareness.performanceCapTriggered = true
     }
 }

@@ -37,10 +37,24 @@ export function countTurns(state: SessionState, messages: WithParts[]): number {
 }
 
 export function resetOnCompaction(state: SessionState): void {
+    // Reset pruning state (messages renumbered after compaction)
     state.toolParameters.clear()
     state.prune.toolIds = new Set<string>()
     state.prune.messageIds = new Set<string>()
     state.compressSummaries = []
+    state.toolIdList = []
     state.nudgeCounter = 0
     state.lastToolPrune = false
+
+    // DO NOT RESET:
+    // - state.contextAwareness.activated  (survives compaction — key invariant)
+    // - state.modelContextLimit           (still valid)
+    // - state.sessionId                   (still valid)
+
+    // Re-arm warnings (compaction drops usage, warnings should re-fire if usage rises)
+    state.contextAwareness.advisoryShown = false
+    state.contextAwareness.criticalShown = false
+    state.contextAwareness.criticalActive = false // Usage dropped — not in critical
+    state.contextAwareness.performanceCapTriggered = false
+    state.contextAwareness.performanceCapShown = false
 }

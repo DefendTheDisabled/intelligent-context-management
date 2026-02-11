@@ -19,30 +19,58 @@ export const formatTokenCount = (tokens: number): string => {
     return `${tokens}`
 }
 
-// Build context status string based on current utilization
-const buildContextStatus = (state: SessionState, config: PluginConfig): string => {
+// Compute thresholdPct (against usableCapacity) for internal gating decisions.
+// This is separate from displayPct (against contextLimit) which is what the model sees.
+const getThresholdPct = (state: SessionState): number => {
+    if (state.contextAwareness.lastTokenCount === null) return 0
+    if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return 0
+    const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
+    return Math.round((state.contextAwareness.lastTokenCount / usable) * 100)
+}
+
+// Build context status string. Uses displayPct (contextLimit) for model-facing text,
+// but thresholdPct (usableCapacity) for threshold comparisons.
+const buildContextStatus = (
+    state: SessionState,
+    config: PluginConfig,
+    thresholdPct: number,
+): string => {
     if (!config.contextAwareness.enabled) return ""
-    if (state.contextAwareness.lastTokenCount === null || state.contextAwareness.lastUsagePct === null)
+    if (
+        state.contextAwareness.lastTokenCount === null ||
+        state.contextAwareness.lastUsagePct === null
+    )
         return ""
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return ""
 
-    const pct = state.contextAwareness.lastUsagePct
+    const displayPct = state.contextAwareness.lastUsagePct
     const used = formatTokenCount(state.contextAwareness.lastTokenCount)
     const limit = formatTokenCount(state.modelContextLimit)
     const advisoryThreshold = config.contextAwareness.thresholds.advisory
     const criticalThreshold = config.contextAwareness.thresholds.critical
 
-    if (pct >= criticalThreshold) {
+    // Critical notice (uses thresholdPct for threshold check, displayPct for model-facing text)
+    if (criticalThreshold > 0 && thresholdPct >= criticalThreshold) {
         state.contextAwareness.advisoryShown = true
-        return `[context: ${used}/${limit} tokens (${pct}%) — approaching context capacity. Exceeding limits or triggering auto-compaction may cause context degradation requiring session recovery. Evaluate your context allocation to preserve task performance.]`
+        if (!state.contextAwareness.criticalShown) {
+            state.contextAwareness.criticalShown = true
+            return `[context: ${used}/${limit} tokens (${displayPct}%) — approaching context capacity. Exceeding limits or triggering auto-compaction may cause context degradation requiring session recovery. Evaluate your context allocation to preserve task performance.]`
+        }
+        // Critical already shown this crossing — just show status
+        return `[context: ${used}/${limit} tokens (${displayPct}%)]`
     }
 
-    if (pct >= advisoryThreshold && !state.contextAwareness.advisoryShown) {
+    // Advisory notice (uses thresholdPct for threshold check)
+    if (
+        advisoryThreshold > 0 &&
+        thresholdPct >= advisoryThreshold &&
+        !state.contextAwareness.advisoryShown
+    ) {
         state.contextAwareness.advisoryShown = true
-        return `[context: ${used}/${limit} tokens (${pct}%) — context approaching advisory threshold. Remaining capacity: ${formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)} tokens. Auto-compaction occurs near capacity and is lossy. Consider whether context allocation serves your current goals.]`
+        return `[context: ${used}/${limit} tokens (${displayPct}%) — context approaching advisory threshold. Remaining capacity: ${formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)} tokens. Auto-compaction occurs near capacity and is lossy. Consider whether context allocation serves your current goals.]`
     }
 
-    return `[context: ${used}/${limit} tokens (${pct}%)]`
+    return `[context: ${used}/${limit} tokens (${displayPct}%)]`
 }
 
 // XML wrappers
@@ -198,25 +226,61 @@ export const insertPruneToolContext = (
     logger: Logger,
     messages: WithParts[],
 ): void => {
+    // === ACTIVATION GATE ===
+    // If ICM has not activated, no operational injection of any kind
+    if (!state.contextAwareness.activated) {
+        return
+    }
+
     const pruneEnabled = config.tools.prune.permission !== "deny"
     const distillEnabled = config.tools.distill.permission !== "deny"
     const compressEnabled = config.tools.compress.permission !== "deny"
     const anyToolEnabled = pruneEnabled || distillEnabled || compressEnabled
 
-    // Context status is independent of tool enablement — agent needs awareness even
-    // if all pruning tools are denied
-    const contextStatus = buildContextStatus(state, config)
+    if (!anyToolEnabled && !config.contextAwareness.enabled) {
+        return
+    }
 
-    if (!anyToolEnabled && !contextStatus) {
+    // === THRESHOLD-AWARE GATING ===
+    // Modes set default thresholds; user overrides always respected.
+    // Injection occurs when ANY user-configured threshold is met.
+    // "Dormant" behavior emerges from thresholds being unmet, not hard gates.
+    const thresholdPct = getThresholdPct(state)
+    const thresholds = config.contextAwareness.thresholds
+
+    const shouldInjectCritical =
+        thresholds.critical > 0 && state.contextAwareness.criticalActive
+    const shouldInjectAdvisory =
+        thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
+
+    // If no configured thresholds are met, no operational injection
+    if (!shouldInjectCritical && !shouldInjectAdvisory) {
         return
     }
 
     const contentParts: string[] = []
 
     // Context status always comes first (if available)
+    const contextStatus = buildContextStatus(state, config, thresholdPct)
     if (contextStatus) {
         contentParts.push(contextStatus)
         logger.debug("Context status injected", { status: contextStatus })
+    }
+
+    // Performance cap advisory (one-shot per trigger, re-arms on compaction)
+    if (
+        state.contextAwareness.performanceCapTriggered &&
+        !state.contextAwareness.performanceCapShown &&
+        config.contextAwareness.performanceCap > 0
+    ) {
+        const count = state.contextAwareness.lastTokenCount ?? 0
+        const cap = config.contextAwareness.performanceCap
+        if (count >= cap) {
+            state.contextAwareness.performanceCapShown = true
+            contentParts.push(
+                `[performance cap: ${formatTokenCount(count)} tokens reaches ${formatTokenCount(cap)} cap — consider managing context to maintain reasoning quality]`,
+            )
+        }
     }
 
     if (anyToolEnabled) {
@@ -242,21 +306,19 @@ export const insertPruneToolContext = (
             if (shouldInjectCompressNudge(config, state, messages)) {
                 logger.info("Inserting compress nudge - token usage exceeds contextLimit")
                 contentParts.push(renderCompressNudge())
-                // Reset counter after compress nudge fires (periodic, not persistent)
                 state.nudgeCounter = 0
             } else {
                 // General nudge: gated on BOTH tool count AND context utilization.
-                // Tool count alone can trigger nudges at low utilization (e.g., 30%),
-                // which contradicts the conservation principle. Require at least 50%
-                // context usage (or configurable nudge threshold) before nudging.
+                // With ICM, nudges only fire when thresholds are met (already gated above).
+                // Additional nudge utilization gate uses the nudge threshold.
                 const meetsToolCountThreshold =
                     state.nudgeCounter >= config.tools.settings.nudgeFrequency
                 const nudgeUtilizationGate = config.contextAwareness.enabled
                     ? config.contextAwareness.thresholds.nudge
                     : 50
-                const currentPct = state.contextAwareness.lastUsagePct ?? 0
+                const currentThresholdPct = getThresholdPct(state)
                 const meetsUtilizationThreshold =
-                    !config.contextAwareness.enabled || currentPct >= nudgeUtilizationGate
+                    !config.contextAwareness.enabled || currentThresholdPct >= nudgeUtilizationGate
 
                 if (
                     config.tools.settings.nudgeEnabled &&
@@ -266,12 +328,9 @@ export const insertPruneToolContext = (
                     logger.info("Inserting prune nudge message", {
                         nudgeCounter: state.nudgeCounter,
                         nudgeFrequency: config.tools.settings.nudgeFrequency,
-                        contextPct: currentPct,
+                        thresholdPct: currentThresholdPct,
                     })
                     contentParts.push(getNudgeString(config))
-                    // Reset counter after nudge fires so it becomes periodic, not persistent.
-                    // Without this, the nudge fires every turn once threshold is reached,
-                    // creating unrelenting pressure that drives premature pruning.
                     state.nudgeCounter = 0
                 }
             }

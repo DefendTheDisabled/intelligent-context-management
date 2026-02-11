@@ -16,14 +16,17 @@ import { ensureSessionInitialized } from "./state/state"
 /**
  * Extract token usage from the last assistant message and update context awareness state.
  *
+ * Dual-denominator system:
+ *   - displayPct: count / contextLimit (matches TUI, shown to model)
+ *   - thresholdPct: count / usableCapacity (internal, for all threshold comparisons)
+ *
  * Counts all tokens the model processes:
  *   count = input + cache.read + cache.write + output + reasoning
- * against contextLimit (model.limit.context), matching the TUI display.
  *
  * For Anthropic, input/cache.read/cache.write are disjoint partitions of total input
  * (per Anthropic docs: total_input = input_tokens + cache_read + cache_creation).
  * cache.write MUST be included — excluding it causes dramatic underreporting,
- * especially with DCP active (DCP's message modifications invalidate prefix caches,
+ * especially with ICM active (message modifications invalidate prefix caches,
  * shifting tokens from cache.read to cache.write).
  */
 function updateContextUsage(
@@ -54,29 +57,99 @@ function updateContextUsage(
             const reasoning = assistantInfo.tokens?.reasoning ?? 0
             const count = inputTokens + cacheRead + cacheWrite + outputTokens + reasoning
 
+            // Dual-denominator system:
+            // displayPct uses contextLimit (matches TUI, shown to model)
+            // thresholdPct uses usableCapacity (internal, for threshold comparisons)
             const contextLimit = state.modelContextLimit
-            const pct = Math.round((count / contextLimit) * 100)
+            const displayPct = Math.round((count / contextLimit) * 100)
+            const usable = state.contextAwareness.usableCapacity ?? contextLimit
+            const thresholdPct = Math.round((count / usable) * 100)
 
             state.contextAwareness.lastTokenCount = count
-            state.contextAwareness.lastUsagePct = pct
+            state.contextAwareness.lastUsagePct = displayPct // What the model sees
 
-            // Re-arm advisory when utilization drops below advisory threshold
-            // (e.g., after compression or compaction)
+            // === ICM ACTIVATION STATE TRANSITION ===
+            const activationThreshold = config.contextAwareness.thresholds.activation
+
+            // activation=0 means always-on (backward compatible with DCP)
+            if (activationThreshold === 0 && !state.contextAwareness.activated) {
+                state.contextAwareness.activated = true
+                logger.info("ICM activated (activation=0, always-on mode)")
+            }
+
+            // One-time activation: when threshold first reached (uses thresholdPct)
+            if (
+                !state.contextAwareness.activated &&
+                activationThreshold > 0 &&
+                thresholdPct >= activationThreshold
+            ) {
+                state.contextAwareness.activated = true
+                logger.info("ICM activated — one-time state transition", {
+                    thresholdPct,
+                    threshold: activationThreshold,
+                })
+            }
+
+            // === CRITICAL ACTIVE STATE ===
+            // Continuously tracks whether usage >= critical threshold
+            const criticalThreshold = config.contextAwareness.thresholds.critical
+            if (criticalThreshold > 0) {
+                state.contextAwareness.criticalActive = thresholdPct >= criticalThreshold
+            }
+
+            // === PERFORMANCE CAP CHECK (absolute tokens, not percentage) ===
+            const performanceCap = config.contextAwareness.performanceCap
+            if (
+                performanceCap > 0 &&
+                count >= performanceCap &&
+                !state.contextAwareness.performanceCapTriggered
+            ) {
+                state.contextAwareness.performanceCapTriggered = true
+                // Also trigger activation if not already activated
+                if (!state.contextAwareness.activated) {
+                    state.contextAwareness.activated = true
+                    logger.info("ICM activated via performance cap", {
+                        count,
+                        cap: performanceCap,
+                    })
+                }
+                logger.info("Performance cap reached", { count, cap: performanceCap })
+            }
+
+            // === ADVISORY RE-ARMING (uses thresholdPct) ===
             if (
                 state.contextAwareness.advisoryShown &&
-                pct < config.contextAwareness.thresholds.advisory
+                config.contextAwareness.thresholds.advisory > 0 &&
+                thresholdPct < config.contextAwareness.thresholds.advisory
             ) {
                 state.contextAwareness.advisoryShown = false
                 logger.debug("Advisory re-armed — utilization dropped below threshold", {
-                    pct,
+                    thresholdPct,
                     threshold: config.contextAwareness.thresholds.advisory,
+                })
+            }
+
+            // === CRITICAL RE-ARMING (uses thresholdPct) ===
+            if (
+                state.contextAwareness.criticalShown &&
+                criticalThreshold > 0 &&
+                thresholdPct < criticalThreshold
+            ) {
+                state.contextAwareness.criticalShown = false
+                logger.debug("Critical re-armed — utilization dropped below threshold", {
+                    thresholdPct,
+                    threshold: criticalThreshold,
                 })
             }
 
             logger.debug("Context usage updated", {
                 count,
                 contextLimit,
-                pct,
+                displayPct,
+                thresholdPct,
+                usableCapacity: usable,
+                activated: state.contextAwareness.activated,
+                criticalActive: state.contextAwareness.criticalActive,
                 breakdown: { inputTokens, cacheRead, cacheWrite, outputTokens, reasoning },
             })
             return
@@ -119,12 +192,17 @@ export function createSystemPromptHandler(
             distill: config.tools.distill.permission !== "deny",
             compress: config.tools.compress.permission !== "deny",
             contextAwareness: config.contextAwareness.enabled,
+            modeActive: config.contextAwareness.mode === "max-task-performance",
+            modeCyclic: config.contextAwareness.mode === "performance-plus-cache",
         }
 
         if (!flags.prune && !flags.distill && !flags.compress) {
             return
         }
 
+        // System prompt is ALWAYS present from turn 1 when ICM is enabled.
+        // No activation gate. Modes of Management section orients the model.
+        // This is part of the static cached prefix — identical every turn.
         output.system.push(renderSystemPrompt(flags))
     }
 }

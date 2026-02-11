@@ -19,6 +19,9 @@ export interface PersistedPrune {
 
 export interface PersistedContextAwareness {
     usableCapacity: number | null
+    activated: boolean
+    criticalActive: boolean
+    performanceCapTriggered: boolean
 }
 
 export interface PersistedSessionState {
@@ -70,6 +73,9 @@ export async function saveSessionState(
             stats: sessionState.stats,
             contextAwareness: {
                 usableCapacity: sessionState.contextAwareness.usableCapacity,
+                activated: sessionState.contextAwareness.activated,
+                criticalActive: sessionState.contextAwareness.criticalActive,
+                performanceCapTriggered: sessionState.contextAwareness.performanceCapTriggered,
             },
             lastUpdated: new Date().toISOString(),
         }
