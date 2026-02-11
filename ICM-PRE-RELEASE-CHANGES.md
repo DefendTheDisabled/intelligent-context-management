@@ -1,0 +1,168 @@
+# ICM Pre-Release Changes
+
+Tracking document for DCP→ICM transition work required before initial release.
+
+## Guiding Principle
+
+ICM is forked from tarquinen's DCP. He built the foundation — tools, strategies, plugin architecture, command system, configuration infrastructure. That work is credited and that credit is permanent.
+
+**Rename for functional coherence, not ego.** Where "DCP" is user-facing and creates confusion (commands, config files, UI, notifications), it becomes ICM. Where "DCP" is attribution — author fields, heritage acknowledgments, code comments noting origin — it stays. The goal is a plugin that works coherently as ICM while making abundantly clear who built the house it stands on.
+
+If and when tarquinen considers merging ICM back into DCP, the attribution trail should make it obvious: this is his project, extended.
+
+---
+
+## Changes Required
+
+### 1. Package Identity
+
+| Item | Current (DCP) | Target (ICM) | Notes |
+|------|---------------|--------------|-------|
+| `package.json` name | `@tarquinen/opencode-dcp` | TBD — new package name | |
+| `package.json` version | `2.0.0` | `1.0.0` | ICM's own versioning |
+| `package.json` description | "...pruning obsolete tool outputs..." | Rewrite for ICM | |
+| `package.json` keywords | `pruning, optimization` | Add `context-management, icm` | Keep existing relevant keywords |
+| `package.json` repository | tarquinen's DCP repo URL | ICM repo URL when created | |
+| `package.json` bugs | tarquinen's DCP issues URL | ICM issues URL when created | |
+| `package.json` homepage | tarquinen's DCP readme URL | ICM homepage when created | |
+| **`package.json` author** | **`tarquinen`** | **KEEP — add ICM contributor** | **Credit stays.** Add `contributors` field |
+| `package.json` script `"dcp"` | `"dcp": "tsx scripts/print.ts"` | `"icm": "tsx scripts/print.ts"` | Dev convenience script |
+| `package-lock.json` name | `@tarquinen/opencode-dcp` | Regenerates from package.json | |
+
+### 2. Config Files
+
+| Item | Current (DCP) | Target (ICM) | File |
+|------|---------------|--------------|------|
+| Config filename | `dcp.jsonc` / `dcp.json` | `icm.jsonc` / `icm.json` | `lib/config.ts` (lines 653-702) |
+| Schema filename | `dcp.schema.json` | `icm.schema.json` | Root file + `lib/config.ts` line 720 |
+| Schema `$id` | DCP GitHub raw URL | ICM schema URL | `dcp.schema.json` line 3 |
+| Schema title | `"DCP Plugin Configuration"` | `"ICM Plugin Configuration"` | `dcp.schema.json` line 4 |
+| Schema description | `"...Dynamic Context Pruning plugin"` | `"...Intelligent Context Management plugin"` | `dcp.schema.json` line 5 |
+| Schema field descriptions | `"Enable or disable the DCP plugin"` etc. | Update DCP→ICM in descriptions | `dcp.schema.json` throughout |
+| Global config path | `~/.config/opencode/dcp.jsonc` | `~/.config/opencode/icm.jsonc` | `lib/config.ts` |
+| Config dir path | `$OPENCODE_CONFIG_DIR/dcp.jsonc` | `$OPENCODE_CONFIG_DIR/icm.jsonc` | `lib/config.ts` |
+| Project config path | `.opencode/dcp.jsonc` | `.opencode/icm.jsonc` | `lib/config.ts` |
+| **Migration**: read old `dcp.jsonc` as fallback | N/A | Consider fallback for DCP users migrating | New logic in config.ts |
+
+### 3. Commands
+
+| Item | Current (DCP) | Target (ICM) | File |
+|------|---------------|--------------|------|
+| Command name | `/dcp` | `/icm` | `index.ts` line 95, `lib/hooks.ts` line 256 |
+| Command description | `"Show available DCP commands"` | `"Show available ICM commands"` | `index.ts` line 97 |
+| Help banner | `"DCP Commands"` | `"ICM Commands"` | `lib/commands/help.ts` line 23 |
+| Help command refs | `/dcp context`, `/dcp stats`, `/dcp sweep` | `/icm context`, `/icm stats`, `/icm sweep` | `lib/commands/help.ts` lines 26-28 |
+| Stats banner | `"DCP Statistics"` | `"ICM Statistics"` | `lib/commands/stats.ts` line 30 |
+| Context banner | `"DCP Context Analysis"` | `"ICM Context Analysis"` | `lib/commands/context.ts` line 214 |
+| Context comparison | `"Without DCP: ~..."` | `"Without ICM: ~..."` | `lib/commands/context.ts` line 246 |
+| Sweep banner | `"DCP Sweep"` | `"ICM Sweep"` | `lib/commands/sweep.ts` lines 72, 92 |
+
+### 4. UI and Notifications
+
+| Item | Current (DCP) | Target (ICM) | File |
+|------|---------------|--------------|------|
+| Stats header | `"▣ DCP \| ..."` | `"▣ ICM \| ..."` | `lib/ui/utils.ts` line 23 |
+| Prune toast title | `"DCP: Prune Notification"` | `"ICM: Prune Notification"` | `lib/ui/notification.ts` line 146 |
+| Compress toast title | `"DCP: Compress Notification"` | `"ICM: Compress Notification"` | `lib/ui/notification.ts` line 221 |
+| Config error toasts | `"DCP: Invalid config"` etc. | `"ICM: Invalid config"` etc. | `lib/config.ts` lines 580, 929, 978, 1024 |
+
+### 5. Storage and Logging
+
+| Item | Current (DCP) | Target (ICM) | File |
+|------|---------------|--------------|------|
+| State persistence dir | `storage/plugin/dcp/` | `storage/plugin/icm/` | `lib/state/persistence.ts` line 41 |
+| Log directory | `logs/dcp/` | `logs/icm/` | `lib/logger.ts` line 13 |
+| **Migration**: read old `dcp/` state as fallback | N/A | Consider fallback for existing sessions | New logic in persistence.ts |
+
+### 6. Internal Sentinels and Comments
+
+| Item | Current (DCP) | Target (ICM) | File | Decision |
+|------|---------------|--------------|------|----------|
+| Error sentinels | `__DCP_CONTEXT_HANDLED__` etc. | `__ICM_CONTEXT_HANDLED__` etc. | `lib/hooks.ts` lines 276-311 | Change — internal coherence |
+| Init log message | `"DCP initialized"` | `"ICM initialized"` | `index.ts` line 28 | Change |
+| Subagent skip log | `"Skipping DCP system prompt..."` | `"Skipping ICM system prompt..."` | `lib/hooks.ts` line 186 | Change |
+| Config comment | `"Set tool permissions from DCP config"` | `"Set tool permissions from ICM config"` | `index.ts` line 117 | Change |
+| Activation comment | `"backward compatible with DCP"` | Keep or rephrase | `lib/hooks.ts` line 74 | **Keep** — useful context |
+| **persistence.ts module comment** | `"State persistence module for DCP plugin"` | Rephrase | `lib/state/persistence.ts` lines 2-4 | Change header, keep DCP path note |
+| **stats.ts module comment** | `"DCP Stats command handler"` | `"ICM Stats command handler"` | `lib/commands/stats.ts` line 2 | Change |
+| **help.ts module comments** | `"DCP Help command handler"` etc. | `"ICM Help command handler"` etc. | `lib/commands/help.ts` lines 2-3 | Change |
+| **sweep.ts module comment** | `"DCP Sweep command handler"` | `"ICM Sweep command handler"` | `lib/commands/sweep.ts` line 2 | Change |
+| **context.ts module comment** | `"DCP Context Command"` | `"ICM Context Command"` | `lib/commands/context.ts` line 2 | Change |
+
+### 7. Scripts and Testing
+
+| Item | Current (DCP) | Target (ICM) | File |
+|------|---------------|--------------|------|
+| Script filename | `opencode-dcp-stats` | `opencode-icm-stats` | `scripts/opencode-dcp-stats` |
+| Script internal refs | DCP references throughout | Update | `scripts/opencode-dcp-stats` |
+| Test script filename | `test-dcp-cache.sh` | `test-icm-cache.sh` | `tests/test-dcp-cache.sh` |
+| Test script refs | DCP references | Update | `tests/test-dcp-cache.sh` |
+| Print script usage | `"bun run dcp [TYPE]..."` | `"bun run icm [TYPE]..."` | `scripts/print.ts` line 37 |
+| Scripts README | DCP CLI references throughout | Update | `scripts/README.md` |
+
+### 8. Documentation Files
+
+| Item | Current (DCP) | Target (ICM) | File |
+|------|---------------|--------------|------|
+| CONTRIBUTING.md | `"Contributing to DCP"` / `"Dynamic Context Pruning (DCP)"` | Rewrite for ICM | `CONTRIBUTING.md` |
+| CONTRIBUTING.md CLA | References "project maintainer(s)" | Keep CLA structure, update project name | `CONTRIBUTING.md` |
+| **README.md** | Already updated for ICM | **Done** — verify after other changes | `README.md` |
+
+### 9. Explicitly Retained (Attribution)
+
+These items **stay as-is** to preserve tarquinen's credit:
+
+| Item | Value | Why Retained |
+|------|-------|-------------|
+| `package.json` author | `"tarquinen"` | He created the project. Add `contributors` for ICM. |
+| `package.json` license | `"AGPL-3.0-or-later"` | His license choice, respected. |
+| `LICENSE` file | Full AGPL text | Unchanged. |
+| Git history | All DCP commits | Foundation record. Never rewritten. |
+| README Heritage section | Links to DCP repo and tarquinen | Permanent acknowledgment. |
+| Code comment `lib/hooks.ts:74` | `"backward compatible with DCP"` | Useful context, credits origin. |
+| Any future `NOTICE` or `ATTRIBUTION` file | DCP origin, tarquinen authorship | Add if project grows. |
+
+---
+
+## Migration Considerations
+
+### Config File Migration
+When ICM looks for `icm.jsonc`, it should fall back to reading `dcp.jsonc` if the ICM config doesn't exist. This eases migration for anyone testing ICM who has existing DCP configs. Log a deprecation notice.
+
+### State Persistence Migration
+Similarly, `storage/plugin/icm/` should fall back to reading from `storage/plugin/dcp/` for existing sessions. Existing session state is compatible — the data format hasn't changed.
+
+### Existing User Workflows
+The `/dcp` → `/icm` command rename will break muscle memory. Consider registering `/dcp` as an alias that shows a one-time deprecation notice pointing to `/icm`.
+
+---
+
+## Execution Order
+
+Suggested order for implementing these changes:
+
+1. **Package identity** — package.json, package-lock.json (establishes new name)
+2. **Config files** — config.ts, schema rename, config paths (users interact with this first)
+3. **Commands** — hooks.ts command routing, all command handlers (user-facing)
+4. **UI/Notifications** — notification.ts, ui/utils.ts, config error toasts (user-visible)
+5. **Storage/Logging** — persistence.ts, logger.ts (with migration fallbacks)
+6. **Internal sentinels** — error strings in hooks.ts (cleanup)
+7. **Scripts and tests** — rename files, update references (dev tooling)
+8. **Documentation** — CONTRIBUTING.md, scripts/README.md (already done: README.md)
+9. **Migration logic** — config fallback, state fallback, command alias
+10. **Final pass** — grep for remaining `dcp`/`DCP` references, verify build, verify README accuracy
+
+---
+
+## Status
+
+- [ ] Package identity
+- [ ] Config files
+- [ ] Commands
+- [ ] UI/Notifications
+- [ ] Storage/Logging
+- [ ] Internal sentinels
+- [ ] Scripts and tests
+- [ ] Documentation
+- [ ] Migration logic
+- [ ] Final verification pass
