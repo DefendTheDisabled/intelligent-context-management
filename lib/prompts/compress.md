@@ -8,7 +8,10 @@ Compress becomes valuable when the product has separated from the process: you c
 
 Compression can also *improve* your reasoning — a dense summary is better attended to than verbose history buried in mid-context.
 
-Two questions help evaluate readiness:
+Before considering compress, verify:
+- **Have individual tool outputs been managed first?** Distill and prune operate on individual items with surgical precision. Compress replaces everything in the range — including any distillations you've already created. If the range contains tool outputs that could be individually distilled, do that first. Compress the remainder only if interconnected conversation structure still warrants consolidation.
+
+Two questions then help evaluate readiness:
 - **Has the understanding separated from the process?** Can you state what was learned without re-reading the transcript?
 - **Is the summary sufficient for follow-ups?** Could you answer the user's reasonable questions about this work from the summary alone?
 
@@ -17,9 +20,10 @@ Two questions help evaluate readiness:
 - **Active work** — understanding still entangled with process
 - **Recent context** — almost always still serving active reasoning
 - **Individual tool outputs** — use prune or distill; compress targets interconnected ranges
+- **Undistilled tool outputs in range** — distill those first; compress the conversational structure that remains
 - **Uncertain territory** — uncertainty means separation is incomplete; wait
 
-Prefer compressing specific concluded topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression.
+Prefer compressing specific concluded topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. If a single compression would drop utilization far below your target, the scope is too broad — find the concluded subset.
 
 Compression is **irreversible**. The summary permanently replaces the original.
 

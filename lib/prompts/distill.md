@@ -6,7 +6,7 @@ A `<prunable-tools>` list surfaces in context showing outputs eligible for disti
 
 ## When Distill Fits
 
-`distill` transforms raw tool outputs into a high-fidelity extraction, replacing the originals with concentrated knowledge.
+`distill` is your **primary instrument** for context management — transforming raw tool outputs into a high-fidelity extraction, replacing the originals with concentrated knowledge. Most management needs are met here; reach for other tools only when distillation is insufficient for the structure you need to manage.
 
 Use `distill` when raw tool outputs contain valuable information that you've absorbed and can concentrate:
 - **Synthesis point**: You've gathered what you need and can distill the signal

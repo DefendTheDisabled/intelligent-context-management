@@ -144,14 +144,14 @@ Add a new subcommand `/icm modes <mode>` (or `/icm mode <mode>`) that lets users
 
 | Subcommand | Effect |
 |------------|--------|
-| `/icm modes task` | Switch to `max-task-performance` (activation=85, advisory=90, critical=96) |
-| `/icm modes cache` | Switch to `performance-plus-cache` (activation=96, advisory=0, critical=96) |
+| `/icm modes task` | Switch to `max-task-performance` (activation=85, advisory=90, managementPhase=92, critical=94) |
+| `/icm modes cache` | Switch to `performance-plus-cache` (activation=88, advisory=0, managementPhase=92, critical=94) |
 | `/icm modes coding` | Switch to `max-coding-performance` (reserved — falls back to cache for now) |
 | `/icm modes` | Show current mode and threshold settings |
 
 **Implementation notes:**
 - Update `mode` in runtime config and re-resolve thresholds via `MODE_THRESHOLD_DEFAULTS`
-- Reset threshold-dependent state flags (advisoryShown, criticalActive) on mode switch so new thresholds take effect cleanly
+- Reset threshold-dependent state flags (advisoryShown, managementPhaseShown, criticalActive, managementPhaseActive) on mode switch so new thresholds take effect cleanly
 - Do NOT reset `activated` — activation is a one-time session-level transition
 - Needs new command handler in `lib/commands/` and routing in `lib/hooks.ts`
 
