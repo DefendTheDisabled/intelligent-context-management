@@ -9,6 +9,7 @@ import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
 import { calculateTokensSaved, getCurrentParams } from "../strategies/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
+import { formatTokenCount, getRemainingBeforeCompaction } from "../messages/inject"
 
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
@@ -166,7 +167,10 @@ export async function executePruneOperation(
         const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
         const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
         const prevPct = state.contextAwareness.lastUsagePct ?? 0
-        result += `\n\nContext: ~${approxNewPct}% (was ~${prevPct}%)`
+        // Estimate remaining before compaction after this operation
+        const usable = state.contextAwareness.usableCapacity ?? contextLimit
+        const approxRemaining = Math.max(0, usable - approxNewTokens)
+        result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
     }
 
     return result

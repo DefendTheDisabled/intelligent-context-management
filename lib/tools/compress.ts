@@ -5,6 +5,7 @@ import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { estimateTokensBatch, getCurrentParams } from "../strategies/utils"
+import { formatTokenCount } from "../messages/inject"
 import {
     collectContentInRange,
     findStringInMessages,
@@ -193,7 +194,10 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 const approxNewTokens = Math.max(0, lastTokens - estimatedCompressedTokens)
                 const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
-                compressResult += `\n\nContext: ~${approxNewPct}% (was ~${prevPct}%)`
+                // Estimate remaining before compaction after this operation
+                const usable = state.contextAwareness.usableCapacity ?? contextLimit
+                const approxRemaining = Math.max(0, usable - approxNewTokens)
+                compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
             }
 
             return compressResult

@@ -62,5 +62,6 @@ The environment reports your context utilization as `[context: N%]` in injected 
 
 - Treat as background awareness, not an action trigger
 - At advisory and management-phase thresholds, the environment includes situational guidance — use your judgment about what action, if any, best serves task completion
+- The status line also shows remaining tokens before auto-compaction (`~NK before compaction`). The output/thinking budget reduces *usable* capacity below the full context window — use this figure for management timing decisions; use the percentage when responding to user questions about context
 - Do not proactively mention context percentage to the user unless asked
 </context-awareness>
