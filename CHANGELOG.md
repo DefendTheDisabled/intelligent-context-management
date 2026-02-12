@@ -1,0 +1,130 @@
+# Changelog
+
+All notable changes to ICM (Intelligent Context Management) are documented in this file.
+
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+ICM does not yet use semantic versioning — entries are organized by session date.
+
+---
+
+## [Session 19] - 2026-02-11 — Compress Guardrails + Dual-Metric Context Signals
+
+### Added
+- **3-tier threshold architecture**: activation 88% / management-phase 92% / near-limit 94%. Management-phase is primary cyclic-mode trigger with calm framing; near-limit is failsafe that should rarely fire.
+- **Post-operation utilization feedback**: Tool results for prune/distill/compress now include `~N% was ~M%` showing utilization change. Highest-impact refinement — agent now knows when to stop.
+- **Dual-metric context signals**: All injection strings include `~NK before compaction` (absolute remaining usable tokens) alongside TUI-aligned percentage. Different units prevent metric confusion.
+- **Distill-first prerequisite gate** in compress.md: "Have individual tool outputs been managed first?" Addresses both observed failures (Session 18: agent compressed own distillations; Session 19: agent skipped distill entirely).
+- **Tool conservation hierarchy** in system.md: `distill > compress > prune` as procedural instruction, not just guidance.
+- **Compression scope guidance** in compress.md: "Prefer specific concluded topics over broad ranges." Addresses agent compressing range containing its own distillations.
+- **Near-limit notice** clarified as "near usable context limit" to prevent confusion when TUI% shows apparent headroom.
+- **Risk 4** in design.md: Compress overuse pattern risk with structural guardrails mitigation.
+- **Open Questions Q6/Q7** in design.md: Runtime validation needed for compress guardrails and `before compaction` annotation effectiveness.
+
+### Changed
+- **Compress-nudge rewritten tool-neutral**: Was the only tool with a dedicated nudge — architecturally biased toward compress at pressure moments. Now names both distill and compress with scope-matching guidance.
+- **Distill elevated to "primary instrument"** (not "favored"): Operational/descriptive framing vs aspirational. Applied in distill.md and system.md tool list.
+- **Language deescalation across all prompts**: "active workspace" replacing "working mind" (identity metaphor converted capacity warnings to cognitive death threat); critical notice rewritten with choice framing ("Otherwise, continue with your task" making inaction valid); management-phase calm trigger.
+- **Advisory disabled (0%) in performance-plus-cache mode**: Advisory prematurely triggered management behavior in cyclic mode. Management-phase at 92% is the intentional trigger.
+- **Threshold spacing revised**: 88/0/92/94 for perf+cache, 85/90/92/94 for max-task. 2-point spacing provides distinct tiers.
+- **Mode descriptions** now define signal patterns for agent recognition (temporal sequence of signals).
+
+### Fixed
+- **Advisory remaining capacity bug**: Was reporting remaining against `contextLimit` (total window), not `usableCapacity`. Same false-headroom problem. Fixed to use `usableCapacity`.
+- **False-headroom problem**: Agent saw TUI 79% and thought it had 20% headroom when actually 5% from compaction. Four Associates independently concluded two same-unit percentages is an inherent confusion trap. Solved with absolute remaining tokens (different unit).
+
+## [Session 18] - 2026-02-10/11 — Management Cycle Evaluation
+
+### Added
+- **ICM management cycle evaluation report**: First live management cycle (ses_3b4fd063) analyzed by 4 agents. 480-line report with per-operation assessment, information loss catalog, pressure analysis, prompt language evaluation.
+- **Confabulation finding**: Agent used ICM tools at 43% utilization when ICM was dormant. Inverse prompt permeability — analytical knowledge of injection code bled into operational behavior. Caused ~50K token cache shift.
+- **step-finish data** confirmed as authoritative for cache analysis (per-API-call); ICM debug logs are supplementary (per-turn, conflate agentic loop).
+- **DCP analysis scripts** made portable: `--storage` flag + `OPENCODE_STORAGE` env var + UTF-8 encoding.
+
+### Changed
+- **Management cycle grade: C-** (rushed/counter-productive). 6 operations in ~105s reduced context from ~82% to ~24%. Pressure-driven evacuation, not circumspect curation.
+- **Root causes identified**: Social pressure, "working mind" identity metaphor, catastrophe framing in critical notice, no assessment gates, no post-op feedback, cumulative injection stacking.
+
+## [Sessions 15-17] - 2026-02-09/10 — Modes of Management Prompt Refinement + ICM Fork
+
+### Added
+- **Modes of Management prompt content** (Task Group 7): Drafted through 3-Associate iterative refinement (Opus, Gemini, ChatGPT — two rounds each with persistent sessions). Key language: "accumulation is by design" (ChatGPT), "environment tracks capacity" (Gemini), "refine your context for the work ahead" (Opus). Active mode uses "relational structure" (ChatGPT) over "relational value."
+- **ICM README v1.0.0**: 397-line comprehensive README. Two-phase: Partner draft from codebase/specs, then ChatGPT + Gemini parallel review catching 7 corrections.
+- **ICM forked as independent project**: `intelligent-context-management-v1.0.0/` — DCP modifications evolved into fundamentally different philosophy and architecture.
+- **Project renamed**: `context-pruning` → `context-management`.
+- **Package identity resolved**: `@defendthedisabled/intelligent-context-management`, npm account ready.
+
+### Changed
+- **Multi-model refinement insight**: Modes section's unique contribution is narrow — adds scheduling semantics for when management becomes appropriate. How/why/what already established in existing prompt sections.
+
+## [Sessions 12-14] - 2026-02-08/09 — OpenSpec Proposal + Audits + Implementation
+
+### Added
+- **OpenSpec proposal** `add-intelligent-context-management`: proposal.md, design.md (v2), tasks.md, 9 delta specs. 48 implementation subtasks across 10 task groups.
+- **ICM code implementation** (Groups 1-6, 8-9): 8 files modified across types, state, config, hooks, inject, persistence, utils, prompts. 41 subtasks complete. Partner audit found 3 issues — all fixed.
+- **ICM economic analysis**: Carrying cost discovery (API cache.read at 0.1P offsets invalidation savings). ICM advantage is quality-driven on API, cost-driven on MAX.
+
+### Changed
+- **Mode rename**: `performance-plus-cache`, `max-task-performance`, `max-coding-performance` (user's original naming restored).
+- **Cache impact**: "minimal" not "zero" for cloned message injection.
+- **Advisory-blocking fix**: Modes set default thresholds, not architectural gates. `insertPruneToolContext` gates on ANY configured threshold being met. User config always respected.
+- **Economic claims corrected**: Raw invalidation — compaction cheaper (~67K vs ~107K MAX). ICM wins only with recovery tax (~107K vs ~140K).
+- **Nudge fires at advisory** in max-task-performance mode. nudgeFrequency default 30 (not 20).
+
+### Fixed
+- **Audit corrections** (3 rounds: Partner + ChatGPT/Opus + Partner): 15 contradictions from incomplete propagation of static-from-turn-1 decision. tasks.md test cases, design.md goals, economic claims, nudge pseudocode, timeline conflicts.
+- **Consolidation** (per Fresh audit): 1599→1527 lines (-4.5%). §11.2 bloat trimmed, redundant Note/Key blocks removed, cross-references added.
+
+## [Sessions 9-11] - 2026-02-07/08 — DCP→ICM Architecture + Core Exploration
+
+### Added
+- **ICM Architecture Design v2**: 1264-line document, 14 sections with implementation pseudocode for all key components.
+- **Modes of Management architecture**: `performance-plus-cache` (default, cyclic) and `max-task-performance` (active). Mode determines injection gating behavior.
+- **Three OpenCode core investigations**: (1) SessionCompaction.prune() — cache-destructive, value-blind, coding-biased; (2) Dynamic tool loading — eliminated, cache tier 1 invalidation; (3) System prompt injection — Option A (permanent after activation) confirmed optimal.
+- **Compress prompt first-principles redesign**: 4 agents + web research. Process→product cognitive model, schema-aligned boundary terminology ("boundaries" not "anchors"), inception-risk avoidance.
+
+### Changed
+- **Static cached prefix decision**: Both tool definitions (~2K tokens) and system prompt (~600-800 tokens) static from turn 1. Zero system-tier cache invalidation for ICM's entire lifetime.
+- **Threshold defaults**: activation 88%, advisory 92%, critical 96% (subsequently revised in Session 19).
+- **Performance cap**: 185K tokens (175K too low for GPT 5.2's 272K context).
+- **Plugin-first confirmed**: No OpenCode core modifications needed. prune() disableable via config, system prompt via hooks, tools static.
+
+## [Sessions 5-8] - 2026-02-01/05 — Context Awareness + Cache Economics + v2.0.0 Rebase
+
+### Added
+- **Context awareness implementation**: Hybrid injection — ambient `[context: N%]` every turn, advisory at 85%/90%. Dynamic model-aware thresholds replicating OpenCode core `isOverflow()` formula.
+- **Cache invalidation impact analysis**: 27% of DCP pruning operations trigger cache invalidation. Potential 67% cost reduction by deferring management.
+- **Dual-denominator system**: `usableCapacity` for threshold computation, `contextLimit` for reporting. Models with different thinking budgets get stable threshold semantics.
+- **Three-tier configurable thresholds**: nudge/advisory/critical, all user-configurable.
+- **Performance cap design**: Absolute token guard (185K default) for large-context models.
+- **v2.0.0 rebase**: Part-based injection, structured tool schemas, permission system. 13 files, 440 insertions, 142 deletions.
+
+### Changed
+- **Context reporting denominator**: Switched from `usableCapacity` to `contextLimit` (matches TUI). Eliminated conversion instruction that triggered Sonnet hallucinations.
+- **System prompt rewritten**: XML→markdown, removed TUI conversion, removed "background cognitive work" framing. ~45% shorter (~550 token savings).
+- **1-turn lag**: Accepted with prompt mitigation, not code estimation. Architecturally inherent.
+
+### Fixed
+- **Context utilization accuracy bug**: Both DCP-ACF and OpenCode core excluded `cache.write` from token count. Total input = input + cache.read + cache.write (disjoint partitions). PR submitted upstream.
+- **Hallucination pathway confirmed**: Sonnet confabulated `<system_warning>` tag from XML patterns + TUI conversion instruction + dual-system framing. All triggers removed.
+
+### Removed
+- **Workflow modes system**: Silently overrode user config, untested presets with unvalidated labels. nudgeFrequency and turnProtection now read directly from user config.
+
+## [Sessions 1-4] - 2026-01-28/31 — DCP Evaluation + ACF Optimization + Compress Integration
+
+### Added
+- **DCP codebase analysis**: Identified key gaps — structural criteria only, context-as-debt framing, no task-type differentiation, count-based nudging, coding-workflow assumptions.
+- **ACF optimization design**: Three-tier optimization (reframing, guidance, mode switching). Semantic relevance criteria, task-type awareness, information-value framing.
+- **ACF-grounded prompt redesign**: Removed all WILL/MUST triggers, unified criteria, judgment-based. Cognitive architecture framing (network effect, dynamic focus, discovery engine).
+- **Compress tool adopted from DCP dev branch**: Domain-neutral code, useful synthesis capability. Prompt rewritten ground-up from ACF first principles.
+- **Conditional prompt rendering**: Consolidated prompt files into unified templates with `<discard>/<extract>/<compress>` XML tags.
+- **Agnostic usage examples** established as design principle: structure-showing examples with generic placeholders; directed examples reserved for demonstrating reasoning.
+
+### Changed
+- **DCP-ACF shifted from rule-based to judgment-based** context management. Mandatory triggers are anti-autonomy per ACF §1.1.
+- **Context window framed as cognitive architecture**, not capacity. Structural, interrelated understanding vs quantitative container.
+
+### Fixed
+- **Discard reason validation**: Prompts instructed model to use superseded/integrated/obsolete but code only validated completion/noise — caused infinite error loop.
+- **Compress 3-arg error**: 100% failure rate across all debug logs. Agent omitted `topic` parameter. Fixed with concrete examples and `## How It Works` parameter list.
+- **Extract invalid IDs on protected tools**: Differentiated error messages explaining WHY an ID was rejected.
