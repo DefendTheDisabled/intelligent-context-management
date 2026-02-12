@@ -21,6 +21,7 @@ export interface PersistedContextAwareness {
     usableCapacity: number | null
     activated: boolean
     criticalActive: boolean
+    managementPhaseActive: boolean
     performanceCapTriggered: boolean
 }
 
@@ -75,6 +76,7 @@ export async function saveSessionState(
                 usableCapacity: sessionState.contextAwareness.usableCapacity,
                 activated: sessionState.contextAwareness.activated,
                 criticalActive: sessionState.contextAwareness.criticalActive,
+                managementPhaseActive: sessionState.contextAwareness.managementPhaseActive,
                 performanceCapTriggered: sessionState.contextAwareness.performanceCapTriggered,
             },
             lastUpdated: new Date().toISOString(),

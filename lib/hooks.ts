@@ -97,6 +97,13 @@ function updateContextUsage(
                 state.contextAwareness.criticalActive = thresholdPct >= criticalThreshold
             }
 
+            // === MANAGEMENT-PHASE ACTIVE STATE ===
+            // Continuously tracks whether usage >= management-phase threshold
+            const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
+            if (managementPhaseThreshold > 0) {
+                state.contextAwareness.managementPhaseActive = thresholdPct >= managementPhaseThreshold
+            }
+
             // === PERFORMANCE CAP CHECK (absolute tokens, not percentage) ===
             const performanceCap = config.contextAwareness.performanceCap
             if (
@@ -126,6 +133,19 @@ function updateContextUsage(
                 logger.debug("Advisory re-armed — utilization dropped below threshold", {
                     thresholdPct,
                     threshold: config.contextAwareness.thresholds.advisory,
+                })
+            }
+
+            // === MANAGEMENT-PHASE RE-ARMING (uses thresholdPct) ===
+            if (
+                state.contextAwareness.managementPhaseShown &&
+                managementPhaseThreshold > 0 &&
+                thresholdPct < managementPhaseThreshold
+            ) {
+                state.contextAwareness.managementPhaseShown = false
+                logger.debug("Management-phase re-armed — utilization dropped below threshold", {
+                    thresholdPct,
+                    threshold: managementPhaseThreshold,
                 })
             }
 

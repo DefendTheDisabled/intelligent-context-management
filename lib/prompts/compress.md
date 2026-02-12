@@ -1,4 +1,4 @@
-The compress tool collapses a contiguous range of conversation into a high-fidelity summary, replacing all messages in the range. Unlike `prune` and `distill` which target individual tool outputs by ID, `compress` operates on conversation ranges identified by two text boundaries you specify. The sequences of messages — your reasoning, user messages, tool calls — are all replaced by your synthesis.
+The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing all messages in the range. Unlike `prune` and `distill` which target individual tool outputs by ID, `compress` operates on conversation ranges identified by two text boundaries you specify. The sequences of messages — your reasoning, user messages, tool calls — are all replaced by your synthesis.
 
 ## When to Compress
 
@@ -18,6 +18,8 @@ Two questions help evaluate readiness:
 - **Recent context** — almost always still serving active reasoning
 - **Individual tool outputs** — use prune or distill; compress targets interconnected ranges
 - **Uncertain territory** — uncertainty means separation is incomplete; wait
+
+Prefer compressing specific concluded topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression.
 
 Compression is **irreversible**. The summary permanently replaces the original.
 

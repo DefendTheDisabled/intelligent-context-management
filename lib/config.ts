@@ -62,6 +62,7 @@ export interface ContextAwarenessThresholds {
     activation: number
     nudge: number
     advisory: number
+    managementPhase: number
     critical: number
 }
 
@@ -142,6 +143,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.thresholds.activation",
     "contextAwareness.thresholds.nudge",
     "contextAwareness.thresholds.advisory",
+    "contextAwareness.thresholds.managementPhase",
     "contextAwareness.thresholds.critical",
     "strategies",
     // strategies.deduplication
@@ -427,7 +429,7 @@ function validateConfigTypes(config: Record<string, any>): ValidationError[] {
             })
         }
         if (contextAwareness.thresholds) {
-            for (const key of ["activation", "nudge", "advisory", "critical"] as const) {
+            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical"] as const) {
                 if (
                     contextAwareness.thresholds[key] !== undefined &&
                     typeof contextAwareness.thresholds[key] !== "number"
@@ -440,7 +442,7 @@ function validateConfigTypes(config: Record<string, any>): ValidationError[] {
                 }
             }
             // Range validation: thresholds must be 0-100
-            for (const key of ["activation", "nudge", "advisory", "critical"] as const) {
+            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical"] as const) {
                 const val = contextAwareness.thresholds[key]
                 if (typeof val === "number" && (val < 0 || val > 100)) {
                     errors.push({
@@ -605,10 +607,11 @@ const defaultConfig: PluginConfig = {
         enabled: true,
         mode: "performance-plus-cache",
         thresholds: {
-            activation: 96,
+            activation: 88,
             nudge: 75,
             advisory: 0,
-            critical: 96,
+            managementPhase: 92,
+            critical: 94,
         },
         performanceCap: 185000,
     },
@@ -815,11 +818,11 @@ function mergeTools(
 // Mode-dependent threshold defaults
 const MODE_THRESHOLD_DEFAULTS: Record<
     ManagementMode,
-    { activation: number; advisory: number; critical: number }
+    { activation: number; advisory: number; managementPhase: number; critical: number }
 > = {
-    "performance-plus-cache": { activation: 96, advisory: 0, critical: 96 },
-    "max-task-performance": { activation: 85, advisory: 90, critical: 96 },
-    "max-coding-performance": { activation: 96, advisory: 0, critical: 96 }, // fallback to performance-plus-cache
+    "performance-plus-cache": { activation: 88, advisory: 0, managementPhase: 92, critical: 94 },
+    "max-task-performance": { activation: 85, advisory: 90, managementPhase: 92, critical: 94 },
+    "max-coding-performance": { activation: 88, advisory: 0, managementPhase: 92, critical: 94 }, // fallback to performance-plus-cache
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
@@ -855,6 +858,8 @@ function mergeContextAwareness(
             nudge: override.thresholds?.nudge ?? base.thresholds.nudge,
             advisory:
                 override.thresholds?.advisory ?? (override.mode ? modeDefaults.advisory : base.thresholds.advisory),
+            managementPhase:
+                override.thresholds?.managementPhase ?? (override.mode ? modeDefaults.managementPhase : base.thresholds.managementPhase),
             critical:
                 override.thresholds?.critical ?? (override.mode ? modeDefaults.critical : base.thresholds.critical),
         },

@@ -41,7 +41,9 @@ export interface ContextAwareness {
     lastUsagePct: number | null
     activated: boolean
     criticalActive: boolean
+    managementPhaseActive: boolean
     advisoryShown: boolean
+    managementPhaseShown: boolean
     criticalShown: boolean
     performanceCapTriggered: boolean
     performanceCapShown: boolean

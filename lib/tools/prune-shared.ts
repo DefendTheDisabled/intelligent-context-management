@@ -129,7 +129,8 @@ export async function executePruneOperation(
         }
     }
 
-    state.stats.pruneTokenCounter += calculateTokensSaved(state, messages, pruneToolIds)
+    const tokensSaved = calculateTokensSaved(state, messages, pruneToolIds)
+    state.stats.pruneTokenCounter += tokensSaved
 
     await sendUnifiedNotification(
         client,
@@ -157,5 +158,16 @@ export async function executePruneOperation(
     if (skippedIds.length > 0) {
         result += `\n\nNote: ${skippedIds.length} IDs were skipped (invalid, protected, or missing metadata): ${skippedIds.join(", ")}`
     }
+
+    // Post-operation utilization feedback — gives agent a stopping signal
+    const lastTokens = state.contextAwareness.lastTokenCount
+    const contextLimit = state.modelContextLimit
+    if (lastTokens !== null && contextLimit && contextLimit > 0) {
+        const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
+        const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
+        const prevPct = state.contextAwareness.lastUsagePct ?? 0
+        result += `\n\nContext: ~${approxNewPct}% (was ~${prevPct}%)`
+    }
+
     return result
 }

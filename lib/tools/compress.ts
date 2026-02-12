@@ -184,7 +184,19 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             )
 
             const messagesCompressed = endResult.messageIndex - startResult.messageIndex + 1
-            return `Compressed ${messagesCompressed} messages (${containedToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
+            let compressResult = `Compressed ${messagesCompressed} messages (${containedToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
+
+            // Post-operation utilization feedback — gives agent a stopping signal
+            const lastTokens = state.contextAwareness.lastTokenCount
+            const contextLimit = state.modelContextLimit
+            if (lastTokens !== null && contextLimit && contextLimit > 0) {
+                const approxNewTokens = Math.max(0, lastTokens - estimatedCompressedTokens)
+                const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
+                const prevPct = state.contextAwareness.lastUsagePct ?? 0
+                compressResult += `\n\nContext: ~${approxNewPct}% (was ~${prevPct}%)`
+            }
+
+            return compressResult
         },
     })
 }

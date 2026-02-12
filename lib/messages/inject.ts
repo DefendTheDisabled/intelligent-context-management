@@ -47,17 +47,32 @@ const buildContextStatus = (
     const used = formatTokenCount(state.contextAwareness.lastTokenCount)
     const limit = formatTokenCount(state.modelContextLimit)
     const advisoryThreshold = config.contextAwareness.thresholds.advisory
+    const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
     const criticalThreshold = config.contextAwareness.thresholds.critical
 
-    // Critical notice (uses thresholdPct for threshold check, displayPct for model-facing text)
+    // Near-limit notice (uses thresholdPct for threshold check, displayPct for model-facing text)
+    // Highest priority — fires first, subsumes lower tiers
     if (criticalThreshold > 0 && thresholdPct >= criticalThreshold) {
         state.contextAwareness.advisoryShown = true
+        state.contextAwareness.managementPhaseShown = true
         if (!state.contextAwareness.criticalShown) {
             state.contextAwareness.criticalShown = true
-            return `[context: ${used}/${limit} tokens (${displayPct}%) — approaching context capacity. Exceeding limits or triggering auto-compaction may cause context degradation requiring session recovery. Evaluate your context allocation to preserve task performance.]`
+            return `[context: ${used}/${limit} tokens (${displayPct}%) — near context limit. If auto-compaction triggers, some earlier detail will be summarized by the system (some detail may be lost). If you want specific material preserved verbatim, consider whether any completed work can be distilled or compressed now. Otherwise, continue with your task.]`
         }
-        // Critical already shown this crossing — just show status
+        // Near-limit already shown this crossing — just show status
         return `[context: ${used}/${limit} tokens (${displayPct}%)]`
+    }
+
+    // Management-phase notice (uses thresholdPct for threshold check)
+    // Primary cyclic-mode trigger — calm framing, assessment-first
+    if (
+        managementPhaseThreshold > 0 &&
+        thresholdPct >= managementPhaseThreshold &&
+        !state.contextAwareness.managementPhaseShown
+    ) {
+        state.contextAwareness.managementPhaseShown = true
+        state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
+        return `[context: ${used}/${limit} tokens (${displayPct}%) — context management phase. Take a moment to assess what's in context. Plan your management to optimize for your current goals and upcoming work.]`
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -67,7 +82,7 @@ const buildContextStatus = (
         !state.contextAwareness.advisoryShown
     ) {
         state.contextAwareness.advisoryShown = true
-        return `[context: ${used}/${limit} tokens (${displayPct}%) — context approaching advisory threshold. Remaining capacity: ${formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)} tokens. Auto-compaction occurs near capacity and is lossy. Consider whether context allocation serves your current goals.]`
+        return `[context: ${used}/${limit} tokens (${displayPct}%) — context approaching advisory threshold. Remaining capacity: ${formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)} tokens. Auto-compaction may occur near context capacity limit, replacing older content with a lossy representation. Consider whether context allocation serves your current goals.]`
     }
 
     return `[context: ${used}/${limit} tokens (${displayPct}%)]`
@@ -87,28 +102,13 @@ Compress collapses completed task sequences or exploration phases into summaries
 Uses text boundaries [startString, endString, topic, summary].
 </compress-context>`
 
-export const wrapCooldownMessage = (flags: {
+export const wrapCooldownMessage = (_flags: {
     prune: boolean
     distill: boolean
     compress: boolean
 }): string => {
-    const enabledTools: string[] = []
-    if (flags.distill) enabledTools.push("distill")
-    if (flags.compress) enabledTools.push("compress")
-    if (flags.prune) enabledTools.push("prune")
-
-    let toolName: string
-    if (enabledTools.length === 0) {
-        toolName = "pruning tools"
-    } else if (enabledTools.length === 1) {
-        toolName = `${enabledTools[0]} tool`
-    } else {
-        const last = enabledTools.pop()
-        toolName = `${enabledTools.join(", ")} or ${last} tools`
-    }
-
     return `<context-info>
-Context management was just performed. Do NOT use the ${toolName} again. A fresh list will be available after your next tool use.
+Context management was just performed. Return to your primary work and related tasks.
 </context-info>`
 }
 
@@ -250,11 +250,13 @@ export const insertPruneToolContext = (
 
     const shouldInjectCritical =
         thresholds.critical > 0 && state.contextAwareness.criticalActive
+    const shouldInjectManagementPhase =
+        thresholds.managementPhase > 0 && state.contextAwareness.managementPhaseActive
     const shouldInjectAdvisory =
         thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
 
     // If no configured thresholds are met, no operational injection
-    if (!shouldInjectCritical && !shouldInjectAdvisory) {
+    if (!shouldInjectCritical && !shouldInjectManagementPhase && !shouldInjectAdvisory) {
         return
     }
 
