@@ -237,7 +237,7 @@ export function createSystemPromptHandler(
 
         const systemText = output.system.join("\n")
         if (INTERNAL_AGENT_SIGNATURES.some((sig) => systemText.includes(sig))) {
-            logger.info("Skipping DCP system prompt injection for internal agent")
+            logger.info("Skipping ICM system prompt injection for internal agent")
             return
         }
 
@@ -307,7 +307,7 @@ export function createCommandExecuteHandler(
             return
         }
 
-        if (input.command === "dcp") {
+        if (input.command === "icm") {
             const messagesResponse = await client.session.messages({
                 path: { id: input.sessionID },
             })
@@ -327,7 +327,7 @@ export function createCommandExecuteHandler(
                     sessionId: input.sessionID,
                     messages,
                 })
-                throw new Error("__DCP_CONTEXT_HANDLED__")
+                throw new Error("__ICM_CONTEXT_HANDLED__")
             }
 
             if (subcommand === "stats") {
@@ -338,7 +338,7 @@ export function createCommandExecuteHandler(
                     sessionId: input.sessionID,
                     messages,
                 })
-                throw new Error("__DCP_STATS_HANDLED__")
+                throw new Error("__ICM_STATS_HANDLED__")
             }
 
             if (subcommand === "sweep") {
@@ -352,7 +352,7 @@ export function createCommandExecuteHandler(
                     args: _subArgs,
                     workingDirectory,
                 })
-                throw new Error("__DCP_SWEEP_HANDLED__")
+                throw new Error("__ICM_SWEEP_HANDLED__")
             }
 
             await handleHelpCommand({
@@ -362,7 +362,7 @@ export function createCommandExecuteHandler(
                 sessionId: input.sessionID,
                 messages,
             })
-            throw new Error("__DCP_HELP_HANDLED__")
+            throw new Error("__ICM_HELP_HANDLED__")
         }
     }
 }

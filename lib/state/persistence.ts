@@ -1,7 +1,8 @@
 /**
- * State persistence module for DCP plugin.
+ * State persistence module for ICM plugin.
  * Persists pruned tool IDs across sessions so they survive OpenCode restarts.
- * Storage location: ~/.local/share/opencode/storage/plugin/dcp/{sessionId}.json
+ * Storage location: ~/.local/share/opencode/storage/plugin/icm/{sessionId}.json
+ * Migration: falls back to legacy dcp/ directory for existing sessions.
  */
 
 import * as fs from "fs/promises"
@@ -34,13 +35,15 @@ export interface PersistedSessionState {
     lastUpdated: string
 }
 
-const STORAGE_DIR = join(
+const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
     "opencode",
     "storage",
     "plugin",
-    "dcp",
 )
+const STORAGE_DIR = join(STORAGE_BASE, "icm")
+// Migration fallback: legacy DCP storage directory for existing sessions
+const LEGACY_STORAGE_DIR = join(STORAGE_BASE, "dcp")
 
 async function ensureStorageDir(): Promise<void> {
     if (!existsSync(STORAGE_DIR)) {
@@ -50,6 +53,10 @@ async function ensureStorageDir(): Promise<void> {
 
 function getSessionFilePath(sessionId: string): string {
     return join(STORAGE_DIR, `${sessionId}.json`)
+}
+
+function getLegacySessionFilePath(sessionId: string): string {
+    return join(LEGACY_STORAGE_DIR, `${sessionId}.json`)
 }
 
 export async function saveSessionState(
@@ -103,10 +110,16 @@ export async function loadSessionState(
     logger: Logger,
 ): Promise<PersistedSessionState | null> {
     try {
-        const filePath = getSessionFilePath(sessionId)
+        let filePath = getSessionFilePath(sessionId)
 
+        // Migration fallback: check legacy dcp/ directory if not found in icm/
         if (!existsSync(filePath)) {
-            return null
+            const legacyPath = getLegacySessionFilePath(sessionId)
+            if (existsSync(legacyPath)) {
+                filePath = legacyPath
+            } else {
+                return null
+            }
         }
 
         const content = await fs.readFile(filePath, "utf-8")
@@ -168,28 +181,37 @@ export async function loadAllSessionStats(logger: Logger): Promise<AggregatedSta
         sessionCount: 0,
     }
 
+    // Scan both ICM and legacy DCP storage directories
+    const dirsToScan = [STORAGE_DIR, LEGACY_STORAGE_DIR]
+    const seenFiles = new Set<string>()
+
     try {
-        if (!existsSync(STORAGE_DIR)) {
-            return result
-        }
+        for (const dir of dirsToScan) {
+            if (!existsSync(dir)) {
+                continue
+            }
 
-        const files = await fs.readdir(STORAGE_DIR)
-        const jsonFiles = files.filter((f) => f.endsWith(".json"))
+            const files = await fs.readdir(dir)
+            const jsonFiles = files.filter((f) => f.endsWith(".json"))
 
-        for (const file of jsonFiles) {
-            try {
-                const filePath = join(STORAGE_DIR, file)
-                const content = await fs.readFile(filePath, "utf-8")
-                const state = JSON.parse(content) as PersistedSessionState
+            for (const file of jsonFiles) {
+                if (seenFiles.has(file)) continue // Avoid double-counting migrated sessions
+                seenFiles.add(file)
 
-                if (state?.stats?.totalPruneTokens && state?.prune?.toolIds) {
-                    result.totalTokens += state.stats.totalPruneTokens
-                    result.totalTools += state.prune.toolIds.length
-                    result.totalMessages += state.prune.messageIds?.length || 0
-                    result.sessionCount++
+                try {
+                    const filePath = join(dir, file)
+                    const content = await fs.readFile(filePath, "utf-8")
+                    const state = JSON.parse(content) as PersistedSessionState
+
+                    if (state?.stats?.totalPruneTokens && state?.prune?.toolIds) {
+                        result.totalTokens += state.stats.totalPruneTokens
+                        result.totalTools += state.prune.toolIds.length
+                        result.totalMessages += state.prune.messageIds?.length || 0
+                        result.sessionCount++
+                    }
+                } catch {
+                    // Skip invalid files
                 }
-            } catch {
-                // Skip invalid files
             }
         }
 

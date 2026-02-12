@@ -34,7 +34,7 @@ if (
     (!showSystem && !showNudge && !showPruneList && !showCompressContext && !showCooldown)
 ) {
     console.log(`
-Usage: bun run dcp [TYPE] [-d] [-c] [-p]
+Usage: bun run icm [TYPE] [-d] [-c] [-p]
 
 Types:
   --system            System prompt
@@ -51,10 +51,10 @@ Tool flags (for --system and --nudge):
 If no tool flags specified, all are enabled.
 
 Examples:
-  bun run dcp --system -d -c -p   # System prompt with all tools
-  bun run dcp --system -p         # System prompt with prune only
-  bun run dcp --nudge -d -c       # Nudge with distill and compress
-  bun run dcp --prune-list        # Example prunable tools list
+   bun run icm --system -d -c -p   # System prompt with all tools
+  bun run icm --system -p         # System prompt with prune only
+  bun run icm --nudge -d -c       # Nudge with distill and compress
+  bun run icm --prune-list        # Example prunable tools list
 `)
     process.exit(0)
 }

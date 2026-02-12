@@ -20,7 +20,7 @@ export function formatExtracted(distillation?: string[]): string {
 
 export function formatStatsHeader(totalTokensSaved: number, pruneTokenCounter: number): string {
     const totalTokensSavedStr = `~${formatTokenCount(totalTokensSaved + pruneTokenCounter)}`
-    return [`▣ DCP | ${totalTokensSavedStr} saved total`].join("\n")
+    return [`▣ ICM | ${totalTokensSavedStr} saved total`].join("\n")
 }
 
 export function formatTokenCount(tokens: number): string {

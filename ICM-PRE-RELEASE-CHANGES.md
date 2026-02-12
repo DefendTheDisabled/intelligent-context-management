@@ -193,13 +193,13 @@ Suggested order for implementing these changes:
 ## Status
 
 - [ ] Package identity
-- [ ] Config files
-- [ ] Commands
-- [ ] UI/Notifications
-- [ ] Storage/Logging
-- [ ] Internal sentinels
+- [x] Config files (2026-02-12: paths renamed dcp→icm, schema renamed, migration fallback added)
+- [x] Commands (2026-02-12: /dcp→/icm, all command handlers updated)
+- [x] UI/Notifications (2026-02-12: all toast titles and banners DCP→ICM)
+- [x] Storage/Logging (2026-02-12: persistence dir icm/, log dir icm/, migration fallback added)
+- [x] Internal sentinels (2026-02-12: error strings, log messages, comments updated)
 - [ ] Scripts and tests
 - [ ] Documentation
-- [ ] Migration logic
+- [ ] Migration logic (command alias remaining)
 - [ ] `/icm modes` in-session mode switching
 - [ ] Final verification pass

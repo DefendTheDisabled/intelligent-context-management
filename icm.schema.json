@@ -1,8 +1,8 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "$id": "https://raw.githubusercontent.com/Opencode-DCP/opencode-dynamic-context-pruning/master/dcp.schema.json",
-    "title": "DCP Plugin Configuration",
-    "description": "Configuration schema for the OpenCode Dynamic Context Pruning plugin",
+    "$id": "https://raw.githubusercontent.com/DefendTheDisabled/intelligent-context-management/main/icm.schema.json",
+    "title": "ICM Plugin Configuration",
+    "description": "Configuration schema for the Intelligent Context Management plugin",
     "type": "object",
     "additionalProperties": false,
     "properties": {
@@ -13,7 +13,7 @@
         "enabled": {
             "type": "boolean",
             "default": true,
-            "description": "Enable or disable the DCP plugin"
+            "description": "Enable or disable the ICM plugin"
         },
         "debug": {
             "type": "boolean",
@@ -34,13 +34,13 @@
         },
         "commands": {
             "type": "object",
-            "description": "Configuration for DCP slash commands (/dcp)",
+            "description": "Configuration for ICM slash commands (/icm)",
             "additionalProperties": false,
             "properties": {
                 "enabled": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Enable DCP slash commands (/dcp)"
+                    "description": "Enable ICM slash commands (/icm)"
                 },
                 "protectedTools": {
                     "type": "array",
@@ -48,7 +48,7 @@
                         "type": "string"
                     },
                     "default": [],
-                    "description": "Additional tool names to protect from pruning via commands (e.g., /dcp sweep)"
+                    "description": "Additional tool names to protect from pruning via commands (e.g., /icm sweep)"
                 }
             },
             "default": {

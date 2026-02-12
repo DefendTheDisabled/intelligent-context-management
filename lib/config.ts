@@ -452,6 +452,44 @@ function validateConfigTypes(config: Record<string, any>): ValidationError[] {
                     })
                 }
             }
+            // Ordering validation: thresholds must maintain logical cascade
+            // critical >= managementPhase >= advisory >= activation (when non-zero)
+            // Inverted ordering silently breaks behavior (e.g., critical < managementPhase
+            // permanently suppresses management-phase notice via inject.ts cascade)
+            const t = contextAwareness.thresholds
+            if (
+                typeof t.critical === "number" && t.critical > 0 &&
+                typeof t.managementPhase === "number" && t.managementPhase > 0 &&
+                t.critical < t.managementPhase
+            ) {
+                errors.push({
+                    key: "contextAwareness.thresholds",
+                    expected: `critical (${t.critical}) >= managementPhase (${t.managementPhase})`,
+                    actual: `critical (${t.critical}) < managementPhase (${t.managementPhase}) — inverted ordering will suppress management-phase notice`,
+                })
+            }
+            if (
+                typeof t.managementPhase === "number" && t.managementPhase > 0 &&
+                typeof t.advisory === "number" && t.advisory > 0 &&
+                t.managementPhase < t.advisory
+            ) {
+                errors.push({
+                    key: "contextAwareness.thresholds",
+                    expected: `managementPhase (${t.managementPhase}) >= advisory (${t.advisory})`,
+                    actual: `managementPhase (${t.managementPhase}) < advisory (${t.advisory}) — inverted ordering will suppress advisory notice`,
+                })
+            }
+            if (
+                typeof t.advisory === "number" && t.advisory > 0 &&
+                typeof t.activation === "number" && t.activation > 0 &&
+                t.advisory < t.activation
+            ) {
+                errors.push({
+                    key: "contextAwareness.thresholds",
+                    expected: `advisory (${t.advisory}) >= activation (${t.activation})`,
+                    actual: `advisory (${t.advisory}) < activation (${t.activation}) — advisory will never fire (activation gates injection)`,
+                })
+            }
         }
         // performanceCap must be non-negative
         if (
@@ -579,7 +617,7 @@ function showConfigValidationWarnings(
         try {
             ctx.client.tui.showToast({
                 body: {
-                    title: `DCP: Invalid ${configType}`,
+                    title: `ICM: Invalid ${configType}`,
                     message: `${configPath}\n${messages.join("\n")}`,
                     variant: "warning",
                     duration: 7000,
@@ -653,8 +691,11 @@ const defaultConfig: PluginConfig = {
 const GLOBAL_CONFIG_DIR = process.env.XDG_CONFIG_HOME
     ? join(process.env.XDG_CONFIG_HOME, "opencode")
     : join(homedir(), ".config", "opencode")
-const GLOBAL_CONFIG_PATH_JSONC = join(GLOBAL_CONFIG_DIR, "dcp.jsonc")
-const GLOBAL_CONFIG_PATH_JSON = join(GLOBAL_CONFIG_DIR, "dcp.json")
+const GLOBAL_CONFIG_PATH_JSONC = join(GLOBAL_CONFIG_DIR, "icm.jsonc")
+const GLOBAL_CONFIG_PATH_JSON = join(GLOBAL_CONFIG_DIR, "icm.json")
+// Migration fallback: support legacy dcp.jsonc/json config files
+const LEGACY_GLOBAL_CONFIG_PATH_JSONC = join(GLOBAL_CONFIG_DIR, "dcp.jsonc")
+const LEGACY_GLOBAL_CONFIG_PATH_JSON = join(GLOBAL_CONFIG_DIR, "dcp.json")
 
 function findOpencodeDir(startDir: string): string | null {
     let current = startDir
@@ -675,38 +716,60 @@ function getConfigPaths(ctx?: PluginInput): {
     configDir: string | null
     project: string | null
 } {
-    // Global: ~/.config/opencode/dcp.jsonc|json
+    // Global: ~/.config/opencode/icm.jsonc|json (falls back to legacy dcp.jsonc|json)
     let globalPath: string | null = null
     if (existsSync(GLOBAL_CONFIG_PATH_JSONC)) {
         globalPath = GLOBAL_CONFIG_PATH_JSONC
     } else if (existsSync(GLOBAL_CONFIG_PATH_JSON)) {
         globalPath = GLOBAL_CONFIG_PATH_JSON
+    } else if (existsSync(LEGACY_GLOBAL_CONFIG_PATH_JSONC)) {
+        globalPath = LEGACY_GLOBAL_CONFIG_PATH_JSONC
+        console.warn("[ICM] Using legacy config dcp.jsonc — rename to icm.jsonc")
+    } else if (existsSync(LEGACY_GLOBAL_CONFIG_PATH_JSON)) {
+        globalPath = LEGACY_GLOBAL_CONFIG_PATH_JSON
+        console.warn("[ICM] Using legacy config dcp.json — rename to icm.json")
     }
 
-    // Custom config directory: $OPENCODE_CONFIG_DIR/dcp.jsonc|json
+    // Custom config directory: $OPENCODE_CONFIG_DIR/icm.jsonc|json (falls back to legacy dcp.jsonc|json)
     let configDirPath: string | null = null
     const opencodeConfigDir = process.env.OPENCODE_CONFIG_DIR
     if (opencodeConfigDir) {
-        const configJsonc = join(opencodeConfigDir, "dcp.jsonc")
-        const configJson = join(opencodeConfigDir, "dcp.json")
+        const configJsonc = join(opencodeConfigDir, "icm.jsonc")
+        const configJson = join(opencodeConfigDir, "icm.json")
+        const legacyConfigJsonc = join(opencodeConfigDir, "dcp.jsonc")
+        const legacyConfigJson = join(opencodeConfigDir, "dcp.json")
         if (existsSync(configJsonc)) {
             configDirPath = configJsonc
         } else if (existsSync(configJson)) {
             configDirPath = configJson
+        } else if (existsSync(legacyConfigJsonc)) {
+            configDirPath = legacyConfigJsonc
+            console.warn("[ICM] Using legacy config dcp.jsonc in $OPENCODE_CONFIG_DIR — rename to icm.jsonc")
+        } else if (existsSync(legacyConfigJson)) {
+            configDirPath = legacyConfigJson
+            console.warn("[ICM] Using legacy config dcp.json in $OPENCODE_CONFIG_DIR — rename to icm.json")
         }
     }
 
-    // Project: <project>/.opencode/dcp.jsonc|json
+    // Project: <project>/.opencode/icm.jsonc|json (falls back to legacy dcp.jsonc|json)
     let projectPath: string | null = null
     if (ctx?.directory) {
         const opencodeDir = findOpencodeDir(ctx.directory)
         if (opencodeDir) {
-            const projectJsonc = join(opencodeDir, "dcp.jsonc")
-            const projectJson = join(opencodeDir, "dcp.json")
+            const projectJsonc = join(opencodeDir, "icm.jsonc")
+            const projectJson = join(opencodeDir, "icm.json")
+            const legacyProjectJsonc = join(opencodeDir, "dcp.jsonc")
+            const legacyProjectJson = join(opencodeDir, "dcp.json")
             if (existsSync(projectJsonc)) {
                 projectPath = projectJsonc
             } else if (existsSync(projectJson)) {
                 projectPath = projectJson
+            } else if (existsSync(legacyProjectJsonc)) {
+                projectPath = legacyProjectJsonc
+                console.warn("[ICM] Using legacy project config dcp.jsonc — rename to icm.jsonc")
+            } else if (existsSync(legacyProjectJson)) {
+                projectPath = legacyProjectJson
+                console.warn("[ICM] Using legacy project config dcp.json — rename to icm.json")
             }
         }
     }
@@ -720,7 +783,7 @@ function createDefaultConfig(): void {
     }
 
     const configContent = `{
-  "$schema": "https://raw.githubusercontent.com/Opencode-DCP/opencode-dynamic-context-pruning/master/dcp.schema.json"
+  "$schema": "https://raw.githubusercontent.com/DefendTheDisabled/intelligent-context-management/main/icm.schema.json"
 }
 `
     writeFileSync(GLOBAL_CONFIG_PATH_JSONC, configContent, "utf-8")
@@ -931,7 +994,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 try {
                     ctx.client.tui.showToast({
                         body: {
-                            title: "DCP: Invalid config",
+                            title: "ICM: Invalid config",
                             message: `${configPaths.global}\n${result.parseError}\nUsing default values`,
                             variant: "warning",
                             duration: 7000,
@@ -972,7 +1035,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
         createDefaultConfig()
     }
 
-    // Load and merge $OPENCODE_CONFIG_DIR/dcp.jsonc|json (overrides global)
+    // Load and merge $OPENCODE_CONFIG_DIR/icm.jsonc|json (overrides global)
     if (configPaths.configDir) {
         const result = loadConfigFile(configPaths.configDir)
         if (result.parseError) {
@@ -980,7 +1043,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 try {
                     ctx.client.tui.showToast({
                         body: {
-                            title: "DCP: Invalid configDir config",
+                            title: "ICM: Invalid configDir config",
                             message: `${configPaths.configDir}\n${result.parseError}\nUsing global/default values`,
                             variant: "warning",
                             duration: 7000,
@@ -1026,7 +1089,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 try {
                     ctx.client.tui.showToast({
                         body: {
-                            title: "DCP: Invalid project config",
+                            title: "ICM: Invalid project config",
                             message: `${configPaths.project}\n${result.parseError}\nUsing global/default values`,
                             variant: "warning",
                             duration: 7000,

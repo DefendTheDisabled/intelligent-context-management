@@ -143,7 +143,7 @@ export async function sendUnifiedNotification(
 
         await client.tui.showToast({
             body: {
-                title: "DCP: Prune Notification",
+                title: "ICM: Prune Notification",
                 message: toastMessage,
                 variant: "info",
                 duration: 5000,
@@ -218,7 +218,7 @@ export async function sendCompressNotification(
 
         await client.tui.showToast({
             body: {
-                title: "DCP: Compress Notification",
+                title: "ICM: Compress Notification",
                 message: toastMessage,
                 variant: "info",
                 duration: 5000,

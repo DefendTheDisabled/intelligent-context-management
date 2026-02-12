@@ -77,7 +77,7 @@ ICM supports selectable management modes that determine when and how context man
 To switch modes:
 
 ```jsonc
-// dcp.jsonc
+// icm.jsonc
 { "contextAwareness": { "mode": "max-task-performance" } }
 ```
 
@@ -189,15 +189,13 @@ Session history is never modified — strategies replace content with placeholde
 
 ## Commands
 
-ICM provides a `/dcp` slash command with subcommands (command name inherited from DCP; may be renamed in a future release):
-
 | Command | Description |
 |---------|-------------|
-| `/dcp` | Show available commands |
-| `/dcp context` | Token usage breakdown by category (system, user, assistant, tools) and pruning savings |
-| `/dcp stats` | Cumulative pruning statistics |
-| `/dcp sweep` | Prune all tools since last user message. Optional count: `/dcp sweep 10` prunes the last 10. Respects `commands.protectedTools` |
-| `/dcp help` | Detailed help information |
+| `/icm` | Show available commands |
+| `/icm context` | Token usage breakdown by category (system, user, assistant, tools) and pruning savings |
+| `/icm stats` | Cumulative pruning statistics |
+| `/icm sweep` | Prune all tools since last user message. Optional count: `/icm sweep 10` prunes the last 10. Respects `commands.protectedTools` |
+| `/icm help` | Detailed help information |
 
 ## Architecture Overview
 
@@ -209,7 +207,7 @@ ICM operates through three OpenCode plugin hooks:
 
 2. **Message Transform** (`experimental.chat.messages.transform`): Runs on every turn. Updates context usage tracking, syncs the tool cache, runs automatic strategies (deduplication, supersede-writes, purge-errors), processes prune/distill results, and gates operational injection.
 
-3. **Command Execute** (`command.execute.before`): Handles `/dcp` slash commands.
+3. **Command Execute** (`command.execute.before`): Handles `/icm` slash commands.
 
 ### Operational Injection Gating
 
@@ -239,11 +237,11 @@ ICM is disabled for subagents. Subagent context management would interfere with 
 
 ## Configuration
 
-ICM currently uses `dcp.jsonc` (or `dcp.json`) for configuration (config file naming inherited from DCP; may be renamed before release):
+ICM uses `icm.jsonc` (or `icm.json`) for configuration. Legacy `dcp.jsonc`/`dcp.json` files are detected as a migration fallback with a deprecation warning.
 
-- **Global**: `~/.config/opencode/dcp.jsonc`
-- **Config dir**: `$OPENCODE_CONFIG_DIR/dcp.jsonc` — if `OPENCODE_CONFIG_DIR` is set
-- **Project**: `.opencode/dcp.jsonc` — in your project's `.opencode` directory
+- **Global**: `~/.config/opencode/icm.jsonc`
+- **Config dir**: `$OPENCODE_CONFIG_DIR/icm.jsonc` — if `OPENCODE_CONFIG_DIR` is set
+- **Project**: `.opencode/icm.jsonc` — in your project's `.opencode` directory
 
 **Precedence**: Defaults → Global → Config Dir → Project. Each level overrides the previous.
 
@@ -256,7 +254,7 @@ Restart OpenCode after making config changes.
 > {
 >     // Enable or disable the plugin
 >     "enabled": true,
->     // Enable debug logging to ~/.config/opencode/logs/dcp/
+>     // Enable debug logging to ~/.config/opencode/logs/icm/
 >     "debug": false,
 >     // Notification display: "off", "minimal", or "detailed"
 >     "pruneNotification": "detailed",
@@ -266,7 +264,7 @@ Restart OpenCode after making config changes.
 >     // Slash commands configuration
 >     "commands": {
 >         "enabled": true,
->         // Additional tools to protect from pruning via commands (e.g., /dcp sweep)
+>         // Additional tools to protect from pruning via commands (e.g., /icm sweep)
 >         "protectedTools": []
 >     },
 >
@@ -417,7 +415,7 @@ The `protectedFilePatterns` array accepts glob patterns matched against tool par
 
 ICM is forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning) by [tarquinen](https://github.com/Tarquinen). DCP's tools, automatic strategies, command system, configuration infrastructure, and plugin architecture form the foundation that ICM builds on. The redesign introduces the conservation-first philosophy, threshold-activated management, modes of management, and cache-aware design — a different project with a different philosophy built on an excellent foundation.
 
-ICM is currently in active development. Several artifacts inherited from DCP have not yet been renamed (config file `dcp.jsonc`, `/dcp` command, package metadata). These will be addressed before initial release. A partnership/merge with DCP upstream will be proposed once ICM has been validated in real-world use.
+ICM is currently in active development. A partnership/merge with DCP upstream will be proposed once ICM has been validated in real-world use.
 
 ## License
 

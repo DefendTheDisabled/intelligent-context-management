@@ -25,7 +25,7 @@ const plugin: Plugin = (async (ctx) => {
         // logger.info("Secure mode detected, configured client authentication")
     }
 
-    logger.info("DCP initialized", {
+    logger.info("ICM initialized", {
         strategies: config.strategies,
     })
 
@@ -92,9 +92,9 @@ const plugin: Plugin = (async (ctx) => {
         config: async (opencodeConfig) => {
             if (config.commands.enabled) {
                 opencodeConfig.command ??= {}
-                opencodeConfig.command["dcp"] = {
+                opencodeConfig.command["icm"] = {
                     template: "",
-                    description: "Show available DCP commands",
+                    description: "Show available ICM commands",
                 }
             }
 
@@ -114,7 +114,7 @@ const plugin: Plugin = (async (ctx) => {
                 )
             }
 
-            // Set tool permissions from DCP config
+            // Set tool permissions from ICM config
             const permission = opencodeConfig.permission ?? {}
             opencodeConfig.permission = {
                 ...permission,

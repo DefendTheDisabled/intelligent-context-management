@@ -1,10 +1,10 @@
 /**
- * DCP Sweep command handler.
+ * ICM Sweep command handler.
  * Prunes tool outputs since the last user message, or the last N tools.
  *
  * Usage:
- *   /dcp sweep        - Prune all tools since the previous user message
- *   /dcp sweep 10     - Prune the last 10 tools
+ *   /icm sweep        - Prune all tools since the previous user message
+ *   /icm sweep 10     - Prune the last 10 tools
  */
 
 import type { Logger } from "../logger"
@@ -69,7 +69,7 @@ function formatNoUserMessage(): string {
     const lines: string[] = []
 
     lines.push("╭───────────────────────────────────────────────────────────╮")
-    lines.push("│                      DCP Sweep                            │")
+    lines.push("│                      ICM Sweep                            │")
     lines.push("╰───────────────────────────────────────────────────────────╯")
     lines.push("")
     lines.push("Nothing swept: no user message found.")
@@ -89,7 +89,7 @@ function formatSweepMessage(
     const lines: string[] = []
 
     lines.push("╭───────────────────────────────────────────────────────────╮")
-    lines.push("│                      DCP Sweep                            │")
+    lines.push("│                      ICM Sweep                            │")
     lines.push("╰───────────────────────────────────────────────────────────╯")
     lines.push("")
 

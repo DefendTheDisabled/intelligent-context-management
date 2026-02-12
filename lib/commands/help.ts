@@ -1,6 +1,6 @@
 /**
- * DCP Help command handler.
- * Shows available DCP commands and their descriptions.
+ * ICM Help command handler.
+ * Shows available ICM commands and their descriptions.
  */
 
 import type { Logger } from "../logger"
@@ -20,12 +20,12 @@ function formatHelpMessage(): string {
     const lines: string[] = []
 
     lines.push("╭───────────────────────────────────────────────────────────╮")
-    lines.push("│                      DCP Commands                         │")
+    lines.push("│                      ICM Commands                         │")
     lines.push("╰───────────────────────────────────────────────────────────╯")
     lines.push("")
-    lines.push("  /dcp context      Show token usage breakdown for current session")
-    lines.push("  /dcp stats        Show DCP pruning statistics")
-    lines.push("  /dcp sweep [n]    Prune tools since last user message, or last n tools")
+    lines.push("  /icm context      Show token usage breakdown for current session")
+    lines.push("  /icm stats        Show ICM pruning statistics")
+    lines.push("  /icm sweep [n]    Prune tools since last user message, or last n tools")
     lines.push("")
 
     return lines.join("\n")

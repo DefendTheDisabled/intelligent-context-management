@@ -1,5 +1,5 @@
 /**
- * DCP Context Command
+ * ICM Context Command
  * Shows a visual breakdown of token usage in the current session.
  *
  * TOKEN CALCULATION STRATEGY
@@ -211,7 +211,7 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
     const maxLabelLen = Math.max(...categories.map((c) => c.label.length))
 
     lines.push("╭───────────────────────────────────────────────────────────╮")
-    lines.push("│                  DCP Context Analysis                     │")
+    lines.push("│                  ICM Context Analysis                     │")
     lines.push("╰───────────────────────────────────────────────────────────╯")
     lines.push("")
     lines.push("Session Context Breakdown:")
@@ -243,7 +243,7 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
             `  Pruned:          ${pruned.join(", ")} (~${formatTokenCount(breakdown.prunedTokens)})`,
         )
         lines.push(`  Current context: ~${formatTokenCount(breakdown.total)}`)
-        lines.push(`  Without DCP:     ~${formatTokenCount(withoutPruning)}`)
+        lines.push(`  Without ICM:     ~${formatTokenCount(withoutPruning)}`)
     } else {
         lines.push(`  Current context: ~${formatTokenCount(breakdown.total)}`)
     }
