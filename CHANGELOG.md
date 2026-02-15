@@ -7,6 +7,37 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 25] - 2026-02-15 — Turn-Lag Compensation for ICM Tool Operations
+
+### Fixed
+- **Post-operation context estimates now written back to state**: ICM tools (distill, prune, compress) already computed estimated post-operation utilization percentages and included them in tool return strings, but never wrote them back to `state.contextAwareness.lastTokenCount` / `lastUsagePct`. This caused the next step's `[context: N%]` injection and all threshold logic (managementPhaseActive, criticalActive) to use stale pre-management values. Observed discrepancy: TUI showed 41% while agent saw 67% — a 26-point gap compounding across multiple management operations. Fix: 2 lines added in `prune-shared.ts` and 2 lines in `compress.ts` to write the estimated token count and percentage back to state after each operation. Authoritative API-reported tokens overwrite on the next step via `updateContextUsage()`, self-correcting any estimation drift. (`lib/tools/prune-shared.ts`, `lib/tools/compress.ts`)
+
+### Design Notes
+- **Revisits prior decision (2026-02-03)**: Original decision "accept 1-turn lag with prompt mitigation, not code estimation" was made before Session 18/19 management evaluations showed agents making emergency-evacuation decisions based on stale percentages. The tools already computed estimates — the missing piece was a 4-line writeback. Estimation error from `estimateTokensBatch()` is small and directional (~±5%), while the error from NOT writing back was catastrophic (26+ points in observed case).
+
+---
+
+## [Session 22] - 2026-02-13 — Compress Protected-Tools Fix + Phase Boundary Design v2
+
+### Added
+- **`tools.compress.protectedTools` config option**: New config option (default: `["task"]`) controls which tool types are preserved when inside a compress range. Separate from the global `tools.settings.protectedTools` which guards distill/prune/sweep. Set to `[]` to revert to upstream DCP compress behavior (compress everything in range). This deviates from Dan's (tarquinen's) original compress design — if it causes agents to fail compress operations, it can be disabled instantly via config without code changes. (`config.ts`, `compress.ts`, `icm.schema.json`)
+
+### Changed
+- **Compress tool filters protected tools from range operations**: `collectToolIdsInRange` previously captured all tool callIDs indiscriminately — tools listed in `tools.compress.protectedTools` (default: just `task`) within a compress range are now preserved. Messages containing protected tool parts are kept intact. Result message reports preserved count. (`compress.ts`)
+- **Deduplication and purge-errors strategies fall back to global `protectedTools`**: Both strategies had independent `protectedTools` lists (default: empty) with no fallback to the global `config.tools.settings.protectedTools`. Now check both lists. Defense in depth — practical risk was low (task calls rarely duplicate, task errors are rare) but the architectural gap should be closed. (`deduplication.ts`, `purge-errors.ts`)
+
+### Patched from DCP upstream (v2.0.1→v2.1.3)
+- **Compress boundary search now uses transformed message view** (Fix 1): `structuredClone(messages)` + `applyPruneTransforms()` creates the view agents actually see, then searches that. Results mapped back to raw message indices. Fixes boundary mismatches where agents reference text from pruned/compressed content. (`compress.ts`, `utils.ts`)
+- **Fuzzy matching fallback for compress boundaries** (Fix 2): Exact match first, then `fuzzball` `partial_ratio` (minScore 85, minGap 15). Reduces compress failures from imprecise boundary strings. New dependency: `fuzzball ^2.2.3`. (`utils.ts`, `package.json`)
+- **Ignore skipped/ignored user content in boundary search** (Fix 5): `findStringInMessages` skips messages where `isIgnoredUserMessage()` is true and parts where `part.ignored` is true. Prevents phantom boundary matches against invisible content. (`utils.ts`)
+- **Filter already-pruned IDs from compress token counting** (Fix 8): `prunableIds.filter(id => !state.prune.toolIds.has(id))` before token estimation. Fixes double-counting tokens for content pruned by previous operations. Improves post-op feedback accuracy. (`compress.ts`)
+- **Store compress summary prefix at creation time** (Fix 3): `[Compressed conversation block]\n\n` prepended when storing summary, not when displaying. Ensures searchable consistency between stored and displayed content. (`compress.ts`, `prune.ts`)
+
+### Design Notes
+- **Compress protection is EXPERIMENTAL — deviates from upstream DCP**: Dan (tarquinen, DCP maintainer) confirmed compress is designed to replace entire message ranges. He noted "it can't keep specific tool parts that no longer have a parent message." ICM's fix preserves entire messages containing protected tool parts — a blunt instrument. The config option exists specifically so this can be toggled off if it causes compress to fail or underperform. Open questions: (1) Message granularity for mixed protected+unprotected content. (2) Compress summary doesn't account for still-present protected content. (3) Interaction with v2 adaptive feedback architecture not yet evaluated.
+
+---
+
 ## [Session 19] - 2026-02-11 — Compress Guardrails + Dual-Metric Context Signals
 
 ### Added

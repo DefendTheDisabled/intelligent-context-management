@@ -171,6 +171,12 @@ export async function executePruneOperation(
         const usable = state.contextAwareness.usableCapacity ?? contextLimit
         const approxRemaining = Math.max(0, usable - approxNewTokens)
         result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
+
+        // Write estimate back to state so next injection and threshold logic use
+        // compensated values instead of stale pre-management data. Authoritative
+        // API-reported tokens will overwrite on the next step via updateContextUsage().
+        state.contextAwareness.lastTokenCount = approxNewTokens
+        state.contextAwareness.lastUsagePct = approxNewPct
     }
 
     return result
