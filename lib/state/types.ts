@@ -31,9 +31,17 @@ export interface CompressSummary {
     summary: string
 }
 
+export type PruneOriginSource = "prune" | "distill" | "sweep" | "deduplication" | "supersedeWrites" | "purgeErrors"
+
+export interface PruneOrigin {
+    source: PruneOriginSource
+    originMessageId: string
+}
+
 export interface Prune {
     toolIds: Set<string>
     messageIds: Set<string>
+    origins: Map<string, PruneOrigin>
 }
 
 export interface ContextAwareness {

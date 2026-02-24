@@ -22,6 +22,7 @@ export interface DistillTool {
 export interface CompressTool {
     permission: "ask" | "allow" | "deny"
     showCompression: boolean
+    protectedTools: string[]
 }
 
 export interface ToolSettings {
@@ -132,6 +133,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "tools.compress",
     "tools.compress.permission",
     "tools.compress.showCompression",
+    "tools.compress.protectedTools",
     "tools.prune",
     "tools.prune.permission",
     // contextAwareness
@@ -186,7 +188,7 @@ interface ValidationError {
     actual: string
 }
 
-function validateConfigTypes(config: Record<string, any>): ValidationError[] {
+export function validateConfigTypes(config: Record<string, any>): ValidationError[] {
     const errors: ValidationError[] = []
 
     // Top-level validators
@@ -373,6 +375,16 @@ function validateConfigTypes(config: Record<string, any>): ValidationError[] {
                     key: "tools.compress.showCompression",
                     expected: "boolean",
                     actual: typeof tools.compress.showCompression,
+                })
+            }
+            if (
+                tools.compress.protectedTools !== undefined &&
+                !Array.isArray(tools.compress.protectedTools)
+            ) {
+                errors.push({
+                    key: "tools.compress.protectedTools",
+                    expected: "string[]",
+                    actual: typeof tools.compress.protectedTools,
                 })
             }
         }
@@ -667,6 +679,7 @@ const defaultConfig: PluginConfig = {
         compress: {
             permission: "ask",
             showCompression: false,
+            protectedTools: ["task"],
         },
         prune: {
             permission: "allow",
@@ -871,6 +884,7 @@ function mergeTools(
         compress: {
             permission: override.compress?.permission ?? base.compress.permission,
             showCompression: override.compress?.showCompression ?? base.compress.showCompression,
+            protectedTools: override.compress?.protectedTools ?? base.compress.protectedTools,
         },
         prune: {
             permission: override.prune?.permission ?? base.prune.permission,
@@ -963,7 +977,10 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
                 protectedTools: [...config.tools.settings.protectedTools],
             },
             distill: { ...config.tools.distill },
-            compress: { ...config.tools.compress },
+            compress: {
+                ...config.tools.compress,
+                protectedTools: [...config.tools.compress.protectedTools],
+            },
             prune: { ...config.tools.prune },
         },
         strategies: {
@@ -1126,6 +1143,11 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             }
         }
     }
+
+    // Clamp numeric config values to safe minimums (prevents division-by-zero / infinite loops)
+    config.tools.settings.nudgeFrequency = Math.max(1, config.tools.settings.nudgeFrequency)
+    config.turnProtection.turns = Math.max(1, config.turnProtection.turns)
+    config.strategies.purgeErrors.turns = Math.max(1, config.strategies.purgeErrors.turns)
 
     return config
 }

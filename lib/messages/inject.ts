@@ -8,6 +8,7 @@ import {
     createSyntheticTextPart,
     createSyntheticToolPart,
     isIgnoredUserMessage,
+    rejectsTextParts,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage, isMessageCompacted } from "../shared-utils"
@@ -379,16 +380,19 @@ export const insertPruneToolContext = (
         return
     }
 
-    // When following a user message, append a synthetic text part since models like Claude
-    // expect assistant turns to start with reasoning parts which cannot be easily faked.
-    // For all other cases, append a synthetic tool part to the last message which works
-    // across all models without disrupting their behavior.
+    // User messages always get text parts. For assistant messages, Claude models
+    // reject text parts and need synthetic tool parts; non-Claude models get text parts.
     if (lastNonIgnoredMessage.info.role === "user") {
         const textPart = createSyntheticTextPart(lastNonIgnoredMessage, combinedContent)
         lastNonIgnoredMessage.parts.push(textPart)
     } else {
         const modelID = userInfo.model?.modelID || ""
-        const toolPart = createSyntheticToolPart(lastNonIgnoredMessage, combinedContent, modelID)
-        lastNonIgnoredMessage.parts.push(toolPart)
+        if (rejectsTextParts(modelID)) {
+            const toolPart = createSyntheticToolPart(lastNonIgnoredMessage, combinedContent, modelID)
+            lastNonIgnoredMessage.parts.push(toolPart)
+        } else {
+            const textPart = createSyntheticTextPart(lastNonIgnoredMessage, combinedContent)
+            lastNonIgnoredMessage.parts.push(textPart)
+        }
     }
 }

@@ -3,6 +3,7 @@ import { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { calculateTokensSaved } from "./utils"
+import { getLastUserMessage } from "../shared-utils"
 
 /**
  * Deduplication strategy - prunes older tool calls that have identical
@@ -31,7 +32,8 @@ export const deduplicate = (
         return
     }
 
-    const protectedTools = config.strategies.deduplication.protectedTools
+    const strategyProtectedTools = config.strategies.deduplication.protectedTools
+    const globalProtectedTools = config.tools.settings.protectedTools
 
     // Group by signature (tool name + normalized parameters)
     const signatureMap = new Map<string, string[]>()
@@ -43,8 +45,13 @@ export const deduplicate = (
             continue
         }
 
-        // Skip protected tools
-        if (protectedTools.includes(metadata.tool)) {
+        // Skip protected tools (strategy-specific list + global protectedTools fallback).
+        // Global fallback ensures tools like task (subagent returns) are never
+        // deduplicated even though they are unlikely to have identical signatures.
+        if (
+            strategyProtectedTools.includes(metadata.tool) ||
+            globalProtectedTools.includes(metadata.tool)
+        ) {
             continue
         }
 
@@ -57,7 +64,8 @@ export const deduplicate = (
         if (!signatureMap.has(signature)) {
             signatureMap.set(signature, [])
         }
-        signatureMap.get(signature)!.push(id)
+        const arr = signatureMap.get(signature)
+        if (arr) arr.push(id)
     }
 
     // Find duplicates - keep only the most recent (last) in each group
@@ -74,8 +82,12 @@ export const deduplicate = (
     state.stats.totalPruneTokens += calculateTokensSaved(state, messages, newPruneIds)
 
     if (newPruneIds.length > 0) {
+        const originMessageId = getLastUserMessage(messages)?.info.id || ""
         for (const id of newPruneIds) {
             state.prune.toolIds.add(id)
+            if (originMessageId) {
+                state.prune.origins.set(id, { source: "deduplication", originMessageId })
+            }
         }
         logger.debug(`Marked ${newPruneIds.length} duplicate tool calls for pruning`)
     }

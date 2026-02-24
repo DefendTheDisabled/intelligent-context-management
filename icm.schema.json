@@ -157,6 +157,14 @@
                             "type": "boolean",
                             "default": false,
                             "description": "Show summary output in the UI"
+                        },
+                        "protectedTools": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "default": ["task"],
+                            "description": "Tool names whose outputs are preserved when inside a compress range. Default: [\"task\"] protects subagent returns. Set to [] to revert to default compress behavior (compress everything in range)."
                         }
                     }
                 },

@@ -1,6 +1,6 @@
-import type { SessionState, ToolParameterEntry, WithParts } from "./types"
+import type { SessionState, ToolParameterEntry, WithParts, PruneOrigin } from "./types"
 import type { Logger } from "../logger"
-import { loadSessionState } from "./persistence"
+import { loadSessionState, saveSessionState } from "./persistence"
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
@@ -38,6 +38,10 @@ export const checkSession = async (
         logger.info("Detected compaction - reset stale state", {
             timestamp: lastCompactionTimestamp,
         })
+        // Persist the reset state to prevent stale pre-compaction state from loading on restart
+        saveSessionState(state, logger).catch((err) =>
+            logger.error("Failed to persist reset state", { error: err.message }),
+        )
     }
 
     state.currentTurn = countTurns(state, messages)
@@ -50,6 +54,7 @@ export function createSessionState(): SessionState {
         prune: {
             toolIds: new Set<string>(),
             messageIds: new Set<string>(),
+            origins: new Map(),
         },
         compressSummaries: [],
         stats: {
@@ -86,6 +91,7 @@ export function resetSessionState(state: SessionState): void {
     state.prune = {
         toolIds: new Set<string>(),
         messageIds: new Set<string>(),
+        origins: new Map(),
     }
     state.compressSummaries = []
     state.stats = {
@@ -147,6 +153,7 @@ export async function ensureSessionInitialized(
     state.prune = {
         toolIds: new Set(persisted.prune.toolIds || []),
         messageIds: new Set(persisted.prune.messageIds || []),
+        origins: new Map(Object.entries(persisted.prune?.origins ?? {})) as Map<string, PruneOrigin>,
     }
     state.compressSummaries = persisted.compressSummaries || []
     state.stats = {

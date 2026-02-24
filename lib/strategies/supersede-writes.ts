@@ -3,6 +3,7 @@ import { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { calculateTokensSaved } from "./utils"
+import { getLastUserMessage } from "../shared-utils"
 
 /**
  * Supersede Writes strategy - prunes write tool inputs for files that have
@@ -61,12 +62,14 @@ export const supersedeWrites = (
             if (!writesByFile.has(filePath)) {
                 writesByFile.set(filePath, [])
             }
-            writesByFile.get(filePath)!.push({ id, index: i })
+            const arr = writesByFile.get(filePath)
+            if (arr) arr.push({ id, index: i })
         } else if (metadata.tool === "read") {
             if (!readsByFile.has(filePath)) {
                 readsByFile.set(filePath, [])
             }
-            readsByFile.get(filePath)!.push(i)
+            const arr = readsByFile.get(filePath)
+            if (arr) arr.push(i)
         }
     }
 
@@ -96,8 +99,12 @@ export const supersedeWrites = (
 
     if (newPruneIds.length > 0) {
         state.stats.totalPruneTokens += calculateTokensSaved(state, messages, newPruneIds)
+        const originMessageId = getLastUserMessage(messages)?.info.id || ""
         for (const id of newPruneIds) {
             state.prune.toolIds.add(id)
+            if (originMessageId) {
+                state.prune.origins.set(id, { source: "supersedeWrites", originMessageId })
+            }
         }
         logger.debug(`Marked ${newPruneIds.length} superseded write tool calls for pruning`)
     }

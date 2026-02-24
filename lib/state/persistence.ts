@@ -16,6 +16,7 @@ import type { Logger } from "../logger"
 export interface PersistedPrune {
     toolIds: string[]
     messageIds: string[]
+    origins?: Record<string, { source: string; originMessageId: string }>
 }
 
 export interface PersistedContextAwareness {
@@ -76,6 +77,7 @@ export async function saveSessionState(
             prune: {
                 toolIds: [...sessionState.prune.toolIds],
                 messageIds: [...sessionState.prune.messageIds],
+                origins: Object.fromEntries(sessionState.prune.origins),
             },
             compressSummaries: sessionState.compressSummaries,
             stats: sessionState.stats,

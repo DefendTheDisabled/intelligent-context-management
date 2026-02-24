@@ -176,6 +176,32 @@ Suggested order for implementing these changes:
 
 ## Bugfixes (Pre-Release)
 
+### Compress tool ignored `protectedTools` in range operations (EXPERIMENTAL — config-togglable)
+
+**Session**: 22 (2026-02-13) | **Files**: `lib/tools/compress.ts`, `lib/config.ts`, `icm.schema.json`, `lib/strategies/deduplication.ts`, `lib/strategies/purge-errors.ts`
+
+**Problem**: Task tool returns (irreplaceable subagent analytical work) within a compress range were silently destroyed. Compress's `collectToolIdsInRange` captured every tool callID with zero filtering.
+
+**Context from DCP maintainer (tarquinen)**: Confirmed compress is designed to replace entire message ranges. "It can't keep specific tool parts that no longer have a parent message." Open to addressing it "if it seems needed." This is an ICM deviation from upstream DCP behavior.
+
+**Fix — new config option `tools.compress.protectedTools`**:
+- **Default**: `["task"]` — only protects subagent returns from compress ranges
+- **To disable**: Set to `[]` in icm.jsonc to revert to Dan's original compress behavior
+- Separate from global `tools.settings.protectedTools` (which guards distill/prune/sweep and includes 11 tool types — too broad for compress)
+- `compress.ts`: Filters tools in `tools.compress.protectedTools` from collected range. Preserves entire messages containing protected tool parts. Reports preserved count in result.
+- `deduplication.ts`: Added fallback to global `config.tools.settings.protectedTools` (defense in depth).
+- `purge-errors.ts`: Same global fallback pattern.
+
+**⚠ EXPERIMENTAL — deviates from upstream DCP design**: The config option exists specifically so this can be toggled off instantly if it causes compress to fail or underperform. Open questions:
+- Message granularity: mixed protected+unprotected messages are preserved entirely — blunt instrument
+- Agent confusion: compress summary doesn't account for still-present protected content
+- Integration with v2 adaptive feedback architecture: not yet evaluated
+- Dan may build a better solution upstream; this is a stopgap
+
+**Build**: Clean, no errors.
+
+---
+
 ### usableCapacity never computed — thresholds fired against wrong denominator
 
 **Commit**: `4f3c01f` | **File**: `lib/hooks.ts`

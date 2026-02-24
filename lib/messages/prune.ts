@@ -2,7 +2,8 @@ import type { SessionState, WithParts } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
-import { createSyntheticUserMessage, COMPRESS_SUMMARY_PREFIX } from "./utils"
+// Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
+import { createSyntheticUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 
 const PRUNED_TOOL_OUTPUT_REPLACEMENT =
@@ -169,16 +170,17 @@ const filterCompressedRanges = (
 
         // Check if there's a summary to inject at this anchor point
         const summary = state.compressSummaries?.find((s) => s.anchorMessageId === msgId)
-        if (summary) {
+        if (summary && typeof summary.summary === "string" && summary.summary.length > 0) {
             // Find user message for variant and as base for synthetic message
             const msgIndex = messages.indexOf(msg)
             const userMessage = getLastUserMessage(messages, msgIndex)
 
             if (userMessage) {
                 const userInfo = userMessage.info as UserMessage
-                const summaryContent = COMPRESS_SUMMARY_PREFIX + summary.summary
+                // Fix 3: prefix is already stored in summary.summary at creation time
+                const summaryContent = summary.summary
                 result.push(
-                    createSyntheticUserMessage(userMessage, summaryContent, userInfo.variant),
+                    createSyntheticUserMessage(userMessage, summaryContent, userInfo.variant, summary.anchorMessageId),
                 )
 
                 logger.info("Injected compress summary", {

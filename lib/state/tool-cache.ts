@@ -9,12 +9,12 @@ const MAX_TOOL_CACHE_SIZE = 1000
 /**
  * Sync tool parameters from OpenCode's session.messages() API.
  */
-export async function syncToolCache(
+export function syncToolCache(
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
-): Promise<void> {
+): void {
     try {
         logger.info("Syncing tool parameters from OpenCode messages")
 

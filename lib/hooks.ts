@@ -5,6 +5,7 @@ import { syncToolCache } from "./state/tool-cache"
 import { deduplicate, supersedeWrites, purgeErrors } from "./strategies"
 import { prune, insertPruneToolContext } from "./messages"
 import { buildToolIdList } from "./messages/utils"
+import { syncToolOrigins } from "./messages/sync"
 import { checkSession } from "./state"
 import { renderSystemPrompt } from "./prompts"
 import { handleStatsCommand } from "./commands/stats"
@@ -277,6 +278,8 @@ export function createChatMessageTransformHandler(
         updateContextUsage(state, config, logger, output.messages)
         syncToolCache(state, config, logger, output.messages)
         buildToolIdList(state, output.messages, logger)
+
+        syncToolOrigins(state, logger, output.messages)
 
         deduplicate(state, logger, config, output.messages)
         supersedeWrites(state, logger, config, output.messages)

@@ -15,7 +15,7 @@ import { formatPrunedItemsList } from "../ui/utils"
 import { getCurrentParams, calculateTokensSaved } from "../strategies/utils"
 import { buildToolIdList, isIgnoredUserMessage } from "../messages/utils"
 import { saveSessionState } from "../state/persistence"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 
 export interface SweepCommandContext {
@@ -211,9 +211,13 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         return
     }
 
-    // Add to prune list
+    // Add to prune list and record origins
+    const originMessageId = getLastUserMessage(messages)?.info.id || ""
     for (const id of newToolIds) {
         state.prune.toolIds.add(id)
+        if (originMessageId) {
+            state.prune.origins.set(id, { source: "sweep", originMessageId })
+        }
     }
 
     // Calculate tokens saved

@@ -7,6 +7,31 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 30] - 2026-02-24 — DCP Cherry-Pick ADOPT Items + Prune Origins
+
+### Added
+- **Prune origins tracking (Path A)**: Every prune operation now records which user message triggered it (`PruneOrigin` type with `source` and `originMessageId`). Origins tracked across all prune paths: automatic strategies (deduplication, supersede-writes, purge-errors), agent-directed tools (prune, distill), and sweep command. Foundation for undo reconciliation — when a trigger message is removed (/undo), the prune can be reversed. New types: `PruneOriginSource`, `PruneOrigin`. (`lib/state/types.ts`, `lib/state/state.ts`, `lib/state/persistence.ts`, `lib/state/utils.ts`, `lib/strategies/deduplication.ts`, `lib/strategies/supersede-writes.ts`, `lib/strategies/purge-errors.ts`, `lib/tools/prune-shared.ts`, `lib/commands/sweep.ts`)
+- **Origin sync and undo reconciliation**: New `syncToolOrigins()` function runs every transform hook call. Removes orphaned origins (tool no longer in prune set) and reconciles undo operations (origin message removed from conversation → reverses the prune). (`lib/messages/sync.ts` — new file, `lib/hooks.ts`)
+- **`rejectsTextParts()` for model-aware synthetic part injection**: Claude models reject text parts in assistant messages; non-Claude models accept them. ICM now injects text parts for non-Claude models (lighter weight, no tool metadata overhead) and tool parts for Claude models. User messages always get text parts. (`lib/messages/utils.ts`, `lib/messages/inject.ts`)
+
+### Changed
+- **Deterministic SHA-256 IDs for all synthetic parts** (HIGH VALUE): Replaced non-deterministic `ulid()` with SHA-256 hash seeded from stable message IDs. When synthetic parts have identical IDs between turns, Anthropic's prompt cache prefix is preserved at injection points. Compress summary messages use `anchorMessageId` as seed (content is stable across turns — maximum cache benefit). Context injection uses last-message ID as seed (stable within each step). ICM prefix: `msg_icm_summary`, `prt_icm_text`, `prt_icm_tool`, `call_icm_tool`. (`lib/messages/utils.ts`, `lib/messages/prune.ts`)
+- **`syncToolCache` made synchronous**: Function never performed async operations — `async` keyword and `Promise<void>` return type removed. `await` removed from call site in `prune-shared.ts`. (`lib/state/tool-cache.ts`, `lib/tools/prune-shared.ts`)
+- **`validateConfigTypes` exported**: Now accessible for external validation. (`lib/config.ts`)
+
+### Fixed
+- **Non-null assertion safety**: Replaced unsafe `map.get(key)!.push(...)` with safe `const arr = map.get(key); if (arr) arr.push(...)` pattern in deduplication and supersede-writes strategies. Pure defensive coding. (`lib/strategies/deduplication.ts`, `lib/strategies/supersede-writes.ts`)
+- **Malformed compress summaries guard**: `filterCompressedRanges()` now checks `typeof summary.summary === "string" && summary.summary.length > 0` before processing. Guards against corrupted persisted state. (`lib/messages/prune.ts`)
+- **Config validation clamping ≥ 1**: `nudgeFrequency`, `turnProtection.turns`, and `purgeErrors.turns` are clamped to minimum of 1 after config merge. Prevents division-by-zero or infinite loops from zero values. (`lib/config.ts`)
+- **State persistence after compaction reset**: `saveSessionState()` now called immediately after `resetOnCompaction()`. Prevents stale pre-compaction state from being loaded if session restarts after compaction. (`lib/state/state.ts`)
+
+### Design Notes
+- **Origins are Path A (origins only, keep Set-based state)**: Per Session 29 user decision. Origins are a Map alongside the existing Set-based toolIds/messageIds — no Set→Map migration. Set→Map migration deferred to combine with turn-lag accuracy improvements in a future session.
+- **Deterministic IDs are the prerequisite for ID-based compress**: The always-on ID tagging system (deferred to dedicated session) depends on stable IDs to maintain cache coherence. This change establishes the foundation.
+- **1.4 (Prune Compress Tool Content) verified already handled**: ICM's `pruneToolOutputs` replaces compress tool output content (not full part removal). `pruneFullTool` only removes edit/write parts. No change needed.
+
+---
+
 ## [Session 25] - 2026-02-15 — Turn-Lag Compensation for ICM Tool Operations
 
 ### Fixed

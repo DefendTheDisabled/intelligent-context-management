@@ -1,4 +1,4 @@
-import type { SessionState, ToolParameterEntry, WithParts } from "../state"
+import type { SessionState, ToolParameterEntry, WithParts, PruneOriginSource } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 import type { PruneToolContext } from "./types"
@@ -6,6 +6,7 @@ import { syncToolCache } from "../state/tool-cache"
 import { PruneReason, sendUnifiedNotification } from "../ui/notification"
 import { formatPruningResultForTool } from "../ui/utils"
 import { ensureSessionInitialized } from "../state"
+import { getLastUserMessage } from "../shared-utils"
 import { saveSessionState } from "../state/persistence"
 import { calculateTokensSaved, getCurrentParams } from "../strategies/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -49,7 +50,7 @@ export async function executePruneOperation(
     const messages: WithParts[] = messagesResponse.data || messagesResponse
 
     await ensureSessionInitialized(ctx.client, state, sessionId, logger, messages)
-    await syncToolCache(state, config, logger, messages)
+    syncToolCache(state, config, logger, messages)
 
     const currentParams = getCurrentParams(state, messages, logger)
 
@@ -116,8 +117,13 @@ export async function executePruneOperation(
     }
 
     const pruneToolIds: string[] = validNumericIds.map((index) => toolIdList[index])
+    const originMessageId = getLastUserMessage(messages)?.info.id || ""
+    const originSource = toolName.toLowerCase() as PruneOriginSource
     for (const id of pruneToolIds) {
         state.prune.toolIds.add(id)
+        if (originMessageId) {
+            state.prune.origins.set(id, { source: originSource, originMessageId })
+        }
     }
 
     const toolMetadata = new Map<string, ToolParameterEntry>()

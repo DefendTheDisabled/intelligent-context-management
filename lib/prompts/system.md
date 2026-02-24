@@ -43,6 +43,8 @@ If previous management attempts failed or were delayed, or exceeding context cap
 
 ## Modes of Management
 
+**DO NOT use ICM tools (distill, prune, compress) in the dormant phase unless directed to by the user. Agents MUST respect mode boundaries**
+
 <mode-cyclic>
 Context management operates in cycles, not continuously. Between cycles, focus entirely on problem-solving — context accumulation is by design.
 
