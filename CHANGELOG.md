@@ -7,12 +7,24 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 33] - 2026-02-24 — Critical Bug Fix: rejectsTextParts Injection Gate
+
+### Fixed
+- **Removed `rejectsTextParts()` gate from inject.ts — root cause of Session 30 crash bug**: The `rejectsTextParts(modelID)` branching (adopted from DCP dev-latest, an unreleased version) checked `userInfo.model?.modelID` to determine whether to inject tool parts (Claude) or text parts (non-Claude) into assistant messages. On OpenCode 1.1.58, `model.modelID` is not populated on user messages — it evaluates to empty string. `rejectsTextParts("")` returns `false` for ALL models, including Claude. ICM therefore injected text parts into assistant messages containing real tool calls, creating `[..., tool_use, text]` structures that break Anthropic API validation (`tool_use ids without tool_result blocks`). Fix: unconditionally create tool parts for assistant messages, matching DCP v2.0.0 and v2.1.7's proven approach. `modelID` still passed to `createSyntheticToolPart` for Gemini metadata detection. (`lib/messages/inject.ts`)
+
+### Design Notes
+- **DCP v2.0.0 and v2.1.7 (both released versions) unconditionally create tool parts for assistant messages.** Only DCP dev-latest (unreleased, targeting OpenCode 1.2.x) uses `rejectsTextParts`. The feature was prematurely adopted during Session 30's DCP cherry-pick implementation.
+- **`rejectsTextParts()` retained in utils.ts** for potential future use when OpenCode populates `model.modelID`.
+- **Investigation report**: `testing/bug-hunt/2026-02-24/REPORT-session33-bug-root-cause-and-fix.md`
+
+---
+
 ## [Session 30] - 2026-02-24 — DCP Cherry-Pick ADOPT Items + Prune Origins
 
 ### Added
 - **Prune origins tracking (Path A)**: Every prune operation now records which user message triggered it (`PruneOrigin` type with `source` and `originMessageId`). Origins tracked across all prune paths: automatic strategies (deduplication, supersede-writes, purge-errors), agent-directed tools (prune, distill), and sweep command. Foundation for undo reconciliation — when a trigger message is removed (/undo), the prune can be reversed. New types: `PruneOriginSource`, `PruneOrigin`. (`lib/state/types.ts`, `lib/state/state.ts`, `lib/state/persistence.ts`, `lib/state/utils.ts`, `lib/strategies/deduplication.ts`, `lib/strategies/supersede-writes.ts`, `lib/strategies/purge-errors.ts`, `lib/tools/prune-shared.ts`, `lib/commands/sweep.ts`)
 - **Origin sync and undo reconciliation**: New `syncToolOrigins()` function runs every transform hook call. Removes orphaned origins (tool no longer in prune set) and reconciles undo operations (origin message removed from conversation → reverses the prune). (`lib/messages/sync.ts` — new file, `lib/hooks.ts`)
-- **`rejectsTextParts()` for model-aware synthetic part injection**: Claude models reject text parts in assistant messages; non-Claude models accept them. ICM now injects text parts for non-Claude models (lighter weight, no tool metadata overhead) and tool parts for Claude models. User messages always get text parts. (`lib/messages/utils.ts`, `lib/messages/inject.ts`)
+- **~~`rejectsTextParts()` for model-aware synthetic part injection~~** *(REVERTED in Session 33 — caused crash bug, see above)*: Function created in `utils.ts` but gate removed from `inject.ts`. Assistant messages now unconditionally receive tool parts.
 
 ### Changed
 - **Deterministic SHA-256 IDs for all synthetic parts** (HIGH VALUE): Replaced non-deterministic `ulid()` with SHA-256 hash seeded from stable message IDs. When synthetic parts have identical IDs between turns, Anthropic's prompt cache prefix is preserved at injection points. Compress summary messages use `anchorMessageId` as seed (content is stable across turns — maximum cache benefit). Context injection uses last-message ID as seed (stable within each step). ICM prefix: `msg_icm_summary`, `prt_icm_text`, `prt_icm_tool`, `call_icm_tool`. (`lib/messages/utils.ts`, `lib/messages/prune.ts`)

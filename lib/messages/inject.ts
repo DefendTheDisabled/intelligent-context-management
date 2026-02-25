@@ -8,7 +8,6 @@ import {
     createSyntheticTextPart,
     createSyntheticToolPart,
     isIgnoredUserMessage,
-    rejectsTextParts,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage, isMessageCompacted } from "../shared-utils"
@@ -380,19 +379,17 @@ export const insertPruneToolContext = (
         return
     }
 
-    // User messages always get text parts. For assistant messages, Claude models
-    // reject text parts and need synthetic tool parts; non-Claude models get text parts.
+    // User messages get text parts. For all other messages (assistant), always use
+    // synthetic tool parts — they work across all models without disrupting behavior.
+    // DCP's proven pattern: no model-specific text/tool gating for assistant messages.
+    // (Session 30's rejectsTextParts gate caused Anthropic API "tool_use without tool_result"
+    // errors because empty modelID fell through to text parts for Claude sessions.)
     if (lastNonIgnoredMessage.info.role === "user") {
         const textPart = createSyntheticTextPart(lastNonIgnoredMessage, combinedContent)
         lastNonIgnoredMessage.parts.push(textPart)
     } else {
         const modelID = userInfo.model?.modelID || ""
-        if (rejectsTextParts(modelID)) {
-            const toolPart = createSyntheticToolPart(lastNonIgnoredMessage, combinedContent, modelID)
-            lastNonIgnoredMessage.parts.push(toolPart)
-        } else {
-            const textPart = createSyntheticTextPart(lastNonIgnoredMessage, combinedContent)
-            lastNonIgnoredMessage.parts.push(textPart)
-        }
+        const toolPart = createSyntheticToolPart(lastNonIgnoredMessage, combinedContent, modelID)
+        lastNonIgnoredMessage.parts.push(toolPart)
     }
 }
