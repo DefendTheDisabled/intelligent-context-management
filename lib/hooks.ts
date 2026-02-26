@@ -51,7 +51,7 @@ function updateContextUsage(
         if (msg.info.role !== "assistant") continue
 
         const assistantInfo = msg.info as any
-        if (assistantInfo.tokens?.input != null && assistantInfo.tokens.input > 0) {
+        if (assistantInfo.tokens?.output != null && assistantInfo.tokens.output > 0) {
             const inputTokens = assistantInfo.tokens.input
             const cacheRead = assistantInfo.tokens?.cache?.read ?? 0
             const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0

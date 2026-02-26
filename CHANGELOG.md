@@ -7,6 +7,24 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 39] - 2026-02-26 — Context-Info Turn-Lag Fix + Token Scan Bug Fix
+
+### Fixed
+- **Context-info turn-lag after management operations**: After ICM management tools (prune, distill, compress) executed, `updateContextUsage()` overwrote tool writeback estimates with stale API tokens from the step that called the tool. This caused context_info to show pre-management utilization for one step, leading agents to distrust post-op feedback and over-manage. Fix: writeback guard — when `lastStepHadManagementTool=true` AND state has writeback values, skip API token overwrite and run all threshold logic with estimated values. Self-corrects on next step when fresh API data arrives. (`lib/hooks.ts`)
+
+- **Token scan condition fails with efficient prompt caching (latent bug, exposed by Session 38 cooldown)**: `updateContextUsage()` scanned backward for the last assistant message with `tokens.input > 0`. Anthropic's `tokens.input` excludes cached tokens — when caching is efficient (all input served from cache), `input = 0`. The scan skipped recent assistants and found older pre-management messages with stale token data (~93% thresholdPct), causing: (1) `stepsSinceManagement` reset to 0 every affected step, preventing sunset countdown from ever reaching 6; (2) management phase re-arming after cooldown cleared it. Fix: changed scan condition to `tokens.output > 0` — output is always >0 (model always generates output tokens). Matches `getCurrentTokenUsage` in strategies/utils.ts which already used `output > 0`. (`lib/hooks.ts`)
+
+### Added
+- **Post-management acknowledgment signal**: When context_info displays writeback estimates (post-management step), values are prefixed with `~` and compaction suffix includes ", post-management estimate". Example: `[context: ~115K/200K tokens (~57%) | ~43K before compaction, post-management estimate]`. Distinguishes estimated from authoritative data so agents can calibrate trust. (`lib/messages/inject.ts`)
+
+### Design Notes
+- **Dual-denominator system confirmed working**: `displayPct` uses contextLimit/200K (matches TUI, shown to model), `thresholdPct` uses usableCapacity/168K (internal threshold comparisons), "before compaction" uses usableCapacity. Both signals present — agents get TUI-aligned percentage AND real operational headroom.
+- **Cooldown utilization already works by construction**: `buildContextStatus()` pushes to contentParts before the cooldown branch in `insertPruneToolContext()`. No code change needed — agents see utilization data alongside cooldown message.
+- **Automatic strategies don't need turn-lag compensation**: Typical savings 0-5K tokens/step (<2.5%), no conflicting signals, no writeback.
+- **Investigation**: Relay file `2026-02-26T12-19_report_turn-lag-design-investigation.md`. Debug analysis by Principal-Partner (code) and Associate-Gemini (log files) identified the token scan bug from 41 context snapshots showing 13 assistant steps without management tools — well past the 6-turn sunset.
+
+---
+
 ## [Session 38] - 2026-02-26 — Management Phase Action-Coupled Hysteresis + Sunset Countdown
 
 ### Changed
