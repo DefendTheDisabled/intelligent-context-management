@@ -181,9 +181,10 @@ export async function ensureSessionInitialized(
     if (persisted.contextAwareness?.criticalActive === true) {
         state.contextAwareness.criticalActive = true
     }
-    if (persisted.contextAwareness?.managementPhaseActive === true) {
-        state.contextAwareness.managementPhaseActive = true
-    }
+    // managementPhaseActive intentionally NOT restored from persistence.
+    // Its companion fields (stepsSinceManagement, cooldownPending, lastStepHadManagementTool)
+    // are not persisted, so restoring only the active flag creates an inconsistent state machine.
+    // The phase will correctly re-enter via updateContextUsage() when thresholdPct >= 90%.
     if (persisted.contextAwareness?.performanceCapTriggered === true) {
         state.contextAwareness.performanceCapTriggered = true
     }
