@@ -79,6 +79,9 @@ export interface SessionState {
     nudgeCounter: number
     lastToolPrune: boolean
     lastManagementSucceeded: boolean
+    lastStepHadManagementTool: boolean
+    stepsSinceManagement: number
+    cooldownPending: boolean
     lastCompaction: number
     currentTurn: number
     variant: string | undefined

@@ -68,6 +68,9 @@ export function createSessionState(): SessionState {
         nudgeCounter: 0,
         lastToolPrune: false,
         lastManagementSucceeded: false,
+        lastStepHadManagementTool: false,
+        stepsSinceManagement: 0,
+        cooldownPending: false,
         lastCompaction: 0,
         currentTurn: 0,
         variant: undefined,
@@ -108,6 +111,9 @@ export function resetSessionState(state: SessionState): void {
     state.nudgeCounter = 0
     state.lastToolPrune = false
     state.lastManagementSucceeded = false
+    state.lastStepHadManagementTool = false
+    state.stepsSinceManagement = 0
+    state.cooldownPending = false
     state.lastCompaction = 0
     state.currentTurn = 0
     state.variant = undefined

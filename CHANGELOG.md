@@ -7,6 +7,34 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 38] - 2026-02-26 — Management Phase Action-Coupled Hysteresis + Sunset Countdown
+
+### Changed
+- **Management phase uses sticky entry with action-coupled hysteresis**: `managementPhaseActive` no longer continuously recalculated every step. Now enters only when utilization crosses UP through the management-phase threshold (90%). Below threshold, phase stays active as long as the agent's last step included a management tool (prune, distill, or compress). Eliminates the previous behavior where a single successful prune dropping utilization below 90% immediately killed all management injection in performance-plus-cache mode (advisory=0). (`lib/hooks.ts`)
+
+- **Sunset countdown replaces per-operation cooldown**: When the agent stops using management tools below threshold, a 6-step sunset countdown begins. During sunset, the prunable-tools list remains visible (agent can resume management). When the countdown expires, cooldown fires as a one-shot transition signal ("Return to your primary work"), then management phase exits to dormant. Counter resets to 0 if the agent resumes management during sunset. (`lib/hooks.ts`, `lib/messages/inject.ts`)
+
+- **Hard floor (40%) for over-management protection**: If utilization drops below 40% during management phase, cooldown fires immediately regardless of agent behavior. Prevents infinite management cycles. (`lib/hooks.ts`)
+
+- **Cooldown gate replaced**: Old `lastToolPrune && lastManagementSucceeded` gate in inject.ts replaced with `cooldownPending` flag. Cooldown now fires from the sunset/floor logic in hooks.ts, not from per-tool success tracking. Eliminates the `lastManagementSucceeded` gap where compress.ts never set the flag (latent bug where cooldown could fire on stale state from prior prune/distill). (`lib/messages/inject.ts`)
+
+### Added
+- **New state fields**: `lastStepHadManagementTool` (per-step detection — true if most recent assistant message contains a management tool part), `stepsSinceManagement` (sunset counter — increments when below threshold and no management tool on last step), `cooldownPending` (one-shot flag consumed by inject.ts to fire cooldown). All transient — not persisted, reset on compaction and session restart. (`lib/state/types.ts`, `lib/state/state.ts`, `lib/state/utils.ts`)
+
+### Fixed
+- **Sequential management now works**: prune → distill → compress operations no longer interrupted by cooldown between operations. The action-coupled persistence keeps the management phase active while the agent is actively managing. This was never supported in DCP or ICM — the per-operation cooldown was inherited from DCP v2.0.0 unchanged.
+
+- **`managementPhaseActive` reset on compaction**: Sticky entry requires explicit reset when compaction drops utilization. Without this, management phase would persist after compaction and produce a spurious cooldown message 1-6 steps later. (Identified by Associate-Opus during code review.) (`lib/state/utils.ts`)
+
+### Design Notes
+- **Critical timing**: When `cooldownPending` is set in `updateContextUsage()`, `managementPhaseActive` stays true for one more step — allowing the threshold gate in `insertPruneToolContext()` to pass. Cooldown fires in inject.ts, THEN sets `managementPhaseActive = false`. Next step: gate fails → dormant.
+- **Per-step detection before consumption**: `lastStepHadManagementTool` is computed from the last assistant message in the hook handler (before `updateContextUsage`), then consumed by `updateContextUsage`. Intentional separation — hook orchestrates the sequence.
+- **`lastToolPrune` and `lastManagementSucceeded` preserved as dead code**: Both still set but no longer consumed by any cooldown logic. Cleanup deferred to avoid modifying tool-cache.ts and prune-shared.ts in this change.
+- **Hardcoded constants**: `managementWindowTurns = 6` and `overManagementFloor = 40` are SPEC v2.2 values, to be made configurable in a future session.
+- **Validation**: Associate-Opus (architectural correctness + design goal alignment) and Associate-Codex (implementation fidelity + bug hunting) independently reviewed. Both PASS. Opus identified the compaction reset gap (fixed). Codex verified all 13 checklist items with line citations.
+
+---
+
 ## [Session 35] - 2026-02-25 — Dense Sequential Prunable-Tools IDs + Cooldown Fix
 
 ### Changed

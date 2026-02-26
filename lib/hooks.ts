@@ -100,10 +100,50 @@ function updateContextUsage(
             }
 
             // === MANAGEMENT-PHASE ACTIVE STATE ===
-            // Continuously tracks whether usage >= management-phase threshold
+            // Action-coupled hysteresis: sticky entry at threshold, sunset countdown on exit.
+            // Phase stays active while agent is managing OR during sunset grace period.
             const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
             if (managementPhaseThreshold > 0) {
-                state.contextAwareness.managementPhaseActive = thresholdPct >= managementPhaseThreshold
+                if (state.contextAwareness.managementPhaseActive) {
+                    if (thresholdPct >= managementPhaseThreshold) {
+                        // Above threshold — phase active by threshold, reset counter
+                        state.stepsSinceManagement = 0
+                    } else {
+                        // Below threshold — action-coupled persistence + sunset countdown
+                        if (state.lastStepHadManagementTool) {
+                            state.stepsSinceManagement = 0 // Agent is actively managing
+                        } else {
+                            state.stepsSinceManagement++ // Sunset countdown progressing
+                        }
+
+                        // Exit conditions (managementPhaseActive stays true until cooldown fires)
+                        const managementWindowTurns = 6 // SPEC v2.2: configurable via executionWindow.maxTurns
+                        const overManagementFloor = 40 // SPEC v2.2: configurable via overManagementFloor
+
+                        if (thresholdPct < overManagementFloor) {
+                            // Hard floor — immediate exit
+                            state.cooldownPending = true
+                            logger.info("Management phase: hard floor reached", { thresholdPct })
+                        } else if (
+                            !state.lastStepHadManagementTool &&
+                            state.stepsSinceManagement >= managementWindowTurns
+                        ) {
+                            // Sunset expired — transition to dormant
+                            state.cooldownPending = true
+                            logger.info("Management phase: sunset expired", {
+                                stepsSinceManagement: state.stepsSinceManagement,
+                            })
+                        }
+                    }
+                } else {
+                    // Not in management phase — check for entry
+                    if (thresholdPct >= managementPhaseThreshold) {
+                        state.contextAwareness.managementPhaseActive = true
+                        state.stepsSinceManagement = 0
+                        state.cooldownPending = false
+                        logger.info("Management phase entered", { thresholdPct })
+                    }
+                }
             }
 
             // === PERFORMANCE CAP CHECK (absolute tokens, not percentage) ===
@@ -278,6 +318,15 @@ export function createChatMessageTransformHandler(
 
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
+
+        // Per-step management tool detection (for management phase hysteresis)
+        const lastAssistant = output.messages.findLast((m) => m.info.role === "assistant")
+        state.lastStepHadManagementTool =
+            lastAssistant?.parts?.some(
+                (p: any) =>
+                    p.type === "tool" &&
+                    (p.tool === "prune" || p.tool === "distill" || p.tool === "compress"),
+            ) ?? false
 
         updateContextUsage(state, config, logger, output.messages)
         syncToolCache(state, config, logger, output.messages)

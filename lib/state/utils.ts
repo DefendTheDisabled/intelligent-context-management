@@ -49,6 +49,9 @@ export function resetOnCompaction(state: SessionState): void {
     state.nudgeCounter = 0
     state.lastToolPrune = false
     state.lastManagementSucceeded = false
+    state.lastStepHadManagementTool = false
+    state.stepsSinceManagement = 0
+    state.cooldownPending = false
 
     // DO NOT RESET:
     // - state.contextAwareness.activated  (survives compaction — key invariant)
@@ -59,6 +62,7 @@ export function resetOnCompaction(state: SessionState): void {
     state.contextAwareness.advisoryShown = false
     state.contextAwareness.criticalShown = false
     state.contextAwareness.criticalActive = false // Usage dropped — not in critical
+    state.contextAwareness.managementPhaseActive = false // Sticky entry requires explicit reset
     state.contextAwareness.performanceCapTriggered = false
     state.contextAwareness.performanceCapShown = false
 }

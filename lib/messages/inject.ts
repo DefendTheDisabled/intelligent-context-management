@@ -313,9 +313,14 @@ export const insertPruneToolContext = (
     }
 
     if (anyToolEnabled) {
-        if (state.lastToolPrune && state.lastManagementSucceeded) {
-            logger.debug("Last tool was prune - injecting cooldown message")
+        if (state.cooldownPending) {
+            // Management phase ending — fire cooldown as transition signal ("sunset complete")
+            logger.debug("Management phase ending - injecting cooldown")
             contentParts.push(getCooldownMessage(config))
+            state.cooldownPending = false
+            state.contextAwareness.managementPhaseActive = false
+            // Reset management tracking for clean dormant state
+            state.stepsSinceManagement = 0
         } else {
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
