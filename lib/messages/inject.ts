@@ -41,7 +41,10 @@ export const getRemainingBeforeCompaction = (state: SessionState): number | null
 const formatCompactionSuffix = (state: SessionState): string => {
     const remaining = getRemainingBeforeCompaction(state)
     if (remaining === null) return ""
-    return ` | ~${formatTokenCount(remaining)} before compaction`
+    const estimateNote = state.lastStepHadManagementTool
+        ? ", post-management estimate"
+        : ""
+    return ` | ~${formatTokenCount(remaining)} before compaction${estimateNote}`
 }
 
 // Build context status string. Uses displayPct (contextLimit) for model-facing text,
@@ -59,8 +62,10 @@ const buildContextStatus = (
         return ""
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return ""
 
+    const isPostManagement = state.lastStepHadManagementTool
+    const approx = isPostManagement ? "~" : ""
     const displayPct = state.contextAwareness.lastUsagePct
-    const used = formatTokenCount(state.contextAwareness.lastTokenCount)
+    const used = `${approx}${formatTokenCount(state.contextAwareness.lastTokenCount)}`
     const limit = formatTokenCount(state.modelContextLimit)
     const compactionSuffix = formatCompactionSuffix(state)
     const advisoryThreshold = config.contextAwareness.thresholds.advisory
@@ -74,10 +79,10 @@ const buildContextStatus = (
         state.contextAwareness.managementPhaseShown = true
         if (!state.contextAwareness.criticalShown) {
             state.contextAwareness.criticalShown = true
-            return `[context: ${used}/${limit} tokens (${displayPct}%)${compactionSuffix} — near usable context limit. If auto-compaction triggers, some earlier detail will be summarized by the system (some detail may be lost). If you want specific material preserved verbatim, consider whether any completed work can be distilled or compressed now. Otherwise, continue with your task.]`
+            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — near usable context limit. If auto-compaction triggers, some earlier detail will be summarized by the system (some detail may be lost). If you want specific material preserved verbatim, consider whether any completed work can be distilled or compressed now. Otherwise, continue with your task.]`
         }
         // Near-limit already shown this crossing — just show status
-        return `[context: ${used}/${limit} tokens (${displayPct}%)${compactionSuffix}]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
     }
 
     // Management-phase notice (uses thresholdPct for threshold check)
@@ -89,7 +94,7 @@ const buildContextStatus = (
     ) {
         state.contextAwareness.managementPhaseShown = true
         state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
-        return `[context: ${used}/${limit} tokens (${displayPct}%)${compactionSuffix} — context management phase. Take a moment to assess what's in context. Plan your management to optimize for your current goals and upcoming work.]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context management phase. Take a moment to assess what's in context. Plan your management to optimize for your current goals and upcoming work.]`
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -101,10 +106,10 @@ const buildContextStatus = (
         state.contextAwareness.advisoryShown = true
         const remaining = getRemainingBeforeCompaction(state)
         const remainingStr = remaining !== null ? formatTokenCount(remaining) : formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)
-        return `[context: ${used}/${limit} tokens (${displayPct}%)${compactionSuffix} — context approaching advisory threshold. Remaining usable capacity: ${remainingStr} tokens. Auto-compaction may occur when usable capacity is exhausted, replacing older content with a lossy representation. Consider whether context allocation serves your current goals.]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context approaching advisory threshold. Remaining usable capacity: ${remainingStr} tokens. Auto-compaction may occur when usable capacity is exhausted, replacing older content with a lossy representation. Consider whether context allocation serves your current goals.]`
     }
 
-    return `[context: ${used}/${limit} tokens (${displayPct}%)${compactionSuffix}]`
+    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
 }
 
 // XML wrappers

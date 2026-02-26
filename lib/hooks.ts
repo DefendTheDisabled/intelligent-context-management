@@ -57,18 +57,36 @@ function updateContextUsage(
             const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0
             const outputTokens = assistantInfo.tokens?.output ?? 0
             const reasoning = assistantInfo.tokens?.reasoning ?? 0
-            const count = inputTokens + cacheRead + cacheWrite + outputTokens + reasoning
+            let count = inputTokens + cacheRead + cacheWrite + outputTokens + reasoning
 
             // Dual-denominator system:
             // displayPct uses contextLimit (matches TUI, shown to model)
             // thresholdPct uses usableCapacity (internal, for threshold comparisons)
             const contextLimit = state.modelContextLimit
-            const displayPct = Math.round((count / contextLimit) * 100)
+            let displayPct = Math.round((count / contextLimit) * 100)
             const usable = state.contextAwareness.usableCapacity ?? contextLimit
-            const thresholdPct = Math.round((count / usable) * 100)
+            let thresholdPct = Math.round((count / usable) * 100)
 
-            state.contextAwareness.lastTokenCount = count
-            state.contextAwareness.lastUsagePct = displayPct // What the model sees
+            // Post-management writeback guard: don't overwrite estimates with stale API tokens.
+            // When the previous step had a management tool, the API tokens from that step
+            // reflect pre-management state. The tool's writeback estimate is more accurate.
+            // Self-corrects on next step when fresh API data arrives.
+            if (
+                state.lastStepHadManagementTool &&
+                state.contextAwareness.lastTokenCount !== null
+            ) {
+                count = state.contextAwareness.lastTokenCount
+                displayPct = state.contextAwareness.lastUsagePct ?? displayPct
+                thresholdPct = Math.round((count / usable) * 100)
+                logger.debug("Post-management: using writeback estimates", {
+                    count,
+                    thresholdPct,
+                    displayPct,
+                })
+            } else {
+                state.contextAwareness.lastTokenCount = count
+                state.contextAwareness.lastUsagePct = displayPct // What the model sees
+            }
 
             // === ICM ACTIVATION STATE TRANSITION ===
             const activationThreshold = config.contextAwareness.thresholds.activation
