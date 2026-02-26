@@ -89,8 +89,11 @@ export const createSyntheticToolPart = (
     const callId = generateStableId("call_icm_tool", seed)
 
     // Gemini requires thoughtSignature bypass to accept synthetic tool parts
-    const toolPartMetadata = isGeminiModel(modelID)
-        ? { google: { thoughtSignature: "skip_thought_signature_validator" } }
+    const toolPartMetadata: Record<string, unknown> = isGeminiModel(modelID)
+        ? {
+              google: { thoughtSignature: "skip_thought_signature_validator" },
+              vertex: { thoughtSignature: "skip_thought_signature_validator" },
+          }
         : {}
 
     return {

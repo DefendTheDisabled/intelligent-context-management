@@ -45,6 +45,7 @@ export function resetOnCompaction(state: SessionState): void {
     state.compressSummaries = []
     state.toolIdList = []
     state.prunableIdMap = []
+    state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.nudgeCounter = 0
     state.lastToolPrune = false
     state.lastManagementSucceeded = false

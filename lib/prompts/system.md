@@ -7,7 +7,7 @@ Your context window is your active workspace. What you hold — and how it inter
 You have tools for managing context when your judgment warrants it:
 <distill>- `distill`: Distill tool outputs into concentrated knowledge, then release the originals. Preserves signal while freeing space. Your primary management instrument — most needs are met here.</distill>
 <prune>- `prune`: Remove tool outputs that no longer serve your goals. No preservation.</prune>
-<compress>- `compress`: Collapse a conversation range into your synthesis. Replaces the raw sequence with your summary. For interconnected concluded ranges where individual distillation is insufficient.</compress>
+<compress>- `compress`: Collapse a conversation range into your synthesis using message IDs (`<icm-id>msg0000</icm-id>` tags on each message) as boundaries. Replaces the raw sequence with your summary. For interconnected concluded ranges where individual distillation is insufficient.</compress>
 
 These form a conservation hierarchy: distill preserves the most signal, compress replaces with synthesis, prune deletes entirely. Start with the most conservative tool that serves your goals — distill individual outputs before compressing ranges that contain them.
 

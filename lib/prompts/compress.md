@@ -1,4 +1,4 @@
-The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing all messages in the range. Unlike `prune` and `distill` which target individual tool outputs by ID, `compress` operates on conversation ranges identified by two text boundaries you specify. The sequences of messages — your reasoning, user messages, tool calls — are all replaced by your synthesis.
+The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing all messages in the range. Unlike `prune` and `distill` which target individual tool outputs by ID, `compress` operates on conversation ranges identified by message IDs. Each message is tagged with `<icm-id>msg0000</icm-id>` — use these IDs to specify the start and end of the range you want to compress.
 
 ## When to Compress
 
@@ -27,28 +27,29 @@ Prefer compressing specific concluded topics rather than broad conversation rang
 
 Compression is **irreversible**. The summary permanently replaces the original.
 
-## Boundary Selection
+## Range Selection
 
-`startString` and `endString` identify the range by matching unique text in the conversation. The tool finds each string, verifies it appears exactly once, and replaces everything between them with your summary.
+`startId` and `endId` identify the range using message IDs (`msg0000`) or block IDs (`b1`, `b2`). Every message has an `<icm-id>` tag — these are your boundary references. Previously compressed blocks also have IDs (`b1`, `b2`, etc.) that you can use as boundaries.
 
-### Why Boundary Strings Fail
+### How IDs Work
 
-System prompts, tool descriptions, and instruction blocks repeat across messages — they appear in multiple locations and will cause multi-match errors. These are structural elements injected identically into multiple messages; conversation content is where unique text lives.
+- **Message IDs**: `msg0000`, `msg0001`, etc. — sequential, assigned to every message. Find them in `<icm-id>msg0000</icm-id>` tags.
+- **Block IDs**: `b1`, `b2`, etc. — assigned to compressed blocks (previous compress summaries). Use these to re-compress or extend prior compressions.
+- IDs are stable within a session — the same message always has the same ID.
 
-### What Works
+### Block Placeholders
 
-Text distinctive to a specific conversation moment: assistant responses, the user's own words in their messages, a finding from your analysis, a conclusion you reached, a line from a file read, an error message. Previous compress summaries are also reliable targets.
+When your compress range contains previously compressed blocks, you **must** reference them in your summary using `(bN)` placeholders. The system validates that all required block references are present and expands them to the stored summary text.
 
-### What Fails
-
-System prompt text, tool descriptions, instruction blocks, generic phrases ("Let me", "Based on"). Strings that span across message or tool-call boundaries (the stored structure may split where your view appears continuous). Substrings of serialized JSON objects that span multiple keys (key ordering may differ between what you see and what is stored).
+Example: If compressing a range that contains block `b3`, include `(b3)` in your summary where that block's content is relevant. The system will expand `(b3)` to the stored summary.
 
 ### Recovery
 
-- **"Not found"**: string doesn't exist, was already removed by prior compression, or spans a message boundary in the stored data. Check spelling; verify content is still in context; try a string from within a single message.
-- **"Multiple matches"**: extend your boundary string with more surrounding context to disambiguate.
+- **"Invalid ID"**: The ID doesn't match the expected format. Use `msgNNNN` or `bN`.
+- **"ID not found"**: The message or block doesn't exist in the current conversation. Verify the ID from the `<icm-id>` tags.
+- **"Missing block placeholders"**: Your summary doesn't reference compressed blocks within the range. Add `(bN)` references for each block.
 
-`startString` must appear **before** `endString`. Both must resolve to exactly one message. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
+`startId` must reference a message **before** `endId`. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
 
 ## Writing Good Summaries
 
@@ -65,6 +66,6 @@ Capture:
 THE FORMAT OF COMPRESS
 `topic`: Short label (3-5 words) for display — e.g., "Auth System Exploration"
 `content`: Object containing:
-  `startString`: Unique text string marking the beginning of the range
-  `endString`: Unique text string marking the end of the range
-  `summary`: Your complete summary replacing all content in the range
+  `startId`: Message or block ID marking the start of the range (e.g., `msg0003` or `b1`)
+  `endId`: Message or block ID marking the end of the range (e.g., `msg0015` or `b2`)
+  `summary`: Your complete summary replacing all content in the range. Include `(bN)` placeholders for any compressed blocks within the range.

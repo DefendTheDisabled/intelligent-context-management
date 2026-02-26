@@ -27,8 +27,15 @@ export interface SessionStats {
 }
 
 export interface CompressSummary {
+    blockId: number
     anchorMessageId: string
     summary: string
+}
+
+export interface MessageIdState {
+    byRawId: Map<string, string>
+    byRef: Map<string, string>
+    nextRef: number
 }
 
 export type PruneOriginSource = "prune" | "distill" | "sweep" | "deduplication" | "supersedeWrites" | "purgeErrors"
@@ -68,6 +75,7 @@ export interface SessionState {
     toolIdList: string[]
     /** Maps dense display IDs (1-indexed) to callIDs. prunableIdMap[0] = callID for display ID 1. */
     prunableIdMap: string[]
+    messageRefs: MessageIdState
     nudgeCounter: number
     lastToolPrune: boolean
     lastManagementSucceeded: boolean

@@ -33,6 +33,11 @@ export interface PersistedSessionState {
     compressSummaries: CompressSummary[]
     stats: SessionStats
     contextAwareness?: PersistedContextAwareness
+    messageRefs?: {
+        byRawId: Record<string, string>
+        byRef: Record<string, string>
+        nextRef: number
+    }
     lastUpdated: string
 }
 
@@ -87,6 +92,11 @@ export async function saveSessionState(
                 criticalActive: sessionState.contextAwareness.criticalActive,
                 managementPhaseActive: sessionState.contextAwareness.managementPhaseActive,
                 performanceCapTriggered: sessionState.contextAwareness.performanceCapTriggered,
+            },
+            messageRefs: {
+                byRawId: Object.fromEntries(sessionState.messageRefs.byRawId),
+                byRef: Object.fromEntries(sessionState.messageRefs.byRef),
+                nextRef: sessionState.messageRefs.nextRef,
             },
             lastUpdated: new Date().toISOString(),
         }
@@ -152,6 +162,17 @@ export async function loadSessionState(
             state.compressSummaries = validSummaries
         } else {
             state.compressSummaries = []
+        }
+
+        // Backward-compat: auto-assign blockIds to legacy summaries
+        let nextBlockId = 1
+        for (const summary of state.compressSummaries) {
+            if (typeof (summary as any).blockId !== "number") {
+                (summary as any).blockId = nextBlockId
+            }
+            if ((summary as any).blockId >= nextBlockId) {
+                nextBlockId = (summary as any).blockId + 1
+            }
         }
 
         logger.info("Loaded session state from disk", {

@@ -13,6 +13,7 @@ import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ensureSessionInitialized } from "./state/state"
+import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 
 /**
  * Extract token usage from the last assistant message and update context awareness state.
@@ -275,6 +276,9 @@ export function createChatMessageTransformHandler(
             return
         }
 
+        // Assign message refs early — establishes msg0000-style IDs for compress boundaries
+        assignMessageRefs(state, output.messages)
+
         updateContextUsage(state, config, logger, output.messages)
         syncToolCache(state, config, logger, output.messages)
         buildToolIdList(state, output.messages, logger)
@@ -288,6 +292,9 @@ export function createChatMessageTransformHandler(
         prune(state, logger, config, output.messages)
 
         insertPruneToolContext(state, config, logger, output.messages)
+
+        // Insert <icm-id> tags into each message (must come after all other injections)
+        insertMessageIdContext(state, config, logger, output.messages)
 
         if (state.sessionId) {
             await logger.saveContext(state.sessionId, output.messages)

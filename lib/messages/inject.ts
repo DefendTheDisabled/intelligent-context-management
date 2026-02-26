@@ -118,7 +118,7 @@ ${content}
 export const wrapCompressContext = (messageCount: number): string => `<compress-context>
 Compress available. Conversation: ${messageCount} messages.
 Compress collapses completed task sequences or exploration phases into summaries.
-Uses text boundaries [startString, endString, topic, summary].
+Use <icm-id> tags as boundaries [startId, endId] with topic and summary.
 </compress-context>`
 
 export const wrapCooldownMessage = (_flags: {
@@ -370,7 +370,7 @@ export const insertPruneToolContext = (
         return
     }
 
-    const combinedContent = contentParts.join("\n")
+    const combinedContent = "\n" + contentParts.join("\n")
 
     const lastUserMessage = getLastUserMessage(messages)
     if (!lastUserMessage) {
@@ -393,11 +393,11 @@ export const insertPruneToolContext = (
     // (Session 30's rejectsTextParts gate caused Anthropic API "tool_use without tool_result"
     // errors because empty modelID fell through to text parts for Claude sessions.)
     if (lastNonIgnoredMessage.info.role === "user") {
-        const textPart = createSyntheticTextPart(lastNonIgnoredMessage, combinedContent)
+        const textPart = createSyntheticTextPart(lastNonIgnoredMessage, combinedContent, `${lastNonIgnoredMessage.info.id}:context`)
         lastNonIgnoredMessage.parts.push(textPart)
     } else {
         const modelID = userInfo.model?.modelID || ""
-        const toolPart = createSyntheticToolPart(lastNonIgnoredMessage, combinedContent, modelID)
+        const toolPart = createSyntheticToolPart(lastNonIgnoredMessage, combinedContent, modelID, `${lastNonIgnoredMessage.info.id}:context`)
         lastNonIgnoredMessage.parts.push(toolPart)
     }
 }

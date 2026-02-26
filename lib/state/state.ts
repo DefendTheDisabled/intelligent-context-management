@@ -64,6 +64,7 @@ export function createSessionState(): SessionState {
         toolParameters: new Map<string, ToolParameterEntry>(),
         toolIdList: [],
         prunableIdMap: [],
+        messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
         nudgeCounter: 0,
         lastToolPrune: false,
         lastManagementSucceeded: false,
@@ -103,6 +104,7 @@ export function resetSessionState(state: SessionState): void {
     state.toolParameters.clear()
     state.toolIdList = []
     state.prunableIdMap = []
+    state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.nudgeCounter = 0
     state.lastToolPrune = false
     state.lastManagementSucceeded = false
@@ -178,5 +180,13 @@ export async function ensureSessionInitialized(
     }
     if (persisted.contextAwareness?.performanceCapTriggered === true) {
         state.contextAwareness.performanceCapTriggered = true
+    }
+
+    if (persisted.messageRefs) {
+        state.messageRefs = {
+            byRawId: new Map(Object.entries(persisted.messageRefs.byRawId || {})),
+            byRef: new Map(Object.entries(persisted.messageRefs.byRef || {})),
+            nextRef: persisted.messageRefs.nextRef ?? 0,
+        }
     }
 }

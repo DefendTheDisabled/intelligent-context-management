@@ -1,19 +1,28 @@
 import { tool } from "@opencode-ai/plugin"
-import type { WithParts, CompressSummary } from "../state"
+import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
 import type { PruneToolContext } from "./types"
+import type { WithParts } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { estimateTokensBatch, getCurrentParams } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
-import {
-    findStringInMessages,
-    collectToolIdsInRange,
-    collectMessageIdsInRange,
-} from "./utils"
 import { sendCompressNotification } from "../ui/notification"
-// Fix 1: search transformed (pruned) view of messages so boundaries match what agent sees
-import { prune as applyPruneTransforms } from "../messages/prune"
+import { assignMessageRefs } from "../message-ids"
+import {
+    addCompressedBlockHeader,
+    allocateBlockId,
+    buildSearchContext,
+    fetchSessionMessages,
+    injectBlockPlaceholders,
+    parseBlockPlaceholders,
+    resolveAnchorMessageId,
+    resolveBoundaryIds,
+    resolveRange,
+    upsertCompressedSummary,
+    validateCompressArgs,
+    validateSummaryPlaceholders,
+} from "./compress-utils"
 
 /**
  * Finds the tool name for a given callID within a message range.
@@ -38,29 +47,34 @@ function getToolNameFromMessages(
 
 const COMPRESS_TOOL_DESCRIPTION = loadPrompt("compress-tool-spec")
 
-// Fix 3: store compress summary prefix at creation time (no longer prepended in prune.ts)
-const COMPRESS_SUMMARY_PREFIX = "[Compressed conversation block]\n\n"
-
 export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof tool> {
     return tool({
         description: COMPRESS_TOOL_DESCRIPTION,
         args: {
             topic: tool.schema
                 .string()
-                .describe("Short label (3-5 words) for display - e.g., 'Auth System Exploration'"),
+                .describe(
+                    "Short label (3-5 words) for display - e.g., 'Auth System Exploration'",
+                ),
             content: tool.schema
                 .object({
-                    startString: tool.schema
+                    startId: tool.schema
                         .string()
-                        .describe("Unique text from conversation marking the beginning of range"),
-                    endString: tool.schema
+                        .describe(
+                            "Message or block ID marking the start of range (e.g., msg0003 or b1)",
+                        ),
+                    endId: tool.schema
                         .string()
-                        .describe("Unique text marking the end of range"),
+                        .describe(
+                            "Message or block ID marking the end of range (e.g., msg0015 or b2)",
+                        ),
                     summary: tool.schema
                         .string()
-                        .describe("Complete technical summary replacing all content in range"),
+                        .describe(
+                            "Complete technical summary replacing all content in range",
+                        ),
                 })
-                .describe("The compression details: boundaries and replacement summary"),
+                .describe("Compression details: ID boundaries and replacement summary"),
         },
         async execute(args, toolCtx) {
             const { client, state, logger } = ctx
@@ -73,103 +87,33 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 metadata: {},
             })
 
-            const { topic, content } = args
-            const { startString, endString, summary } = content || {}
+            // 1. Parse + validate args
+            const compressArgs = args as CompressToolArgs
+            validateCompressArgs(compressArgs)
 
-            if (!topic || typeof topic !== "string") {
-                throw new Error("topic is required and must be a non-empty string")
-            }
-            if (!startString || typeof startString !== "string") {
-                throw new Error("content.startString is required and must be a non-empty string")
-            }
-            if (!endString || typeof endString !== "string") {
-                throw new Error("content.endString is required and must be a non-empty string")
-            }
-            if (!summary || typeof summary !== "string") {
-                throw new Error("content.summary is required and must be a non-empty string")
-            }
+            // 2. Fetch raw messages
+            const rawMessages = await fetchSessionMessages(client, sessionId)
 
-            logger.info("Compress tool invoked")
-            // logger.info(
-            //     JSON.stringify({
-            //         startString: startString?.substring(0, 50) + "...",
-            //         endString: endString?.substring(0, 50) + "...",
-            //         topic: topic,
-            //         summaryLength: summary?.length,
-            //     }),
-            // )
+            await ensureSessionInitialized(client, state, sessionId, logger, rawMessages)
 
-            const messagesResponse = await client.session.messages({
-                path: { id: sessionId },
-            })
-            const messages: WithParts[] = messagesResponse.data || messagesResponse
+            // 3. Assign message refs (ensures refs are current)
+            assignMessageRefs(state, rawMessages)
 
-            await ensureSessionInitialized(client, state, sessionId, logger, messages)
+            // 4. Build search context
+            const searchContext = buildSearchContext(state, rawMessages)
 
-            // Fix 1: Search the transformed (pruned) view of messages.
-            // The agent sees the transformed view (with pruned outputs replaced, compress
-            // summaries injected), so boundary strings must be found in that same view.
-            const transformedMessages = structuredClone(messages) as WithParts[]
-            applyPruneTransforms(state, logger, ctx.config, transformedMessages)
-
-            const startResult = findStringInMessages(
-                transformedMessages,
-                startString,
-                logger,
-                "startString",
-            )
-            const endResult = findStringInMessages(
-                transformedMessages,
-                endString,
-                logger,
-                "endString",
+            // 5. Resolve boundary IDs
+            const { startReference, endReference } = resolveBoundaryIds(
+                searchContext,
+                state,
+                compressArgs.content.startId,
+                compressArgs.content.endId,
             )
 
-            // Fix 1: Map transformed message indices back to raw message indices.
-            // The transformed view may have different indices due to removed/injected messages.
-            let rawStartIndex = messages.findIndex((m) => m.info.id === startResult.messageId)
-            let rawEndIndex = messages.findIndex((m) => m.info.id === endResult.messageId)
+            // 6. Resolve range
+            const range = resolveRange(searchContext, startReference, endReference)
 
-            // Fix 1: Fallback for synthetic compress summary messages.
-            // If a boundary was found in an injected summary text that doesn't exist
-            // in raw messages, resolve back to the summary's anchor message.
-            if (rawStartIndex === -1) {
-                const s = state.compressSummaries.find((s) => s.summary.includes(startString))
-                if (s) {
-                    rawStartIndex = messages.findIndex((m) => m.info.id === s.anchorMessageId)
-                }
-            }
-            if (rawEndIndex === -1) {
-                const s = state.compressSummaries.find((s) => s.summary.includes(endString))
-                if (s) {
-                    rawEndIndex = messages.findIndex((m) => m.info.id === s.anchorMessageId)
-                }
-            }
-
-            if (rawStartIndex === -1 || rawEndIndex === -1) {
-                throw new Error(`Failed to map boundary matches back to raw messages`)
-            }
-
-            if (rawStartIndex > rawEndIndex) {
-                throw new Error(
-                    `startString appears after endString in the conversation. Start must come before end.`,
-                )
-            }
-
-            // All subsequent operations use raw indices against raw messages
-            const containedToolIds = collectToolIdsInRange(
-                messages,
-                rawStartIndex,
-                rawEndIndex,
-            )
-
-            const containedMessageIds = collectMessageIdsInRange(
-                messages,
-                rawStartIndex,
-                rawEndIndex,
-            )
-
-            // Filter out compress-protected tools from range.
+            // 7. ICM: Filter protected tool messages from range
             // Separate from the global protectedTools (which guards distill/prune/sweep),
             // this list is specific to compress's range-based operations. Default: ["task"]
             // to protect irreplaceable subagent returns. Set to [] in config to revert
@@ -178,11 +122,11 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             const protectedToolIds = new Set<string>()
             const prunableToolIds: string[] = []
 
-            for (const toolCallId of containedToolIds) {
+            for (const toolCallId of range.toolIds) {
                 const toolName = getToolNameFromMessages(
-                    messages,
-                    rawStartIndex,
-                    rawEndIndex,
+                    rawMessages,
+                    startReference.rawIndex,
+                    endReference.rawIndex,
                     toolCallId,
                 )
                 if (toolName && protectedTools.includes(toolName)) {
@@ -202,8 +146,8 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // unprotected (or the message has no tool parts). Messages containing
             // any protected tool part must be preserved to keep that content in context.
             const prunableMessageIds: string[] = []
-            for (const msgId of containedMessageIds) {
-                const msg = messages.find((m) => m.info.id === msgId)
+            for (const msgId of range.messageIds) {
+                const msg = rawMessages.find((m) => m.info.id === msgId)
                 if (!msg) {
                     prunableMessageIds.push(msgId)
                     continue
@@ -220,10 +164,52 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 }
             }
 
-            // Fix 8: Filter out IDs already pruned by previous operations (avoid double-counting tokens).
+            // 8. Resolve anchor message ID
+            const anchorMessageId = resolveAnchorMessageId(range.startReference)
+
+            // 9-10. Parse and validate block placeholders from summary
+            const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
+            validateSummaryPlaceholders(
+                parsedPlaceholders,
+                range.requiredBlockIds,
+                range.startReference,
+                range.endReference,
+                searchContext.summaryByBlockId,
+            )
+
+            // 11. Inject block placeholders
+            const injected = injectBlockPlaceholders(
+                compressArgs.content.summary,
+                parsedPlaceholders,
+                searchContext.summaryByBlockId,
+                range.startReference,
+                range.endReference,
+            )
+
+            // 12. Allocate block ID
+            const blockId = allocateBlockId(state.compressSummaries)
+
+            // 13. Build final summary with header
+            const storedSummary = addCompressedBlockHeader(blockId, injected.expandedSummary)
+
+            // 14. Upsert compressed summary
+            state.compressSummaries = upsertCompressedSummary(
+                state.compressSummaries,
+                blockId,
+                anchorMessageId,
+                storedSummary,
+                injected.consumedBlockIds,
+            )
+
+            // 15. Apply message/tool ID tracking to prune state (Set-based)
+            // Filter out IDs already pruned by previous operations (avoid double-counting tokens).
             // Adding already-present IDs to a Set is idempotent, so we still add all to state.prune.
-            const newToolIds = prunableToolIds.filter((id) => !state.prune.toolIds.has(id))
-            const newMessageIds = prunableMessageIds.filter((id) => !state.prune.messageIds.has(id))
+            const newToolIds = prunableToolIds.filter(
+                (id) => !state.prune.toolIds.has(id),
+            )
+            const newMessageIds = prunableMessageIds.filter(
+                (id) => !state.prune.messageIds.has(id),
+            )
 
             for (const id of prunableToolIds) {
                 state.prune.toolIds.add(id)
@@ -232,31 +218,11 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 state.prune.messageIds.add(id)
             }
 
-            // Remove any existing summaries whose anchors are now inside this range
-            // This prevents duplicate injections when a larger compress subsumes a smaller one.
-            // Uses prunableMessageIds — only summaries anchored to actually-pruned messages
-            // should be removed. Summaries anchored to preserved (protected) messages stay.
-            const removedSummaries = state.compressSummaries.filter((s) =>
-                prunableMessageIds.includes(s.anchorMessageId),
-            )
-            if (removedSummaries.length > 0) {
-                state.compressSummaries = state.compressSummaries.filter(
-                    (s) => !prunableMessageIds.includes(s.anchorMessageId),
-                )
-            }
-
-            // Fix 3: Store prefix at creation time so prune.ts doesn't need to prepend it
-            const compressSummary: CompressSummary = {
-                anchorMessageId: startResult.messageId,
-                summary: COMPRESS_SUMMARY_PREFIX + summary,
-            }
-            state.compressSummaries.push(compressSummary)
-
-            // Fix 8: Estimate tokens only for NEW (not previously pruned) content.
+            // Estimate tokens only for NEW (not previously pruned) content.
             // Collect text content from new message IDs and estimate tool tokens from new tool IDs.
             const newContents: string[] = []
             for (const msgId of newMessageIds) {
-                const msg = messages.find((m) => m.info.id === msgId)
+                const msg = rawMessages.find((m) => m.info.id === msgId)
                 if (!msg) continue
                 const parts = Array.isArray(msg.parts) ? msg.parts : []
                 for (const part of parts) {
@@ -266,10 +232,14 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 }
             }
             // Estimate tool tokens for newly-pruned tools only
-            for (const msg of messages) {
+            for (const msg of rawMessages) {
                 const parts = Array.isArray(msg.parts) ? msg.parts : []
                 for (const part of parts) {
-                    if (part.type === "tool" && part.callID && newToolIds.includes(part.callID)) {
+                    if (
+                        part.type === "tool" &&
+                        part.callID &&
+                        newToolIds.includes(part.callID)
+                    ) {
                         const toolState = part.state as any
                         if (toolState?.input) {
                             newContents.push(
@@ -278,13 +248,19 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                                     : JSON.stringify(toolState.input),
                             )
                         }
-                        if (toolState?.status === "completed" && toolState?.output) {
+                        if (
+                            toolState?.status === "completed" &&
+                            toolState?.output
+                        ) {
                             newContents.push(
                                 typeof toolState.output === "string"
                                     ? toolState.output
                                     : JSON.stringify(toolState.output),
                             )
-                        } else if (toolState?.status === "error" && toolState?.error) {
+                        } else if (
+                            toolState?.status === "error" &&
+                            toolState?.error
+                        ) {
                             newContents.push(
                                 typeof toolState.error === "string"
                                     ? toolState.error
@@ -299,10 +275,16 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             state.stats.pruneTokenCounter += estimatedCompressedTokens
 
             // Construct raw-index result objects for notification
-            const rawStartResult = { messageId: startResult.messageId, messageIndex: rawStartIndex }
-            const rawEndResult = { messageId: endResult.messageId, messageIndex: rawEndIndex }
+            const rawStartResult = {
+                messageId: getBoundaryMessageId(startReference),
+                messageIndex: startReference.rawIndex,
+            }
+            const rawEndResult = {
+                messageId: getBoundaryMessageId(endReference),
+                messageIndex: endReference.rawIndex,
+            }
 
-            const currentParams = getCurrentParams(state, messages, logger)
+            const currentParams = getCurrentParams(state, rawMessages, logger)
             await sendCompressNotification(
                 client,
                 logger,
@@ -311,11 +293,11 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 sessionId,
                 prunableToolIds,
                 prunableMessageIds,
-                topic,
-                summary,
+                compressArgs.topic,
+                injected.expandedSummary,
                 rawStartResult,
                 rawEndResult,
-                messages.length,
+                rawMessages.length,
                 currentParams,
             )
 
@@ -323,33 +305,33 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             state.stats.pruneTokenCounter = 0
             state.nudgeCounter = 0
 
-            // logger.info("Compress range created", {
-            //     startMessageId: startResult.messageId,
-            //     endMessageId: endResult.messageId,
-            //     toolIdsRemoved: containedToolIds.length,
-            //     messagesInRange: containedMessageIds.length,
-            //     estimatedTokens: estimatedCompressedTokens,
-            // })
-
             saveSessionState(state, logger).catch((err) =>
                 logger.error("Failed to persist state", { error: err.message }),
             )
 
-            const messagesCompressed = rawEndIndex - rawStartIndex + 1
+            // 19. Return result
+            const messagesCompressed =
+                endReference.rawIndex - startReference.rawIndex + 1
             let compressResult = `Compressed ${messagesCompressed} messages (${prunableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} protected tool output(s) preserved within range.`
             }
 
-            // Post-operation utilization feedback — gives agent a stopping signal
+            // 16-17. ICM: Post-operation utilization feedback + turn-lag writeback
             const lastTokens = state.contextAwareness.lastTokenCount
             const contextLimit = state.modelContextLimit
             if (lastTokens !== null && contextLimit && contextLimit > 0) {
-                const approxNewTokens = Math.max(0, lastTokens - estimatedCompressedTokens)
-                const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
+                const approxNewTokens = Math.max(
+                    0,
+                    lastTokens - estimatedCompressedTokens,
+                )
+                const approxNewPct = Math.round(
+                    (approxNewTokens / contextLimit) * 100,
+                )
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
                 // Estimate remaining before compaction after this operation
-                const usable = state.contextAwareness.usableCapacity ?? contextLimit
+                const usable =
+                    state.contextAwareness.usableCapacity ?? contextLimit
                 const approxRemaining = Math.max(0, usable - approxNewTokens)
                 compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
 
@@ -363,4 +345,22 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             return compressResult
         },
     })
+}
+
+function getBoundaryMessageId(reference: BoundaryReference): string {
+    if (reference.kind === "message") {
+        if (!reference.messageId) {
+            throw new Error(
+                "Failed to map boundary matches back to raw messages",
+            )
+        }
+        return reference.messageId
+    }
+
+    if (!reference.anchorMessageId) {
+        throw new Error(
+            "Failed to map boundary matches back to raw messages",
+        )
+    }
+    return reference.anchorMessageId
 }
