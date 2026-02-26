@@ -66,8 +66,11 @@ export interface SessionState {
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>
     toolIdList: string[]
+    /** Maps dense display IDs (1-indexed) to callIDs. prunableIdMap[0] = callID for display ID 1. */
+    prunableIdMap: string[]
     nudgeCounter: number
     lastToolPrune: boolean
+    lastManagementSucceeded: boolean
     lastCompaction: number
     currentTurn: number
     variant: string | undefined

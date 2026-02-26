@@ -190,7 +190,8 @@ const buildPrunableToolsList = (
     logger: Logger,
 ): string => {
     const lines: string[] = []
-    const toolIdList = state.toolIdList
+    // Rebuild dense ID mapping fresh each hook call
+    const prunableIdMap: string[] = []
 
     state.toolParameters.forEach((toolParameterEntry, toolCallId) => {
         if (state.prune.toolIds.has(toolCallId)) {
@@ -210,14 +211,18 @@ const buildPrunableToolsList = (
             return
         }
 
-        const numericId = toolIdList.indexOf(toolCallId)
-        if (numericId === -1) {
+        if (!state.toolIdList.includes(toolCallId)) {
             logger.warn(`Tool in cache but not in toolIdList - possible stale entry`, {
                 toolCallId,
                 tool: toolParameterEntry.tool,
             })
             return
         }
+
+        // Assign dense sequential ID (1-indexed for display)
+        prunableIdMap.push(toolCallId)
+        const denseId = prunableIdMap.length // 1-indexed
+
         const paramKey = extractParameterKey(toolParameterEntry.tool, toolParameterEntry.parameters)
         const description = paramKey
             ? `${toolParameterEntry.tool}, ${paramKey}`
@@ -226,11 +231,14 @@ const buildPrunableToolsList = (
             toolParameterEntry.tokenCount !== undefined
                 ? ` (~${toolParameterEntry.tokenCount} tokens)`
                 : ""
-        lines.push(`${numericId}: ${description}${tokenSuffix}`)
+        lines.push(`${denseId}: ${description}${tokenSuffix}`)
         logger.debug(
-            `Prunable tool found - ID: ${numericId}, Tool: ${toolParameterEntry.tool}, Call ID: ${toolCallId}`,
+            `Prunable tool found - Dense ID: ${denseId}, Tool: ${toolParameterEntry.tool}, Call ID: ${toolCallId}`,
         )
     })
+
+    // Store mapping on state for validation in prune/distill tools
+    state.prunableIdMap = prunableIdMap
 
     if (lines.length === 0) {
         return ""
@@ -305,7 +313,7 @@ export const insertPruneToolContext = (
     }
 
     if (anyToolEnabled) {
-        if (state.lastToolPrune) {
+        if (state.lastToolPrune && state.lastManagementSucceeded) {
             logger.debug("Last tool was prune - injecting cooldown message")
             contentParts.push(getCooldownMessage(config))
         } else {

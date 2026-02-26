@@ -44,8 +44,10 @@ export function resetOnCompaction(state: SessionState): void {
     state.prune.origins = new Map()
     state.compressSummaries = []
     state.toolIdList = []
+    state.prunableIdMap = []
     state.nudgeCounter = 0
     state.lastToolPrune = false
+    state.lastManagementSucceeded = false
 
     // DO NOT RESET:
     // - state.contextAwareness.activated  (survives compaction — key invariant)

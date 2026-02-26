@@ -24,6 +24,9 @@ export async function executePruneOperation(
     const { client, state, logger, config, workingDirectory } = ctx
     const sessionId = toolCtx.sessionID
 
+    // Assume failure until successful processing proves otherwise
+    state.lastManagementSucceeded = false
+
     logger.info(`${toolName} tool invoked`)
     logger.info(JSON.stringify(reason ? { ids, reason } : { ids }))
 
@@ -54,61 +57,64 @@ export async function executePruneOperation(
 
     const currentParams = getCurrentParams(state, messages, logger)
 
-    const toolIdList = state.toolIdList
+    const prunableIdMap = state.prunableIdMap
 
-    const validNumericIds: number[] = []
+    const validCallIds: string[] = []
     const skippedIds: string[] = []
 
-    // Validate and filter IDs
-    for (const index of numericToolIds) {
-        // Validate that index is within bounds
-        if (index < 0 || index >= toolIdList.length) {
-            logger.debug(`Rejecting prune request - index out of bounds: ${index}`)
-            skippedIds.push(index.toString())
+    // Validate and filter IDs — dense IDs are 1-indexed, map via prunableIdMap
+    for (const denseId of numericToolIds) {
+        const index = denseId - 1 // Convert 1-indexed display ID to 0-indexed array position
+
+        // Validate that index is within bounds of the dense map
+        if (index < 0 || index >= prunableIdMap.length) {
+            logger.debug(`Rejecting prune request - dense ID out of bounds: ${denseId}`)
+            skippedIds.push(denseId.toString())
             continue
         }
 
-        const id = toolIdList[index]
-        const metadata = state.toolParameters.get(id)
+        const callId = prunableIdMap[index]
+        const metadata = state.toolParameters.get(callId)
 
-        // Validate that all IDs exist in cache and aren't protected
-        // (rejects hallucinated IDs and turn-protected tools not shown in <prunable-tools>)
+        // Validate that the callID still exists in cache
+        // (prunableIdMap entries are pre-filtered, but defend against stale maps)
         if (!metadata) {
             logger.debug(
-                "Rejecting prune request - ID not in cache (turn-protected or hallucinated)",
-                { index, id },
+                "Rejecting prune request - callID not in cache (stale prunableIdMap entry)",
+                { denseId, callId },
             )
-            skippedIds.push(index.toString())
+            skippedIds.push(denseId.toString())
             continue
         }
 
+        // Defense-in-depth: re-check protection even though prunableIdMap is pre-filtered
         const allProtectedTools = config.tools.settings.protectedTools
         if (allProtectedTools.includes(metadata.tool)) {
             logger.debug("Rejecting prune request - protected tool", {
-                index,
-                id,
+                denseId,
+                callId,
                 tool: metadata.tool,
             })
-            skippedIds.push(index.toString())
+            skippedIds.push(denseId.toString())
             continue
         }
 
         const filePaths = getFilePathsFromParameters(metadata.tool, metadata.parameters)
         if (isProtected(filePaths, config.protectedFilePatterns)) {
             logger.debug("Rejecting prune request - protected file path", {
-                index,
-                id,
+                denseId,
+                callId,
                 tool: metadata.tool,
                 filePaths,
             })
-            skippedIds.push(index.toString())
+            skippedIds.push(denseId.toString())
             continue
         }
 
-        validNumericIds.push(index)
+        validCallIds.push(callId)
     }
 
-    if (validNumericIds.length === 0) {
+    if (validCallIds.length === 0) {
         const errorMsg =
             skippedIds.length > 0
                 ? `Invalid IDs provided: [${skippedIds.join(", ")}]. Only use numeric IDs from the <prunable-tools> list.`
@@ -116,7 +122,10 @@ export async function executePruneOperation(
         throw new Error(errorMsg)
     }
 
-    const pruneToolIds: string[] = validNumericIds.map((index) => toolIdList[index])
+    // At least one ID validated — mark as successful
+    state.lastManagementSucceeded = true
+
+    const pruneToolIds: string[] = validCallIds
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
     const originSource = toolName.toLowerCase() as PruneOriginSource
     for (const id of pruneToolIds) {
