@@ -7,6 +7,21 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 35] - 2026-02-25 — Dense Sequential Prunable-Tools IDs + Cooldown Fix
+
+### Changed
+- **Dense sequential numbering for prunable-tools list**: Replaced scattered positional IDs (e.g., 46, 57, 58, 59, 60, 61) with dense 1-indexed sequential IDs (1, 2, 3, 4, 5, 6). Models were hallucinating IDs in the sparse gaps between prunable positions — with 11 protected tool types, only a few of 85+ positions were actually prunable. New `prunableIdMap` on state bridges the display layer (`buildPrunableToolsList` in inject.ts) and validation layer (`executePruneOperation` in prune-shared.ts). Map is rebuilt fresh each time the prunable-tools list is generated; during cooldown (when the list isn't shown), the map is intentionally not rebuilt. `toolIdList` and all strategies remain unchanged. (`lib/messages/inject.ts`, `lib/tools/prune-shared.ts`, `lib/state/types.ts`, `lib/state/state.ts`, `lib/state/utils.ts`)
+
+### Fixed
+- **Cooldown no longer fires after failed management operations**: Previously, `lastToolPrune` triggered cooldown after ANY management tool execution, including failures where all IDs were rejected. This created a failure cascade: model fails → prunable-tools list hidden by cooldown → model retries blind → fails again. New `lastManagementSucceeded` flag is set `false` at `executePruneOperation` entry and `true` only after at least one ID validates successfully. Cooldown condition now requires both `lastToolPrune && lastManagementSucceeded`. Failed operations leave the prunable-tools list visible for retry. (`lib/messages/inject.ts`, `lib/tools/prune-shared.ts`, `lib/state/types.ts`, `lib/state/state.ts`, `lib/state/utils.ts`)
+
+### Design Notes
+- **Dense IDs are display-only**: Internal systems (strategies, tool cache, prune sets) continue using callIDs. The dense numbering exists solely between display generation and tool validation — a mapping layer, not an architectural change.
+- **Cooldown fix covers prune and distill** (both use `executePruneOperation`). Compress has a separate code path — if compress failures also need cooldown bypass, that would be a follow-on task.
+- **Validation**: Associate-Codex and Associate-Opus independently reviewed all 5 modified files against the handoff specification. Codex flagged that `prunableIdMap` isn't rebuilt during cooldown; Opus classified this as correct (pre-existing behavior, map has no consumer during cooldown). User confirmed: cooldown signals management phase is over — rebuilding the map during cooldown is unnecessary computation.
+
+---
+
 ## [Session 33] - 2026-02-24 — Critical Bug Fix: rejectsTextParts Injection Gate
 
 ### Fixed
