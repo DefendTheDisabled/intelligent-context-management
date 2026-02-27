@@ -7,17 +7,22 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
-## [Session 39] - 2026-02-26 — Context-Info Turn-Lag Fix + Token Scan Bug Fix
+## [Session 39] - 2026-02-26 — Context-Info Turn-Lag Fix + Token Scan + Persistence Re-Arming
 
 ### Fixed
 - **Context-info turn-lag after management operations**: After ICM management tools (prune, distill, compress) executed, `updateContextUsage()` overwrote tool writeback estimates with stale API tokens from the step that called the tool. This caused context_info to show pre-management utilization for one step, leading agents to distrust post-op feedback and over-manage. Fix: writeback guard — when `lastStepHadManagementTool=true` AND state has writeback values, skip API token overwrite and run all threshold logic with estimated values. Self-corrects on next step when fresh API data arrives. (`lib/hooks.ts`)
 
 - **Token scan condition fails with efficient prompt caching (latent bug, exposed by Session 38 cooldown)**: `updateContextUsage()` scanned backward for the last assistant message with `tokens.input > 0`. Anthropic's `tokens.input` excludes cached tokens — when caching is efficient (all input served from cache), `input = 0`. The scan skipped recent assistants and found older pre-management messages with stale token data (~93% thresholdPct), causing: (1) `stepsSinceManagement` reset to 0 every affected step, preventing sunset countdown from ever reaching 6; (2) management phase re-arming after cooldown cleared it. Fix: changed scan condition to `tokens.output > 0` — output is always >0 (model always generates output tokens). Matches `getCurrentTokenUsage` in strategies/utils.ts which already used `output > 0`. (`lib/hooks.ts`)
 
+- **Management-phase re-arming via persistence (exposed by Session 38 cooldown)**: `managementPhaseActive` was restored from persisted state on session re-initialization, but its companion fields (`stepsSinceManagement`, `cooldownPending`, `lastStepHadManagementTool`) were NOT persisted. When cooldown cleared the flag in memory, session re-initialization (triggered by subagent task switching) loaded the stale `true` from disk, re-arming the management phase at any thresholdPct — regardless of the 90% entry condition. Fix: removed `managementPhaseActive` from persistence restoration. The phase re-enters naturally via `updateContextUsage()` when thresholdPct genuinely reaches 90%. Root cause identified by unanimous consensus of Associate-Opus, Associate-Gemini, and Associate-Codex. (`lib/state/state.ts`)
+
 ### Added
 - **Post-management acknowledgment signal**: When context_info displays writeback estimates (post-management step), values are prefixed with `~` and compaction suffix includes ", post-management estimate". Example: `[context: ~115K/200K tokens (~57%) | ~43K before compaction, post-management estimate]`. Distinguishes estimated from authoritative data so agents can calibrate trust. (`lib/messages/inject.ts`)
 
+- **Standardized context loading test** (`testing/ctx-load/`): 6-phase lifecycle test protocol with 7 calibrated filler files (~130K tokens). Exercises full lifecycle: dormant → advisory → management-phase → active management (distill → prune → compress) → sunset → cooldown → dormant. Includes observation templates and pass/fail criteria. (`testing/ctx-load/test-prompt.md`)
+
 ### Design Notes
+- **Full lifecycle test PASSED**: All three Session 39 fixes verified in isolated test. Dormant silence below threshold, correct management-phase activation at ~90% thresholdPct, post-management estimates with `~` prefix, and clean dormant return after 8 sunset turns with zero injections.
 - **Dual-denominator system confirmed working**: `displayPct` uses contextLimit/200K (matches TUI, shown to model), `thresholdPct` uses usableCapacity/168K (internal threshold comparisons), "before compaction" uses usableCapacity. Both signals present — agents get TUI-aligned percentage AND real operational headroom.
 - **Cooldown utilization already works by construction**: `buildContextStatus()` pushes to contentParts before the cooldown branch in `insertPruneToolContext()`. No code change needed — agents see utilization data alongside cooldown message.
 - **Automatic strategies don't need turn-lag compensation**: Typical savings 0-5K tokens/step (<2.5%), no conflicting signals, no writeback.
