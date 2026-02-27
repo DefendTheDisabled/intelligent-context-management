@@ -5,7 +5,11 @@ import type { WithParts } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
-import { estimateTokensBatch, getCurrentParams } from "../strategies/utils"
+import {
+    countTokens,
+    estimateTokensBatch,
+    getCurrentParams,
+} from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
@@ -219,16 +223,22 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             }
 
             // Estimate tokens only for NEW (not previously pruned) content.
-            // Collect text content from new message IDs and estimate tool tokens from new tool IDs.
+            // Collect text AND reasoning content from new message IDs,
+            // plus tool tokens from new tool IDs.
             const newContents: string[] = []
+            let thinkingPartCount = 0
             for (const msgId of newMessageIds) {
                 const msg = rawMessages.find((m) => m.info.id === msgId)
                 if (!msg) continue
                 const parts = Array.isArray(msg.parts) ? msg.parts : []
                 for (const part of parts) {
-                    if (part.type === "text" && typeof part.text === "string") {
+                    if (
+                        (part.type === "text" || part.type === "reasoning") &&
+                        typeof part.text === "string"
+                    ) {
                         newContents.push(part.text)
                     }
+                    if (part.type === "reasoning") thinkingPartCount++
                 }
             }
             // Estimate tool tokens for newly-pruned tools only
@@ -270,7 +280,18 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                     }
                 }
             }
-            const estimatedCompressedTokens = estimateTokensBatch(newContents)
+            // Structural overhead: API counts message wrappers, tool IDs, and
+            // content block markers that aren't included in text content.
+            // Constants are empirically derived from Anthropic API token accounting.
+            const MSG_OVERHEAD = 15 // per message: role, content array, JSON syntax
+            const TOOL_OVERHEAD = 65 // per tool cycle: tool_use + tool_result wrappers, base64 IDs
+            const THINKING_OVERHEAD = 12 // per thinking block: content block wrapper
+            const structuralOverhead =
+                newMessageIds.length * MSG_OVERHEAD +
+                newToolIds.length * TOOL_OVERHEAD +
+                thinkingPartCount * THINKING_OVERHEAD
+            const estimatedCompressedTokens =
+                estimateTokensBatch(newContents) + structuralOverhead
 
             state.stats.pruneTokenCounter += estimatedCompressedTokens
 
@@ -321,9 +342,13 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             const lastTokens = state.contextAwareness.lastTokenCount
             const contextLimit = state.modelContextLimit
             if (lastTokens !== null && contextLimit && contextLimit > 0) {
+                // Net savings = removed tokens - summary replacement tokens.
+                // The summary replaces the compressed messages, so its tokens
+                // must be added back to the remaining estimate.
+                const summaryTokens = countTokens(storedSummary)
                 const approxNewTokens = Math.max(
                     0,
-                    lastTokens - estimatedCompressedTokens,
+                    lastTokens - estimatedCompressedTokens + summaryTokens,
                 )
                 const approxNewPct = Math.round(
                     (approxNewTokens / contextLimit) * 100,

@@ -72,25 +72,18 @@ export function estimateTokensBatch(texts: string[]): number {
 export function extractToolContent(part: any): string[] {
     const contents: string[] = []
 
-    if (part.tool === "question") {
-        const questions = part.state?.input?.questions
-        if (questions !== undefined) {
-            const content = typeof questions === "string" ? questions : JSON.stringify(questions)
-            contents.push(content)
-        }
-        return contents
+    // Extract tool input for ALL tools (not just edit/write/question).
+    // Tool inputs contribute to context tokens and must be counted
+    // when estimating savings from pruning.
+    if (part.state?.input) {
+        const inputContent =
+            typeof part.state.input === "string"
+                ? part.state.input
+                : JSON.stringify(part.state.input)
+        contents.push(inputContent)
     }
 
-    if (part.tool === "edit" || part.tool === "write") {
-        if (part.state?.input) {
-            const inputContent =
-                typeof part.state.input === "string"
-                    ? part.state.input
-                    : JSON.stringify(part.state.input)
-            contents.push(inputContent)
-        }
-    }
-
+    // Extract tool output or error
     if (part.state?.status === "completed" && part.state?.output) {
         const content =
             typeof part.state.output === "string"
@@ -120,6 +113,7 @@ export const calculateTokensSaved = (
 ): number => {
     try {
         const contents: string[] = []
+        let toolCount = 0
         for (const msg of messages) {
             if (isMessageCompacted(state, msg)) {
                 continue
@@ -130,9 +124,13 @@ export const calculateTokensSaved = (
                     continue
                 }
                 contents.push(...extractToolContent(part))
+                toolCount++
             }
         }
-        return estimateTokensBatch(contents)
+        // Structural overhead: API counts tool_use + tool_result wrappers,
+        // base64 IDs, and content block markers not in text content.
+        const TOOL_OVERHEAD = 65
+        return estimateTokensBatch(contents) + toolCount * TOOL_OVERHEAD
     } catch (error: any) {
         return 0
     }
