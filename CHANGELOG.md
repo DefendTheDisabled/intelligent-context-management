@@ -7,6 +7,24 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 40] - 2026-02-27 — Token Estimation Accuracy Improvements
+
+### Fixed
+- **Compress estimation misses reasoning/thinking parts (~17K impact)**: `compress.ts` content collection only checked `type === "text"`, missing `type === "reasoning"` parts entirely. When assistant messages with thinking blocks were compressed, the thinking tokens were freed but not counted in the savings estimate. Fix: collect both `"text"` and `"reasoning"` part types. (`lib/tools/compress.ts`)
+
+- **Tool input args not counted for most tools (~2-4K impact)**: `extractToolContent` in `strategies/utils.ts` only extracted input for `question`, `edit`, and `write` tools. All other tools (mcp_task, mcp_bash, mcp_read, etc.) had their inputs ignored. Fix: extract `part.state.input` for ALL tools uniformly. (`lib/strategies/utils.ts`)
+
+- **Compress summary replacement tokens not accounted for**: Compress writeback formula was `lastTokens - estimatedRemovedTokens`, but the summary that replaces compressed messages adds tokens back. Fix: `lastTokens - estimatedRemovedTokens + summaryTokens`. Partially masked other estimation errors by making estimates appear closer to actual than they were. (`lib/tools/compress.ts`)
+
+### Added
+- **Structural overhead constants in token estimation (~4-5K impact)**: API token counts include message wrappers, tool_use/tool_result JSON structures, base64 IDs, and content block markers not present in text content. Added empirically-derived constants: MSG_OVERHEAD=15 (per message), TOOL_OVERHEAD=65 (per tool cycle), THINKING_OVERHEAD=12 (per thinking block). Applied in both compress estimation and `calculateTokensSaved`. (`lib/tools/compress.ts`, `lib/strategies/utils.ts`)
+
+### Design Notes
+- **Three-system analysis**: Investigated token counting across Anthropic API, OpenCode, and ICM. Key discoveries: (1) `tokens.reasoning=0` for Opus 4.6 — thinking tokens counted in input/cache, not reasoning field; (2) TUI and ICM formulas are identical; (3) thinking blocks persist in conversation and are marked non-cacheable; (4) stable cache prefix = 34,413 tokens across all logs. Analysis relay file: `2026-02-27T01-00_report_token-estimation-systems-analysis.md`.
+- **Cumulative impact**: All gaps underestimate savings (overestimate remaining tokens). Combined ~31K token improvement expected. Observed discrepancy was ICM=124K vs TUI=83.5K (40K gap); remaining ~9K gap is from text/reasoning of fully-removed messages (P2, deferred — requires restructuring prune flow).
+
+---
+
 ## [Session 39] - 2026-02-26 — Context-Info Turn-Lag Fix + Token Scan + Persistence Re-Arming
 
 ### Fixed
