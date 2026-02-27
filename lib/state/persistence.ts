@@ -90,7 +90,7 @@ export async function saveSessionState(
                 usableCapacity: sessionState.contextAwareness.usableCapacity,
                 activated: sessionState.contextAwareness.activated,
                 criticalActive: sessionState.contextAwareness.criticalActive,
-                managementPhaseActive: sessionState.contextAwareness.managementPhaseActive,
+                managementPhaseActive: sessionState.contextAwareness.managementPhaseActive, // Written but NOT restored — see state.ts for rationale
                 performanceCapTriggered: sessionState.contextAwareness.performanceCapTriggered,
             },
             messageRefs: {

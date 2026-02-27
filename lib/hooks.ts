@@ -51,6 +51,8 @@ function updateContextUsage(
         if (msg.info.role !== "assistant") continue
 
         const assistantInfo = msg.info as any
+        // MUST use output > 0, NOT input > 0. Anthropic's input excludes cached tokens
+        // and can be 0 with efficient caching, causing scan to skip recent messages.
         if (assistantInfo.tokens?.output != null && assistantInfo.tokens.output > 0) {
             const inputTokens = assistantInfo.tokens.input
             const cacheRead = assistantInfo.tokens?.cache?.read ?? 0
