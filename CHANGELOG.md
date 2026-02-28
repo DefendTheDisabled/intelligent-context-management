@@ -7,6 +7,24 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 44] - 2026-02-28 — Sunset Counter Lifecycle Fix
+
+### Fixed
+- **Sunset counter never advanced after successful management**: `stepsSinceManagement` counter used `lastManagementSucceeded` (per-tool-invocation lifecycle — persists until next tool call) to decide whether to reset. After any successful prune/distill, the flag stayed `true` across all subsequent non-management steps, resetting the counter to 0 every step. Sunset could never reach 6, so the management phase never exited within an agentic loop. (`lib/hooks.ts`)
+
+  **Fix**: Combine `lastStepHadManagementTool` (per-step, recomputed every transform) AND `lastManagementSucceeded` (success filter) for counter reset. Both conditions required: this step had a management tool AND it succeeded. Sunset expiry guard also changed from `!lastManagementSucceeded` to `!lastStepHadManagementTool` — prevents sunset from firing on a step where the agent has an active management tool (even if it failed).
+
+  **Root cause**: Session 42 commit `6656526` changed the counter reset from `lastStepHadManagementTool` (correct per-step lifecycle) to `lastManagementSucceeded` alone (wrong lifecycle — per-invocation, not per-step). The intent was correct (failed attempts shouldn't reset counter), but the implementation conflated "this step had successful management" with "the most recent management in session history was successful."
+
+- **compress.ts missing `lastManagementSucceeded = false` at invocation start**: Prune/distill (via `prune-shared.ts` L28) set `lastManagementSucceeded = false` at invocation start ("assume failure until success proves otherwise"). Compress did not, leaving a stale `true` from a prior prune if compress then failed. Added the same pattern for consistency. (`lib/tools/compress.ts`)
+
+### Design Notes
+- **Discovery**: First real-world debug log analysis (session `ses_35a7576a`). Three independent analyses (Associate-Opus, Associate-Gemini, Principal-Partner) converged on identical root cause.
+- **Impact in observed session**: Management phase stayed active for the entire agentic loop. Prunable-tools list and compress-context injected on every work-phase step. Agent behavior was unaffected (model exercised good judgment and did not over-manage), but the sunset fallback mechanism was completely non-functional.
+- **Turn-end closure verified NOT a bug**: Associates initially flagged turn-end closure as broken. Principal assessment: turn-end closure correctly fires at actual turn boundary (next user message) — it simply had no opportunity to fire within a single-turn agentic loop. Turn-end is the PRIMARY exit; sunset is the WITHIN-TURN fallback.
+
+---
+
 ## [Session 43] - 2026-02-28 — Strip Hallucinated ICM Tags from Output
 
 ### Fixed
@@ -23,7 +41,7 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
-## [Session 42] - 2026-02-28 — Mode Rename, Mode Isolation, Dormant→Work Phase
+## [Session 42] - 2026-02-28 — Mode Rename, Mode Isolation, Work Phase, Turn-End Closure
 
 ### Changed
 - **Mode rename**: `performance-plus-cache` → `cyclic`, `max-task-performance` → `active`. `max-coding-performance` dropped (was already a fallback to cyclic). Backward-compatible migration: old mode names accepted in config with deprecation warning via `resolveMode()`. (`lib/state/types.ts`, `lib/config.ts`, `icm.schema.json`)
@@ -46,6 +64,38 @@ ICM does not yet use semantic versioning — entries are organized by session da
 ### Design Notes
 - **Rationale (from SPEC update)**: Agents observed inappropriate tool use and failure to optimally perform in cyclic mode. Hypothesized cause: agents must infer which mode they are in while having conflicting instructions from both modes present. Mode isolation removes this cognitive load. Dormant phase terminology created semantic conflict with the intended behavior (intense work), and models had to infer phase status rather than being explicitly notified. Phase notices in CAPS serve as clear orientation signals.
 - **Backward compatibility**: Legacy mode names (`performance-plus-cache`, `max-task-performance`, `max-coding-performance`) are accepted in config validation and silently mapped to new names with console deprecation warnings. No config migration required — old configs continue to work.
+
+### Changed (Turn-End Closure)
+- **Turn-end management phase closure — primary exit mechanism**: When management phase is active but below threshold (Path B), the management phase now closes when the agent's turn ends and the turn included successful ICM tool use. Turn-end is detected retroactively at the start of the next turn (new user message ID differs from stored `lastUserMessageId`). Agent in the next turn never sees the prunable-tools list — phase is closed before injection. This eliminates trickle-management across turns and limits cache invalidation to a single management turn. (`lib/hooks.ts`)
+
+- **Three-priority exit hierarchy for Path B**: (1) Hard floor (<40%) — immediate exit, (2) Turn-end exit — new user message + previous turn had successful management, (3) Within-turn sunset — 6 non-management steps in same turn (fallback). Priority 1 always checked first. (`lib/hooks.ts`)
+
+- **Sunset counter uses success-filtered signal**: `stepsSinceManagement` counter reset now gated on `lastManagementSucceeded` instead of `lastStepHadManagementTool`. Failed management tool attempts no longer hold the sunset counter at 0. Previously, an agent retrying a failed distill would reset the counter indefinitely, preventing sunset from ever progressing. (`lib/hooks.ts`)
+
+- **Per-turn tracking with turn-boundary reset**: `stepsSinceManagement` and `turnHadSuccessfulManagement` reset on turn boundary detection. The sunset countdown is now strictly within-turn — it cannot span multiple user turns. (`lib/hooks.ts`)
+
+- **1-turn management protocol in mode-cyclic.md**: Added "Plan and execute your management within a single turn — the management phase closes when you return to the user." Explicit behavioral instruction aligned with the turn-end closure mechanism. (`lib/prompts/mode-cyclic.md`)
+
+### Added (Turn-End Closure)
+- **Turn boundary detection**: Transform handler compares last user message ID to stored `lastUserMessageId`. On boundary: sets `turnBoundaryExit` signal if `turnHadSuccessfulManagement`, resets per-turn counters. Runs before `updateContextUsage` in the hook pipeline. (`lib/hooks.ts`)
+
+- **New state fields**: `lastUserMessageId: string | null` (turn boundary tracking), `turnHadSuccessfulManagement: boolean` (success filter — accumulates within turn, resets on boundary), `turnBoundaryExit: boolean` (transient signal consumed by hysteresis). All initialized in `createSessionState`, reset in `resetSessionState` and `resetOnCompaction`. (`lib/state/types.ts`, `lib/state/state.ts`, `lib/state/utils.ts`)
+
+- **Success tracking in compress.ts**: `turnHadSuccessfulManagement = true` set on successful compress operation, alongside `lastManagementSucceeded = true` (which was previously missing from compress — latent bug from Session 38). (`lib/tools/compress.ts`)
+
+- **Success tracking in prune-shared.ts**: `turnHadSuccessfulManagement = true` set alongside existing `lastManagementSucceeded` on successful prune/distill operations. (`lib/tools/prune-shared.ts`)
+
+- **Observability**: Turn-end exit debug log includes `stepsSinceManagement` at time of exit. Tool success-set debug logs added for `turnHadSuccessfulManagement` in both prune-shared.ts and compress.ts. (`lib/hooks.ts`, `lib/tools/prune-shared.ts`, `lib/tools/compress.ts`)
+
+### Fixed (Turn-End Closure)
+- **compress.ts never set `lastManagementSucceeded`**: Latent bug from Session 38 — compress operations didn't signal success to the cooldown system. In the old pre-turn-end-closure design, this meant cooldown could fire on stale state from a prior prune/distill. In the new design, this also meant compress wouldn't participate in the success filter. Fixed: compress.ts now sets `lastManagementSucceeded = true` on success. (`lib/tools/compress.ts`)
+
+### Design Notes (Turn-End Closure)
+- **Proposal document**: `Artifacts_Agents/proposals/PROPOSAL-turn-end-management-phase-closure.md` — formal design with mechanism specification, state field designs, pseudocode, and edge case analysis.
+- **Motivation**: Debug log analysis (Partner) of session `ses_35cfc2f84ffeGgnFGlZKiD8MvZ` showed management spread across 2 turns with 3 cache invalidation events. Sunset counter never completed — only 1 non-management step elapsed before the agent managed again in the next turn (provoked by prunable-tools list visibility during sunset). The turn-end closure directly addresses this: management phase closes when the agent's turn ends, preventing the next turn from seeing the tools list.
+- **Path A (above threshold) unchanged**: When utilization remains above the management-phase threshold, the turn-end signal is consumed without acting. Threshold is authoritative — the agent SHOULD keep managing if utilization is still high.
+- **Entry path defensive clear**: When entering management phase (not previously active), any stale `turnBoundaryExit` signal is cleared. Prevents a scenario where the signal was set but the phase exited through another path before it could be consumed.
+- **Audit**: Principal-Partner (Opus) — PASS, all proposal elements faithfully implemented. Associate-Codex — PASS with one Important finding: sunset counter reset used `lastStepHadManagementTool` (presence-only) instead of `lastManagementSucceeded` (success-filtered). Fixed in commit `6656526`.
 
 ---
 
