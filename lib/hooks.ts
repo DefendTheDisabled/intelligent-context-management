@@ -152,17 +152,23 @@ function updateContextUsage(
                             // Turn-end exit — previous turn had successful management, turn ended
                             state.cooldownPending = true
                             state.turnBoundaryExit = false
-                            logger.info("Management phase: turn-end exit", { thresholdPct })
+                            logger.info("Management phase: turn-end exit", {
+                                thresholdPct,
+                                stepsSinceManagement: state.stepsSinceManagement,
+                            })
                         } else {
                             // Within-turn sunset fallback
-                            if (state.lastStepHadManagementTool) {
-                                state.stepsSinceManagement = 0 // Agent is actively managing
+                            // Use lastManagementSucceeded (not lastStepHadManagementTool) so that
+                            // failed tool attempts don't reset the counter — only successful
+                            // operations keep the sunset from progressing.
+                            if (state.lastManagementSucceeded) {
+                                state.stepsSinceManagement = 0 // Successful management — reset
                             } else {
                                 state.stepsSinceManagement++ // Sunset countdown progressing
                             }
 
                             if (
-                                !state.lastStepHadManagementTool &&
+                                !state.lastManagementSucceeded &&
                                 state.stepsSinceManagement >= sunsetStepThreshold
                             ) {
                                 // Sunset expired — transition to work phase

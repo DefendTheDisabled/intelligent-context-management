@@ -327,6 +327,9 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             state.nudgeCounter = 0
             state.lastManagementSucceeded = true
             state.turnHadSuccessfulManagement = true
+            logger.debug("compress: turnHadSuccessfulManagement set", {
+                lastUserMessageId: state.lastUserMessageId,
+            })
 
             saveSessionState(state, logger).catch((err) =>
                 logger.error("Failed to persist state", { error: err.message }),
