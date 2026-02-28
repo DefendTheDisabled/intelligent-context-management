@@ -417,6 +417,9 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
         if (contextAwareness.mode !== undefined) {
             const validModes = [
+                "cyclic",
+                "active",
+                // Legacy mode names (backward compatibility)
                 "performance-plus-cache",
                 "max-task-performance",
                 "max-coding-performance",
@@ -425,7 +428,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 errors.push({
                     key: "contextAwareness.mode",
                     expected:
-                        '"performance-plus-cache" | "max-task-performance" | "max-coding-performance"',
+                        '"cyclic" | "active"',
                     actual: JSON.stringify(contextAwareness.mode),
                 })
             }
@@ -655,7 +658,7 @@ const defaultConfig: PluginConfig = {
     protectedFilePatterns: [],
     contextAwareness: {
         enabled: true,
-        mode: "performance-plus-cache",
+        mode: "cyclic",
         thresholds: {
             activation: 88,
             nudge: 75,
@@ -897,20 +900,24 @@ const MODE_THRESHOLD_DEFAULTS: Record<
     ManagementMode,
     { activation: number; advisory: number; managementPhase: number; critical: number }
 > = {
-    "performance-plus-cache": { activation: 88, advisory: 0, managementPhase: 92, critical: 94 },
-    "max-task-performance": { activation: 85, advisory: 90, managementPhase: 92, critical: 94 },
-    "max-coding-performance": { activation: 88, advisory: 0, managementPhase: 92, critical: 94 }, // fallback to performance-plus-cache
+    "cyclic": { activation: 88, advisory: 0, managementPhase: 92, critical: 94 },
+    "active": { activation: 85, advisory: 90, managementPhase: 92, critical: 94 },
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
-    if (mode === "max-coding-performance") {
-        // Reserved for future; fall back to performance-plus-cache
-        return "performance-plus-cache"
+    // Legacy mode name migration
+    if (mode === "performance-plus-cache" || mode === "max-coding-performance") {
+        console.warn(`[ICM] Mode "${mode}" renamed to "cyclic" — update your config`)
+        return "cyclic"
     }
     if (mode === "max-task-performance") {
-        return "max-task-performance"
+        console.warn(`[ICM] Mode "${mode}" renamed to "active" — update your config`)
+        return "active"
     }
-    return "performance-plus-cache"
+    if (mode === "active") {
+        return "active"
+    }
+    return "cyclic"
 }
 
 function mergeContextAwareness(

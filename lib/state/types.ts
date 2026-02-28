@@ -8,9 +8,8 @@ export interface WithParts {
 export type ToolStatus = "pending" | "running" | "completed" | "error"
 
 export type ManagementMode =
-    | "performance-plus-cache"
-    | "max-task-performance"
-    | "max-coding-performance"
+    | "cyclic"
+    | "active"
 
 export interface ToolParameterEntry {
     tool: string

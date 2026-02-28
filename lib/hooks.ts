@@ -148,7 +148,7 @@ function updateContextUsage(
                             !state.lastStepHadManagementTool &&
                             state.stepsSinceManagement >= managementWindowTurns
                         ) {
-                            // Sunset expired — transition to dormant
+                            // Sunset expired — transition to work phase
                             state.cooldownPending = true
                             logger.info("Management phase: sunset expired", {
                                 stepsSinceManagement: state.stepsSinceManagement,
@@ -308,8 +308,8 @@ export function createSystemPromptHandler(
             distill: config.tools.distill.permission !== "deny",
             compress: config.tools.compress.permission !== "deny",
             contextAwareness: config.contextAwareness.enabled,
-            modeActive: config.contextAwareness.mode === "max-task-performance",
-            modeCyclic: config.contextAwareness.mode === "performance-plus-cache",
+            modeActive: config.contextAwareness.mode === "active",
+            modeCyclic: config.contextAwareness.mode === "cyclic",
         }
 
         if (!flags.prune && !flags.distill && !flags.compress) {

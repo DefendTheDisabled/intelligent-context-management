@@ -1,5 +1,7 @@
 // Generated prompts (from .md files via scripts/generate-prompts.ts)
 import { SYSTEM as SYSTEM_PROMPT } from "./_codegen/system.generated"
+import { MODE_CYCLIC } from "./_codegen/mode-cyclic.generated"
+import { MODE_ACTIVE } from "./_codegen/mode-active.generated"
 import { NUDGE } from "./_codegen/nudge.generated"
 import { COMPRESS_NUDGE } from "./_codegen/compress-nudge.generated"
 import { PRUNE as PRUNE_TOOL_SPEC } from "./_codegen/prune.generated"
@@ -21,16 +23,12 @@ function processConditionals(template: string, flags: ToolFlags): string {
         "compress",
         "prune",
         "context-awareness",
-        "mode-active",
-        "mode-cyclic",
     ] as const
     const flagMap: Record<string, boolean> = {
         distill: flags.distill,
         compress: flags.compress,
         prune: flags.prune,
         "context-awareness": flags.contextAwareness ?? true,
-        "mode-active": flags.modeActive ?? false,
-        "mode-cyclic": flags.modeCyclic ?? true,
     }
     let result = template
     // Strip comments: // ... //
@@ -45,7 +43,11 @@ function processConditionals(template: string, flags: ToolFlags): string {
 }
 
 export function renderSystemPrompt(flags: ToolFlags): string {
-    return processConditionals(SYSTEM_PROMPT, flags)
+    // Mode isolation: only the active mode's prompt is appended.
+    // Agent never sees the other mode's instructions — no mode boundaries to navigate.
+    const modePrompt = flags.modeActive ? MODE_ACTIVE : MODE_CYCLIC
+    const systemBase = processConditionals(SYSTEM_PROMPT, flags)
+    return systemBase + "\n\n" + modePrompt.trim()
 }
 
 export function renderNudge(flags: ToolFlags): string {

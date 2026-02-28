@@ -242,10 +242,65 @@
                             },
                             "default": [],
                             "description": "Tool names excluded from error purging"
+                }
+            }
+        },
+        "contextAwareness": {
+            "type": "object",
+            "description": "Context awareness and management mode configuration",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Enable context awareness (utilization tracking, threshold notices, management phases)"
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["cyclic", "active", "performance-plus-cache", "max-task-performance", "max-coding-performance"],
+                    "default": "cyclic",
+                    "description": "Management mode. 'cyclic' (default): phase-based management cycles with hard phase boundaries. 'active': continuous management with graduated thresholds. Legacy names accepted for backward compatibility."
+                },
+                "thresholds": {
+                    "type": "object",
+                    "description": "Context utilization thresholds (percentage of usable capacity)",
+                    "additionalProperties": false,
+                    "properties": {
+                        "activation": {
+                            "type": "number",
+                            "default": 88,
+                            "description": "One-time activation threshold. Set to 0 for always-on."
+                        },
+                        "nudge": {
+                            "type": "number",
+                            "default": 75,
+                            "description": "Utilization gate for nudge reminders"
+                        },
+                        "advisory": {
+                            "type": "number",
+                            "default": 0,
+                            "description": "Advisory notice threshold (0 = disabled). Used in active mode."
+                        },
+                        "managementPhase": {
+                            "type": "number",
+                            "default": 92,
+                            "description": "Management phase entry threshold"
+                        },
+                        "critical": {
+                            "type": "number",
+                            "default": 94,
+                            "description": "Near-limit notice threshold"
                         }
                     }
+                },
+                "performanceCap": {
+                    "type": "number",
+                    "default": 185000,
+                    "description": "Absolute token cap for performance advisory (0 = disabled)"
                 }
             }
         }
+    }
+}
     }
 }

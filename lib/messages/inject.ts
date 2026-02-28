@@ -94,7 +94,7 @@ const buildContextStatus = (
     ) {
         state.contextAwareness.managementPhaseShown = true
         state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context management phase. Take a moment to assess what's in context. Plan your management to optimize for your current goals and upcoming work.]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. Take a moment to assess what's in context. Plan your management to optimize for your current goals and upcoming work.]`
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -133,6 +133,7 @@ export const wrapCooldownMessage = (_flags: {
 }): string => {
     return `<context-info>
 Context management was just performed. Return to your primary work and related tasks.
+WORK PHASE. Respect phase boundaries.
 </context-info>`
 }
 
@@ -324,7 +325,7 @@ export const insertPruneToolContext = (
             contentParts.push(getCooldownMessage(config))
             state.cooldownPending = false
             state.contextAwareness.managementPhaseActive = false
-            // Reset management tracking for clean dormant state
+            // Reset management tracking for clean work phase state
             state.stepsSinceManagement = 0
         } else {
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled

@@ -7,6 +7,49 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 42] - 2026-02-28 — Mode Rename, Mode Isolation, Dormant→Work Phase
+
+### Changed
+- **Mode rename**: `performance-plus-cache` → `cyclic`, `max-task-performance` → `active`. `max-coding-performance` dropped (was already a fallback to cyclic). Backward-compatible migration: old mode names accepted in config with deprecation warning via `resolveMode()`. (`lib/state/types.ts`, `lib/config.ts`, `icm.schema.json`)
+
+- **Mode isolation**: Modes of Management section removed from `system.md`. Created separate `mode-cyclic.md` and `mode-active.md` prompt files. `renderSystemPrompt()` now concatenates only the active mode's file — agent never sees the other mode's instructions. Eliminates mode boundary navigation as cognitive load. Removed `mode-active` and `mode-cyclic` from `processConditionals` tag processing. (`lib/prompts/system.md`, `lib/prompts/mode-cyclic.md`, `lib/prompts/mode-active.md`, `lib/prompts/index.ts`)
+
+- **"Dormant phase" renamed to "work phase"**: All prompt text, injection content, and code comments updated. "Work phase" is self-defining (active work on primary tasks) rather than requiring inference of its relationship to management phase. Eliminates semantic conflict between "be dormant" and "do intensive work." (`lib/prompts/mode-cyclic.md`, `lib/prompts/mode-active.md`, `lib/messages/inject.ts`, `lib/hooks.ts`)
+
+- **Phase notices formatted in CAPS**: Management-phase notice now reads "MANAGEMENT PHASE" (was "context management phase"). CAPS formatting draws model attention to phase identity and phase boundaries upon instantiation. (`lib/messages/inject.ts`)
+
+- **Cooldown→work phase transition sequence**: Cooldown message now includes "WORK PHASE. Respect phase boundaries." after the return-to-work directive. Reinforces phase transition and on-boards agent back to work phase. (`lib/messages/inject.ts`)
+
+- **Phase boundary directive updated**: "Agents MUST respect phase boundaries" replaces "Agents MUST respect mode boundaries" in mode prompt files. Phase boundaries are the constraint agents must respect; mode boundaries are invisible (agent only sees one mode).
+
+### Added
+- `lib/prompts/mode-cyclic.md` — Cyclic mode behavioral instructions (separate file for mode isolation)
+- `lib/prompts/mode-active.md` — Active mode behavioral instructions (separate file for mode isolation)
+- `contextAwareness` section added to `icm.schema.json` (mode, thresholds, performanceCap — was previously absent from schema)
+
+### Design Notes
+- **Rationale (from SPEC update)**: Agents observed inappropriate tool use and failure to optimally perform in cyclic mode. Hypothesized cause: agents must infer which mode they are in while having conflicting instructions from both modes present. Mode isolation removes this cognitive load. Dormant phase terminology created semantic conflict with the intended behavior (intense work), and models had to infer phase status rather than being explicitly notified. Phase notices in CAPS serve as clear orientation signals.
+- **Backward compatibility**: Legacy mode names (`performance-plus-cache`, `max-task-performance`, `max-coding-performance`) are accepted in config validation and silently mapped to new names with console deprecation warnings. No config migration required — old configs continue to work.
+
+---
+
+## [Session 41] - 2026-02-27 — Phantom context_info Tool Part Fix
+
+### Fixed
+- **Phantom `context_info` tool parts during dormant phase**: `insertMessageIdContext()` in `message-ids.ts` created synthetic `context_info` tool_use/tool_result pairs on text-only assistant messages as a carrier for `<icm-id>` tags. These appeared during dormant phase (when actual context injection is correctly gated off), causing test agents to believe `context_info` was "intermittently available" and attempt to call it as a real tool. Fix: text-only assistant messages now receive text parts instead of synthetic tool parts for `<icm-id>` tags. The Session 30 tool_use/tool_result pairing concern only applies to messages WITH existing tool_use blocks — text-only messages have no pairing to disrupt. (`lib/message-ids.ts`)
+
+- **Append-fail fallback guard tightened**: When `appendMessageIdTagToToolOutput()` fails on an existing tool part (non-string output, non-completed status), the code previously fell through to the text-part fallback — potentially adding a text part alongside tool_use blocks. Now explicitly gates: if a tool part exists, append-or-skip (never fall through to text injection). Ensures the Session 30 safety boundary is structurally enforced, not implicitly relied upon. (`lib/message-ids.ts`)
+
+### Removed
+- Unused imports from `message-ids.ts`: `createSyntheticToolPart`, `getLastUserMessage`, `UserMessage` type, and `toolModelId` computation — all only served the old synthetic tool part fallback.
+
+### Design Notes
+- **Root cause analysis**: Debug log from context-loading test session (`ses_3626e9304ffeW6oQWggV05HmCB`) showed agent calling `context_info` during dormant with intermittent "unavailable tool" errors. Investigation revealed two separate systems using the same `tool: "context_info"` synthetic part: (1) context injection (`inject.ts`) — correctly gated on activation + thresholds, (2) message-ID tagging (`message-ids.ts`) — always-on for compress boundaries. The tagging system's fallback was creating phantom tool parts that the model conflated with the injection system.
+- **DCP v1.2.7 had explicit warning** ("context_info tool is only available to the environment — do not attempt to call it") which ICM's redesigned prompts removed. The phantom tool parts made this worse — models saw `context_info` in their context and tried to replicate the pattern.
+- **Audited by Associate-Codex and Associate-Gemini**: Both PASS. Codex identified the append-fail guard improvement. Gemini confirmed pipeline ordering (`insertPruneToolContext` before `insertMessageIdContext`) means context injection tool parts are always available for tag appending during management phase — no coexistence issue.
+
+---
+
 ## [Session 40] - 2026-02-27 — Token Estimation Accuracy Improvements
 
 ### Fixed
