@@ -52,6 +52,9 @@ export function resetOnCompaction(state: SessionState): void {
     state.lastStepHadManagementTool = false
     state.stepsSinceManagement = 0
     state.cooldownPending = false
+    state.lastUserMessageId = null
+    state.turnHadSuccessfulManagement = false
+    state.turnBoundaryExit = false
 
     // DO NOT RESET:
     // - state.contextAwareness.activated  (survives compaction — key invariant)

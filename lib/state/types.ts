@@ -81,6 +81,12 @@ export interface SessionState {
     lastStepHadManagementTool: boolean
     stepsSinceManagement: number
     cooldownPending: boolean
+    /** ID of last user message seen — for turn boundary detection */
+    lastUserMessageId: string | null
+    /** Whether current turn has had at least one successful ICM tool operation */
+    turnHadSuccessfulManagement: boolean
+    /** Transient signal: turn boundary detected with successful management — consumed by hysteresis */
+    turnBoundaryExit: boolean
     lastCompaction: number
     currentTurn: number
     variant: string | undefined

@@ -325,6 +325,8 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             state.stats.totalPruneTokens += state.stats.pruneTokenCounter
             state.stats.pruneTokenCounter = 0
             state.nudgeCounter = 0
+            state.lastManagementSucceeded = true
+            state.turnHadSuccessfulManagement = true
 
             saveSessionState(state, logger).catch((err) =>
                 logger.error("Failed to persist state", { error: err.message }),

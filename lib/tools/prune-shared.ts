@@ -124,6 +124,7 @@ export async function executePruneOperation(
 
     // At least one ID validated — mark as successful
     state.lastManagementSucceeded = true
+    state.turnHadSuccessfulManagement = true
 
     const pruneToolIds: string[] = validCallIds
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
