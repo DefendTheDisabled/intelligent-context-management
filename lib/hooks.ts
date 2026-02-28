@@ -158,17 +158,22 @@ function updateContextUsage(
                             })
                         } else {
                             // Within-turn sunset fallback
-                            // Use lastManagementSucceeded (not lastStepHadManagementTool) so that
-                            // failed tool attempts don't reset the counter — only successful
-                            // operations keep the sunset from progressing.
-                            if (state.lastManagementSucceeded) {
-                                state.stepsSinceManagement = 0 // Successful management — reset
+                            // Combine lastStepHadManagementTool (per-step detection) with
+                            // lastManagementSucceeded (success filter) so that:
+                            // - Steps with no management tool: counter increments (sunset progresses)
+                            // - Steps with failed management: counter increments (failed attempt doesn't reset)
+                            // - Steps with successful management: counter resets (successful op delays sunset)
+                            if (
+                                state.lastStepHadManagementTool &&
+                                state.lastManagementSucceeded
+                            ) {
+                                state.stepsSinceManagement = 0 // Successful management this step — reset
                             } else {
                                 state.stepsSinceManagement++ // Sunset countdown progressing
                             }
 
                             if (
-                                !state.lastManagementSucceeded &&
+                                !state.lastStepHadManagementTool &&
                                 state.stepsSinceManagement >= sunsetStepThreshold
                             ) {
                                 // Sunset expired — transition to work phase

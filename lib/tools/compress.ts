@@ -84,6 +84,10 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             const { client, state, logger } = ctx
             const sessionId = toolCtx.sessionID
 
+            // Assume failure until successful processing proves otherwise
+            // (mirrors prune-shared.ts pattern)
+            state.lastManagementSucceeded = false
+
             await toolCtx.ask({
                 permission: "compress",
                 patterns: ["*"],
