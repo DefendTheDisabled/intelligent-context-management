@@ -7,6 +7,7 @@ import type { UserMessage } from "@opencode-ai/sdk/v2"
 export const COMPRESS_SUMMARY_PREFIX = "[Compressed conversation block]\n\n"
 
 const STABLE_ID_HASH_LENGTH = 16
+const ICM_MESSAGE_ID_TAG_REGEX = /<icm-id>(?:msg\d{4}|b\d+)<\/icm-id>/g
 
 const generateStableId = (prefix: string, seed: string): string => {
     const hash = createHash("sha256").update(seed).digest("hex").slice(0, STABLE_ID_HASH_LENGTH)
@@ -288,4 +289,33 @@ export const isIgnoredUserMessage = (message: WithParts): boolean => {
 
 export const findMessageIndex = (messages: WithParts[], messageId: string): number => {
     return messages.findIndex((msg) => msg.info.id === messageId)
+}
+
+/**
+ * Strip hallucinated ICM tags from assistant message text and tool outputs.
+ *
+ * Models sometimes echo injected <icm-id> tags in their own output. Without
+ * stripping, the hallucinated tag persists in context and reinforces the
+ * pattern on subsequent turns. Runs early in the message transform pipeline
+ * to clean history before it's sent back to the API.
+ */
+export const stripHallucinations = (messages: WithParts[]): void => {
+    for (const message of messages) {
+        for (const part of message.parts) {
+            if (part.type === "text" && typeof part.text === "string") {
+                part.text = part.text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
+            }
+
+            if (
+                part.type === "tool" &&
+                part.state?.status === "completed" &&
+                typeof part.state.output === "string"
+            ) {
+                part.state.output = part.state.output.replace(
+                    ICM_MESSAGE_ID_TAG_REGEX,
+                    "",
+                )
+            }
+        }
+    }
 }

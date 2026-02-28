@@ -7,6 +7,22 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Session 43] - 2026-02-28 — Strip Hallucinated ICM Tags from Output
+
+### Fixed
+- **Hallucinated `<icm-id>` tags appearing in visible chat output**: Models (observed on Opus 4.6, also reported on Gemini in DCP) sometimes echo injected `<icm-id>msg0000</icm-id>` tags in their own text output. Without stripping, the tag persists in context and reinforces the hallucination pattern on subsequent turns. Two-layer fix ported from DCP upstream (commit `6b09c32b`), adapted for ICM's tag format and nudge architecture:
+
+  1. **`stripHallucinations()` in message transform** (`lib/messages/utils.ts`, `lib/hooks.ts`): Strips hallucinated `<icm-id>` tags from both text parts (`.text`) and tool output parts (`.state.output`) across all messages. Runs early in the transform pipeline — before `assignMessageRefs` and all other processing — to clean history before it's sent back to the API. Prevents the reinforcement loop.
+
+  2. **`createTextCompleteHandler()` on `experimental.text.complete` hook** (`lib/hooks.ts`, `index.ts`): Strips hallucinated tags from the text displayed to the user. The message transform only cleans API-bound context; this handler prevents tags from reaching the UI.
+
+### Design Notes
+- **ICM-specific regex**: `/<icm-id>(?:msg\d{4}|b\d+)<\/icm-id>/g` — matches ICM's `msg0000` format (DCP uses `m0000`).
+- **DCP's nudge stripping regexes (`turn_nudge`, `iteration_nudge`) are NOT ported**: DCP wraps nudges in `<instruction name=...>` XML tags; ICM injects nudges as plain text via synthetic parts. The `<instruction>` format doesn't exist in ICM, so there's nothing in that format to hallucinate.
+- **Reported by user to DCP maintainer (Dan/tarquinen)**, who confirmed the fix at DCP commit `6b09c32b`. Dan noted he'd seen it primarily with Gemini; user observed it with Opus 4.6.
+
+---
+
 ## [Session 42] - 2026-02-28 — Mode Rename, Mode Isolation, Dormant→Work Phase
 
 ### Changed

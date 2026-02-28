@@ -4,7 +4,7 @@ import type { PluginConfig } from "./config"
 import { syncToolCache } from "./state/tool-cache"
 import { deduplicate, supersedeWrites, purgeErrors } from "./strategies"
 import { prune, insertPruneToolContext } from "./messages"
-import { buildToolIdList } from "./messages/utils"
+import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
 import { checkSession } from "./state"
 import { renderSystemPrompt } from "./prompts"
@@ -336,6 +336,10 @@ export function createChatMessageTransformHandler(
             return
         }
 
+        // Strip hallucinated ICM tags from prior assistant output before any processing.
+        // Models sometimes echo <icm-id> tags; stripping early prevents reinforcement.
+        stripHallucinations(output.messages)
+
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
 
@@ -368,6 +372,25 @@ export function createChatMessageTransformHandler(
         if (state.sessionId) {
             await logger.saveContext(state.sessionId, output.messages)
         }
+    }
+}
+
+const ICM_MESSAGE_ID_TAG_REGEX = /<icm-id>(?:msg\d{4}|b\d+)<\/icm-id>/g
+
+/**
+ * Strip hallucinated ICM tags from the text displayed to the user.
+ *
+ * The message transform's stripHallucinations prevents tags from persisting
+ * in API context; this handler prevents them from reaching the UI.
+ * Hooks into "experimental.text.complete" — fires when the model finishes
+ * generating each text part.
+ */
+export function createTextCompleteHandler() {
+    return async (
+        _input: { sessionID: string; messageID: string; partID: string },
+        output: { text: string },
+    ) => {
+        output.text = output.text.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
     }
 }
 
