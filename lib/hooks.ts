@@ -13,6 +13,7 @@ import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ensureSessionInitialized } from "./state/state"
+import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage } from "./shared-utils"
 
@@ -142,68 +143,53 @@ function updateContextUsage(
                     })
                 }
 
-                // EXIT CONDITIONS — three-tier hierarchy, Phase 1/Phase 2 only
-                // (Phase 3 has its own process-driven completion logic)
+                // EXIT CONDITIONS — evaluated by pure function for testability
                 if (
                     state.contextAwareness.managementPhaseActive &&
                     !state.contextAwareness.phase3Active
                 ) {
-                    // === PATH A: Above threshold ===
-                    // Phase active by threshold authority. Counter stays 0. No exit logic.
-                    if (thresholdPct >= managementPhaseThreshold) {
-                        state.stepsSinceManagement = 0
-                    }
-                    // === PATH B: Below threshold — action-coupled persistence ===
-                    else {
-                        // --- EXIT TIER 1: Hard floor (highest priority) ---
-                        if (thresholdPct < overManagementFloor) {
-                            state.cooldownPending = true
-                            state.turnBoundaryExit = false // consume stale signal if present
-                            logger.info("Management cycle ended — over-management floor", {
-                                thresholdPct,
-                                overManagementFloor,
-                            })
-                        }
-                        // --- EXIT TIER 2: Turn-end closure (primary exit) ---
-                        else if (state.turnBoundaryExit) {
-                            state.cooldownPending = true
-                            state.turnBoundaryExit = false
-                            logger.info("Management cycle ended — turn-end closure", {
-                                thresholdPct,
-                            })
-                        }
-                        // --- EXIT TIER 3: Within-turn sunset (fallback) ---
-                        else {
-                            // Sunset counter logic:
-                            // - Reset when agent successfully uses management tool
-                            //   (requires BOTH per-step detection AND success filter)
-                            // - Increment when no management tool on last step
-                            // - Expire when counter reaches sunsetTurns
-                            if (
-                                state.lastStepHadManagementTool &&
-                                state.lastManagementSucceeded
-                            ) {
-                                state.stepsSinceManagement = 0 // Agent resumed management
-                            } else if (!state.lastStepHadManagementTool) {
-                                state.stepsSinceManagement++
-                            }
-                            // Failed tool attempt: lastStepHadManagementTool=true but
-                            // lastManagementSucceeded=false — counter neither resets nor increments.
-                            // Intent-based: attempt keeps phase active, but failed attempt
-                            // cannot hold sunset at 0 indefinitely.
+                    const exitResult = evaluateExitCondition({
+                        thresholdPct,
+                        managementPhaseThreshold,
+                        overManagementFloor,
+                        phase3Active: state.contextAwareness.phase3Active,
+                        turnBoundaryExit: state.turnBoundaryExit,
+                        lastStepHadManagementTool: state.lastStepHadManagementTool,
+                        lastManagementSucceeded: state.lastManagementSucceeded,
+                        stepsSinceManagement: state.stepsSinceManagement,
+                        sunsetTurns: 6, // Hardcoded; extract to config in future (D7)
+                    })
 
-                            const sunsetTurns = 6 // Hardcoded; extract to config in future
-                            if (
-                                !state.lastStepHadManagementTool &&
-                                state.stepsSinceManagement >= sunsetTurns
-                            ) {
-                                state.cooldownPending = true
-                                logger.info("Management cycle ended — within-turn sunset", {
-                                    stepsSinceManagement: state.stepsSinceManagement,
-                                    thresholdPct,
-                                })
-                            }
-                        }
+                    // Apply exit result to state
+                    state.stepsSinceManagement =
+                        exitResult.newStepsSinceManagement
+                    if (exitResult.turnBoundaryConsumed) {
+                        state.turnBoundaryExit = false
+                    }
+                    if (exitResult.shouldExit) {
+                        state.cooldownPending = true
+                        const tierName =
+                            exitResult.exitTier === 1
+                                ? "over-management floor"
+                                : exitResult.exitTier === 2
+                                  ? "turn-end closure"
+                                  : "within-turn sunset"
+                        logger.info(
+                            `Management cycle ended — ${tierName}`,
+                            {
+                                thresholdPct,
+                                exitTier: exitResult.exitTier,
+                                ...(exitResult.exitTier === 1
+                                    ? { overManagementFloor }
+                                    : {}),
+                                ...(exitResult.exitTier === 3
+                                    ? {
+                                          stepsSinceManagement:
+                                              exitResult.newStepsSinceManagement,
+                                      }
+                                    : {}),
+                            },
+                        )
                     }
 
                     // Phase preservation: managementPhaseActive stays true when cooldownPending
@@ -213,6 +199,25 @@ function updateContextUsage(
                 }
                 // Phase 3 exit: TBD (§8.8). Process-driven, not window-bounded.
                 // Over-management interrupt does NOT apply during Phase 3.
+            }
+
+            // === DEBUG INVARIANT CHECKS ===
+            // Stale turnBoundaryExit while management phase inactive indicates
+            // a signal leak — the guard at boundary detection should prevent this.
+            if (
+                !state.contextAwareness.managementPhaseActive &&
+                state.turnBoundaryExit
+            ) {
+                logger.warn(
+                    "INVARIANT: stale turnBoundaryExit while management phase inactive",
+                    {
+                        turnBoundaryExit: state.turnBoundaryExit,
+                        managementPhaseActive:
+                            state.contextAwareness.managementPhaseActive,
+                        managementCycleCount:
+                            state.contextAwareness.managementCycleCount,
+                    },
+                )
             }
 
             // === PERFORMANCE CAP CHECK (absolute tokens, not percentage) ===

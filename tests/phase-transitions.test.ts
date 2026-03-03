@@ -1,0 +1,400 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import {
+    evaluateExitCondition,
+    type ExitEvaluationInput,
+} from "../lib/state/phase-transitions.js"
+
+// Default input: below threshold (70 < 90), above floor (70 > 40),
+// no signals, no management tools.
+const defaults: ExitEvaluationInput = {
+    thresholdPct: 70,
+    managementPhaseThreshold: 90,
+    overManagementFloor: 40,
+    phase3Active: false,
+    turnBoundaryExit: false,
+    lastStepHadManagementTool: false,
+    lastManagementSucceeded: false,
+    stepsSinceManagement: 0,
+    sunsetTurns: 6,
+}
+
+function input(overrides: Partial<ExitEvaluationInput>): ExitEvaluationInput {
+    return { ...defaults, ...overrides }
+}
+
+describe("evaluateExitCondition", () => {
+    // ================================================================
+    // Phase 3 guard
+    // ================================================================
+    describe("Phase 3 guard", () => {
+        it("skips all exit logic when phase3Active", () => {
+            const result = evaluateExitCondition(
+                input({ phase3Active: true, thresholdPct: 30 }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
+        })
+
+        it("preserves stepsSinceManagement when phase3Active", () => {
+            const result = evaluateExitCondition(
+                input({
+                    phase3Active: true,
+                    stepsSinceManagement: 10,
+                    thresholdPct: 30,
+                }),
+            )
+            assert.equal(result.newStepsSinceManagement, 10)
+        })
+
+        it("does not consume turnBoundaryExit when phase3Active", () => {
+            const result = evaluateExitCondition(
+                input({
+                    phase3Active: true,
+                    turnBoundaryExit: true,
+                    thresholdPct: 30,
+                }),
+            )
+            assert.equal(result.turnBoundaryConsumed, false)
+        })
+    })
+
+    // ================================================================
+    // Path A: Above threshold
+    // ================================================================
+    describe("Path A: Above threshold", () => {
+        it("no exit when above managementPhaseThreshold", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 92 }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(
+                result.newStepsSinceManagement,
+                0,
+                "counter resets to 0 in Path A",
+            )
+        })
+
+        it("no exit at exact threshold boundary", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 90 }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
+        })
+
+        it("resets stepsSinceManagement to 0 regardless of input", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 95, stepsSinceManagement: 5 }),
+            )
+            assert.equal(result.newStepsSinceManagement, 0)
+        })
+
+        it("does not consume turnBoundaryExit above threshold", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 92, turnBoundaryExit: true }),
+            )
+            assert.equal(result.turnBoundaryConsumed, false)
+            assert.equal(result.shouldExit, false)
+        })
+    })
+
+    // ================================================================
+    // Path B: Below threshold — Tier 1 (Hard Floor)
+    // ================================================================
+    describe("Tier 1: Hard floor", () => {
+        it("exits when below overManagementFloor", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 35 }),
+            )
+            assert.equal(result.exitTier, 1)
+            assert.equal(result.shouldExit, true)
+        })
+
+        it("consumes turnBoundaryExit on hard floor exit", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 35, turnBoundaryExit: true }),
+            )
+            assert.equal(result.exitTier, 1, "hard floor takes priority")
+            assert.equal(result.turnBoundaryConsumed, true)
+        })
+
+        it("does NOT exit at exact floor boundary (40 is not < 40)", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 40 }),
+            )
+            assert.notEqual(result.exitTier, 1)
+        })
+
+        it("exits just below floor", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 39 }),
+            )
+            assert.equal(result.exitTier, 1)
+        })
+
+        it("exits at 0%", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 0 }),
+            )
+            assert.equal(result.exitTier, 1)
+        })
+    })
+
+    // ================================================================
+    // Path B: Below threshold — Tier 2 (Turn-end Closure)
+    // ================================================================
+    describe("Tier 2: Turn-end closure", () => {
+        it("exits on turn boundary signal", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 70, turnBoundaryExit: true }),
+            )
+            assert.equal(result.exitTier, 2)
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.turnBoundaryConsumed, true)
+        })
+
+        it("does NOT exit without turn boundary signal", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 70 }),
+            )
+            assert.equal(result.exitTier, null)
+            assert.equal(result.shouldExit, false)
+        })
+
+        it("works at just below threshold (89%)", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 89, turnBoundaryExit: true }),
+            )
+            assert.equal(result.exitTier, 2)
+        })
+    })
+
+    // ================================================================
+    // Path B: Below threshold — Tier 3 (Within-turn Sunset)
+    // ================================================================
+    describe("Tier 3: Within-turn sunset", () => {
+        it("exits when steps reach sunsetTurns", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: false,
+                }),
+            )
+            // 5 + 1 = 6 >= 6 → sunset
+            assert.equal(result.exitTier, 3)
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.newStepsSinceManagement, 6)
+        })
+
+        it("does NOT exit one step before sunsetTurns", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 4,
+                    lastStepHadManagementTool: false,
+                }),
+            )
+            // 4 + 1 = 5 < 6 → no sunset
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.newStepsSinceManagement, 5)
+        })
+
+        it("resets counter on successful management tool", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: true,
+                    lastManagementSucceeded: true,
+                }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.newStepsSinceManagement, 0)
+        })
+
+        it("does NOT reset counter on failed management tool (intent-based)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: true,
+                    lastManagementSucceeded: false,
+                }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(
+                result.newStepsSinceManagement,
+                5,
+                "failed attempt: counter unchanged",
+            )
+        })
+
+        it("increments counter when no management tool", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 3,
+                    lastStepHadManagementTool: false,
+                }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.newStepsSinceManagement, 4)
+        })
+
+        it("does not consume turnBoundaryExit during sunset", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: false,
+                }),
+            )
+            assert.equal(result.turnBoundaryConsumed, false)
+        })
+
+        it("sunset with custom sunsetTurns", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 9,
+                    lastStepHadManagementTool: false,
+                    sunsetTurns: 10,
+                }),
+            )
+            // 9 + 1 = 10 >= 10 → sunset
+            assert.equal(result.exitTier, 3)
+            assert.equal(result.shouldExit, true)
+        })
+
+        it("does NOT sunset when last step had management tool (even at count)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 6,
+                    lastStepHadManagementTool: true,
+                    lastManagementSucceeded: true,
+                }),
+            )
+            // Counter resets to 0, AND lastStepHadManagementTool blocks the sunset check
+            assert.equal(result.shouldExit, false)
+        })
+    })
+
+    // ================================================================
+    // Tier Priority (interaction tests)
+    // ================================================================
+    describe("Tier priority", () => {
+        it("hard floor (T1) overrides turn boundary (T2) + sunset (T3)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 30,
+                    turnBoundaryExit: true,
+                    stepsSinceManagement: 10,
+                }),
+            )
+            assert.equal(result.exitTier, 1, "hard floor wins")
+        })
+
+        it("turn boundary (T2) overrides sunset (T3)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    turnBoundaryExit: true,
+                    stepsSinceManagement: 10,
+                }),
+            )
+            assert.equal(result.exitTier, 2, "turn boundary wins")
+        })
+
+        it("sunset (T3) only fires when T1 and T2 don't apply", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    turnBoundaryExit: false,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: false,
+                }),
+            )
+            assert.equal(result.exitTier, 3)
+        })
+    })
+
+    // ================================================================
+    // Edge cases and boundary conditions
+    // ================================================================
+    describe("Edge cases", () => {
+        it("just below threshold with no signals: only increments counter", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 89,
+                    stepsSinceManagement: 0,
+                }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.newStepsSinceManagement, 1)
+        })
+
+        it("zero floor: everything below threshold exits via T1", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    overManagementFloor: 89,
+                }),
+            )
+            // 70 < 89 → hard floor fires
+            assert.equal(result.exitTier, 1)
+        })
+
+        it("floor equals threshold: only Path A prevents exit", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 85,
+                    managementPhaseThreshold: 90,
+                    overManagementFloor: 90,
+                }),
+            )
+            // 85 < 90 (below threshold), 85 < 90 (below floor) → T1
+            assert.equal(result.exitTier, 1)
+        })
+
+        it("all signals active below floor: T1 wins", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 20,
+                    turnBoundaryExit: true,
+                    stepsSinceManagement: 100,
+                }),
+            )
+            assert.equal(result.exitTier, 1)
+        })
+
+        it("stepsSinceManagement at exactly sunsetTurns with no increment", () => {
+            // Steps already at 6, but lastStepHadManagementTool=true (success) → resets
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 6,
+                    lastStepHadManagementTool: true,
+                    lastManagementSucceeded: true,
+                }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.newStepsSinceManagement, 0)
+        })
+
+        it("very high sunsetTurns prevents T3", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 99,
+                    sunsetTurns: 1000,
+                }),
+            )
+            // 99 + 1 = 100 < 1000 → no sunset
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.newStepsSinceManagement, 100)
+        })
+    })
+})

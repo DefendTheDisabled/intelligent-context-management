@@ -1,0 +1,123 @@
+/**
+ * Pure functions for management phase transition evaluation.
+ * Extracted from hooks.ts for testability (deterministic scenario tests
+ * for the three-tier exit hierarchy).
+ *
+ * Three-tier exit hierarchy:
+ *   Tier 1: Hard floor (thresholdPct < overManagementFloor)
+ *   Tier 2: Turn-end closure (turnBoundaryExit signal)
+ *   Tier 3: Within-turn sunset (steps since last management >= sunsetTurns)
+ */
+
+export type ExitTier = 1 | 2 | 3 | null
+
+export interface ExitEvaluationInput {
+    thresholdPct: number
+    managementPhaseThreshold: number
+    overManagementFloor: number
+    phase3Active: boolean
+    turnBoundaryExit: boolean
+    lastStepHadManagementTool: boolean
+    lastManagementSucceeded: boolean
+    stepsSinceManagement: number
+    sunsetTurns: number
+}
+
+export interface ExitEvaluationResult {
+    exitTier: ExitTier
+    shouldExit: boolean
+    /** Whether turnBoundaryExit was consumed (should be set false in state) */
+    turnBoundaryConsumed: boolean
+    /** Updated stepsSinceManagement value */
+    newStepsSinceManagement: number
+}
+
+/**
+ * Evaluate management phase exit conditions. Pure function — does not
+ * mutate state. Caller applies the result to session state.
+ *
+ * Precondition: managementPhaseActive === true (caller guards this).
+ */
+export function evaluateExitCondition(
+    input: ExitEvaluationInput,
+): ExitEvaluationResult {
+    const {
+        thresholdPct,
+        managementPhaseThreshold,
+        overManagementFloor,
+        phase3Active,
+        turnBoundaryExit,
+        lastStepHadManagementTool,
+        lastManagementSucceeded,
+        stepsSinceManagement,
+        sunsetTurns,
+    } = input
+
+    // Phase 3 has its own process-driven completion — skip all exit logic
+    if (phase3Active) {
+        return {
+            exitTier: null,
+            shouldExit: false,
+            turnBoundaryConsumed: false,
+            newStepsSinceManagement: stepsSinceManagement,
+        }
+    }
+
+    // PATH A: Above threshold — phase active by threshold authority, counter stays 0
+    if (thresholdPct >= managementPhaseThreshold) {
+        return {
+            exitTier: null,
+            shouldExit: false,
+            turnBoundaryConsumed: false,
+            newStepsSinceManagement: 0,
+        }
+    }
+
+    // PATH B: Below threshold — three-tier exit evaluation
+
+    // TIER 1: Hard floor (highest priority)
+    if (thresholdPct < overManagementFloor) {
+        return {
+            exitTier: 1,
+            shouldExit: true,
+            turnBoundaryConsumed: true, // consume stale signal if present
+            newStepsSinceManagement: stepsSinceManagement,
+        }
+    }
+
+    // TIER 2: Turn-end closure (primary exit)
+    if (turnBoundaryExit) {
+        return {
+            exitTier: 2,
+            shouldExit: true,
+            turnBoundaryConsumed: true,
+            newStepsSinceManagement: stepsSinceManagement,
+        }
+    }
+
+    // TIER 3: Within-turn sunset (fallback)
+    // Sunset counter logic:
+    //   - Reset to 0 when agent successfully uses management tool
+    //     (requires BOTH per-step detection AND success filter)
+    //   - Increment when no management tool on last step
+    //   - Failed tool attempt: counter neither resets nor increments
+    //     (intent-based: attempt keeps phase active, but failed attempt
+    //     cannot hold sunset at 0 indefinitely)
+    //   - Expire when counter reaches sunsetTurns
+    let newSteps = stepsSinceManagement
+    if (lastStepHadManagementTool && lastManagementSucceeded) {
+        newSteps = 0 // Agent resumed management
+    } else if (!lastStepHadManagementTool) {
+        newSteps = stepsSinceManagement + 1
+    }
+
+    const shouldSunset =
+        !lastStepHadManagementTool && newSteps >= sunsetTurns
+
+    return {
+        exitTier: shouldSunset ? 3 : null,
+        shouldExit: shouldSunset,
+        turnBoundaryConsumed: false,
+        newStepsSinceManagement: newSteps,
+    }
+}

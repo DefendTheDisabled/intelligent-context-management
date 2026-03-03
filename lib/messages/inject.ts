@@ -351,12 +351,20 @@ export const insertPruneToolContext = (
     if (anyToolEnabled) {
         if (state.cooldownPending) {
             // Cooldown — one-shot mechanism. Fire cooldown + work phase transition.
+            const cycleCount = state.contextAwareness.managementCycleCount
+            const exitPct = getThresholdPct(state)
             state.cooldownPending = false
             state.contextAwareness.managementPhaseActive = false
             state.contextAwareness.managementPhaseShown = false // Re-arm for next cycle entry
             state.stepsSinceManagement = 0
-            contentParts.push(getCooldownMessage(config))
-            logger.debug("Management cycle ended — cooldown fired")
+
+            // D3: Post-cycle observability — include cycle number in cooldown
+            const postCycleStatus = `Management cycle ${cycleCount} complete.`
+            contentParts.push(`${postCycleStatus}\n\n${getCooldownMessage(config)}`)
+            logger.info("Management cycle complete", {
+                cycleCount,
+                exitPct,
+            })
         } else {
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
             const inManagementCycle = state.contextAwareness.managementPhaseActive
@@ -412,6 +420,19 @@ export const insertPruneToolContext = (
 
     if (contentParts.length === 0) {
         return
+    }
+
+    // === DEBUG INVARIANT CHECKS ===
+    // cooldownPending should always be consumed by the cooldown block above.
+    // If it survives, something prevented the cooldown path from executing.
+    if (state.cooldownPending) {
+        logger.warn(
+            "INVARIANT: cooldownPending not consumed by inject pipeline",
+            {
+                anyToolEnabled,
+                cooldownPending: state.cooldownPending,
+            },
+        )
     }
 
     const combinedContent = "\n" + contentParts.join("\n")
