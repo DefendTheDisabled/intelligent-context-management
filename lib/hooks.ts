@@ -123,7 +123,8 @@ function updateContextUsage(
 
             // === MANAGEMENT PHASE — ACTION-COUPLED HYSTERESIS + THREE-TIER EXIT ===
             // Hysteresis applies to cyclic mode only. In active mode, management is continuous
-            // with graduated threshold signals. The cycle count increments in both modes.
+            // with graduated threshold signals. The cycle count is cyclic-mode only —
+            // active mode's feedback mechanism is future work (see SPEC §8.5).
             const isCyclicMode = config.contextAwareness.mode === "cyclic"
             const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
             const overManagementFloor =
