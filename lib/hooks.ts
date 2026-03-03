@@ -120,80 +120,98 @@ function updateContextUsage(
                 state.contextAwareness.criticalActive = thresholdPct >= criticalThreshold
             }
 
-            // === MANAGEMENT-PHASE ACTIVE STATE ===
-            // Action-coupled hysteresis with turn-end closure.
-            // Phase stays active while: above threshold (Path A), or agent is managing
-            // within-turn (Path B). Phase closes on: hard floor, turn-end after successful
-            // management, or within-turn sunset (6 steps without management tool use).
+            // === MANAGEMENT PHASE — ACTION-COUPLED HYSTERESIS + THREE-TIER EXIT ===
+            // Hysteresis applies to cyclic mode only. In active mode, management is continuous
+            // with graduated threshold signals. The cycle count increments in both modes.
+            const isCyclicMode = config.contextAwareness.mode === "cyclic"
             const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
-            if (managementPhaseThreshold > 0) {
-                if (state.contextAwareness.managementPhaseActive) {
-                    if (thresholdPct >= managementPhaseThreshold) {
-                        // Path A: Above threshold — phase active by threshold, reset counter
-                        state.stepsSinceManagement = 0
-                        // Consume turn-end signal without acting (threshold overrides turn-end)
-                        if (state.turnBoundaryExit) {
-                            state.turnBoundaryExit = false
-                            logger.debug(
-                                "Turn-end exit signal consumed — above threshold, phase stays active",
-                            )
-                        }
-                    } else {
-                        // Path B: Below threshold — exit priority: hard floor > turn-end > within-turn sunset
-                        const sunsetStepThreshold = 6 // SPEC v2.2: configurable via executionWindow.maxTurns
-                        const overManagementFloor = 40 // SPEC v2.2: configurable via overManagementFloor
+            const overManagementFloor =
+                config.contextAwareness.thresholds.overManagementFloor ?? 40
 
+            if (managementPhaseThreshold > 0 && isCyclicMode) {
+                // ENTRY: sticky — only set true when crossing UP through threshold
+                if (
+                    thresholdPct >= managementPhaseThreshold &&
+                    !state.contextAwareness.managementPhaseActive
+                ) {
+                    state.contextAwareness.managementPhaseActive = true
+                    state.contextAwareness.managementCycleCount++
+                    logger.info("Management cycle entered", {
+                        thresholdPct,
+                        cycleCount: state.contextAwareness.managementCycleCount,
+                    })
+                }
+
+                // EXIT CONDITIONS — three-tier hierarchy, Phase 1/Phase 2 only
+                // (Phase 3 has its own process-driven completion logic)
+                if (
+                    state.contextAwareness.managementPhaseActive &&
+                    !state.contextAwareness.phase3Active
+                ) {
+                    // === PATH A: Above threshold ===
+                    // Phase active by threshold authority. Counter stays 0. No exit logic.
+                    if (thresholdPct >= managementPhaseThreshold) {
+                        state.stepsSinceManagement = 0
+                    }
+                    // === PATH B: Below threshold — action-coupled persistence ===
+                    else {
+                        // --- EXIT TIER 1: Hard floor (highest priority) ---
                         if (thresholdPct < overManagementFloor) {
-                            // Hard floor — immediate exit (highest priority)
                             state.cooldownPending = true
-                            state.turnBoundaryExit = false
-                            logger.info("Management phase: hard floor reached", { thresholdPct })
-                        } else if (state.turnBoundaryExit) {
-                            // Turn-end exit — previous turn had successful management, turn ended
-                            state.cooldownPending = true
-                            state.turnBoundaryExit = false
-                            logger.info("Management phase: turn-end exit", {
+                            logger.info("Management cycle ended — over-management floor", {
                                 thresholdPct,
-                                stepsSinceManagement: state.stepsSinceManagement,
+                                overManagementFloor,
                             })
-                        } else {
-                            // Within-turn sunset fallback
-                            // Combine lastStepHadManagementTool (per-step detection) with
-                            // lastManagementSucceeded (success filter) so that:
-                            // - Steps with no management tool: counter increments (sunset progresses)
-                            // - Steps with failed management: counter increments (failed attempt doesn't reset)
-                            // - Steps with successful management: counter resets (successful op delays sunset)
+                        }
+                        // --- EXIT TIER 2: Turn-end closure (primary exit) ---
+                        else if (state.turnBoundaryExit) {
+                            state.cooldownPending = true
+                            state.turnBoundaryExit = false
+                            logger.info("Management cycle ended — turn-end closure", {
+                                thresholdPct,
+                            })
+                        }
+                        // --- EXIT TIER 3: Within-turn sunset (fallback) ---
+                        else {
+                            // Sunset counter logic:
+                            // - Reset when agent successfully uses management tool
+                            //   (requires BOTH per-step detection AND success filter)
+                            // - Increment when no management tool on last step
+                            // - Expire when counter reaches sunsetTurns
                             if (
                                 state.lastStepHadManagementTool &&
                                 state.lastManagementSucceeded
                             ) {
-                                state.stepsSinceManagement = 0 // Successful management this step — reset
-                            } else {
-                                state.stepsSinceManagement++ // Sunset countdown progressing
+                                state.stepsSinceManagement = 0 // Agent resumed management
+                            } else if (!state.lastStepHadManagementTool) {
+                                state.stepsSinceManagement++
                             }
+                            // Failed tool attempt: lastStepHadManagementTool=true but
+                            // lastManagementSucceeded=false — counter neither resets nor increments.
+                            // Intent-based: attempt keeps phase active, but failed attempt
+                            // cannot hold sunset at 0 indefinitely.
 
+                            const sunsetTurns = 6 // Hardcoded; extract to config in future
                             if (
                                 !state.lastStepHadManagementTool &&
-                                state.stepsSinceManagement >= sunsetStepThreshold
+                                state.stepsSinceManagement >= sunsetTurns
                             ) {
-                                // Sunset expired — transition to work phase
                                 state.cooldownPending = true
-                                logger.info("Management phase: sunset expired", {
+                                logger.info("Management cycle ended — within-turn sunset", {
                                     stepsSinceManagement: state.stepsSinceManagement,
+                                    thresholdPct,
                                 })
                             }
                         }
                     }
-                } else {
-                    // Not in management phase — check for entry
-                    state.turnBoundaryExit = false // Defensive: consume stale signal
-                    if (thresholdPct >= managementPhaseThreshold) {
-                        state.contextAwareness.managementPhaseActive = true
-                        state.stepsSinceManagement = 0
-                        state.cooldownPending = false
-                        logger.info("Management phase entered", { thresholdPct })
-                    }
+
+                    // Phase preservation: managementPhaseActive stays true when cooldownPending
+                    // is set. This allows the threshold gate in insertPruneToolContext (§7.5)
+                    // to pass so cooldown can fire. inject.ts sets managementPhaseActive = false
+                    // after firing the cooldown message.
                 }
+                // Phase 3 exit: TBD (§8.8). Process-driven, not window-bounded.
+                // Over-management interrupt does NOT apply during Phase 3.
             }
 
             // === PERFORMANCE CAP CHECK (absolute tokens, not percentage) ===

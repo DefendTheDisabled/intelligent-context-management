@@ -46,9 +46,7 @@ export function syncToolCache(
 
                 if (part.tool === "distill" || part.tool === "compress" || part.tool === "prune") {
                     state.nudgeCounter = 0
-                    state.lastToolPrune = true
                 } else {
-                    state.lastToolPrune = false
                     const allProtectedTools = config.tools.settings.protectedTools
                     if (!allProtectedTools.includes(part.tool) && !isProtectedByTurn) {
                         state.nudgeCounter++

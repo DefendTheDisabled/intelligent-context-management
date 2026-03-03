@@ -1,11 +1,8 @@
 import type { SessionState, WithParts } from "./state"
 import {
     createSyntheticTextPart,
-    createSyntheticToolPart,
     isIgnoredUserMessage,
 } from "./messages/utils"
-import { getLastUserMessage } from "./shared-utils"
-import type { UserMessage } from "@opencode-ai/sdk/v2"
 import type { PluginConfig } from "./config"
 import type { Logger } from "./logger"
 
@@ -184,11 +181,6 @@ export const insertMessageIdContext = (
         return
     }
 
-    const lastUserMessage = getLastUserMessage(messages)
-    const toolModelId = lastUserMessage
-        ? ((lastUserMessage.info as UserMessage).model?.modelID ?? "")
-        : ""
-
     for (const message of messages) {
         if (message.info.role === "user" && isIgnoredUserMessage(message)) {
             continue
@@ -215,23 +207,17 @@ export const insertMessageIdContext = (
 
         // For assistant messages: try appending to existing tool output first (cache-efficient)
         const lastToolPart = findLastToolPart(message)
-        if (
-            lastToolPart &&
+        if (lastToolPart) {
+            // Message has tool parts — append tag to last tool output, or skip.
+            // Do NOT fall through to text-part injection: adding text parts alongside
+            // tool_use blocks risks Session 30-style pairing issues.
             appendMessageIdTagToToolOutput(lastToolPart, tag)
-        ) {
             continue
         }
 
-        // Fallback: ALWAYS use synthetic tool parts for assistant messages.
-        // CRITICAL: Do NOT use rejectsTextParts() here — Session 30 crash lesson.
-        // ICM always uses tool parts for non-user messages to avoid tool_use/tool_result pairing issues.
+        // Text-only assistant message — no tool_use blocks, text part is safe.
         message.parts.push(
-            createSyntheticToolPart(
-                message,
-                tag,
-                toolModelId,
-                messageIdSeed,
-            ),
+            createSyntheticTextPart(message, tag, messageIdSeed),
         )
     }
 }

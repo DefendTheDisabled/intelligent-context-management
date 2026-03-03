@@ -66,7 +66,6 @@ export function createSessionState(): SessionState {
         prunableIdMap: [],
         messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
         nudgeCounter: 0,
-        lastToolPrune: false,
         lastManagementSucceeded: false,
         lastStepHadManagementTool: false,
         stepsSinceManagement: 0,
@@ -90,6 +89,8 @@ export function createSessionState(): SessionState {
             performanceCapTriggered: false,
             performanceCapShown: false,
             usableCapacity: null,
+            managementCycleCount: 0,
+            phase3Active: false,
         },
     }
 }
@@ -112,7 +113,6 @@ export function resetSessionState(state: SessionState): void {
     state.prunableIdMap = []
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.nudgeCounter = 0
-    state.lastToolPrune = false
     state.lastManagementSucceeded = false
     state.lastStepHadManagementTool = false
     state.stepsSinceManagement = 0
@@ -136,6 +136,8 @@ export function resetSessionState(state: SessionState): void {
         performanceCapTriggered: false,
         performanceCapShown: false,
         usableCapacity: null,
+        managementCycleCount: 0,
+        phase3Active: false,
     }
 }
 
@@ -191,6 +193,9 @@ export async function ensureSessionInitialized(
     // Its companion fields (stepsSinceManagement, cooldownPending, lastStepHadManagementTool)
     // are not persisted, so restoring only the active flag creates an inconsistent state machine.
     // The phase will correctly re-enter via updateContextUsage() when thresholdPct >= 90%.
+    if (persisted.contextAwareness?.managementCycleCount != null) {
+        state.contextAwareness.managementCycleCount = persisted.contextAwareness.managementCycleCount
+    }
     if (persisted.contextAwareness?.performanceCapTriggered === true) {
         state.contextAwareness.performanceCapTriggered = true
     }

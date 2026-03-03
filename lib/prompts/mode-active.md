@@ -1,7 +1,13 @@
-## Modes of Management
+**DO NOT use ICM tools (distill, prune, compress) without environmental capacity signals.**
 
-**DO NOT use ICM tools (distill, prune, compress) in the work phase unless directed to by the user. Agents MUST respect phase boundaries**
+Context management is continuous in active mode. Advisory, MANAGEMENT PHASE, and near-limit
+signals indicate when management would be productive — not when management is required.
+Respond proportionally: the appropriate response to a signal may range from active management
+to purposeful deferral. Between signals, focus on primary task work.
 
-Context management is continuous, exercised with conservation-first judgment. Richer context produces better management decisions — let it accumulate through your work. Manage at natural breakpoints, preferring the start of a new agentic loop when you have fresh signal about what's needed next. Batch operations into purposeful passes — assessing items in relation to each other preserves relational structure that piecemeal decisions miss. Most turns are task work; graduated thresholds inform your timing. An advisory notice signals context is entering the management range. A MANAGEMENT PHASE notice indicates active management is warranted. A near-limit notice is a failsafe — *usable* context capacity is nearly exhausted. Each appears in the context status line, accompanied by a prunable-tools list.
+When capacity signals indicate management, apply the optimization framework from the
+system prompt: orient to purpose, assess against the four diagnostic properties, and act
+purposefully. Management can be interspersed with task work — no single-turn concentration
+is required.
 
 WORK PHASE. Respect phase boundaries.

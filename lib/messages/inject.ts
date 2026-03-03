@@ -76,7 +76,10 @@ const buildContextStatus = (
     // Highest priority — fires first, subsumes lower tiers
     if (criticalThreshold > 0 && thresholdPct >= criticalThreshold) {
         state.contextAwareness.advisoryShown = true
-        state.contextAwareness.managementPhaseShown = true
+        // Only suppress managementPhaseShown if NOT in active management cycle
+        if (!state.contextAwareness.managementPhaseActive) {
+            state.contextAwareness.managementPhaseShown = true
+        }
         if (!state.contextAwareness.criticalShown) {
             state.contextAwareness.criticalShown = true
             return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — near usable context limit. If auto-compaction triggers, some earlier detail will be summarized by the system (some detail may be lost). If you want specific material preserved verbatim, consider whether any completed work can be distilled or compressed now. Otherwise, continue with your task.]`
@@ -86,7 +89,7 @@ const buildContextStatus = (
     }
 
     // Management-phase notice (uses thresholdPct for threshold check)
-    // Primary cyclic-mode trigger — calm framing, assessment-first
+    // Cycle-count-conditioned: Phase 1 (cycles 1-3) vs Phase 2 (cycle 4+)
     if (
         managementPhaseThreshold > 0 &&
         thresholdPct >= managementPhaseThreshold &&
@@ -94,7 +97,17 @@ const buildContextStatus = (
     ) {
         state.contextAwareness.managementPhaseShown = true
         state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. Take a moment to assess what's in context. Plan your management to optimize for your current goals and upcoming work.]`
+
+        const cycleCount = state.contextAwareness.managementCycleCount
+        const phase2Start = config.contextAwareness.phase2CycleStart ?? 4
+
+        if (cycleCount >= phase2Start) {
+            // Phase 2: Refined management — §5.2 canonical text
+            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE (cycle ${cycleCount}). Context has been refined through ${cycleCount - 1} prior cycles — expect fewer easy targets and harder decisions. You may be near an optimization-plateau: further refinement can trade away needed specificity. Review the prunable-tools list against the work ahead.\n\nIf remaining items are predominantly active work and refined signal, management is complete — even at higher utilization. If noise, superseded content, or trajectory-complete work remains, address it now. Consider: can any distillations be consolidated into broader synthesis? Are there items retained as insurance that you're now confident enough to release? Apply proportional rigor. Verify each operation improves your workspace.]`
+        } else {
+            // Phase 1: Normal management — §5.1 canonical text
+            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. At a natural pause in your current work, review the prunable-tools list and refine your context for the work ahead — immediate task, expected follow-on, session/project goals.\n\nIf you cannot state the work ahead, defer management. If you're mid-task, continue — management is most productive at breakpoints.\n\n- Prune what dilutes signal (build outputs, confirmations, file listings)\n- Distill what informs your decisions into coherent synthesis\n- Compress trajectory-complete ranges into forward-serving synthesis\n- Preserve what you will need\n\nIf everything already serves the work ahead, no management needed.]`
+        }
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -113,16 +126,16 @@ const buildContextStatus = (
 }
 
 // XML wrappers
-export const wrapPrunableTools = (content: string): string => {
-    return `<prunable-tools>
-The following tool outputs are in your context. No action is needed unless context management would genuinely serve your current work. If you do prune, batch for efficiency.
-${content}
-</prunable-tools>`
+export const wrapPrunableTools = (content: string, inManagementCycle: boolean): string => {
+    const header = inManagementCycle
+        ? `MANAGEMENT PHASE. Review remaining items against the work ahead. If you cannot state the work ahead — immediate task, expected follow-on, session goals — defer management.`
+        : `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
+    return `<prunable-tools>\n${header}\n${content}\n</prunable-tools>`
 }
 
 export const wrapCompressContext = (messageCount: number): string => `<compress-context>
 Compress available. Conversation: ${messageCount} messages.
-Compress collapses completed task sequences or exploration phases into summaries.
+Compress collapses trajectory-complete sequences or exploration phases into summaries.
 Use <icm-id> tags as boundaries [startId, endId] with topic and summary.
 </compress-context>`
 
@@ -190,6 +203,17 @@ const buildCompressContext = (state: SessionState, messages: WithParts[]): strin
     return wrapCompressContext(messageCount)
 }
 
+function getItemHint(tool: string, tokenCount?: number): string | null {
+    if (tool === "bash" && (tokenCount ?? 0) < 200) return "build/command output"
+    if (tool === "glob") return "file listing"
+    if (tool === "grep" || tool === "mcp_grep") return "search results"
+    if (tool === "read" || tool === "mcp_read") return "file content"
+    if (tool === "mcp_session_read") return "session data"
+    // Items created by ICM management tools:
+    if (tool === "distill") return "prior distillation"
+    return null
+}
+
 const buildPrunableToolsList = (
     state: SessionState,
     config: PluginConfig,
@@ -237,7 +261,9 @@ const buildPrunableToolsList = (
             toolParameterEntry.tokenCount !== undefined
                 ? ` (~${toolParameterEntry.tokenCount} tokens)`
                 : ""
-        lines.push(`${denseId}: ${description}${tokenSuffix}`)
+        const hint = getItemHint(toolParameterEntry.tool, toolParameterEntry.tokenCount)
+        const hintSuffix = hint ? ` [${hint}]` : ""
+        lines.push(`${denseId}: ${description}${tokenSuffix}${hintSuffix}`)
         logger.debug(
             `Prunable tool found - Dense ID: ${denseId}, Tool: ${toolParameterEntry.tool}, Call ID: ${toolCallId}`,
         )
@@ -250,7 +276,7 @@ const buildPrunableToolsList = (
         return ""
     }
 
-    return wrapPrunableTools(lines.join("\n"))
+    return wrapPrunableTools(lines.join("\n"), state.contextAwareness.managementPhaseActive)
 }
 
 export const insertPruneToolContext = (
@@ -288,9 +314,13 @@ export const insertPruneToolContext = (
     const shouldInjectAdvisory =
         thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
 
-    // If no configured thresholds are met, no operational injection
+    // If no configured thresholds are met, check for management phase or pending cooldown
     if (!shouldInjectCritical && !shouldInjectManagementPhase && !shouldInjectAdvisory) {
-        return
+        if (!state.contextAwareness.managementPhaseActive && !state.cooldownPending) {
+            return // Work phase — no injection
+        }
+        // managementPhaseActive = true → continue injection below normal thresholds
+        // cooldownPending = true → allow cooldown message to fire (one-shot)
     }
 
     const contentParts: string[] = []
@@ -320,15 +350,16 @@ export const insertPruneToolContext = (
 
     if (anyToolEnabled) {
         if (state.cooldownPending) {
-            // Management phase ending — fire cooldown as transition signal ("sunset complete")
-            logger.debug("Management phase ending - injecting cooldown")
-            contentParts.push(getCooldownMessage(config))
+            // Cooldown — one-shot mechanism. Fire cooldown + work phase transition.
             state.cooldownPending = false
             state.contextAwareness.managementPhaseActive = false
-            // Reset management tracking for clean work phase state
+            state.contextAwareness.managementPhaseShown = false // Re-arm for next cycle entry
             state.stepsSinceManagement = 0
+            contentParts.push(getCooldownMessage(config))
+            logger.debug("Management cycle ended — cooldown fired")
         } else {
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
+            const inManagementCycle = state.contextAwareness.managementPhaseActive
 
             if (pruneOrDistillEnabled) {
                 const prunableToolsList = buildPrunableToolsList(state, config, logger)
@@ -342,36 +373,38 @@ export const insertPruneToolContext = (
                 contentParts.push(compressContext)
             }
 
-            // Nudge logic: compress-nudge (token-gated) takes priority over general nudge (count-gated)
-            if (shouldInjectCompressNudge(config, state, messages)) {
-                logger.info("Inserting compress nudge - token usage exceeds contextLimit")
-                contentParts.push(renderCompressNudge())
-                state.nudgeCounter = 0
-            } else {
-                // General nudge: gated on BOTH tool count AND context utilization.
-                // With ICM, nudges only fire when thresholds are met (already gated above).
-                // Additional nudge utilization gate uses the nudge threshold.
-                const meetsToolCountThreshold =
-                    state.nudgeCounter >= config.tools.settings.nudgeFrequency
-                const nudgeUtilizationGate = config.contextAwareness.enabled
-                    ? config.contextAwareness.thresholds.nudge
-                    : 50
-                const currentThresholdPct = getThresholdPct(state)
-                const meetsUtilizationThreshold =
-                    !config.contextAwareness.enabled || currentThresholdPct >= nudgeUtilizationGate
-
-                if (
-                    config.tools.settings.nudgeEnabled &&
-                    meetsToolCountThreshold &&
-                    meetsUtilizationThreshold
-                ) {
-                    logger.info("Inserting prune nudge message", {
-                        nudgeCounter: state.nudgeCounter,
-                        nudgeFrequency: config.tools.settings.nudgeFrequency,
-                        thresholdPct: currentThresholdPct,
-                    })
-                    contentParts.push(getNudgeString(config))
+            // Suppress nudges during active management cycle
+            if (!inManagementCycle) {
+                // Nudge logic: compress-nudge (token-gated) takes priority over general nudge (count-gated)
+                if (shouldInjectCompressNudge(config, state, messages)) {
+                    logger.info("Inserting compress nudge - token usage exceeds contextLimit")
+                    contentParts.push(renderCompressNudge())
                     state.nudgeCounter = 0
+                } else {
+                    // General nudge: gated on BOTH tool count AND context utilization.
+                    const meetsToolCountThreshold =
+                        state.nudgeCounter >= config.tools.settings.nudgeFrequency
+                    const nudgeUtilizationGate = config.contextAwareness.enabled
+                        ? config.contextAwareness.thresholds.nudge
+                        : 50
+                    const currentThresholdPct = getThresholdPct(state)
+                    const meetsUtilizationThreshold =
+                        !config.contextAwareness.enabled ||
+                        currentThresholdPct >= nudgeUtilizationGate
+
+                    if (
+                        config.tools.settings.nudgeEnabled &&
+                        meetsToolCountThreshold &&
+                        meetsUtilizationThreshold
+                    ) {
+                        logger.info("Inserting prune nudge message", {
+                            nudgeCounter: state.nudgeCounter,
+                            nudgeFrequency: config.tools.settings.nudgeFrequency,
+                            thresholdPct: currentThresholdPct,
+                        })
+                        contentParts.push(getNudgeString(config))
+                        state.nudgeCounter = 0
+                    }
                 }
             }
         }

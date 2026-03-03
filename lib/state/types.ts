@@ -62,6 +62,8 @@ export interface ContextAwareness {
     performanceCapTriggered: boolean
     performanceCapShown: boolean
     usableCapacity: number | null
+    managementCycleCount: number
+    phase3Active: boolean
 }
 
 export interface SessionState {
@@ -76,7 +78,6 @@ export interface SessionState {
     prunableIdMap: string[]
     messageRefs: MessageIdState
     nudgeCounter: number
-    lastToolPrune: boolean
     lastManagementSucceeded: boolean
     lastStepHadManagementTool: boolean
     stepsSinceManagement: number

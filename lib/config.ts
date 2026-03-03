@@ -65,6 +65,7 @@ export interface ContextAwarenessThresholds {
     advisory: number
     managementPhase: number
     critical: number
+    overManagementFloor: number
 }
 
 export interface ContextAwarenessConfig {
@@ -72,6 +73,8 @@ export interface ContextAwarenessConfig {
     mode: ManagementMode
     thresholds: ContextAwarenessThresholds
     performanceCap: number
+    phase2CycleStart: number
+    phase3TargetRange: [number, number]
 }
 
 export interface PluginConfig {
@@ -147,6 +150,9 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.thresholds.advisory",
     "contextAwareness.thresholds.managementPhase",
     "contextAwareness.thresholds.critical",
+    "contextAwareness.thresholds.overManagementFloor",
+    "contextAwareness.phase2CycleStart",
+    "contextAwareness.phase3TargetRange",
     "strategies",
     // strategies.deduplication
     "strategies.deduplication",
@@ -444,7 +450,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             })
         }
         if (contextAwareness.thresholds) {
-            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical"] as const) {
+            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical", "overManagementFloor"] as const) {
                 if (
                     contextAwareness.thresholds[key] !== undefined &&
                     typeof contextAwareness.thresholds[key] !== "number"
@@ -457,7 +463,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 }
             }
             // Range validation: thresholds must be 0-100
-            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical"] as const) {
+            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical", "overManagementFloor"] as const) {
                 const val = contextAwareness.thresholds[key]
                 if (typeof val === "number" && (val < 0 || val > 100)) {
                     errors.push({
@@ -516,6 +522,33 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 expected: "non-negative number",
                 actual: String(contextAwareness.performanceCap),
             })
+        }
+        // phase2CycleStart must be a positive integer
+        if (
+            contextAwareness.phase2CycleStart !== undefined &&
+            (typeof contextAwareness.phase2CycleStart !== "number" ||
+                contextAwareness.phase2CycleStart < 2)
+        ) {
+            errors.push({
+                key: "contextAwareness.phase2CycleStart",
+                expected: "integer >= 2",
+                actual: String(contextAwareness.phase2CycleStart),
+            })
+        }
+        // phase3TargetRange must be [number, number]
+        if (contextAwareness.phase3TargetRange !== undefined) {
+            if (
+                !Array.isArray(contextAwareness.phase3TargetRange) ||
+                contextAwareness.phase3TargetRange.length !== 2 ||
+                typeof contextAwareness.phase3TargetRange[0] !== "number" ||
+                typeof contextAwareness.phase3TargetRange[1] !== "number"
+            ) {
+                errors.push({
+                    key: "contextAwareness.phase3TargetRange",
+                    expected: "[number, number]",
+                    actual: JSON.stringify(contextAwareness.phase3TargetRange),
+                })
+            }
         }
     }
 
@@ -663,10 +696,13 @@ const defaultConfig: PluginConfig = {
             activation: 88,
             nudge: 75,
             advisory: 0,
-            managementPhase: 92,
+            managementPhase: 90,
             critical: 94,
+            overManagementFloor: 40,
         },
         performanceCap: 185000,
+        phase2CycleStart: 4,
+        phase3TargetRange: [25, 40],
     },
     tools: {
         settings: {
@@ -900,8 +936,8 @@ const MODE_THRESHOLD_DEFAULTS: Record<
     ManagementMode,
     { activation: number; advisory: number; managementPhase: number; critical: number }
 > = {
-    "cyclic": { activation: 88, advisory: 0, managementPhase: 92, critical: 94 },
-    "active": { activation: 85, advisory: 90, managementPhase: 92, critical: 94 },
+    "cyclic": { activation: 88, advisory: 0, managementPhase: 90, critical: 94 },
+    "active": { activation: 85, advisory: 90, managementPhase: 90, critical: 94 },
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
@@ -946,8 +982,12 @@ function mergeContextAwareness(
                 override.thresholds?.managementPhase ?? (override.mode ? modeDefaults.managementPhase : base.thresholds.managementPhase),
             critical:
                 override.thresholds?.critical ?? (override.mode ? modeDefaults.critical : base.thresholds.critical),
+            overManagementFloor:
+                override.thresholds?.overManagementFloor ?? base.thresholds.overManagementFloor,
         },
         performanceCap: override.performanceCap ?? base.performanceCap,
+        phase2CycleStart: override.phase2CycleStart ?? base.phase2CycleStart,
+        phase3TargetRange: override.phase3TargetRange ?? base.phase3TargetRange,
     }
 }
 
@@ -977,6 +1017,8 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             mode: config.contextAwareness.mode,
             thresholds: { ...config.contextAwareness.thresholds },
             performanceCap: config.contextAwareness.performanceCap,
+            phase2CycleStart: config.contextAwareness.phase2CycleStart,
+            phase3TargetRange: [...config.contextAwareness.phase3TargetRange] as [number, number],
         },
         tools: {
             settings: {

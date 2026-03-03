@@ -23,7 +23,7 @@ Two questions then help evaluate readiness:
 - **Undistilled tool outputs in range** — distill those first; compress the conversational structure that remains
 - **Uncertain territory** — uncertainty means separation is incomplete; wait
 
-Prefer compressing specific concluded topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. If a single compression would drop utilization far below your target, the scope is too broad — find the concluded subset.
+Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. If a single compression would drop utilization far below your target, the scope is too broad — find the trajectory-complete subset.
 
 Compression is **irreversible**. The summary permanently replaces the original.
 
@@ -62,6 +62,8 @@ Capture:
 - Enough about *how* conclusions were reached to explain reasoning to the user
 
 **Quality test**: Could you answer the user's reasonable follow-up questions from the summary alone? If not, add more substance. When in doubt, include more rather than less.
+
+Compression summaries are vulnerable to false coherence — a smoothly written summary can mask lost specificity. Preserve constraints verbatim when critical, keep decision rationale alongside decisions, and distinguish what is established from what is inferred. A compressed block with falsely coherent narrative is more dangerous than an imperfect distillation — the original conversation is permanently gone.
 
 THE FORMAT OF COMPRESS
 `topic`: Short label (3-5 words) for display — e.g., "Auth System Exploration"
