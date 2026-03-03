@@ -7,6 +7,74 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Sessions 50-52] - 2026-03-03 — SPEC v2.5 Phase Boundary Design Implementation
+
+### Added
+- **Management cycle counting with cross-session persistence**: `managementCycleCount` field tracks how many management cycles the session has entered. Persisted across sessions via `persistence.ts`; NOT reset on compaction (management experience carries forward). `phase3Active` scaffolding field added (always false — Phase 3 trigger is deferred). (`lib/state/types.ts`, `lib/state/state.ts`, `lib/state/persistence.ts`, `lib/state/utils.ts`)
+
+- **Cycle-conditioned Phase 1/Phase 2 notices**: Management-phase entry notice varies by cycle count. Phase 1 (cycles 1-3): full onboarding with purpose-first gate, four diagnostic properties, convergence test, conservation hierarchy, and tool guidance. Phase 2 (cycle 4+): abbreviated notice recognizing the agent has internalized the framework — focuses on "continue refining" rather than re-teaching. Notice text in `buildContextStatus()` sourced from SPEC §5.1/§5.2. (`lib/messages/inject.ts`)
+
+- **Signal-quality markers on prunable-tools list**: `getItemHint()` function tags each prunable item with content-type hints: `[build output]`, `[file listing]`, `[file content]`, `[prior distillation]`, `[command output]`, `[search results]`. Bootstraps agent categorization without requiring full content analysis — addresses SPEC §6.6 (bootstrap problem). (`lib/messages/inject.ts`)
+
+- **Management-aware prunable-tools headers**: `wrapPrunableTools()` takes `inManagementCycle` parameter. During management phase: "MANAGEMENT PHASE. Review remaining items against the work ahead. Orient to purpose before managing." During work phase: "No action is needed unless context management would serve your current work." Two distinct behavioral frames per SPEC §5.10. (`lib/messages/inject.ts`)
+
+- **Context Optimization Framework (§5.6a)** in system prompt: Purpose-first gate ("orient to purpose before managing"), four diagnostic properties (signal purity, informational sufficiency, structural coherence, trajectory alignment), convergence test ("could you do your best work with exactly this context?"), optimization-plateau recognition ("effect, not a goal"), and constructive process framing. ~25 lines of new prompt text representing the core behavioral philosophy. (`lib/prompts/system.md`)
+
+- **Conservation hierarchy (§5.7)** expanded: Distill-compress-prune hierarchy now includes signal-quality heuristic — "trivial outputs with no knowledge to extract should be pruned directly." Distinguishes noise (prune) from signal (distill). (`lib/prompts/system.md`)
+
+- **Anti-redistillation (§5.8)** and **anti-summary-drift (§5.9)** in distill prompt: Explicit instruction that previously distilled content should not be re-distilled (each pass loses specificity). Epistemic integrity preservation: constraints verbatim, decision rationale, uncertainty markers, provenance. (`lib/prompts/distill.md`)
+
+- **False coherence warning (§5.9a)** in compress prompt: Warns that "a smoothly written summary can mask lost specificity" and that compressed blocks with false coherence are "more dangerous than an imperfect distillation — the original conversation is permanently gone." (`lib/prompts/compress.md`)
+
+- **New config keys**: `overManagementFloor` (threshold below which hard-floor exit fires, default 40), `phase2CycleStart` (cycle at which Phase 2 notices begin, default 4), `phase3TargetRange` (scaffolding for future Phase 3 target utilization, default [25,40]). All in config interfaces, defaults, validation, merge, deep clone, and JSON schema. (`lib/config.ts`, `icm.schema.json`)
+
+- **D3 post-cycle observability**: Cooldown message now includes "Management cycle N complete." before the work-phase transition text. Cycle number + exit percentage logged at info level. First step toward per-cycle metrics. (`lib/messages/inject.ts`)
+
+- **Debug invariant checks**: `logger.warn` assertions at strategic points — stale `turnBoundaryExit` detection in hooks.ts (fires when turnBoundaryExit=true but managementPhaseActive=false), unconsumed `cooldownPending` detection in inject.ts (fires when cooldownPending survives the inject pipeline). Runtime anomaly detection without production crashes. (`lib/hooks.ts`, `lib/messages/inject.ts`)
+
+- **Exit-hierarchy pure function + 32 deterministic tests**: Extracted `evaluateExitCondition()` into `lib/state/phase-transitions.ts` — a pure function that evaluates the three-tier exit hierarchy (hard floor / turn-end closure / sunset) given state inputs. hooks.ts calls the function and applies the result. `tests/phase-transitions.test.ts` exercises 32 scenarios covering Phase 3 guard, Path A (above threshold), Path B tiers 1-3, tier priority interactions, and edge cases (boundary values, custom thresholds, stale signals). All pass. (`lib/state/phase-transitions.ts`, `tests/phase-transitions.test.ts`, `lib/hooks.ts`)
+
+### Changed
+- **Mode prompts fully replaced**: `mode-cyclic.md` replaced with SPEC §5.6 content (cyclic management lifecycle phases, conservation hierarchy, phase-boundary onboarding, explicit management-phase instructions). `mode-active.md` replaced with SPEC §5.6b content (boldface "without environmental capacity signals" directive). Both files stripped of "Modes of Management" headers. (`lib/prompts/mode-cyclic.md`, `lib/prompts/mode-active.md`)
+
+- **Management-phase hysteresis restructured**: Entry now gated by `isCyclicMode` (active mode uses its own path). `managementCycleCount++` on each entry. `overManagementFloor` read from config instead of hardcoded. Exit logic extracted to pure function `evaluateExitCondition()`. (`lib/hooks.ts`)
+
+- **managementPhase default 92→90**: Both `defaultConfig` and `MODE_THRESHOLD_DEFAULTS` updated to match SPEC v2.5 default. User config already had 90. (`lib/config.ts`)
+
+- **"trajectory-complete" terminology**: Replaced "completed task sequences" (compress), "concluded topics" / "concluded ranges" (system.md, compress.md) with SPEC v2.5's "trajectory-complete" — work whose process no longer serves the current direction. Applied across system.md, compress.md, inject.ts.
+
+- **Nudge suppression during management**: Entire nudge block wrapped in `!inManagementCycle` guard. Prevents nudges from firing mid-management — nudges push toward management, which is already happening. (`lib/messages/inject.ts`)
+
+- **Threshold gating fix**: `insertPruneToolContext()` continues injection when `managementPhaseActive` or `cooldownPending` even if thresholdPct drops below activation. Prevents management phase from losing injection mid-cycle when agent's management operations drop utilization. (`lib/messages/inject.ts`)
+
+- **Near-limit fix**: `managementPhaseShown = true` now conditional on `!managementPhaseActive`. Prevents the near-limit notice from consuming the management-phase-shown flag when management is already active. Re-armed in cooldown block. (`lib/messages/inject.ts`)
+
+### Removed
+- **`lastToolPrune` from SessionState**: Dead code since Session 38 (replaced by `cooldownPending`). Removed from types.ts, state.ts, tool-cache.ts, utils.ts. Nudge counter logic preserved. (`lib/state/types.ts`, `lib/state/state.ts`, `lib/state/tool-cache.ts`, `lib/state/utils.ts`)
+
+### Fixed
+- **Stale `turnBoundaryExit` signal across cycles**: Turn boundary detection now guards with `managementPhaseActive` — signal only set when management phase is active (SPEC §3.5.1). Previously, a stale signal from a prior turn could persist through cooldown and cause premature Tier 2 exit in a later cycle. (`lib/hooks.ts`)
+
+- **Hard-floor exit missing signal consumption**: Tier 1 (hard floor) exit now clears `turnBoundaryExit` (SPEC §3.5). Without this, a stale turn-boundary signal survived hard-floor exit and could trigger Tier 2 immediately on re-entry. (`lib/hooks.ts`, `lib/state/phase-transitions.ts`)
+
+- **`wrapPrunableTools` management header deviation**: Header text corrected from full inhibitory gate (~25 words) to SPEC §5.10's concise "Orient to purpose before managing" (~9 words). The agent has already encountered the full gate text in the entry notice — repeating it wastes injection tokens and adds cognitive noise. (`lib/messages/inject.ts`)
+
+### SPEC Changes
+- **Active-mode / cycle count clarification**: Added §2.7 scope note (managementCycleCount is cyclic-mode only), §8.5 design intent paragraph (both modes share high-signal → adaptive cues → consolidation intent; active mode's mechanism deferred), §7.4.4 comment fix. Resolves SPEC self-contradiction where comment said "increments in both modes" but code gated behind isCyclicMode. (`SPEC-icm-phase-boundary-design-v2.5.md`, `lib/hooks.ts`)
+
+### Testing
+- **Context loading test PASSED**: 13/14 checkpoints pass, 1 skipped (sunset countdown — superseded by turn-end closure, correct behavior). Verified: threshold-activated injection, 4-turn recency protection, all 3 management tools, post-management estimates, sticky hysteresis (37 points below entry), turn-end closure as primary exit, D3 cycle observability, 8-turn dormant stability. Key metrics: peak ~94% thresholdPct, ~69K tokens freed, lowest hysteresis hold ~53% thresholdPct. (`testing/ctx-load/`)
+
+- **Test protocol updated**: Reflects three-tier exit hierarchy (turn-end closure is primary in interactive sessions, sunset is fallback), ACF baseline overhead (~50% starting utilization), SPEC v2.5 feature observation checkpoints (Phase 1 notice, signal markers, management headers, D3 observability). (`testing/ctx-load/test-prompt_context-loading.md`)
+
+### Design Notes
+- **Cross-model audit pattern**: Implementation audited by three independent agents: Principal-Partner (Opus, systematic completeness), Associate-Codex (temporal/interaction analysis — found stale-signal bugs), Associate-Gemini (character-level prompt comparison — found header text deviation). Each found distinct issues the others missed. Pattern validated for future high-stakes implementations.
+- **SPEC v2.5 source**: `Artifacts_Agents/SPEC-icm-phase-boundary-design-v2.5.md`. Delegation prompt: `Artifacts_Agents/relay-files/2026-03-02T22-06_delegation_spec-v25-implementation.md`. Orchestration index: `Artifacts_Agents/relay-files/2026-03-02T19-43_index_spec-v25-orchestration-index.md`.
+- **Deferred items D1-D13**: All respected. Key deferrals: D4/D5 (Phase 3 trigger/logic), D6 (context consolidation tool — SAMS dependency), D7 (sunsetTurns config extraction), D2 (cycle-aware cooldown variants). Phase 3 target range is scaffolded but not triggered. Active mode development deferred — cyclic mode is primary focus.
+- **Implementation sessions**: Session 50 (reading phase — compacted before implementation). Session 51 (4-wave implementation: state+config → injection pipeline → prompts → build). Session 52 (cross-model audit, bug fixes, Codex recommendations, SPEC clarification, lifecycle test).
+
+---
+
 ## [Session 44] - 2026-02-28 — Sunset Counter Lifecycle Fix
 
 ### Fixed
