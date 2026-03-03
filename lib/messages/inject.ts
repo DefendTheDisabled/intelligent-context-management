@@ -128,7 +128,7 @@ const buildContextStatus = (
 // XML wrappers
 export const wrapPrunableTools = (content: string, inManagementCycle: boolean): string => {
     const header = inManagementCycle
-        ? `MANAGEMENT PHASE. Review remaining items against the work ahead. If you cannot state the work ahead — immediate task, expected follow-on, session goals — defer management.`
+        ? `MANAGEMENT PHASE. Review remaining items against the work ahead. Orient to purpose before managing.`
         : `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
     return `<prunable-tools>\n${header}\n${content}\n</prunable-tools>`
 }

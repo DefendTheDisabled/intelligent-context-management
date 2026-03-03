@@ -158,6 +158,7 @@ function updateContextUsage(
                         // --- EXIT TIER 1: Hard floor (highest priority) ---
                         if (thresholdPct < overManagementFloor) {
                             state.cooldownPending = true
+                            state.turnBoundaryExit = false // consume stale signal if present
                             logger.info("Management cycle ended — over-management floor", {
                                 thresholdPct,
                                 overManagementFloor,
@@ -404,7 +405,8 @@ export function createChatMessageTransformHandler(
 
         if (isNewTurn) {
             // Signal for hysteresis if previous turn had successful management
-            if (state.turnHadSuccessfulManagement) {
+            // Guard: only signal when management phase is active (§3.5.1)
+            if (state.turnHadSuccessfulManagement && state.contextAwareness.managementPhaseActive) {
                 state.turnBoundaryExit = true
             }
             // Reset per-turn tracking for the new turn
