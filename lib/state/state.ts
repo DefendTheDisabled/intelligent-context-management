@@ -1,6 +1,7 @@
 import type { SessionState, ToolParameterEntry, WithParts, PruneOrigin } from "./types"
 import type { Logger } from "../logger"
 import { loadSessionState, saveSessionState } from "./persistence"
+import type { PersistedSessionState } from "./persistence"
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
@@ -9,28 +10,18 @@ import {
 } from "./utils"
 import { getLastUserMessage } from "../shared-utils"
 
+/**
+ * Check session state for compaction events and update turn count.
+ * Under the Map model, session-change detection is unnecessary — each
+ * Map entry is session-specific. This function handles:
+ * 1. Compaction detection and state reset
+ * 2. Turn counting
+ */
 export const checkSession = async (
-    client: any,
     state: SessionState,
     logger: Logger,
     messages: WithParts[],
 ): Promise<void> => {
-    const lastUserMessage = getLastUserMessage(messages)
-    if (!lastUserMessage) {
-        return
-    }
-
-    const lastSessionId = lastUserMessage.info.sessionID
-
-    if (state.sessionId === null || state.sessionId !== lastSessionId) {
-        logger.info(`Session changed: ${state.sessionId} -> ${lastSessionId}`)
-        try {
-            await ensureSessionInitialized(client, state, lastSessionId, logger, messages)
-        } catch (err: any) {
-            logger.error("Failed to initialize session state", { error: err.message })
-        }
-    }
-
     const lastCompactionTimestamp = findLastCompactionTimestamp(messages)
     if (lastCompactionTimestamp > state.lastCompaction) {
         state.lastCompaction = lastCompactionTimestamp
@@ -51,6 +42,7 @@ export function createSessionState(): SessionState {
     return {
         sessionId: null,
         isSubAgent: false,
+        agentName: undefined,
         prune: {
             toolIds: new Set<string>(),
             messageIds: new Set<string>(),
@@ -98,6 +90,7 @@ export function createSessionState(): SessionState {
 export function resetSessionState(state: SessionState): void {
     state.sessionId = null
     state.isSubAgent = false
+    state.agentName = undefined
     state.prune = {
         toolIds: new Set<string>(),
         messageIds: new Set<string>(),
@@ -141,12 +134,17 @@ export function resetSessionState(state: SessionState): void {
     }
 }
 
+/**
+ * Ensure a session state is initialized with persisted data.
+ * Under the Map model, this is called when creating a new Map entry.
+ * Tool code also calls this as a safety net — it returns early
+ * if the session is already initialized (sessionId matches).
+ */
 export async function ensureSessionInitialized(
-    client: any,
     state: SessionState,
     sessionId: string,
     logger: Logger,
-    messages: WithParts[],
+    messages?: WithParts[],
 ): Promise<void> {
     if (state.sessionId === sessionId) {
         return
@@ -158,16 +156,26 @@ export async function ensureSessionInitialized(
     resetSessionState(state)
     state.sessionId = sessionId
 
-    const isSubAgent = await isSubAgentSession(client, sessionId)
-    state.isSubAgent = isSubAgent
-    logger.info("isSubAgent = " + isSubAgent)
+    if (messages) {
+        state.lastCompaction = findLastCompactionTimestamp(messages)
+        state.currentTurn = countTurns(state, messages)
+    }
 
-    state.lastCompaction = findLastCompactionTimestamp(messages)
-    state.currentTurn = countTurns(state, messages)
+    await restoreFromPersistence(state, sessionId, logger)
+}
 
+/**
+ * Restore session state from persisted data on disk.
+ * Separated from ensureSessionInitialized for use in compaction-restart recovery.
+ */
+export async function restoreFromPersistence(
+    state: SessionState,
+    sessionId: string,
+    logger: Logger,
+): Promise<PersistedSessionState | null> {
     const persisted = await loadSessionState(sessionId, logger)
     if (persisted === null) {
-        return
+        return null
     }
 
     state.prune = {
@@ -207,4 +215,14 @@ export async function ensureSessionInitialized(
             nextRef: persisted.messageRefs.nextRef ?? 0,
         }
     }
+
+    // Restore subagent metadata for compaction-restart recovery
+    if (persisted.isSubAgent != null) {
+        state.isSubAgent = persisted.isSubAgent
+    }
+    if (persisted.agentName != null) {
+        state.agentName = persisted.agentName
+    }
+
+    return persisted
 }

@@ -21,8 +21,9 @@ export async function executePruneOperation(
     toolName: string,
     distillation?: string[],
 ): Promise<string> {
-    const { client, state, logger, config, workingDirectory } = ctx
+    const { client, logger, config, workingDirectory } = ctx
     const sessionId = toolCtx.sessionID
+    const state = ctx.getState(sessionId)
 
     // Assume failure until successful processing proves otherwise
     state.lastManagementSucceeded = false
@@ -52,7 +53,7 @@ export async function executePruneOperation(
     })
     const messages: WithParts[] = messagesResponse.data || messagesResponse
 
-    await ensureSessionInitialized(ctx.client, state, sessionId, logger, messages)
+    await ensureSessionInitialized(state, sessionId, logger, messages)
     syncToolCache(state, config, logger, messages)
 
     const currentParams = getCurrentParams(state, messages, logger)

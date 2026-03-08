@@ -4,7 +4,8 @@ import type { Logger } from "../logger"
 
 export interface PruneToolContext {
     client: any
-    state: SessionState
+    /** Resolves the SessionState for a given session ID from the sessions Map */
+    getState: (sessionID: string) => SessionState
     logger: Logger
     config: PluginConfig
     workingDirectory: string

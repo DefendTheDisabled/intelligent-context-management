@@ -12,7 +12,7 @@ import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
-import { ensureSessionInitialized } from "./state/state"
+import { ensureSessionInitialized, createSessionState, restoreFromPersistence } from "./state/state"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage } from "./shared-utils"
@@ -323,7 +323,7 @@ function computeUsableCapacity(model: {
 }
 
 export function createSystemPromptHandler(
-    state: SessionState,
+    sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
 ) {
@@ -334,6 +334,54 @@ export function createSystemPromptHandler(
         },
         output: { system: string[] },
     ) => {
+        // H2 fix: check internal-agent signatures BEFORE caching model limits.
+        // Title generator and summarizer use small models — caching their limits
+        // would overwrite the real session's modelContextLimit/usableCapacity.
+        const systemText = output.system.join("\n")
+        if (INTERNAL_AGENT_SIGNATURES.some((sig) => systemText.includes(sig))) {
+            logger.info("Skipping ICM system prompt injection for internal agent")
+            return
+        }
+
+        // Guard against missing sessionID (internal agents like title gen may not provide it)
+        if (!input.sessionID) {
+            return
+        }
+
+        // Map-based gating: look up session state
+        let state = sessions.get(input.sessionID)
+
+        // Compaction-restart recovery: if Map is empty but persisted state exists,
+        // restore from persistence. Only system.transform fires after compaction restart
+        // (no chat.message, no messages.transform).
+        if (!state) {
+            const persisted = await restoreFromPersistence(
+                createSessionState(),
+                input.sessionID,
+                logger,
+            )
+            if (persisted) {
+                const recovered = createSessionState()
+                recovered.sessionId = input.sessionID
+                await restoreFromPersistence(recovered, input.sessionID, logger)
+                // Verify this was a managed session (primary or enabled agent)
+                const enabledAgents = config.contextAwareness.enabledAgents ?? []
+                if (!recovered.isSubAgent || enabledAgents.includes(recovered.agentName ?? "")) {
+                    sessions.set(input.sessionID, recovered)
+                    state = recovered
+                    logger.info("Compaction-restart recovery: restored session from persistence", {
+                        sessionID: input.sessionID,
+                        agentName: recovered.agentName,
+                        isSubAgent: recovered.isSubAgent,
+                    })
+                }
+            }
+            if (!state) {
+                return
+            }
+        }
+
+        // Cache model limits on the session-specific state
         if (input.model?.limit?.context) {
             state.modelContextLimit = input.model.limit.context
 
@@ -346,16 +394,6 @@ export function createSystemPromptHandler(
                 modelOutputLimit: input.model.limit.output,
                 modelInputLimit: input.model.limit.input,
             })
-        }
-
-        if (state.isSubAgent) {
-            return
-        }
-
-        const systemText = output.system.join("\n")
-        if (INTERNAL_AGENT_SIGNATURES.some((sig) => systemText.includes(sig))) {
-            logger.info("Skipping ICM system prompt injection for internal agent")
-            return
         }
 
         const flags = {
@@ -380,16 +418,37 @@ export function createSystemPromptHandler(
 
 export function createChatMessageTransformHandler(
     client: any,
-    state: SessionState,
+    sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
 ) {
     return async (input: {}, output: { messages: WithParts[] }) => {
-        await checkSession(client, state, logger, output.messages)
-
-        if (state.isSubAgent) {
+        // Extract sessionID from messages — messages.transform input is {}
+        const lastUser = getLastUserMessage(output.messages)
+        const sessionID = lastUser?.info.sessionID
+        if (!sessionID) {
             return
         }
+
+        // Map-based gating: if session is not in the Map, skip all processing
+        const state = sessions.get(sessionID)
+        if (!state) {
+            return
+        }
+
+        // Backfill agentName from message data if not yet cached (H1 defense-in-depth)
+        if (!state.agentName && lastUser?.info) {
+            const msgAgent = (lastUser.info as any).agent
+            if (typeof msgAgent === "string" && msgAgent) {
+                state.agentName = msgAgent
+                logger.debug("Backfilled agentName from lastUser.info.agent", {
+                    agentName: msgAgent,
+                    sessionID,
+                })
+            }
+        }
+
+        await checkSession(state, logger, output.messages)
 
         // Strip hallucinated ICM tags from prior assistant output before any processing.
         // Models sometimes echo <icm-id> tags; stripping early prevents reinforcement.
@@ -479,7 +538,7 @@ export function createTextCompleteHandler() {
 
 export function createCommandExecuteHandler(
     client: any,
-    state: SessionState,
+    sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
     workingDirectory: string,
@@ -498,7 +557,14 @@ export function createCommandExecuteHandler(
             })
             const messages = (messagesResponse.data || messagesResponse) as WithParts[]
 
-            await ensureSessionInitialized(client, state, input.sessionID, logger, messages)
+            // Get or create session state for commands (commands can run before chat.message)
+            let state = sessions.get(input.sessionID)
+            if (!state) {
+                state = createSessionState()
+                state.sessionId = input.sessionID
+                sessions.set(input.sessionID, state)
+            }
+            await ensureSessionInitialized(state, input.sessionID, logger, messages)
 
             const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
             const subcommand = args[0]?.toLowerCase() || ""
