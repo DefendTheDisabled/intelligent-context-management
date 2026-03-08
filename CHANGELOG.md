@@ -7,6 +7,23 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
+## [Unreleased] - 2026-03-08 — Subagent Context Awareness: `primary_tools_allow` + Config Fix
+
+### Added (OpenCode companion change)
+- **`primary_tools_allow` config option in OpenCode**: New `experimental.primary_tools_allow` field — `Record<string, string[]>` mapping agent names to tools they should retain access to despite `primary_tools` denial. ICM's config hook populates this from `contextAwareness.enabledAgents`, allowing specified subagents (e.g., `principal-partner`, `associate-opus`) to use ICM tools (distill, compress, prune) that are otherwise denied to all subagents. Two enforcement points in `task.ts`: (1) session permissions — filtered deny rules, (2) prompt tools visibility — filtered `{tool: false}` entries. (`packages/opencode/src/config/config.ts`, `packages/opencode/src/tool/task.ts`)
+
+### Fixed
+- **Scoping bug in `primary_tools_allow` enforcement**: `primaryToolsAllow` was declared inside an `iife()` closure in `task.ts` but referenced outside it for prompt tools filtering. `const` is block-scoped to the callback — the outer reference would throw `ReferenceError` at runtime. `tsgo` (Go-based TypeScript checker) failed to catch this. Fix: moved declaration to the `execute` function scope, accessible by both enforcement points. (`packages/opencode/src/tool/task.ts`)
+
+- **ICM config duplication — `enabledAgents` in wrong file**: Agents creating the `enabledAgents` config wrote a new `icm.json` (6 lines) instead of editing the existing `icm.jsonc` (76 lines). If ICM resolves `.json` before `.jsonc`, the sparse file would shadow the full config — no `enabled: true`, no tools config, no thresholds — effectively disabling ICM for the session. Fix: merged `enabledAgents` into `icm.jsonc` under `contextAwareness`, deleted duplicate `icm.json`. (`icm.jsonc`)
+
+### Design Notes
+- **Prompt.ts discovery — Change 2b is dead code**: `SessionPrompt.prompt()` (prompt.ts L165-178) converts the `tools` map into permission rules and **replaces** session permissions entirely (`session.permission = permissions`). Permissions set during `Session.create()` (Change 2b) are overwritten when `prompt()` is called. Only Change 2c (the tools map in the prompt call) controls enforcement. Both enforcement points are correct, but Change 2b is functionally inert.
+- **OpenCode commits**: `49f54377b` (main, initial), `d100b827e` (main, scoping fix), `f0c315e79` (dev-latest, initial), `5d987138e` (dev-latest, scoping fix). OpenCode changes-index updated to v2.1 (Group 7).
+- **`MCP.tools()` is session-agnostic**: `resolveTools()` in prompt.ts calls `MCP.tools()` without session or agent parameters — tools are globally registered. `primary_tools_allow` only prevents *denying* tools; tool *registration* depends on ICM's MCP server being connected and its config hook injecting the system prompt for the subagent session.
+
+---
+
 ## [Sessions 50-52] - 2026-03-03 — SPEC v2.5 Phase Boundary Design Implementation
 
 ### Added
