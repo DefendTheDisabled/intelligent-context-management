@@ -12,7 +12,7 @@ import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
-import { ensureSessionInitialized, createSessionState, restoreFromPersistence } from "./state/state"
+import { createSessionState, restoreFromPersistence } from "./state/state"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage } from "./shared-utils"
@@ -355,15 +355,10 @@ export function createSystemPromptHandler(
         // restore from persistence. Only system.transform fires after compaction restart
         // (no chat.message, no messages.transform).
         if (!state) {
-            const persisted = await restoreFromPersistence(
-                createSessionState(),
-                input.sessionID,
-                logger,
-            )
+            const recovered = createSessionState()
+            recovered.sessionId = input.sessionID
+            const persisted = await restoreFromPersistence(recovered, input.sessionID, logger)
             if (persisted) {
-                const recovered = createSessionState()
-                recovered.sessionId = input.sessionID
-                await restoreFromPersistence(recovered, input.sessionID, logger)
                 // Verify this was a managed session (primary or enabled agent)
                 const enabledAgents = config.contextAwareness.enabledAgents ?? []
                 if (!recovered.isSubAgent || enabledAgents.includes(recovered.agentName ?? "")) {
@@ -557,14 +552,17 @@ export function createCommandExecuteHandler(
             })
             const messages = (messagesResponse.data || messagesResponse) as WithParts[]
 
-            // Get or create session state for commands (commands can run before chat.message)
+            // Use existing session state from Map. If not present (command ran
+            // before chat.message, or session is not ICM-managed), create a
+            // temporary state for diagnostic output WITHOUT adding to the Map.
+            // This prevents /icm commands from bypassing the enablement gate.
             let state = sessions.get(input.sessionID)
             if (!state) {
                 state = createSessionState()
                 state.sessionId = input.sessionID
-                sessions.set(input.sessionID, state)
+                // Don't add to sessions Map — this is a temporary state for commands only
+                await restoreFromPersistence(state, input.sessionID, logger)
             }
-            await ensureSessionInitialized(state, input.sessionID, logger, messages)
 
             const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
             const subcommand = args[0]?.toLowerCase() || ""

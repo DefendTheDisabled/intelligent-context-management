@@ -4,7 +4,7 @@ import { Logger } from "./lib/logger"
 import {
     createSessionState,
     isSubAgentSession,
-    ensureSessionInitialized,
+    restoreFromPersistence,
 } from "./lib/state"
 import type { SessionState } from "./lib/state"
 import { createPruneTool, createDistillTool, createCompressTool } from "./lib/strategies"
@@ -35,22 +35,21 @@ const plugin: Plugin = (async (ctx) => {
     /**
      * State resolver for tool factories. Tools call this with the sessionID
      * from their toolCtx to get the correct per-session state.
-     * Throws if session is not in the Map (should not happen — tools only
-     * execute for managed sessions where the Map entry already exists).
+     * Throws if session is not in the Map — tools should only execute for
+     * managed sessions where the Map entry was created by chat.message.
+     * A missing entry indicates a hook ordering violation or internal bug.
      */
     const getState = (sessionID: string): SessionState => {
         const state = sessions.get(sessionID)
         if (!state) {
-            // Defensive: create state on-the-fly if somehow missing.
-            // This shouldn't happen in normal flow (chat.message creates entries),
-            // but guards against edge cases like tool calls during session init.
-            logger.warn("getState called for unknown session — creating state on-the-fly", {
+            logger.error("getState called for unknown session — this indicates a bug", {
                 sessionID,
+                managedSessions: [...sessions.keys()],
             })
-            const newState = createSessionState()
-            newState.sessionId = sessionID
-            sessions.set(sessionID, newState)
-            return newState
+            throw new Error(
+                `ICM internal error: no session state for sessionID="${sessionID}". ` +
+                    `Managed sessions: [${[...sessions.keys()].join(", ")}]`,
+            )
         }
         return state
     }
@@ -133,10 +132,12 @@ const plugin: Plugin = (async (ctx) => {
             state.isSubAgent = isSubAgent
             state.agentName = agentName
             state.variant = input.variant
-            sessions.set(sessionID, state)
 
-            // Load persisted state (if process restarted mid-session)
-            await ensureSessionInitialized(state, sessionID, logger)
+            // Load persisted state (if process restarted mid-session).
+            // Called BEFORE sessions.set() so partial init doesn't leave
+            // a deficient entry in the Map on error.
+            await restoreFromPersistence(state, sessionID, logger)
+            sessions.set(sessionID, state)
         },
 
         "experimental.text.complete": createTextCompleteHandler(),
