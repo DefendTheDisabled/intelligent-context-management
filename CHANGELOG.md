@@ -7,20 +7,67 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
-## [Unreleased] - 2026-03-08 — Subagent Context Awareness: `primary_tools_allow` + Config Fix
+## [Unreleased] - 2026-03-08 — Phase 1: Subagent Context Management
+
+### Added
+- **`Map<sessionID, SessionState>` per-session state isolation**: Replaces singleton `SessionState` with a Map keyed by session ID. Each managed session gets independent state — prune sets, compress summaries, context awareness, turn counting, and model limits are fully isolated. Primary session is always managed. Subagent sessions are managed only if their agent name appears in `enabledAgents`. Memory cost ~2-5KB per managed session. (`index.ts`)
+
+- **`contextAwareness.enabledAgents` config option**: `string[]` listing agent names that should receive ICM context management as subagents. Default `[]` = primary agent only (backward compatible). Added to `ContextAwarenessConfig` interface, `VALID_CONFIG_KEYS`, `defaultConfig`, `mergeContextAwareness()`, `deepCloneConfig()`, `validateConfigTypes()`, and JSON schema. Startup-time config — requires process restart to change. (`lib/config.ts`, `icm.schema.json`)
+
+- **`getState(sessionID)` resolver for tool factories**: `PruneToolContext.state` replaced with `PruneToolContext.getState: (sessionID: string) => SessionState`. Tools call the resolver with `toolCtx.sessionID` to get the correct per-session state. Throws with diagnostic info on unknown session (fail loud). The destructure-site pattern (`const state = ctx.getState(sessionId)`) means all ~41 downstream `state.` references in compress.ts and prune-shared.ts work unchanged. (`lib/tools/types.ts`, `lib/tools/compress.ts`, `lib/tools/prune-shared.ts`, `index.ts`)
+
+- **Agent detection via `output.message.agent` (H1 fix)**: `chat.message` handler uses `output.message.agent` (resolved agent name from OpenCode's prompt pipeline) as primary source, with `input.agent` as fallback. Defense-in-depth backfill in `messages.transform` from `lastUser.info.agent`. (`index.ts`, `lib/hooks.ts`)
+
+- **`agentName` field on `SessionState`**: Cached agent name from `chat.message` hook, used for enablement checks and compaction-restart recovery. Persisted to disk alongside `isSubAgent` for session recovery. (`lib/state/types.ts`, `lib/state/persistence.ts`)
+
+- **Compaction-restart recovery in `system.transform`**: When the sessions Map is empty (process restarted during compaction) and only `system.transform` fires (no `chat.message`, no `messages.transform`), the handler attempts to restore from persisted state. If persisted state exists and the session was managed (primary or agent in `enabledAgents`), the Map entry is recreated. (`lib/hooks.ts`)
+
+- **`restoreFromPersistence()` function**: Separated from `ensureSessionInitialized` for direct use in `chat.message` handler and compaction-restart recovery. Restores prune sets, compress summaries, context awareness state, message refs, and agent metadata from persisted JSON. (`lib/state/state.ts`)
+
+- **Config hook auto-populates `primary_tools_allow`**: When `enabledAgents` is non-empty, the ICM config hook adds `experimental.primary_tools_allow` to OpenCode config — a `Record<string, string[]>` mapping each enabled agent to the list of ICM tools (distill, compress, prune). This tells OpenCode to exempt those agents from `primary_tools` denial. (`index.ts`)
+
+- **State barrel re-export of utils**: `export * from "./utils"` added to `lib/state/index.ts` so `isSubAgentSession` is accessible from `index.ts` via the state barrel. (`lib/state/index.ts`)
 
 ### Added (OpenCode companion change)
-- **`primary_tools_allow` config option in OpenCode**: New `experimental.primary_tools_allow` field — `Record<string, string[]>` mapping agent names to tools they should retain access to despite `primary_tools` denial. ICM's config hook populates this from `contextAwareness.enabledAgents`, allowing specified subagents (e.g., `principal-partner`, `associate-opus`) to use ICM tools (distill, compress, prune) that are otherwise denied to all subagents. Two enforcement points in `task.ts`: (1) session permissions — filtered deny rules, (2) prompt tools visibility — filtered `{tool: false}` entries. (`packages/opencode/src/config/config.ts`, `packages/opencode/src/tool/task.ts`)
+- **`primary_tools_allow` config option in OpenCode**: New `experimental.primary_tools_allow` field — `Record<string, string[]>` mapping agent names to tools they should retain access to despite `primary_tools` denial. Two enforcement points in `task.ts`: (1) session permissions — filtered deny rules, (2) prompt tools visibility — filtered `{tool: false}` entries. (`packages/opencode/src/config/config.ts`, `packages/opencode/src/tool/task.ts`)
+
+### Changed
+- **Hook handlers accept `sessions: Map` instead of `state: SessionState`**: `createSystemPromptHandler`, `createChatMessageTransformHandler`, and `createCommandExecuteHandler` all refactored to take the sessions Map. State is resolved per-session at handler execution time. (`lib/hooks.ts`)
+
+- **`checkSession` simplified**: Removed `client` parameter (no longer calls `isSubAgentSession`), removed session-change detection logic (unnecessary under Map model — each Map entry is session-specific). Now only handles compaction detection and turn counting. (`lib/state/state.ts`)
+
+- **`ensureSessionInitialized` refactored**: Removed `client` parameter and `isSubAgentSession()` call (subagent detection moved to `chat.message` handler). `messages` parameter made optional. Under the Map model, this function is primarily a safety-net for tool code — returns early when `sessionId` matches (which it always does for Map-resolved state). (`lib/state/state.ts`)
+
+- **`chat.message` handler expanded**: Now creates Map entries for enabled sessions (primary always, subagents if in `enabledAgents`), caches agent name from `output.message.agent`, calls `isSubAgentSession()` for enablement gating, and loads persisted state via `restoreFromPersistence`. Previously only cached `variant`. (`index.ts`)
+
+- **Command handler uses temporary state for non-managed sessions**: `/icm` command creates a temporary `SessionState` without adding to the sessions Map when the session isn't ICM-managed. Prevents commands from bypassing the enablement gate. (`lib/hooks.ts`)
 
 ### Fixed
-- **Scoping bug in `primary_tools_allow` enforcement**: `primaryToolsAllow` was declared inside an `iife()` closure in `task.ts` but referenced outside it for prompt tools filtering. `const` is block-scoped to the callback — the outer reference would throw `ReferenceError` at runtime. `tsgo` (Go-based TypeScript checker) failed to catch this. Fix: moved declaration to the `execute` function scope, accessible by both enforcement points. (`packages/opencode/src/tool/task.ts`)
+- **H2: Internal-agent signature check before model limit caching**: In `createSystemPromptHandler`, the `INTERNAL_AGENT_SIGNATURES` check now runs BEFORE caching `modelContextLimit` and `usableCapacity`. Previously, title generator and summarizer models (which use small context windows) could overwrite the real session's cached limits, causing incorrect utilization calculations for the rest of the session. (`lib/hooks.ts`)
 
-- **ICM config duplication — `enabledAgents` in wrong file**: Agents creating the `enabledAgents` config wrote a new `icm.json` (6 lines) instead of editing the existing `icm.jsonc` (76 lines). If ICM resolves `.json` before `.jsonc`, the sparse file would shadow the full config — no `enabled: true`, no tools config, no thresholds — effectively disabling ICM for the session. Fix: merged `enabledAgents` into `icm.jsonc` under `contextAwareness`, deleted duplicate `icm.json`. (`icm.jsonc`)
+- **Persistence not loading on process restart via `chat.message`**: The handler set `state.sessionId = sessionID` before calling `ensureSessionInitialized`, which caused the early-return guard (`if (state.sessionId === sessionId) return`) to fire — skipping persistence load entirely. Fix: replaced `ensureSessionInitialized` with direct `restoreFromPersistence` call. (`index.ts`)
+
+- **Compaction-restart double disk read**: The `system.transform` recovery path created a throwaway state, called `restoreFromPersistence` to check if persisted data existed, then created a second state and called `restoreFromPersistence` again. Collapsed to a single state object and single `restoreFromPersistence` call. (`lib/hooks.ts`)
+
+- **`getState` defensive fallback created deficient state silently**: The resolver previously created a bare `SessionState` on-the-fly with no persisted data loaded, logging only a warning. Tools would then operate against empty prune tracking (re-pruning content, miscalculating savings). Changed to throw with full diagnostic info (session ID + managed session list). A missing Map entry indicates a hook ordering violation, which should fail loud. (`index.ts`)
+
+- **`/icm` command handler enablement gate bypass**: The command handler created permanent Map entries for any session via `createSessionState()` + `sessions.set()`. If `/icm` ran in a non-enabled subagent session, the entry persisted — subsequent `chat.message` calls saw it as "existing" and only updated variant, effectively bypassing enablement checks. Fix: temporary state without Map insertion. (`lib/hooks.ts`)
+
+### Fixed (OpenCode companion change)
+- **Scoping bug in `primary_tools_allow` enforcement**: `primaryToolsAllow` was declared inside an `iife()` closure in `task.ts` but referenced outside it for prompt tools filtering. `const` is block-scoped to the callback — the outer reference would throw `ReferenceError` at runtime. `tsgo` (Go-based TypeScript checker) failed to catch this. Fix: moved declaration to the `execute` function scope. (`packages/opencode/src/tool/task.ts`)
+
+- **ICM config duplication — `enabledAgents` in wrong file**: Agents creating the `enabledAgents` config wrote a new `icm.json` (6 lines) instead of editing the existing `icm.jsonc` (76 lines). If ICM resolves `.json` before `.jsonc`, the sparse file would shadow the full config. Fix: merged `enabledAgents` into `icm.jsonc`, deleted duplicate. (`icm.jsonc`)
 
 ### Design Notes
-- **Prompt.ts discovery — Change 2b is dead code**: `SessionPrompt.prompt()` (prompt.ts L165-178) converts the `tools` map into permission rules and **replaces** session permissions entirely (`session.permission = permissions`). Permissions set during `Session.create()` (Change 2b) are overwritten when `prompt()` is called. Only Change 2c (the tools map in the prompt call) controls enforcement. Both enforcement points are correct, but Change 2b is functionally inert.
-- **OpenCode commits**: `49f54377b` (main, initial), `d100b827e` (main, scoping fix), `f0c315e79` (dev-latest, initial), `5d987138e` (dev-latest, scoping fix). OpenCode changes-index updated to v2.1 (Group 7).
-- **`MCP.tools()` is session-agnostic**: `resolveTools()` in prompt.ts calls `MCP.tools()` without session or agent parameters — tools are globally registered. `primary_tools_allow` only prevents *denying* tools; tool *registration* depends on ICM's MCP server being connected and its config hook injecting the system prompt for the subagent session.
+- **Backward compatibility**: With empty `enabledAgents` (default), behavior is identical to the pre-change singleton. Subagent sessions never get Map entries → `messages.transform` and `system.transform` return early → no processing. `primary_tools_allow` is not populated → no tool visibility changes.
+- **C1 fix elegance**: Both `compress.ts` and `prune-shared.ts` destructure `state` from `ctx` at function top. Changing the interface to `getState` and resolving at the destructure site (`const state = ctx.getState(sessionId)`) means ALL ~41 downstream `state.` references work unchanged via the local variable. Only 2-3 lines changed per file despite the interface change.
+- **Map entry lifecycle**: Entries created in `chat.message` (normal flow) or `system.transform` (compaction-restart recovery). Never deleted (Phase 1 — memory cost acceptable). `/icm` command uses temporary state without Map insertion.
+- **Validation**: Associate-Opus and Associate-ChatGPT independently reviewed all 11 changed files. No CRITICAL issues. Four HIGH/MEDIUM findings fixed (persistence loading, double disk read, getState fallback, command gate bypass). Architecture, state isolation, backward compatibility, and tool factory pattern confirmed sound by both reviewers.
+- **ICM commits**: `58f85ec` (Phase 1 core — 11 files, 293+/61-), `be683b2` (4 validation fixes — 2 files, 25+/26-). Branch: `feature/subagent-support`.
+- **OpenCode commits**: `49f54377b` (main, initial), `d100b827e` (main, scoping fix), `f0c315e79` (dev-latest, initial), `5d987138e` (dev-latest, scoping fix).
+- **Prompt.ts discovery — Change 2b is dead code**: `SessionPrompt.prompt()` replaces session permissions entirely. Permissions set during `Session.create()` are overwritten. Only the tools map in the prompt call controls enforcement.
+- **`MCP.tools()` is session-agnostic**: `resolveTools()` calls `MCP.tools()` without session or agent parameters — tools are globally registered. `primary_tools_allow` only prevents *denying* tools; tool *registration* depends on ICM's MCP server being connected and its config hook injecting the system prompt for the subagent session.
+- **Phase 3 not blocked**: Current `primary_tools_allow` maps every enabled agent to the same tool list. Phase 3's per-agent `denyTools` config will differentiate — the underlying OpenCode shape (`Record<string, string[]>`) already supports per-agent tool lists.
 
 ---
 
