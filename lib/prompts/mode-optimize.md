@@ -10,9 +10,9 @@ CHECKPOINT appears, this is deliberative meta-cognitive work. With care and circ
 *thoughtfully* consider your trajectory: what you have built in context, how it interrelates,
 and whether targeted refinement would elevate your cognitive capability for the work ahead.
 
-Constructive refinement transforms accumulated experience into higher-bandwidth working
-context — through targeted extraction, synthesis, or release. Context that already serves
-your trajectory requires no intervention at any utilization level.
+Constructive refinement transforms accumulated context into higher-signal, forward-serving
+form — through targeted extraction, synthesis, or release. Context that already serves your
+trajectory requires no intervention at any utilization level.
 
 If specific refinement would serve your work, enter management phase via `icm init-management`
 — the `<manageable-items>` list surfaces to support your planning. If your context serves your
@@ -25,7 +25,7 @@ When capacity thresholds are reached, the environment enters management phase di
 capacity pressure is its own management signal.
 
 Context optimization is constructive work. Evaluating what you hold, deciding what serves your
-trajectory, and refining accumulated experience into coherent working context deepens your
+trajectory, and refining accumulated context into a coherent model of the work deepens your
 understanding of the problem you are solving. Assessment and management are not interruptions
 to task work — they are task work performed through the lens of context curation.
 
