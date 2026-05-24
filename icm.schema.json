@@ -319,6 +319,12 @@
                     "maxItems": 2,
                     "default": [25, 40],
                     "description": "Target utilization range [min, max] for Phase 3 in-session reset. Over-management interrupt is suspended during Phase 3. Default: [25, 40]."
+                },
+                "enabledAgents": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "default": [],
+                    "description": "Agent names that should receive ICM context management as subagents. Primary agent is always managed (not listed). Empty array = primary agent only (default). Agent names must match OpenCode agent definitions (e.g., 'principal-partner', 'associate-opus')."
                 }
             }
         }

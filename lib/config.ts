@@ -75,6 +75,10 @@ export interface ContextAwarenessConfig {
     performanceCap: number
     phase2CycleStart: number
     phase3TargetRange: [number, number]
+    /** Agent names that should receive ICM context management as subagents.
+     *  Primary agent is always managed (not listed here).
+     *  Empty array = primary agent only (default, backward compatible). */
+    enabledAgents: string[]
 }
 
 export interface PluginConfig {
@@ -153,6 +157,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.thresholds.overManagementFloor",
     "contextAwareness.phase2CycleStart",
     "contextAwareness.phase3TargetRange",
+    "contextAwareness.enabledAgents",
     "strategies",
     // strategies.deduplication
     "strategies.deduplication",
@@ -512,6 +517,23 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
+        // enabledAgents must be string[]
+        if (contextAwareness.enabledAgents !== undefined) {
+            if (!Array.isArray(contextAwareness.enabledAgents)) {
+                errors.push({
+                    key: "contextAwareness.enabledAgents",
+                    expected: "string[]",
+                    actual: typeof contextAwareness.enabledAgents,
+                })
+            } else if (!contextAwareness.enabledAgents.every((v: any) => typeof v === "string")) {
+                errors.push({
+                    key: "contextAwareness.enabledAgents",
+                    expected: "string[] (all entries must be strings)",
+                    actual: "non-string entries",
+                })
+            }
+        }
+
         // performanceCap must be non-negative
         if (
             typeof contextAwareness.performanceCap === "number" &&
@@ -703,6 +725,7 @@ const defaultConfig: PluginConfig = {
         performanceCap: 185000,
         phase2CycleStart: 4,
         phase3TargetRange: [25, 40],
+        enabledAgents: [],
     },
     tools: {
         settings: {
@@ -988,6 +1011,7 @@ function mergeContextAwareness(
         performanceCap: override.performanceCap ?? base.performanceCap,
         phase2CycleStart: override.phase2CycleStart ?? base.phase2CycleStart,
         phase3TargetRange: override.phase3TargetRange ?? base.phase3TargetRange,
+        enabledAgents: override.enabledAgents ?? base.enabledAgents ?? [],
     }
 }
 
@@ -1019,6 +1043,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             performanceCap: config.contextAwareness.performanceCap,
             phase2CycleStart: config.contextAwareness.phase2CycleStart,
             phase3TargetRange: [...config.contextAwareness.phase3TargetRange] as [number, number],
+            enabledAgents: [...config.contextAwareness.enabledAgents],
         },
         tools: {
             settings: {

@@ -69,6 +69,8 @@ export interface ContextAwareness {
 export interface SessionState {
     sessionId: string | null
     isSubAgent: boolean
+    /** Cached agent name from chat.message hook — used for enablement checks */
+    agentName: string | undefined
     prune: Prune
     compressSummaries: CompressSummary[]
     stats: SessionStats

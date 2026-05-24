@@ -39,6 +39,10 @@ export interface PersistedSessionState {
         byRef: Record<string, string>
         nextRef: number
     }
+    /** Whether this session is a subagent session (has parentID) */
+    isSubAgent?: boolean
+    /** Cached agent name for enablement checks on compaction-restart recovery */
+    agentName?: string
     lastUpdated: string
 }
 
@@ -80,6 +84,8 @@ export async function saveSessionState(
 
         const state: PersistedSessionState = {
             sessionName: sessionName,
+            isSubAgent: sessionState.isSubAgent,
+            agentName: sessionState.agentName,
             prune: {
                 toolIds: [...sessionState.prune.toolIds],
                 messageIds: [...sessionState.prune.messageIds],

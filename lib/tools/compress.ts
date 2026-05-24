@@ -81,8 +81,9 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 .describe("Compression details: ID boundaries and replacement summary"),
         },
         async execute(args, toolCtx) {
-            const { client, state, logger } = ctx
+            const { client, logger } = ctx
             const sessionId = toolCtx.sessionID
+            const state = ctx.getState(sessionId)
 
             // Assume failure until successful processing proves otherwise
             // (mirrors prune-shared.ts pattern)
@@ -102,7 +103,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // 2. Fetch raw messages
             const rawMessages = await fetchSessionMessages(client, sessionId)
 
-            await ensureSessionInitialized(client, state, sessionId, logger, rawMessages)
+            await ensureSessionInitialized(state, sessionId, logger, rawMessages)
 
             // 3. Assign message refs (ensures refs are current)
             assignMessageRefs(state, rawMessages)
