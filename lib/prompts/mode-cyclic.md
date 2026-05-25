@@ -17,9 +17,8 @@ when you return to the user. After each operation, note the utilization feedback
 whether further management is warranted.
 
 Context management decisions are irreversible — apply rigor proportional to signal value.
-Batch operations for efficiency but assess each operation. If time in this cycle is
-insufficient for thorough management, prioritize highest-impact items and let the remainder
-trigger a subsequent cycle.
+Batch operations for efficiency but assess each operation. Perform thorough management and
+prioritize achieving excellence with high-quality outputs.
 
 When multiple related items have been individually managed, consider whether a consolidated
 synthesis would serve better than scattered individual distillations.

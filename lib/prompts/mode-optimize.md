@@ -26,7 +26,7 @@ capacity pressure is its own management signal.
 
 Context optimization is constructive work. Evaluating what you hold, deciding what serves your
 trajectory, and refining accumulated context into a coherent model of the work deepens your
-understanding of the problem you are solving. Assessment and management are not interruptions
+understanding of the problem(s) you are solving. Assessment and management are not interruptions
 to task work — they are task work performed through the lens of context curation.
 
 WORK PHASE. Respect phase boundaries.
