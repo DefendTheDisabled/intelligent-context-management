@@ -682,6 +682,22 @@ export function createCommandExecuteHandler(
                 throw new Error("__ICM_INIT_MANAGEMENT_HANDLED__")
             }
 
+            if (subcommand === "promote") {
+                const { handlePromote } = await import(
+                    "./commands/promote"
+                )
+                await handlePromote({
+                    client,
+                    state,
+                    config,
+                    logger,
+                    sessionId: input.sessionID,
+                    messages,
+                    args: _subArgs,
+                })
+                throw new Error("__ICM_PROMOTE_HANDLED__")
+            }
+
             await handleHelpCommand({
                 client,
                 state,

@@ -1,0 +1,289 @@
+/**
+ * ICM promote CLI command handler.
+ * Promotes protected items to eligible for management during the current phase.
+ *
+ * CLI command (NOT a registered tool) — requires deliberate, prompt-informed
+ * invocation. Anti-eagerness by design (§8.1).
+ *
+ * Usage: icm promote <ref> [<ref> ...]
+ *   - Compound ref (msgNNNN-NNNNNN): promote specific tool output
+ *   - Message ref (msgNNNN): promote all protected tool parts in that message
+ *
+ * Phase-scoped: promoted items return to protected on phase exit (§6.3).
+ * Bridges both protection systems:
+ *   - Extract-distill/prune: promoted callIDs added to manageableIdMap
+ *   - Compress: promoted callIDs in promotedCallIds → treated as non-protected (§5.5)
+ */
+
+import type { SessionState, WithParts, ToolParameterEntry } from "../state"
+import type { PluginConfig } from "../config"
+import type { Logger } from "../logger"
+import { sendIgnoredMessage } from "../ui/notification"
+import { getCurrentParams } from "../strategies/utils"
+import {
+    isCompoundRef,
+    isMessageRef,
+    parseCompoundRef,
+    extractFragment,
+    extractParameterKey,
+} from "../messages/utils"
+
+export interface PromoteContext {
+    client: any
+    state: SessionState
+    config: PluginConfig
+    logger: Logger
+    sessionId: string
+    messages: WithParts[]
+    args: string[]
+}
+
+export async function handlePromote(ctx: PromoteContext): Promise<void> {
+    const { client, state, config, logger, sessionId, messages, args } = ctx
+    const params = getCurrentParams(state, messages, logger)
+
+    // === Whole-command validation (§E.9) ===
+    if (!state.contextAwareness.managementPhaseActive) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            "Promotion requires active management phase.",
+            params,
+            logger,
+        )
+        logger.info("promote rejected — not in management phase")
+        return
+    }
+
+    if (!config.contextAwareness.promotion.enabled) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            "Promotion is disabled in the current configuration.",
+            params,
+            logger,
+        )
+        logger.info("promote rejected — promotion disabled")
+        return
+    }
+
+    if (args.length === 0) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            "No refs provided. Usage: icm promote <ref> [<ref> ...]",
+            params,
+            logger,
+        )
+        logger.info("promote rejected — no refs provided")
+        return
+    }
+
+    // === Process each ref ===
+    const successes: string[] = []
+    const failures: string[] = []
+
+    for (const ref of args) {
+        if (isMessageRef(ref)) {
+            const result = promoteMessageRef(ref, state, messages, config)
+            successes.push(...result.successes)
+            failures.push(...result.failures)
+        } else if (isCompoundRef(ref)) {
+            const result = promoteCompoundRef(ref, state, messages)
+            if (result.success) {
+                successes.push(result.line!)
+            } else {
+                failures.push(result.error!)
+            }
+        } else {
+            failures.push(`${ref}: invalid ref format`)
+        }
+    }
+
+    // === Format and send batched result (§E.9) ===
+    const output = formatBatchedResult(successes, failures)
+    await sendIgnoredMessage(client, sessionId, output, params, logger)
+
+    logger.info("promote command completed", {
+        successes: successes.length,
+        failures: failures.length,
+    })
+}
+
+// === Internal helpers ===
+
+/**
+ * Resolve a compound ref to its underlying callID by matching the
+ * fragment portion against tool parts in the referenced message.
+ */
+function resolveRefToCallID(
+    ref: string,
+    state: SessionState,
+    messages: WithParts[],
+): string | null {
+    const parsed = parseCompoundRef(ref)
+    if (!parsed) return null
+
+    const rawId = state.messageRefs.byRef.get(parsed.messageRef)
+    if (!rawId) return null
+
+    const msg = messages.find((m) => m.info.id === rawId)
+    if (!msg) return null
+
+    const parts = Array.isArray(msg.parts) ? msg.parts : []
+    for (const part of parts) {
+        if (part.type === "tool" && part.callID) {
+            // Match at the fragment's actual length (6 default, 8 for collision extension)
+            const fragment = extractFragment(part.callID, parsed.fragment.length)
+            if (fragment === parsed.fragment) {
+                return part.callID
+            }
+        }
+    }
+    return null
+}
+
+/**
+ * Format a tool description for the success message.
+ * task → "task return"; others → "<tool>, <key>" or just "<tool>".
+ */
+function formatToolDescription(entry: ToolParameterEntry): string {
+    if (entry.tool === "task") return "task return"
+    const key = extractParameterKey(entry.tool, entry.parameters)
+    return key ? `${entry.tool}, ${key}` : entry.tool
+}
+
+/**
+ * Promote a single compound ref to eligible status.
+ * Adds to both manageableIdMap (extract-distill/prune targeting)
+ * and promotedCallIds (compress protection override §5.5).
+ */
+function promoteCompoundRef(
+    ref: string,
+    state: SessionState,
+    messages: WithParts[],
+): { success: boolean; line?: string; error?: string } {
+    // Already in manageableIdMap — already eligible for management
+    if (state.manageableIdMap.has(ref)) {
+        return { success: false, error: `${ref}: already eligible` }
+    }
+
+    // Resolve compound ref to callID via message content
+    const callID = resolveRefToCallID(ref, state, messages)
+    if (!callID) {
+        return { success: false, error: `${ref}: ref not found` }
+    }
+
+    // Verify tool part exists in tracked state
+    const entry = state.toolParameters.get(callID)
+    if (!entry) {
+        return { success: false, error: `${ref}: ref not found` }
+    }
+
+    // Promote: add to manageableIdMap (makes targetable by management tools)
+    // and promotedCallIds (overrides compress protection check)
+    state.manageableIdMap.set(ref, callID)
+    state.promotedCallIds.add(callID)
+
+    // Format success line per §E.9
+    const description = formatToolDescription(entry)
+    const tokenStr = entry.tokenCount ? ` (~${entry.tokenCount} tokens)` : ""
+    return { success: true, line: `${ref}: ${description}${tokenStr}` }
+}
+
+/**
+ * Promote all protected tool parts in a message.
+ * Builds compound refs for each protected part and delegates to promoteCompoundRef.
+ * Handles 6-char fragment collisions by extending to 8 chars.
+ */
+function promoteMessageRef(
+    msgRef: string,
+    state: SessionState,
+    messages: WithParts[],
+    config: PluginConfig,
+): { successes: string[]; failures: string[] } {
+    const successes: string[] = []
+    const failures: string[] = []
+    const protectedTools = config.tools.settings.protectedTools
+
+    // Resolve message ref to raw message ID
+    const rawId = state.messageRefs.byRef.get(msgRef)
+    if (!rawId) {
+        failures.push(`${msgRef}: message ref not found`)
+        return { successes, failures }
+    }
+
+    // Find the message in the array
+    const msg = messages.find((m) => m.info.id === rawId)
+    if (!msg) {
+        failures.push(`${msgRef}: message not found`)
+        return { successes, failures }
+    }
+
+    const parts = Array.isArray(msg.parts) ? msg.parts : []
+
+    // Collect protected tool parts and their 6-char fragments
+    const protectedParts: Array<{ part: any; fragment6: string }> = []
+    for (const part of parts) {
+        if (
+            part.type === "tool" &&
+            part.callID &&
+            protectedTools.includes(part.tool)
+        ) {
+            protectedParts.push({
+                part,
+                fragment6: extractFragment(part.callID, 6),
+            })
+        }
+    }
+
+    if (protectedParts.length === 0) {
+        failures.push(`${msgRef}: no protected tool parts found in message`)
+        return { successes, failures }
+    }
+
+    // Detect 6-char fragment collisions — extend to 8 chars when needed
+    const fragmentCounts = new Map<string, number>()
+    for (const { fragment6 } of protectedParts) {
+        fragmentCounts.set(
+            fragment6,
+            (fragmentCounts.get(fragment6) || 0) + 1,
+        )
+    }
+
+    // Build compound ref and promote each protected tool part
+    for (const { part, fragment6 } of protectedParts) {
+        const hasCollision = (fragmentCounts.get(fragment6) || 0) > 1
+        const fragment = hasCollision
+            ? extractFragment(part.callID, 8)
+            : fragment6
+        const compoundRef = `${msgRef}-${fragment}`
+
+        const result = promoteCompoundRef(compoundRef, state, messages)
+        if (result.success) {
+            successes.push(result.line!)
+        } else {
+            failures.push(result.error!)
+        }
+    }
+
+    return { successes, failures }
+}
+
+/**
+ * Format the batched result message per §E.9.
+ * Groups successes and failures into visually separated sections.
+ */
+function formatBatchedResult(
+    successes: string[],
+    failures: string[],
+): string {
+    const parts: string[] = []
+    if (successes.length > 0) {
+        parts.push(`Promoted for management:\n${successes.join("\n")}`)
+    }
+    if (failures.length > 0) {
+        parts.push(`Not promoted:\n${failures.join("\n")}`)
+    }
+    return parts.join("\n\n")
+}
