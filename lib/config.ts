@@ -26,10 +26,7 @@ export interface CompressTool {
 }
 
 export interface ToolSettings {
-    nudgeEnabled: boolean
-    nudgeFrequency: number
     protectedTools: string[]
-    contextLimit: number | "model"
 }
 
 export interface Tools {
@@ -61,20 +58,15 @@ export interface TurnProtection {
 
 export interface ContextAwarenessThresholds {
     activation: number
-    nudge: number
     advisory: number
     managementPhase: number
     critical: number
-    overManagementFloor: number
 }
 
 export interface ContextAwarenessConfig {
     enabled: boolean
     mode: ManagementMode
     thresholds: ContextAwarenessThresholds
-    performanceCap: number
-    phase2CycleStart: number
-    phase3TargetRange: [number, number]
     /** Agent names that should receive ICM context management as subagents.
      *  Primary agent is always managed (not listed here).
      *  Empty array = primary agent only (default, backward compatible). */
@@ -130,10 +122,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "commands.protectedTools",
     "tools",
     "tools.settings",
-    "tools.settings.nudgeEnabled",
-    "tools.settings.nudgeFrequency",
     "tools.settings.protectedTools",
-    "tools.settings.contextLimit",
     "tools.distill",
     "tools.distill.permission",
     "tools.distill.showDistillation",
@@ -147,16 +136,11 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness",
     "contextAwareness.enabled",
     "contextAwareness.mode",
-    "contextAwareness.performanceCap",
     "contextAwareness.thresholds",
     "contextAwareness.thresholds.activation",
-    "contextAwareness.thresholds.nudge",
     "contextAwareness.thresholds.advisory",
     "contextAwareness.thresholds.managementPhase",
     "contextAwareness.thresholds.critical",
-    "contextAwareness.thresholds.overManagementFloor",
-    "contextAwareness.phase2CycleStart",
-    "contextAwareness.phase3TargetRange",
     "contextAwareness.enabledAgents",
     "strategies",
     // strategies.deduplication
@@ -303,26 +287,6 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
     if (tools) {
         if (tools.settings) {
             if (
-                tools.settings.nudgeEnabled !== undefined &&
-                typeof tools.settings.nudgeEnabled !== "boolean"
-            ) {
-                errors.push({
-                    key: "tools.settings.nudgeEnabled",
-                    expected: "boolean",
-                    actual: typeof tools.settings.nudgeEnabled,
-                })
-            }
-            if (
-                tools.settings.nudgeFrequency !== undefined &&
-                typeof tools.settings.nudgeFrequency !== "number"
-            ) {
-                errors.push({
-                    key: "tools.settings.nudgeFrequency",
-                    expected: "number",
-                    actual: typeof tools.settings.nudgeFrequency,
-                })
-            }
-            if (
                 tools.settings.protectedTools !== undefined &&
                 !Array.isArray(tools.settings.protectedTools)
             ) {
@@ -331,18 +295,6 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     expected: "string[]",
                     actual: typeof tools.settings.protectedTools,
                 })
-            }
-            if (tools.settings.contextLimit !== undefined) {
-                if (
-                    typeof tools.settings.contextLimit !== "number" &&
-                    tools.settings.contextLimit !== "model"
-                ) {
-                    errors.push({
-                        key: "tools.settings.contextLimit",
-                        expected: 'number | "model"',
-                        actual: JSON.stringify(tools.settings.contextLimit),
-                    })
-                }
             }
         }
         if (tools.distill) {
@@ -444,18 +396,8 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
-        if (
-            contextAwareness.performanceCap !== undefined &&
-            typeof contextAwareness.performanceCap !== "number"
-        ) {
-            errors.push({
-                key: "contextAwareness.performanceCap",
-                expected: "number",
-                actual: typeof contextAwareness.performanceCap,
-            })
-        }
         if (contextAwareness.thresholds) {
-            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical", "overManagementFloor"] as const) {
+            for (const key of ["activation", "advisory", "managementPhase", "critical"] as const) {
                 if (
                     contextAwareness.thresholds[key] !== undefined &&
                     typeof contextAwareness.thresholds[key] !== "number"
@@ -468,7 +410,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 }
             }
             // Range validation: thresholds must be 0-100
-            for (const key of ["activation", "nudge", "advisory", "managementPhase", "critical", "overManagementFloor"] as const) {
+            for (const key of ["activation", "advisory", "managementPhase", "critical"] as const) {
                 const val = contextAwareness.thresholds[key]
                 if (typeof val === "number" && (val < 0 || val > 100)) {
                     errors.push({
@@ -534,44 +476,6 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             }
         }
 
-        // performanceCap must be non-negative
-        if (
-            typeof contextAwareness.performanceCap === "number" &&
-            contextAwareness.performanceCap < 0
-        ) {
-            errors.push({
-                key: "contextAwareness.performanceCap",
-                expected: "non-negative number",
-                actual: String(contextAwareness.performanceCap),
-            })
-        }
-        // phase2CycleStart must be a positive integer
-        if (
-            contextAwareness.phase2CycleStart !== undefined &&
-            (typeof contextAwareness.phase2CycleStart !== "number" ||
-                contextAwareness.phase2CycleStart < 2)
-        ) {
-            errors.push({
-                key: "contextAwareness.phase2CycleStart",
-                expected: "integer >= 2",
-                actual: String(contextAwareness.phase2CycleStart),
-            })
-        }
-        // phase3TargetRange must be [number, number]
-        if (contextAwareness.phase3TargetRange !== undefined) {
-            if (
-                !Array.isArray(contextAwareness.phase3TargetRange) ||
-                contextAwareness.phase3TargetRange.length !== 2 ||
-                typeof contextAwareness.phase3TargetRange[0] !== "number" ||
-                typeof contextAwareness.phase3TargetRange[1] !== "number"
-            ) {
-                errors.push({
-                    key: "contextAwareness.phase3TargetRange",
-                    expected: "[number, number]",
-                    actual: JSON.stringify(contextAwareness.phase3TargetRange),
-                })
-            }
-        }
     }
 
     // Strategies validators
@@ -716,23 +620,15 @@ const defaultConfig: PluginConfig = {
         mode: "cyclic",
         thresholds: {
             activation: 88,
-            nudge: 75,
             advisory: 0,
             managementPhase: 90,
             critical: 94,
-            overManagementFloor: 40,
         },
-        performanceCap: 185000,
-        phase2CycleStart: 4,
-        phase3TargetRange: [25, 40],
         enabledAgents: [],
     },
     tools: {
         settings: {
-            nudgeEnabled: true,
-            nudgeFrequency: 30,
             protectedTools: [...DEFAULT_PROTECTED_TOOLS],
-            contextLimit: "model",
         },
         distill: {
             permission: "allow",
@@ -929,15 +825,12 @@ function mergeTools(
 
     return {
         settings: {
-            nudgeEnabled: override.settings?.nudgeEnabled ?? base.settings.nudgeEnabled,
-            nudgeFrequency: override.settings?.nudgeFrequency ?? base.settings.nudgeFrequency,
             protectedTools: [
                 ...new Set([
                     ...base.settings.protectedTools,
                     ...(override.settings?.protectedTools ?? []),
                 ]),
             ],
-            contextLimit: override.settings?.contextLimit ?? base.settings.contextLimit,
         },
         distill: {
             permission: override.distill?.permission ?? base.distill.permission,
@@ -974,7 +867,8 @@ function resolveMode(mode: string | undefined): ManagementMode {
         return "active"
     }
     if (mode === "active") {
-        return "active"
+        console.warn(`[ICM] Mode "active" is deprecated — mapping to "cyclic"`)
+        return "cyclic"
     }
     return "cyclic"
 }
@@ -998,19 +892,13 @@ function mergeContextAwareness(
             // use mode defaults (not base defaults from prior merge layer).
             activation:
                 override.thresholds?.activation ?? (override.mode ? modeDefaults.activation : base.thresholds.activation),
-            nudge: override.thresholds?.nudge ?? base.thresholds.nudge,
             advisory:
                 override.thresholds?.advisory ?? (override.mode ? modeDefaults.advisory : base.thresholds.advisory),
             managementPhase:
                 override.thresholds?.managementPhase ?? (override.mode ? modeDefaults.managementPhase : base.thresholds.managementPhase),
             critical:
                 override.thresholds?.critical ?? (override.mode ? modeDefaults.critical : base.thresholds.critical),
-            overManagementFloor:
-                override.thresholds?.overManagementFloor ?? base.thresholds.overManagementFloor,
         },
-        performanceCap: override.performanceCap ?? base.performanceCap,
-        phase2CycleStart: override.phase2CycleStart ?? base.phase2CycleStart,
-        phase3TargetRange: override.phase3TargetRange ?? base.phase3TargetRange,
         enabledAgents: override.enabledAgents ?? base.enabledAgents ?? [],
     }
 }
@@ -1040,9 +928,6 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             enabled: config.contextAwareness.enabled,
             mode: config.contextAwareness.mode,
             thresholds: { ...config.contextAwareness.thresholds },
-            performanceCap: config.contextAwareness.performanceCap,
-            phase2CycleStart: config.contextAwareness.phase2CycleStart,
-            phase3TargetRange: [...config.contextAwareness.phase3TargetRange] as [number, number],
             enabledAgents: [...config.contextAwareness.enabledAgents],
         },
         tools: {
@@ -1219,7 +1104,6 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     }
 
     // Clamp numeric config values to safe minimums (prevents division-by-zero / infinite loops)
-    config.tools.settings.nudgeFrequency = Math.max(1, config.tools.settings.nudgeFrequency)
     config.turnProtection.turns = Math.max(1, config.turnProtection.turns)
     config.strategies.purgeErrors.turns = Math.max(1, config.strategies.purgeErrors.turns)
 

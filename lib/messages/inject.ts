@@ -2,7 +2,7 @@ import type { SessionState, WithParts } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
-import { renderNudge, renderCompressNudge } from "../prompts"
+import { renderNudge } from "../prompts"
 import {
     extractParameterKey,
     createSyntheticTextPart,
@@ -10,8 +10,7 @@ import {
     isIgnoredUserMessage,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
-import { getLastUserMessage, isMessageCompacted } from "../shared-utils"
-import { getCurrentTokenUsage } from "../strategies/utils"
+import { getLastUserMessage } from "../shared-utils"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -89,7 +88,6 @@ const buildContextStatus = (
     }
 
     // Management-phase notice (uses thresholdPct for threshold check)
-    // Cycle-count-conditioned: Phase 1 (cycles 1-3) vs Phase 2 (cycle 4+)
     if (
         managementPhaseThreshold > 0 &&
         thresholdPct >= managementPhaseThreshold &&
@@ -98,16 +96,7 @@ const buildContextStatus = (
         state.contextAwareness.managementPhaseShown = true
         state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
 
-        const cycleCount = state.contextAwareness.managementCycleCount
-        const phase2Start = config.contextAwareness.phase2CycleStart ?? 4
-
-        if (cycleCount >= phase2Start) {
-            // Phase 2: Refined management — §5.2 canonical text
-            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE (cycle ${cycleCount}). Context has been refined through ${cycleCount - 1} prior cycles — expect fewer easy targets and harder decisions. You may be near an optimization-plateau: further refinement can trade away needed specificity. Review the prunable-tools list against the work ahead.\n\nIf remaining items are predominantly active work and refined signal, management is complete — even at higher utilization. If noise, superseded content, or trajectory-complete work remains, address it now. Consider: can any distillations be consolidated into broader synthesis? Are there items retained as insurance that you're now confident enough to release? Apply proportional rigor. Verify each operation improves your workspace.]`
-        } else {
-            // Phase 1: Normal management — §5.1 canonical text
-            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. At a natural pause in your current work, review the prunable-tools list and refine your context for the work ahead — immediate task, expected follow-on, session/project goals.\n\nIf you cannot state the work ahead, defer management. If you're mid-task, continue — management is most productive at breakpoints.\n\n- Prune what dilutes signal (build outputs, confirmations, file listings)\n- Distill what informs your decisions into coherent synthesis\n- Compress trajectory-complete ranges into forward-serving synthesis\n- Preserve what you will need\n\nIf everything already serves the work ahead, no management needed.]`
-        }
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. At a natural pause in your current work, review the prunable-tools list and refine your context for the work ahead — immediate task, expected follow-on, session/project goals.\n\nIf you cannot state the work ahead, defer management. If you're mid-task, continue — management is most productive at breakpoints.\n\n- Prune what dilutes signal (build outputs, confirmations, file listings)\n- Distill what informs your decisions into coherent synthesis\n- Compress trajectory-complete ranges into forward-serving synthesis\n- Preserve what you will need\n\nIf everything already serves the work ahead, no management needed.]`
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -133,12 +122,6 @@ export const wrapPrunableTools = (content: string, inManagementCycle: boolean): 
     return `<prunable-tools>\n${header}\n${content}\n</prunable-tools>`
 }
 
-export const wrapCompressContext = (messageCount: number): string => `<compress-context>
-Compress available. Conversation: ${messageCount} messages.
-Compress collapses trajectory-complete sequences or exploration phases into summaries.
-Use <icm-id> tags as boundaries [startId, endId] with topic and summary.
-</compress-context>`
-
 export const wrapCooldownMessage = (_flags: {
     prune: boolean
     distill: boolean
@@ -150,57 +133,12 @@ WORK PHASE. Respect phase boundaries.
 </context-info>`
 }
 
-const resolveContextLimit = (config: PluginConfig, state: SessionState): number | undefined => {
-    const configLimit = config.tools.settings.contextLimit
-    if (configLimit === "model") {
-        return state.modelContextLimit
-    }
-    return configLimit
-}
-
-const shouldInjectCompressNudge = (
-    config: PluginConfig,
-    state: SessionState,
-    messages: WithParts[],
-): boolean => {
-    if (config.tools.compress.permission === "deny") {
-        return false
-    }
-
-    const contextLimit = resolveContextLimit(config, state)
-    if (contextLimit === undefined) {
-        return false
-    }
-
-    const currentTokens = getCurrentTokenUsage(messages)
-    return currentTokens > contextLimit
-}
-
-const getNudgeString = (config: PluginConfig): string => {
-    const flags = {
-        prune: config.tools.prune.permission !== "deny",
-        distill: config.tools.distill.permission !== "deny",
-        compress: config.tools.compress.permission !== "deny",
-    }
-
-    if (!flags.prune && !flags.distill && !flags.compress) {
-        return ""
-    }
-
-    return renderNudge(flags)
-}
-
 const getCooldownMessage = (config: PluginConfig): string => {
     return wrapCooldownMessage({
         prune: config.tools.prune.permission !== "deny",
         distill: config.tools.distill.permission !== "deny",
         compress: config.tools.compress.permission !== "deny",
     })
-}
-
-const buildCompressContext = (state: SessionState, messages: WithParts[]): string => {
-    const messageCount = messages.filter((msg) => !isMessageCompacted(state, msg)).length
-    return wrapCompressContext(messageCount)
 }
 
 function getItemHint(tool: string, tokenCount?: number): string | null {
@@ -332,22 +270,6 @@ export const insertPruneToolContext = (
         logger.debug("Context status injected", { status: contextStatus })
     }
 
-    // Performance cap advisory (one-shot per trigger, re-arms on compaction)
-    if (
-        state.contextAwareness.performanceCapTriggered &&
-        !state.contextAwareness.performanceCapShown &&
-        config.contextAwareness.performanceCap > 0
-    ) {
-        const count = state.contextAwareness.lastTokenCount ?? 0
-        const cap = config.contextAwareness.performanceCap
-        if (count >= cap) {
-            state.contextAwareness.performanceCapShown = true
-            contentParts.push(
-                `[performance cap: ${formatTokenCount(count)} tokens reaches ${formatTokenCount(cap)} cap — consider managing context to maintain reasoning quality]`,
-            )
-        }
-    }
-
     if (anyToolEnabled) {
         if (state.cooldownPending) {
             // Cooldown — one-shot mechanism. Fire cooldown + work phase transition.
@@ -367,52 +289,11 @@ export const insertPruneToolContext = (
             })
         } else {
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
-            const inManagementCycle = state.contextAwareness.managementPhaseActive
 
             if (pruneOrDistillEnabled) {
                 const prunableToolsList = buildPrunableToolsList(state, config, logger)
                 if (prunableToolsList) {
                     contentParts.push(prunableToolsList)
-                }
-            }
-
-            if (compressEnabled) {
-                const compressContext = buildCompressContext(state, messages)
-                contentParts.push(compressContext)
-            }
-
-            // Suppress nudges during active management cycle
-            if (!inManagementCycle) {
-                // Nudge logic: compress-nudge (token-gated) takes priority over general nudge (count-gated)
-                if (shouldInjectCompressNudge(config, state, messages)) {
-                    logger.info("Inserting compress nudge - token usage exceeds contextLimit")
-                    contentParts.push(renderCompressNudge())
-                    state.nudgeCounter = 0
-                } else {
-                    // General nudge: gated on BOTH tool count AND context utilization.
-                    const meetsToolCountThreshold =
-                        state.nudgeCounter >= config.tools.settings.nudgeFrequency
-                    const nudgeUtilizationGate = config.contextAwareness.enabled
-                        ? config.contextAwareness.thresholds.nudge
-                        : 50
-                    const currentThresholdPct = getThresholdPct(state)
-                    const meetsUtilizationThreshold =
-                        !config.contextAwareness.enabled ||
-                        currentThresholdPct >= nudgeUtilizationGate
-
-                    if (
-                        config.tools.settings.nudgeEnabled &&
-                        meetsToolCountThreshold &&
-                        meetsUtilizationThreshold
-                    ) {
-                        logger.info("Inserting prune nudge message", {
-                            nudgeCounter: state.nudgeCounter,
-                            nudgeFrequency: config.tools.settings.nudgeFrequency,
-                            thresholdPct: currentThresholdPct,
-                        })
-                        contentParts.push(getNudgeString(config))
-                        state.nudgeCounter = 0
-                    }
                 }
             }
         }

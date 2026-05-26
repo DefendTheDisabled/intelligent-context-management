@@ -169,7 +169,6 @@ export async function executePruneOperation(
 
     state.stats.totalPruneTokens += state.stats.pruneTokenCounter
     state.stats.pruneTokenCounter = 0
-    state.nudgeCounter = 0
 
     saveSessionState(state, logger).catch((err) =>
         logger.error("Failed to persist state", { error: err.message }),

@@ -127,8 +127,7 @@ function updateContextUsage(
             // active mode's feedback mechanism is future work (see SPEC §8.5).
             const isCyclicMode = config.contextAwareness.mode === "cyclic"
             const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
-            const overManagementFloor =
-                config.contextAwareness.thresholds.overManagementFloor ?? 40
+            const overManagementFloor = 0 // TODO Phase 3: compute entry-relative hard floor
 
             if (managementPhaseThreshold > 0 && isCyclicMode) {
                 // ENTRY: sticky — only set true when crossing UP through threshold
@@ -145,15 +144,12 @@ function updateContextUsage(
                 }
 
                 // EXIT CONDITIONS — evaluated by pure function for testability
-                if (
-                    state.contextAwareness.managementPhaseActive &&
-                    !state.contextAwareness.phase3Active
-                ) {
+                if (state.contextAwareness.managementPhaseActive) {
                     const exitResult = evaluateExitCondition({
                         thresholdPct,
                         managementPhaseThreshold,
                         overManagementFloor,
-                        phase3Active: state.contextAwareness.phase3Active,
+                        phase3Active: false, // TODO Phase 3: replace with state.resetActive
                         turnBoundaryExit: state.turnBoundaryExit,
                         lastStepHadManagementTool: state.lastStepHadManagementTool,
                         lastManagementSucceeded: state.lastManagementSucceeded,
@@ -219,25 +215,6 @@ function updateContextUsage(
                             state.contextAwareness.managementCycleCount,
                     },
                 )
-            }
-
-            // === PERFORMANCE CAP CHECK (absolute tokens, not percentage) ===
-            const performanceCap = config.contextAwareness.performanceCap
-            if (
-                performanceCap > 0 &&
-                count >= performanceCap &&
-                !state.contextAwareness.performanceCapTriggered
-            ) {
-                state.contextAwareness.performanceCapTriggered = true
-                // Also trigger activation if not already activated
-                if (!state.contextAwareness.activated) {
-                    state.contextAwareness.activated = true
-                    logger.info("ICM activated via performance cap", {
-                        count,
-                        cap: performanceCap,
-                    })
-                }
-                logger.info("Performance cap reached", { count, cap: performanceCap })
             }
 
             // === ADVISORY RE-ARMING (uses thresholdPct) ===
@@ -396,7 +373,6 @@ export function createSystemPromptHandler(
             distill: config.tools.distill.permission !== "deny",
             compress: config.tools.compress.permission !== "deny",
             contextAwareness: config.contextAwareness.enabled,
-            modeActive: config.contextAwareness.mode === "active",
             modeCyclic: config.contextAwareness.mode === "cyclic",
         }
 

@@ -1,1 +1,0 @@
-Context usage is above the configured threshold. Review what's in context — tool outputs that have been synthesized are candidates for `distill`; concluded phases where understanding has separated from process may benefit from `compress`. Match the tool to the scope: individual outputs → distill, interconnected ranges → compress.

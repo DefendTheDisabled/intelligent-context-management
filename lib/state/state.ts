@@ -57,7 +57,6 @@ export function createSessionState(): SessionState {
         toolIdList: [],
         prunableIdMap: [],
         messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
-        nudgeCounter: 0,
         lastManagementSucceeded: false,
         lastStepHadManagementTool: false,
         stepsSinceManagement: 0,
@@ -78,11 +77,8 @@ export function createSessionState(): SessionState {
             advisoryShown: false,
             managementPhaseShown: false,
             criticalShown: false,
-            performanceCapTriggered: false,
-            performanceCapShown: false,
             usableCapacity: null,
             managementCycleCount: 0,
-            phase3Active: false,
         },
     }
 }
@@ -105,8 +101,8 @@ export function resetSessionState(state: SessionState): void {
     state.toolIdList = []
     state.prunableIdMap = []
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
-    state.nudgeCounter = 0
     state.lastManagementSucceeded = false
+
     state.lastStepHadManagementTool = false
     state.stepsSinceManagement = 0
     state.cooldownPending = false
@@ -126,11 +122,8 @@ export function resetSessionState(state: SessionState): void {
         advisoryShown: false,
         managementPhaseShown: false,
         criticalShown: false,
-        performanceCapTriggered: false,
-        performanceCapShown: false,
         usableCapacity: null,
         managementCycleCount: 0,
-        phase3Active: false,
     }
 }
 
@@ -204,10 +197,6 @@ export async function restoreFromPersistence(
     if (persisted.contextAwareness?.managementCycleCount != null) {
         state.contextAwareness.managementCycleCount = persisted.contextAwareness.managementCycleCount
     }
-    if (persisted.contextAwareness?.performanceCapTriggered === true) {
-        state.contextAwareness.performanceCapTriggered = true
-    }
-
     if (persisted.messageRefs) {
         state.messageRefs = {
             byRawId: new Map(Object.entries(persisted.messageRefs.byRawId || {})),

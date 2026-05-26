@@ -18,7 +18,6 @@ export function syncToolCache(
     try {
         logger.info("Syncing tool parameters from OpenCode messages")
 
-        state.nudgeCounter = 0
         let turnCounter = 0
 
         for (const msg of messages) {
@@ -43,15 +42,6 @@ export function syncToolCache(
                     turnProtectionEnabled &&
                     turnProtectionTurns > 0 &&
                     state.currentTurn - turnCounter < turnProtectionTurns
-
-                if (part.tool === "distill" || part.tool === "compress" || part.tool === "prune") {
-                    state.nudgeCounter = 0
-                } else {
-                    const allProtectedTools = config.tools.settings.protectedTools
-                    if (!allProtectedTools.includes(part.tool) && !isProtectedByTurn) {
-                        state.nudgeCounter++
-                    }
-                }
 
                 if (state.toolParameters.has(part.callID)) {
                     continue
@@ -80,7 +70,7 @@ export function syncToolCache(
         }
 
         logger.info(
-            `Synced cache - size: ${state.toolParameters.size}, currentTurn: ${state.currentTurn}, nudgeCounter: ${state.nudgeCounter}`,
+            `Synced cache - size: ${state.toolParameters.size}, currentTurn: ${state.currentTurn}`,
         )
         trimToolParametersCache(state)
     } catch (error) {

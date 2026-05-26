@@ -329,7 +329,6 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
 
             state.stats.totalPruneTokens += state.stats.pruneTokenCounter
             state.stats.pruneTokenCounter = 0
-            state.nudgeCounter = 0
             state.lastManagementSucceeded = true
             state.turnHadSuccessfulManagement = true
             logger.debug("compress: turnHadSuccessfulManagement set", {

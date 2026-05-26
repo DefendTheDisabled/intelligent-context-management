@@ -46,7 +46,6 @@ export function resetOnCompaction(state: SessionState): void {
     state.toolIdList = []
     state.prunableIdMap = []
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
-    state.nudgeCounter = 0
     state.lastManagementSucceeded = false
     state.lastStepHadManagementTool = false
     state.stepsSinceManagement = 0
@@ -67,7 +66,4 @@ export function resetOnCompaction(state: SessionState): void {
     state.contextAwareness.criticalActive = false // Usage dropped — not in critical
     state.contextAwareness.managementPhaseActive = false // Sticky entry requires explicit reset
     state.contextAwareness.managementPhaseShown = false
-    state.contextAwareness.phase3Active = false
-    state.contextAwareness.performanceCapTriggered = false
-    state.contextAwareness.performanceCapShown = false
 }

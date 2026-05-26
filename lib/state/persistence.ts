@@ -24,7 +24,6 @@ export interface PersistedContextAwareness {
     activated: boolean
     criticalActive: boolean
     managementPhaseActive: boolean
-    performanceCapTriggered: boolean
     managementCycleCount?: number
 }
 
@@ -98,7 +97,6 @@ export async function saveSessionState(
                 activated: sessionState.contextAwareness.activated,
                 criticalActive: sessionState.contextAwareness.criticalActive,
                 managementPhaseActive: sessionState.contextAwareness.managementPhaseActive, // Written but NOT restored — see state.ts for rationale
-                performanceCapTriggered: sessionState.contextAwareness.performanceCapTriggered,
                 managementCycleCount: sessionState.contextAwareness.managementCycleCount,
             },
             messageRefs: {

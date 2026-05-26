@@ -3,7 +3,6 @@
 import { renderSystemPrompt, renderNudge, type ToolFlags } from "../lib/prompts/index.js"
 import {
     wrapPrunableTools,
-    wrapCompressContext,
     wrapCooldownMessage,
 } from "../lib/messages/inject.js"
 
@@ -25,13 +24,12 @@ if (!flags.prune && !flags.distill && !flags.compress) {
 const showSystem = args.includes("--system")
 const showNudge = args.includes("--nudge")
 const showPruneList = args.includes("--prune-list")
-const showCompressContext = args.includes("--compress-context")
 const showCooldown = args.includes("--cooldown")
 const showHelp = args.includes("--help") || args.includes("-h")
 
 if (
     showHelp ||
-    (!showSystem && !showNudge && !showPruneList && !showCompressContext && !showCooldown)
+    (!showSystem && !showNudge && !showPruneList && !showCooldown)
 ) {
     console.log(`
 Usage: bun run icm [TYPE] [-d] [-c] [-p]
@@ -40,7 +38,6 @@ Types:
   --system            System prompt
   --nudge             Nudge prompt
   --prune-list        Example prunable tools list
-  --compress-context  Example compress context
   --cooldown          Cooldown message after pruning
 
 Tool flags (for --system and --nudge):
@@ -97,11 +94,6 @@ if (showPruneList) {
 12: glob, src/**/*.ts
 15: read, /path/to/another-file.ts`
     console.log(wrapPrunableTools(mockList))
-}
-
-if (showCompressContext) {
-    header("COMPRESS CONTEXT (mock example)")
-    console.log(wrapCompressContext(45))
 }
 
 if (showCooldown) {
