@@ -278,8 +278,10 @@ const buildManageableItemsList = (
 ): string => {
     // §13.4: Freeze map at management phase entry. Build once per phase;
     // only promotions (icm promote) modify the map afterward.
-    if (state.manageableIdMap.size === 0) {
+    // Uses explicit flag to distinguish "not yet built" from "built and legitimately empty."
+    if (!state.manageableIdMapFrozen) {
         buildManageableIdMap(state, config, logger, messages)
+        state.manageableIdMapFrozen = true
     }
 
     // Generate display list from frozen map (§13.4 display list filtering)
@@ -476,6 +478,7 @@ export const insertPruneToolContext = (
                 state.nudgePrimedThisPhase = false
                 state.phaseReason = null
                 state.manageableIdMap.clear()
+                state.manageableIdMapFrozen = false
                 state.lastExitTier = null
                 state.phaseHadManagementTool = false
 
@@ -513,13 +516,16 @@ export const insertPruneToolContext = (
                 state.nudgePrimedThisPhase = false
                 state.phaseReason = null
                 state.manageableIdMap.clear()
+                state.manageableIdMapFrozen = false
                 state.lastExitTier = null
                 state.phaseHadManagementTool = false
 
                 if (exitTier === 1) {
-                    // E.7: Hard-floor exit — distinct notice
+                    // E.7: Hard-floor exit — distinct notice per SPEC E.7
+                    // No cycle count (implies agent chose to finish — inaccurate for forced exit)
+                    // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
                     contentParts.push(
-                        `<context-info>\nManagement cycle ${cycleCount} complete — reached the per-cycle retention floor.\nWORK PHASE. Respect phase boundaries.\n</context-info>`,
+                        `<context-info>\nManagement phase has reached the per-cycle retention floor. Context refined for the work ahead. WORK PHASE.\n</context-info>`,
                     )
                 } else {
                     // E.4: Normal management complete notice

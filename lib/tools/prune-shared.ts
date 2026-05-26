@@ -92,9 +92,13 @@ export async function executePruneOperation(
         }
 
         // Defense-in-depth: re-check protection even though manageableIdMap is pre-filtered
-        // C1 fix: honor promotedCallIds — promoted items bypass protection
+        // C1 fix: honor allPromoted (reset) and promotedCallIds (promotion)
         const allProtectedTools = config.tools.settings.protectedTools
-        if (allProtectedTools.includes(metadata.tool) && !state.promotedCallIds.has(callId)) {
+        if (
+            allProtectedTools.includes(metadata.tool) &&
+            !state.allPromoted &&
+            !state.promotedCallIds.has(callId)
+        ) {
             logger.debug("Rejecting request - protected tool", {
                 ref,
                 callId,

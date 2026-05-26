@@ -51,15 +51,10 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         sunsetTurns,
     } = input
 
-    // In-session reset has its own process-driven completion — skip all exit logic
-    if (resetActive) {
-        return {
-            exitTier: null,
-            shouldExit: false,
-            turnBoundaryConsumed: false,
-            newStepsSinceManagement: stepsSinceManagement,
-        }
-    }
+    // In-session reset: hard floor (Tier 1) is SUSPENDED by the caller passing
+    // overManagementFloor = 0 (hooks.ts computes 0 when resetActive). Tier 2 (turn-end)
+    // and Tier 3 (sunset) still evaluate normally — SPEC §13.5.5: "Exit via exit hierarchy
+    // or explicit completion." The exit hierarchy works during reset, just without hard floor.
 
     // PATH A: Above threshold — phase active by threshold authority, counter stays 0
     if (thresholdPct >= managementPhaseThreshold) {

@@ -288,10 +288,11 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                     continue
                 }
 
-                // C1 fix: honor promotedCallIds — promoted items bypass protection
+                // C1 fix: honor allPromoted (reset) and promotedCallIds (promotion)
                 const allProtectedTools = config.tools.settings.protectedTools
                 if (
                     allProtectedTools.includes(metadata.tool) &&
+                    !state.allPromoted &&
                     !state.promotedCallIds.has(callID)
                 ) {
                     logger.debug("Extract-distill: rejecting protected tool", {

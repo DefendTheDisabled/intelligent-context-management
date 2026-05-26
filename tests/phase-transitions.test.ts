@@ -27,35 +27,45 @@ describe("evaluateExitCondition", () => {
     // ================================================================
     // Phase 3 guard
     // ================================================================
+    // SPEC §13.5.5: "Exit via exit hierarchy or explicit completion"
+    // Hard floor (Tier 1) is suspended by caller passing overManagementFloor=0.
+    // Tier 2 (turn-end) and Tier 3 (sunset) still evaluate normally during reset.
     describe("Reset guard", () => {
-        it("skips all exit logic when resetActive", () => {
+        it("hard floor suspended during reset (Tier 1 bypass via caller floor=0)", () => {
+            // During reset, caller passes overManagementFloor=0 — Tier 1 cannot fire.
+            // No other exit signals → no exit.
             const result = evaluateExitCondition(
-                input({ resetActive: true, thresholdPct: 30 }),
+                input({ resetActive: true, overManagementFloor: 0, thresholdPct: 30 }),
             )
             assert.equal(result.shouldExit, false)
             assert.equal(result.exitTier, null)
         })
 
-        it("preserves stepsSinceManagement when resetActive", () => {
+        it("Tier 3 sunset still fires during reset", () => {
             const result = evaluateExitCondition(
                 input({
                     resetActive: true,
+                    overManagementFloor: 0,
                     stepsSinceManagement: 10,
                     thresholdPct: 30,
                 }),
             )
-            assert.equal(result.newStepsSinceManagement, 10)
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, 3)
         })
 
-        it("does not consume turnBoundaryExit when resetActive", () => {
+        it("Tier 2 turn-end closure still fires during reset", () => {
             const result = evaluateExitCondition(
                 input({
                     resetActive: true,
+                    overManagementFloor: 0,
                     turnBoundaryExit: true,
                     thresholdPct: 30,
                 }),
             )
-            assert.equal(result.turnBoundaryConsumed, false)
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, 2)
+            assert.equal(result.turnBoundaryConsumed, true)
         })
     })
 

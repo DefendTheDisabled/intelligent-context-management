@@ -89,6 +89,9 @@ export interface SessionState {
     toolIdList: string[]
     /** Compound ref → callID mapping. Frozen at management phase entry, cleared on exit. */
     manageableIdMap: Map<string, string>
+    /** True when manageableIdMap has been frozen for the current management phase.
+     *  Distinguishes "not yet built" from "built and legitimately empty." */
+    manageableIdMapFrozen: boolean
     /** Extract-distill replacements pending application in message transform. callID → replacement text. Not persisted — applied during same process lifetime. */
     extractDistillReplacements: Map<string, string>
     messageRefs: MessageIdState
