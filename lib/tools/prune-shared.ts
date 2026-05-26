@@ -25,6 +25,11 @@ export async function executePruneOperation(
     const sessionId = toolCtx.sessionID
     const state = ctx.getState(sessionId)
 
+    // Phase-based tool gating: management tools only during management phase
+    if (!state.contextAwareness.managementPhaseActive) {
+        throw new Error("Invalid ICM tool use; respect phase boundaries.")
+    }
+
     // Assume failure until successful processing proves otherwise
     state.lastManagementSucceeded = false
 
@@ -34,17 +39,19 @@ export async function executePruneOperation(
     if (!ids || ids.length === 0) {
         logger.debug(`${toolName} tool called but ids is empty or undefined`)
         throw new Error(
-            `No IDs provided. Check the <manageable-items> list for available IDs to ${toolName.toLowerCase()}.`,
+            `No IDs provided. Check the <manageable-items> list for available compound refs to ${toolName.toLowerCase()}.`,
         )
     }
 
-    const numericToolIds: number[] = ids
-        .map((id) => parseInt(id, 10))
-        .filter((n): n is number => !isNaN(n))
+    const validRefs = ids.filter(
+        (id) => id && typeof id === "string" && id.trim() !== "",
+    )
 
-    if (numericToolIds.length === 0) {
-        logger.debug(`No numeric tool IDs provided for ${toolName}: ` + JSON.stringify(ids))
-        throw new Error("No numeric IDs provided. Format: ids: [id1, id2, ...]")
+    if (validRefs.length === 0) {
+        logger.debug(`No valid compound refs provided for ${toolName}: ` + JSON.stringify(ids))
+        throw new Error(
+            `No valid compound refs provided. Format: ids: ["msg0005-01NFqK", ...]`,
+        )
     }
 
     // Fetch messages to calculate tokens and find current agent
@@ -63,52 +70,50 @@ export async function executePruneOperation(
     const validCallIds: string[] = []
     const skippedIds: string[] = []
 
-    // Validate and filter IDs — dense IDs are 1-indexed, map via manageableIdMap
-    for (const denseId of numericToolIds) {
-        const index = denseId - 1 // Convert 1-indexed display ID to 0-indexed array position
+    // Validate and filter IDs — compound refs resolved via Map lookup
+    for (const ref of validRefs) {
+        const callId = manageableIdMap.get(ref)
 
-        // Validate that index is within bounds of the dense map
-        if (index < 0 || index >= manageableIdMap.length) {
-            logger.debug(`Rejecting prune request - dense ID out of bounds: ${denseId}`)
-            skippedIds.push(denseId.toString())
+        if (!callId) {
+            logger.debug(`Rejecting ${toolName.toLowerCase()} request - compound ref not in map: ${ref}`)
+            skippedIds.push(ref)
             continue
         }
 
-        const callId = manageableIdMap[index]
         const metadata = state.toolParameters.get(callId)
 
         // Validate that the callID still exists in cache
         // (manageableIdMap entries are pre-filtered, but defend against stale maps)
         if (!metadata) {
             logger.debug(
-                "Rejecting prune request - callID not in cache (stale manageableIdMap entry)",
-                { denseId, callId },
+                "Rejecting request - callID not in cache (stale manageableIdMap entry)",
+                { ref, callId },
             )
-            skippedIds.push(denseId.toString())
+            skippedIds.push(ref)
             continue
         }
 
         // Defense-in-depth: re-check protection even though manageableIdMap is pre-filtered
         const allProtectedTools = config.tools.settings.protectedTools
         if (allProtectedTools.includes(metadata.tool)) {
-            logger.debug("Rejecting prune request - protected tool", {
-                denseId,
+            logger.debug("Rejecting request - protected tool", {
+                ref,
                 callId,
                 tool: metadata.tool,
             })
-            skippedIds.push(denseId.toString())
+            skippedIds.push(ref)
             continue
         }
 
         const filePaths = getFilePathsFromParameters(metadata.tool, metadata.parameters)
         if (isProtected(filePaths, config.protectedFilePatterns)) {
-            logger.debug("Rejecting prune request - protected file path", {
-                denseId,
+            logger.debug("Rejecting request - protected file path", {
+                ref,
                 callId,
                 tool: metadata.tool,
                 filePaths,
             })
-            skippedIds.push(denseId.toString())
+            skippedIds.push(ref)
             continue
         }
 
@@ -120,12 +125,12 @@ export async function executePruneOperation(
                 ),
             )
             if (containingMessage && containingMessage.info.role === "user") {
-                logger.debug("Rejecting prune request - tool output in protected user message", {
-                    denseId,
+                logger.debug("Rejecting request - tool output in protected user message", {
+                    ref,
                     callId,
                     tool: metadata.tool,
                 })
-                skippedIds.push(denseId.toString())
+                skippedIds.push(ref)
                 continue
             }
         }
@@ -136,7 +141,7 @@ export async function executePruneOperation(
     if (validCallIds.length === 0) {
         const errorMsg =
             skippedIds.length > 0
-                ? `Invalid IDs provided: [${skippedIds.join(", ")}]. Only use numeric IDs from the <manageable-items> list.`
+                ? `Invalid refs provided: [${skippedIds.join(", ")}]. Only use compound refs from the <manageable-items> list.`
                 : `No valid IDs provided to ${toolName.toLowerCase()}.`
         throw new Error(errorMsg)
     }

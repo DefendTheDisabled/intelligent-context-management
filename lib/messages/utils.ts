@@ -292,6 +292,47 @@ export const findMessageIndex = (messages: WithParts[], messageId: string): numb
 }
 
 /**
+ * Extract a 6-character fragment from a callID for compound ref construction.
+ * Strips known provider prefixes (e.g., "toolu_" for Anthropic) before taking chars.
+ * If no prefix recognized, takes last N characters.
+ */
+export function extractFragment(callID: string, length: number = 6): string {
+    // Known provider prefixes
+    const prefixes = ["toolu_", "call_"]
+    for (const prefix of prefixes) {
+        if (callID.startsWith(prefix)) {
+            return callID.slice(prefix.length, prefix.length + length)
+        }
+    }
+    // No prefix recognized — use last N chars
+    return callID.slice(-length)
+}
+
+/**
+ * Parse a compound ref into its components.
+ * Format: msgNNNN-NNNNNN (message ref + hyphen + 6-8 char fragment)
+ */
+export function parseCompoundRef(ref: string): { messageRef: string; fragment: string } | null {
+    const match = ref.match(/^(msg\d{4,5})-([a-zA-Z0-9]{6,8})$/)
+    if (!match) return null
+    return { messageRef: match[1], fragment: match[2] }
+}
+
+/**
+ * Check if a string is a valid compound ref format.
+ */
+export function isCompoundRef(ref: string): boolean {
+    return /^msg\d{4,5}-[a-zA-Z0-9]{6,8}$/.test(ref)
+}
+
+/**
+ * Check if a string is a message-level ref (msgNNNN without fragment).
+ */
+export function isMessageRef(ref: string): boolean {
+    return /^msg\d{4,5}$/.test(ref)
+}
+
+/**
  * Strip hallucinated ICM tags from assistant message text and tool outputs.
  *
  * Models sometimes echo injected <icm-id> tags in their own output. Without

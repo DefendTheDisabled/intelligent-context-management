@@ -55,7 +55,7 @@ export function createSessionState(): SessionState {
         },
         toolParameters: new Map<string, ToolParameterEntry>(),
         toolIdList: [],
-        manageableIdMap: [],
+        manageableIdMap: new Map<string, string>(),
         messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
         lastManagementSucceeded: false,
         lastStepHadManagementTool: false,
@@ -115,7 +115,7 @@ export function resetSessionState(state: SessionState): void {
     }
     state.toolParameters.clear()
     state.toolIdList = []
-    state.manageableIdMap = []
+    state.manageableIdMap = new Map<string, string>()
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.lastManagementSucceeded = false
 

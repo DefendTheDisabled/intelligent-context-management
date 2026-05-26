@@ -74,8 +74,8 @@ export interface SessionState {
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>
     toolIdList: string[]
-    /** Maps dense display IDs (1-indexed) to callIDs. manageableIdMap[0] = callID for display ID 1. */
-    manageableIdMap: string[]
+    /** Compound ref → callID mapping. Frozen at management phase entry, cleared on exit. */
+    manageableIdMap: Map<string, string>
     messageRefs: MessageIdState
     lastManagementSucceeded: boolean
     lastStepHadManagementTool: boolean

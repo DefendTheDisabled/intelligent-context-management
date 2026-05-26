@@ -5,6 +5,7 @@ import type { UserMessage } from "@opencode-ai/sdk/v2"
 import { renderNudge } from "../prompts"
 import {
     extractParameterKey,
+    extractFragment,
     createSyntheticTextPart,
     createSyntheticToolPart,
     isIgnoredUserMessage,
@@ -152,62 +153,93 @@ function getItemHint(tool: string, tokenCount?: number): string | null {
     return null
 }
 
+/**
+ * Find the message ref (msgNNNN) for a given callID by looking up the message
+ * that contains the tool part with that callID.
+ */
+function findMessageRefForCallID(
+    state: SessionState,
+    callID: string,
+    messages: WithParts[],
+): string | null {
+    for (const msg of messages) {
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        for (const part of parts) {
+            if (part.type === "tool" && part.callID === callID) {
+                const rawId = msg.info.id
+                return state.messageRefs.byRawId.get(rawId) ?? null
+            }
+        }
+    }
+    return null
+}
+
 const buildManageableItemsList = (
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
+    messages: WithParts[],
 ): string => {
     const lines: string[] = []
-    // Rebuild dense ID mapping fresh each hook call
-    const manageableIdMap: string[] = []
+    // Build fresh map each injection (Phase 3 will freeze at management entry)
+    const manageableIdMap = new Map<string, string>()
 
-    state.toolParameters.forEach((toolParameterEntry, toolCallId) => {
-        if (state.prune.toolIds.has(toolCallId)) {
-            return
-        }
+    // Track fragments per message for collision detection
+    const fragmentsByMessage = new Map<string, Map<string, string>>()
 
-        const allProtectedTools = config.tools.settings.protectedTools
-        if (allProtectedTools.includes(toolParameterEntry.tool)) {
-            return
-        }
+    state.toolParameters.forEach((entry, callID) => {
+        // Skip pruned
+        if (state.prune.toolIds.has(callID)) return
 
-        const filePaths = getFilePathsFromParameters(
-            toolParameterEntry.tool,
-            toolParameterEntry.parameters,
-        )
-        if (isProtected(filePaths, config.protectedFilePatterns)) {
-            return
-        }
+        // Skip protected tools
+        if (config.tools.settings.protectedTools.includes(entry.tool)) return
 
-        if (!state.toolIdList.includes(toolCallId)) {
+        // Skip protected file paths
+        const filePaths = getFilePathsFromParameters(entry.tool, entry.parameters)
+        if (isProtected(filePaths, config.protectedFilePatterns)) return
+
+        // Skip if not in current toolIdList
+        if (!state.toolIdList.includes(callID)) {
             logger.warn(`Tool in cache but not in toolIdList - possible stale entry`, {
-                toolCallId,
-                tool: toolParameterEntry.tool,
+                toolCallId: callID,
+                tool: entry.tool,
             })
             return
         }
 
-        // Assign dense sequential ID (1-indexed for display)
-        manageableIdMap.push(toolCallId)
-        const denseId = manageableIdMap.length // 1-indexed
+        // Find which message this callID belongs to (for compound ref)
+        const messageRef = findMessageRefForCallID(state, callID, messages)
+        if (!messageRef) return
 
-        const paramKey = extractParameterKey(toolParameterEntry.tool, toolParameterEntry.parameters)
-        const description = paramKey
-            ? `${toolParameterEntry.tool}, ${paramKey}`
-            : toolParameterEntry.tool
+        // Build fragment from callID
+        let fragment = extractFragment(callID)
+
+        // Collision detection within same message — extend to 8 chars if needed
+        if (!fragmentsByMessage.has(messageRef)) {
+            fragmentsByMessage.set(messageRef, new Map())
+        }
+        const messageFragments = fragmentsByMessage.get(messageRef)!
+        if (messageFragments.has(fragment)) {
+            fragment = extractFragment(callID, 8)
+        }
+        messageFragments.set(fragment, callID)
+
+        const compoundRef = `${messageRef}-${fragment}`
+        manageableIdMap.set(compoundRef, callID)
+
+        const paramKey = extractParameterKey(entry.tool, entry.parameters)
+        const description = paramKey ? `${entry.tool}, ${paramKey}` : entry.tool
         const tokenSuffix =
-            toolParameterEntry.tokenCount !== undefined
-                ? ` (~${toolParameterEntry.tokenCount} tokens)`
-                : ""
-        const hint = getItemHint(toolParameterEntry.tool, toolParameterEntry.tokenCount)
+            entry.tokenCount !== undefined ? ` (~${entry.tokenCount} tokens)` : ""
+        const hint = getItemHint(entry.tool, entry.tokenCount)
         const hintSuffix = hint ? ` [${hint}]` : ""
-        lines.push(`${denseId}: ${description}${tokenSuffix}${hintSuffix}`)
+        lines.push(`${compoundRef}: ${description}${tokenSuffix}${hintSuffix}`)
         logger.debug(
-            `Manageable item found - Dense ID: ${denseId}, Tool: ${toolParameterEntry.tool}, Call ID: ${toolCallId}`,
+            `Manageable item found - Ref: ${compoundRef}, Tool: ${entry.tool}, Call ID: ${callID}`,
         )
     })
 
-    // Store mapping on state for validation in prune/distill tools
+    // Store mapping on state for validation in prune/distill/compress tools
     state.manageableIdMap = manageableIdMap
 
     if (lines.length === 0) {
@@ -291,7 +323,7 @@ export const insertPruneToolContext = (
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
             if (pruneOrDistillEnabled) {
-                const manageableItemsList = buildManageableItemsList(state, config, logger)
+                const manageableItemsList = buildManageableItemsList(state, config, logger, messages)
                 if (manageableItemsList) {
                     contentParts.push(manageableItemsList)
                 }

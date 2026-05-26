@@ -15,13 +15,15 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                     tool.schema.object({
                         id: tool.schema
                             .string()
-                            .describe("Numeric ID from the <manageable-items> list"),
+                            .describe(
+                                'Compound ref from the <manageable-items> list (e.g., "msg0005-01NFqK")',
+                            ),
                         distillation: tool.schema
                             .string()
                             .describe("Complete technical distillation for this tool output"),
                     }),
                 )
-                .describe("Tool outputs to distill, each pairing an ID with its distillation"),
+                .describe("Tool outputs to distill, each pairing a compound ref with its distillation"),
         },
         async execute(args, toolCtx) {
             if (!args.targets || !Array.isArray(args.targets) || args.targets.length === 0) {
@@ -33,7 +35,7 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                 if (!target.id || typeof target.id !== "string" || target.id.trim() === "") {
                     ctx.logger.debug("Distill target missing id: " + JSON.stringify(target))
                     throw new Error(
-                        "Each target must have an id (numeric string from <manageable-items>).",
+                        'Each target must have an id (compound ref from <manageable-items>, e.g., "msg0005-01NFqK").',
                     )
                 }
                 if (!target.distillation || typeof target.distillation !== "string") {

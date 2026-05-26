@@ -12,18 +12,20 @@ export function createPruneTool(ctx: PruneToolContext): ReturnType<typeof tool> 
         args: {
             ids: tool.schema
                 .array(tool.schema.string())
-                .describe("Numeric IDs as strings from the <manageable-items> list to prune"),
+                .describe(
+                    'Compound refs from the <manageable-items> list to prune (e.g., "msg0005-01NFqK")',
+                ),
         },
         async execute(args, toolCtx) {
             if (!args.ids || !Array.isArray(args.ids) || args.ids.length === 0) {
                 ctx.logger.debug("Prune tool called without ids: " + JSON.stringify(args))
-                throw new Error("Missing ids. You must provide at least one ID to prune.")
+                throw new Error("Missing ids. You must provide at least one compound ref to prune.")
             }
 
             if (!args.ids.every((id) => typeof id === "string" && id.trim() !== "")) {
                 ctx.logger.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
                 throw new Error(
-                    'Invalid ids. All IDs must be numeric strings (e.g., "1", "23") from the <manageable-items> list.',
+                    'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") from the <manageable-items> list.',
                 )
             }
 

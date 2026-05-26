@@ -79,11 +79,22 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                         ),
                 })
                 .describe("Compression details: ID boundaries and replacement summary"),
+            preserve: tool.schema
+                .array(tool.schema.string())
+                .optional()
+                .describe(
+                    "Compound refs of tool outputs to preserve within the range — these survive alongside the summary",
+                ),
         },
         async execute(args, toolCtx) {
             const { client, logger } = ctx
             const sessionId = toolCtx.sessionID
             const state = ctx.getState(sessionId)
+
+            // Phase-based tool gating: management tools only during management phase
+            if (!state.contextAwareness.managementPhaseActive) {
+                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+            }
 
             // Assume failure until successful processing proves otherwise
             // (mirrors prune-shared.ts pattern)
@@ -131,6 +142,22 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             const protectedToolIds = new Set<string>()
             const manageableToolIds: string[] = []
 
+            // Resolve preserve refs to callIDs (§5.5 — survive alongside summary)
+            const preserveCallIds = new Set<string>()
+            const preserveRefs: string[] | undefined = (args as any).preserve
+            if (preserveRefs && preserveRefs.length > 0) {
+                const rangeToolIdSet = new Set(range.toolIds)
+                for (const ref of preserveRefs) {
+                    const callId = state.manageableIdMap.get(ref)
+                    if (!callId || !rangeToolIdSet.has(callId)) {
+                        throw new Error(
+                            `Compress failed: preserve ref ${ref} not found in range. No changes applied. Verify the compound ref exists within the specified range boundaries.`,
+                        )
+                    }
+                    preserveCallIds.add(callId)
+                }
+            }
+
             for (const toolCallId of range.toolIds) {
                 const toolName = getToolNameFromMessages(
                     rawMessages,
@@ -138,7 +165,16 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                     endReference.rawIndex,
                     toolCallId,
                 )
-                if (toolName && protectedTools.includes(toolName)) {
+                // Protection check with promotion override (§5.5)
+                if (
+                    toolName &&
+                    protectedTools.includes(toolName) &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(toolCallId)
+                ) {
+                    protectedToolIds.add(toolCallId)
+                } else if (preserveCallIds.has(toolCallId)) {
+                    // Preserve parameter — these survive alongside the summary
                     protectedToolIds.add(toolCallId)
                 } else {
                     manageableToolIds.push(toolCallId)
@@ -147,7 +183,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
 
             if (protectedToolIds.size > 0) {
                 logger.info(
-                    `Compress: preserved ${protectedToolIds.size} protected tool(s) within range`,
+                    `Compress: preserved ${protectedToolIds.size} protected/preserved tool(s) within range`,
                 )
             }
 
