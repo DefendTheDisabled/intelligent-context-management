@@ -69,6 +69,8 @@ export interface SessionState {
     isSubAgent: boolean
     /** Cached agent name from chat.message hook — used for enablement checks */
     agentName: string | undefined
+    /** Cached model ID from chat.message hook — used for per-model mode overrides */
+    modelId: string | undefined
     prune: Prune
     compressSummaries: CompressSummary[]
     stats: SessionStats

@@ -43,6 +43,7 @@ export function createSessionState(): SessionState {
         sessionId: null,
         isSubAgent: false,
         agentName: undefined,
+        modelId: undefined,
         prune: {
             toolIds: new Set<string>(),
             messageIds: new Set<string>(),
@@ -106,6 +107,7 @@ export function resetSessionState(state: SessionState): void {
     state.sessionId = null
     state.isSubAgent = false
     state.agentName = undefined
+    state.modelId = undefined
     state.prune = {
         toolIds: new Set<string>(),
         messageIds: new Set<string>(),

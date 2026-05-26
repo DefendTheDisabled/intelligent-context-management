@@ -102,6 +102,11 @@ export interface ContextAwarenessConfig {
     enabledAgents: string[]
 }
 
+export interface HostAgentPermissions {
+    /** Per-agent tool allow/deny from opencode.json */
+    agentToolPermissions: Map<string, { allow?: string[]; deny?: string[] }>
+}
+
 export interface PluginConfig {
     enabled: boolean
     debug: boolean
@@ -118,6 +123,7 @@ export interface PluginConfig {
         supersedeWrites: SupersedeWrites
         purgeErrors: PurgeErrors
     }
+    hostPermissions: HostAgentPermissions
 }
 
 const DEFAULT_PROTECTED_TOOLS = [
@@ -835,6 +841,7 @@ const defaultConfig: PluginConfig = {
             protectedTools: [],
         },
     },
+    hostPermissions: { agentToolPermissions: new Map() },
 }
 
 const GLOBAL_CONFIG_DIR = process.env.XDG_CONFIG_HOME
@@ -1118,6 +1125,42 @@ function mergeCommands(
     }
 }
 
+/**
+ * Load per-agent tool permissions from the project's opencode.json.
+ * Looks for agents.<name>.tools = { allow?: string[], deny?: string[] }.
+ * Returns empty permissions if the file doesn't exist, has no agents key,
+ * or can't be parsed — host permissions are always optional.
+ */
+export function loadHostPermissions(directory?: string): HostAgentPermissions {
+    const result: HostAgentPermissions = { agentToolPermissions: new Map() }
+    if (!directory) return result
+
+    const configPath = join(directory, "opencode.json")
+    if (!existsSync(configPath)) return result
+
+    try {
+        const content = readFileSync(configPath, "utf-8")
+        const parsed = parse(content) // JSONC parser handles comments
+
+        // OpenCode agent config structure: agents.<name>.tools = { allow?: [], deny?: [] }
+        if (parsed?.agents && typeof parsed.agents === "object") {
+            for (const [agentName, agentConfig] of Object.entries(parsed.agents)) {
+                const cfg = agentConfig as any
+                if (cfg?.tools) {
+                    result.agentToolPermissions.set(agentName, {
+                        allow: Array.isArray(cfg.tools.allow) ? cfg.tools.allow : undefined,
+                        deny: Array.isArray(cfg.tools.deny) ? cfg.tools.deny : undefined,
+                    })
+                }
+            }
+        }
+    } catch {
+        // Silently fall through — host permissions are optional
+    }
+
+    return result
+}
+
 function deepCloneConfig(config: PluginConfig): PluginConfig {
     return {
         ...config,
@@ -1169,6 +1212,9 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
                 protectedTools: [...config.strategies.purgeErrors.protectedTools],
             },
         },
+        hostPermissions: {
+            agentToolPermissions: new Map(config.hostPermissions.agentToolPermissions),
+        },
     }
 }
 
@@ -1219,6 +1265,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     result.data.contextAwareness as any,
                 ),
                 strategies: mergeStrategies(config.strategies, result.data.strategies as any),
+                hostPermissions: config.hostPermissions,
             }
         }
     } else {
@@ -1269,6 +1316,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     result.data.contextAwareness as any,
                 ),
                 strategies: mergeStrategies(config.strategies, result.data.strategies as any),
+                hostPermissions: config.hostPermissions,
             }
         }
     }
@@ -1316,9 +1364,13 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     result.data.contextAwareness as any,
                 ),
                 strategies: mergeStrategies(config.strategies, result.data.strategies as any),
+                hostPermissions: config.hostPermissions,
             }
         }
     }
+
+    // Load host permissions from opencode.json (per-agent tool allow/deny)
+    config.hostPermissions = loadHostPermissions(ctx.directory)
 
     // Clamp numeric config values to safe minimums (prevents division-by-zero / infinite loops)
     config.turnProtection.turns = Math.max(1, config.turnProtection.turns)

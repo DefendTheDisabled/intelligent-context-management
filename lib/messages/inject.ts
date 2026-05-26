@@ -285,9 +285,16 @@ export const insertPruneToolContext = (
         return
     }
 
-    const pruneEnabled = config.tools.prune.permission !== "deny"
-    const distillEnabled = config.tools.distill.permission !== "deny"
-    const compressEnabled = config.tools.compress.permission !== "deny"
+    // Host permissions: respect per-agent tool deny from opencode.json
+    // ("most restrictive wins" — if host denies a tool for this agent, ICM respects that)
+    const agentPerms = state.agentName
+        ? config.hostPermissions.agentToolPermissions.get(state.agentName)
+        : undefined
+    const hostDenies = (toolName: string) =>
+        agentPerms?.deny?.includes(toolName) ?? false
+    const pruneEnabled = config.tools.prune.permission !== "deny" && !hostDenies("prune")
+    const distillEnabled = config.tools.distill.permission !== "deny" && !hostDenies("distill")
+    const compressEnabled = config.tools.compress.permission !== "deny" && !hostDenies("compress")
     const anyToolEnabled = pruneEnabled || distillEnabled || compressEnabled
 
     if (!anyToolEnabled && !config.contextAwareness.enabled) {

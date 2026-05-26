@@ -454,6 +454,9 @@ export function createSystemPromptHandler(
                 modelOutputLimit: input.model.limit.output,
                 modelInputLimit: input.model.limit.input,
             })
+            logger.debug("System prompt handler model object keys", {
+                keys: Object.keys(input.model),
+            })
         }
 
         // === AUTO-MODE RESOLUTION (§2.1) ===
@@ -464,21 +467,45 @@ export function createSystemPromptHandler(
             resolvedMode = state.modelContextLimit >= config.contextAwareness.modeAutoThreshold
                 ? "optimize" : "cyclic"
         }
-        state.resolvedMode = resolvedMode
-        // Per-model and per-agent overrides
-        // config.contextAwareness.modelModes / config.contextAwareness.agentModes
-        // (implementation deferred — requires model ID and agent name from hook input)
+        // Per-model mode override (§2.1): modelModes takes precedence over auto-resolution.
+        // Primary source: state.modelId (cached from chat.message hook).
+        // Fallback: probe input.model for modelID/id (system prompt handler type
+        // declares only { limit }, but OpenCode may pass more at runtime).
+        const modelId = state.modelId ?? (input.model as any)?.modelID ?? (input.model as any)?.id
+        if (modelId && config.contextAwareness.modelModes[modelId]) {
+            const modelMode = config.contextAwareness.modelModes[modelId]
+            if (modelMode === "cyclic" || modelMode === "optimize") {
+                resolvedMode = modelMode
+                logger.debug("Mode override from modelModes", { modelId, modelMode })
+            }
+        }
 
-        // TODO §13.1.A (Host Permissions): Read per-agent tool permissions from
-        // opencodeConfig when available. The config hook input currently provides
-        // only { sessionID, model } — no host config or per-agent permission data.
-        // When OpenCode exposes opencodeConfig (or equivalent) in the hook input,
-        // implement "most restrictive wins" between ICM protection and host permissions.
+        // Per-agent mode override (§2.1): most specific, takes precedence over modelModes
+        if (state.agentName && config.contextAwareness.agentModes[state.agentName]) {
+            const agentMode = config.contextAwareness.agentModes[state.agentName]
+            if (agentMode === "cyclic" || agentMode === "optimize") {
+                resolvedMode = agentMode
+                logger.debug("Mode override from agentModes", {
+                    agentName: state.agentName,
+                    agentMode,
+                })
+            }
+        }
+
+        state.resolvedMode = resolvedMode
+
+        // Host permissions: if host denies a tool for this agent, respect that.
+        // "Most restrictive wins" between ICM config and opencode.json.
+        const agentPerms = state.agentName
+            ? config.hostPermissions.agentToolPermissions.get(state.agentName)
+            : undefined
+        const hostDeniesForPrompt = (toolName: string) =>
+            agentPerms?.deny?.includes(toolName) ?? false
 
         const flags = {
-            prune: config.tools.prune.permission !== "deny",
-            distill: config.tools.distill.permission !== "deny",
-            compress: config.tools.compress.permission !== "deny",
+            prune: config.tools.prune.permission !== "deny" && !hostDeniesForPrompt("prune"),
+            distill: config.tools.distill.permission !== "deny" && !hostDeniesForPrompt("distill"),
+            compress: config.tools.compress.permission !== "deny" && !hostDeniesForPrompt("compress"),
             contextAwareness: config.contextAwareness.enabled,
             modeOptimize: resolvedMode === "optimize",
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
