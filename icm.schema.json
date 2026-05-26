@@ -250,11 +250,6 @@
                     "description": "Context utilization thresholds (percentage of usable capacity)",
                     "additionalProperties": false,
                     "properties": {
-                        "activation": {
-                            "type": "number",
-                            "default": 88,
-                            "description": "One-time activation threshold. Set to 0 for always-on."
-                        },
                         "advisory": {
                             "type": "number",
                             "default": 0,

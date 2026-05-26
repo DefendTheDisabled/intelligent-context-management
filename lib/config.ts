@@ -76,7 +76,6 @@ export interface ResetConfig {
 }
 
 export interface ContextAwarenessThresholds {
-    activation: number
     advisory: number
     managementPhase: number
     critical: number
@@ -170,7 +169,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.enabled",
     "contextAwareness.mode",
     "contextAwareness.thresholds",
-    "contextAwareness.thresholds.activation",
+
     "contextAwareness.thresholds.advisory",
     "contextAwareness.thresholds.managementPhase",
     "contextAwareness.thresholds.critical",
@@ -452,7 +451,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             }
         }
         if (contextAwareness.thresholds) {
-            for (const key of ["activation", "advisory", "managementPhase", "critical"] as const) {
+            for (const key of ["advisory", "managementPhase", "critical"] as const) {
                 if (
                     contextAwareness.thresholds[key] !== undefined &&
                     typeof contextAwareness.thresholds[key] !== "number"
@@ -465,7 +464,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 }
             }
             // Range validation: thresholds must be 0-100
-            for (const key of ["activation", "advisory", "managementPhase", "critical"] as const) {
+            for (const key of ["advisory", "managementPhase", "critical"] as const) {
                 const val = contextAwareness.thresholds[key]
                 if (typeof val === "number" && (val < 0 || val > 100)) {
                     errors.push({
@@ -502,17 +501,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     actual: `managementPhase (${t.managementPhase}) < advisory (${t.advisory}) — inverted ordering will suppress advisory notice`,
                 })
             }
-            if (
-                typeof t.advisory === "number" && t.advisory > 0 &&
-                typeof t.activation === "number" && t.activation > 0 &&
-                t.advisory < t.activation
-            ) {
-                errors.push({
-                    key: "contextAwareness.thresholds",
-                    expected: `advisory (${t.advisory}) >= activation (${t.activation})`,
-                    actual: `advisory (${t.advisory}) < activation (${t.activation}) — advisory will never fire (activation gates injection)`,
-                })
-            }
+
         }
         // enabledAgents must be string[]
         if (contextAwareness.enabledAgents !== undefined) {
@@ -793,7 +782,6 @@ const defaultConfig: PluginConfig = {
         enabled: true,
         mode: "cyclic",
         thresholds: {
-            activation: 0,  // event-driven (activates on first checkpoint or capacity event)
             advisory: 0,
             managementPhase: 90,
             critical: 94,
@@ -1033,15 +1021,13 @@ function mergeTools(
 }
 
 // Mode-dependent threshold defaults
-// activation: 0 = event-driven (default). ICM activates when first checkpoint or
-// capacity threshold fires. Non-zero = deprecated supplementary percentage trigger.
 const MODE_THRESHOLD_DEFAULTS: Record<
     string,
-    { activation: number; advisory: number; managementPhase: number; critical: number }
+    { advisory: number; managementPhase: number; critical: number }
 > = {
-    "cyclic": { activation: 0, advisory: 0, managementPhase: 90, critical: 94 },
-    "active": { activation: 0, advisory: 90, managementPhase: 90, critical: 94 },
-    "optimize": { activation: 0, advisory: 0, managementPhase: 90, critical: 94 },
+    "cyclic": { advisory: 0, managementPhase: 90, critical: 94 },
+    "active": { advisory: 90, managementPhase: 90, critical: 94 },
+    "optimize": { advisory: 0, managementPhase: 90, critical: 94 },
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
@@ -1081,8 +1067,6 @@ function mergeContextAwareness(
             // User-explicit thresholds override mode defaults.
             // If user provides override.thresholds but not a specific key,
             // use mode defaults (not base defaults from prior merge layer).
-            activation:
-                override.thresholds?.activation ?? (override.mode ? modeDefaults.activation : base.thresholds.activation),
             advisory:
                 override.thresholds?.advisory ?? (override.mode ? modeDefaults.advisory : base.thresholds.advisory),
             managementPhase:

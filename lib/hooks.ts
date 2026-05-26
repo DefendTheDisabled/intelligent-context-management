@@ -166,27 +166,8 @@ function updateContextUsage(
             // === ICM EVENT-DRIVEN ACTIVATION ===
             // Activation fires when the first management-relevant event occurs:
             // assessment checkpoint (accumulation-driven) or capacity threshold.
-            // Replaces percentage-based activation which suppressed mode-optimize's
-            // value proposition (quality assessment at any utilization level).
-            // activation=0 (default) means event-driven only.
-            // Non-zero activation is deprecated — fires as supplementary trigger.
-            const activationThreshold = config.contextAwareness.thresholds.activation
-            if (activationThreshold === 0 && !state.contextAwareness.activated) {
-                // Event-driven: activation deferred to first checkpoint or capacity event.
-                // (The activation flips happen inside the checkpoint trigger and
-                // capacity threshold sections below.)
-            } else if (
-                !state.contextAwareness.activated &&
-                activationThreshold > 0 &&
-                thresholdPct >= activationThreshold
-            ) {
-                // Deprecated supplementary: percentage-based early activation
-                state.contextAwareness.activated = true
-                logger.info("ICM activated — percentage threshold (deprecated)", {
-                    thresholdPct,
-                    threshold: activationThreshold,
-                })
-            }
+            // Before activation, inject.ts returns early — no operational injection.
+            // After activation (one-way flip), all injection is gated by individual thresholds.
 
             // === CRITICAL ACTIVE STATE ===
             // Continuously tracks whether usage >= critical threshold
