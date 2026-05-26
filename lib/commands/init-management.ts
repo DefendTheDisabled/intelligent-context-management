@@ -43,8 +43,19 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
 
     // Epoch rate limit — one use per accumulation interval (§8.4)
     if (state.initManagementUsedThisEpoch) {
+        // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage).
+        // state.resolvedMode should be set by system prompt handler, but if unresolved,
+        // "auto" === "optimize" is false → falls to cyclic interval, which may be 0
+        // (disabled) — silently preventing the correct rate-limit message.
+        let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+        if (effectiveMode === "auto") {
+            effectiveMode =
+                (state.modelContextLimit ?? 0) >= config.contextAwareness.modeAutoThreshold
+                    ? "optimize"
+                    : "cyclic"
+        }
         const accumulationInterval =
-            (state.resolvedMode ?? config.contextAwareness.mode) === "optimize"
+            effectiveMode === "optimize"
                 ? config.contextAwareness.accumulationInterval.optimize
                 : config.contextAwareness.accumulationInterval.cyclic
         const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)

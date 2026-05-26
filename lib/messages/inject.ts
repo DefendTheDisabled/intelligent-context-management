@@ -364,7 +364,17 @@ export const insertPruneToolContext = (
     // mode-optimize: after capacity-triggered management, at next capacity or assessment trigger.
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
     if (config.contextAwareness.reset.enabled && !state.resetNoticeShown && !state.resetActive) {
-        const isOptimizeMode = (state.resolvedMode ?? config.contextAwareness.mode) === "optimize"
+        // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage).
+        // state.resolvedMode should be set by system prompt handler, but if unresolved,
+        // "auto" === "optimize" is false → silently treats optimize-mode as cyclic-mode.
+        let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+        if (effectiveMode === "auto") {
+            effectiveMode =
+                (state.modelContextLimit ?? 0) >= config.contextAwareness.modeAutoThreshold
+                    ? "optimize"
+                    : "cyclic"
+        }
+        const isOptimizeMode = effectiveMode === "optimize"
         let shouldShowNotice = false
 
         if (isOptimizeMode) {
@@ -478,7 +488,9 @@ export const insertPruneToolContext = (
 
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
-            if (pruneOrDistillEnabled) {
+            // §3.7: Manageable-items list is ONLY injected during management phase.
+            // Work phase and assessment checkpoint receive context status and notices only.
+            if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
                 const manageableItemsList = buildManageableItemsList(
                     state,
                     config,
