@@ -499,7 +499,7 @@ export function createSystemPromptHandler(
 
         const flags = {
             prune: config.tools.prune.permission !== "deny" && !hostDeniesForPrompt("prune"),
-            distill: config.tools.distill.permission !== "deny" && !hostDeniesForPrompt("distill"),
+            distill: config.tools.distill.permission !== "deny" && !hostDeniesForPrompt("extract-distill"),
             compress: config.tools.compress.permission !== "deny" && !hostDeniesForPrompt("compress"),
             contextAwareness: config.contextAwareness.enabled,
             modeOptimize: resolvedMode === "optimize",
@@ -598,7 +598,7 @@ export function createChatMessageTransformHandler(
             lastAssistant?.parts?.some(
                 (p: any) =>
                     p.type === "tool" &&
-                    (p.tool === "prune" || p.tool === "distill" || p.tool === "compress"),
+                    (p.tool === "prune" || p.tool === "extract-distill" || p.tool === "compress"),
             ) ?? false
 
         updateContextUsage(state, config, logger, output.messages, isNewTurn)

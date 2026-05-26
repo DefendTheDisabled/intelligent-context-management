@@ -152,7 +152,7 @@ const plugin: Plugin = (async (ctx) => {
 
         tool: {
             ...(config.tools.distill.permission !== "deny" && {
-                distill: createDistillTool({
+                "extract-distill": createDistillTool({
                     client: ctx.client,
                     getState,
                     logger,
@@ -197,7 +197,7 @@ const plugin: Plugin = (async (ctx) => {
             const permission = opencodeConfig.permission ?? {}
             opencodeConfig.permission = {
                 ...permission,
-                distill: config.tools.distill.permission,
+                "extract-distill": config.tools.distill.permission,
                 compress: config.tools.compress.permission,
                 prune: config.tools.prune.permission,
             } as typeof permission

@@ -37,7 +37,7 @@ export interface MessageIdState {
     nextRef: number
 }
 
-export type PruneOriginSource = "prune" | "distill" | "sweep" | "deduplication" | "supersedeWrites" | "purgeErrors"
+export type PruneOriginSource = "prune" | "extract-distill" | "sweep" | "deduplication" | "supersedeWrites" | "purgeErrors"
 
 export interface PruneOrigin {
     source: PruneOriginSource

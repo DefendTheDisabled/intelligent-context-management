@@ -430,7 +430,7 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                     getLastUserMessage(messages)?.info.id || ""
                 if (originMessageId) {
                     state.prune.origins.set(callID, {
-                        source: "distill" as PruneOriginSource,
+                        source: "extract-distill" as PruneOriginSource,
                         originMessageId,
                     })
                 }

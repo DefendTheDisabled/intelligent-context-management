@@ -168,7 +168,7 @@ function getItemHint(tool: string, tokenCount?: number): string | null {
     if (tool === "read" || tool === "mcp_read") return "file content"
     if (tool === "mcp_session_read") return "session data"
     // Items created by ICM management tools:
-    if (tool === "distill") return "prior distillation"
+    if (tool === "extract-distill") return "prior extract-distill"
     return null
 }
 
@@ -293,7 +293,7 @@ export const insertPruneToolContext = (
     const hostDenies = (toolName: string) =>
         agentPerms?.deny?.includes(toolName) ?? false
     const pruneEnabled = config.tools.prune.permission !== "deny" && !hostDenies("prune")
-    const distillEnabled = config.tools.distill.permission !== "deny" && !hostDenies("distill")
+    const distillEnabled = config.tools.distill.permission !== "deny" && !hostDenies("extract-distill")
     const compressEnabled = config.tools.compress.permission !== "deny" && !hostDenies("compress")
     const anyToolEnabled = pruneEnabled || distillEnabled || compressEnabled
 
