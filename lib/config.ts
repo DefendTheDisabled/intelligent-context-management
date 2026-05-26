@@ -751,7 +751,7 @@ function showConfigValidationWarnings(
 
     setTimeout(() => {
         try {
-            ctx.client.tui.showToast({
+            void ctx.client.tui.showToast({
                 body: {
                     title: `ICM: Invalid ${configType}`,
                     message: `${configPath}\n${messages.join("\n")}`,
@@ -1212,9 +1212,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     if (configPaths.global) {
         const result = loadConfigFile(configPaths.global)
         if (result.parseError) {
-            setTimeout(async () => {
+            setTimeout(() => {
                 try {
-                    ctx.client.tui.showToast({
+                    void ctx.client.tui.showToast({
                         body: {
                             title: "ICM: Invalid config",
                             message: `${configPaths.global}\n${result.parseError}\nUsing default values`,
@@ -1263,9 +1263,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     if (configPaths.configDir) {
         const result = loadConfigFile(configPaths.configDir)
         if (result.parseError) {
-            setTimeout(async () => {
+            setTimeout(() => {
                 try {
-                    ctx.client.tui.showToast({
+                    void ctx.client.tui.showToast({
                         body: {
                             title: "ICM: Invalid configDir config",
                             message: `${configPaths.configDir}\n${result.parseError}\nUsing global/default values`,
@@ -1311,9 +1311,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     if (configPaths.project) {
         const result = loadConfigFile(configPaths.project)
         if (result.parseError) {
-            setTimeout(async () => {
+            setTimeout(() => {
                 try {
-                    ctx.client.tui.showToast({
+                    void ctx.client.tui.showToast({
                         body: {
                             title: "ICM: Invalid project config",
                             message: `${configPaths.project}\n${result.parseError}\nUsing global/default values`,

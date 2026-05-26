@@ -88,24 +88,24 @@ export class Logger {
         } catch (error) {}
     }
 
-    info(message: string, data?: any) {
+    info(message: string, data?: any): void {
         const component = this.getCallerFile(2)
-        return this.write("INFO", component, message, data)
+        void this.write("INFO", component, message, data)
     }
 
-    debug(message: string, data?: any) {
+    debug(message: string, data?: any): void {
         const component = this.getCallerFile(2)
-        return this.write("DEBUG", component, message, data)
+        void this.write("DEBUG", component, message, data)
     }
 
-    warn(message: string, data?: any) {
+    warn(message: string, data?: any): void {
         const component = this.getCallerFile(2)
-        return this.write("WARN", component, message, data)
+        void this.write("WARN", component, message, data)
     }
 
-    error(message: string, data?: any) {
+    error(message: string, data?: any): void {
         const component = this.getCallerFile(2)
-        return this.write("ERROR", component, message, data)
+        void this.write("ERROR", component, message, data)
     }
 
     /**
