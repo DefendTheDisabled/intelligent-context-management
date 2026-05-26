@@ -55,7 +55,7 @@ export function createSessionState(): SessionState {
         },
         toolParameters: new Map<string, ToolParameterEntry>(),
         toolIdList: [],
-        prunableIdMap: [],
+        manageableIdMap: [],
         messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
         lastManagementSucceeded: false,
         lastStepHadManagementTool: false,
@@ -79,6 +79,7 @@ export function createSessionState(): SessionState {
             criticalShown: false,
             usableCapacity: null,
             managementCycleCount: 0,
+            lastManagementTimestamp: null,
         },
     }
 }
@@ -99,7 +100,7 @@ export function resetSessionState(state: SessionState): void {
     }
     state.toolParameters.clear()
     state.toolIdList = []
-    state.prunableIdMap = []
+    state.manageableIdMap = []
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.lastManagementSucceeded = false
 
@@ -124,6 +125,7 @@ export function resetSessionState(state: SessionState): void {
         criticalShown: false,
         usableCapacity: null,
         managementCycleCount: 0,
+        lastManagementTimestamp: null,
     }
 }
 
@@ -196,6 +198,9 @@ export async function restoreFromPersistence(
     // The phase will correctly re-enter via updateContextUsage() when thresholdPct >= 90%.
     if (persisted.contextAwareness?.managementCycleCount != null) {
         state.contextAwareness.managementCycleCount = persisted.contextAwareness.managementCycleCount
+    }
+    if (persisted.contextAwareness?.lastManagementTimestamp != null) {
+        state.contextAwareness.lastManagementTimestamp = persisted.contextAwareness.lastManagementTimestamp
     }
     if (persisted.messageRefs) {
         state.messageRefs = {

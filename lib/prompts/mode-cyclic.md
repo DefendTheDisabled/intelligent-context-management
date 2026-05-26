@@ -5,8 +5,8 @@ on problem-solving — context accumulation is by design.
 
 The environment tracks capacity and signals when management is needed. A management phase
 begins when a MANAGEMENT PHASE notice appears in the context status line. This is the
-primary signal. Accompanying it: a prunable-tools list showing what can be managed. On
-subsequent turns above the threshold, the prunable-tools list continues to appear alongside
+primary signal. Accompanying it: a manageable-items list showing what can be managed. On
+subsequent turns above the threshold, the manageable-items list continues to appear alongside
 the context status until utilization drops — at which point injection stops and the work
 phase resumes.
 

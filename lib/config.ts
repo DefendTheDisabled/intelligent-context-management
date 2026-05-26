@@ -81,6 +81,7 @@ export interface PluginConfig {
     commands: Commands
     turnProtection: TurnProtection
     protectedFilePatterns: string[]
+    protectedUserMessages: boolean
     tools: Tools
     contextAwareness: ContextAwarenessConfig
     strategies: {
@@ -92,16 +93,12 @@ export interface PluginConfig {
 
 const DEFAULT_PROTECTED_TOOLS = [
     "task",
-    "todowrite",
-    "todoread",
-    "distill",
-    "compress",
-    "prune",
-    "batch",
     "write",
     "edit",
-    "plan_enter",
-    "plan_exit",
+    "multiedit",
+    "apply_patch",
+    "skill",
+    "question",
 ]
 
 // Valid config keys for validation against user config
@@ -117,6 +114,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "turnProtection.enabled",
     "turnProtection.turns",
     "protectedFilePatterns",
+    "protectedUserMessages",
     "commands",
     "commands.enabled",
     "commands.protectedTools",
@@ -215,6 +213,9 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
     }
 
+    if (config.protectedUserMessages !== undefined && typeof config.protectedUserMessages !== "boolean") {
+        errors.push({ key: "protectedUserMessages", expected: "boolean", actual: typeof config.protectedUserMessages })
+    }
     if (config.protectedFilePatterns !== undefined) {
         if (!Array.isArray(config.protectedFilePatterns)) {
             errors.push({
@@ -615,6 +616,7 @@ const defaultConfig: PluginConfig = {
         turns: 4,
     },
     protectedFilePatterns: [],
+    protectedUserMessages: true,
     contextAwareness: {
         enabled: true,
         mode: "cyclic",
@@ -924,6 +926,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
         },
         turnProtection: { ...config.turnProtection },
         protectedFilePatterns: [...config.protectedFilePatterns],
+        protectedUserMessages: config.protectedUserMessages,
         contextAwareness: {
             enabled: config.contextAwareness.enabled,
             mode: config.contextAwareness.mode,
@@ -998,6 +1001,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                         ...(result.data.protectedFilePatterns ?? []),
                     ]),
                 ],
+                protectedUserMessages: result.data.protectedUserMessages ?? config.protectedUserMessages,
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,
@@ -1047,6 +1051,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                         ...(result.data.protectedFilePatterns ?? []),
                     ]),
                 ],
+                protectedUserMessages: result.data.protectedUserMessages ?? config.protectedUserMessages,
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,
@@ -1093,6 +1098,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                         ...(result.data.protectedFilePatterns ?? []),
                     ]),
                 ],
+                protectedUserMessages: result.data.protectedUserMessages ?? config.protectedUserMessages,
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,

@@ -12,7 +12,7 @@ export function createPruneTool(ctx: PruneToolContext): ReturnType<typeof tool> 
         args: {
             ids: tool.schema
                 .array(tool.schema.string())
-                .describe("Numeric IDs as strings from the <prunable-tools> list to prune"),
+                .describe("Numeric IDs as strings from the <manageable-items> list to prune"),
         },
         async execute(args, toolCtx) {
             if (!args.ids || !Array.isArray(args.ids) || args.ids.length === 0) {
@@ -23,7 +23,7 @@ export function createPruneTool(ctx: PruneToolContext): ReturnType<typeof tool> 
             if (!args.ids.every((id) => typeof id === "string" && id.trim() !== "")) {
                 ctx.logger.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
                 throw new Error(
-                    'Invalid ids. All IDs must be numeric strings (e.g., "1", "23") from the <prunable-tools> list.',
+                    'Invalid ids. All IDs must be numeric strings (e.g., "1", "23") from the <manageable-items> list.',
                 )
             }
 

@@ -1,8 +1,8 @@
 Use this tool to distill tool outputs into concentrated knowledge, replacing the originals with your distillation. Preserves signal while freeing space.
 
-## The Prunable List
+## The Manageable List
 
-A `<prunable-tools>` list surfaces in context showing outputs eligible for distillation. Each line reads `ID: tool, parameter (~tokens)`. Reference outputs by their numeric ID — these are your only valid targets.
+A `<manageable-items>` list surfaces in context showing outputs eligible for distillation. Each line reads `ID: tool, parameter (~tokens)`. Reference outputs by their numeric ID — these are your only valid targets.
 
 ## When Distill Fits
 

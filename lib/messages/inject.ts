@@ -96,7 +96,7 @@ const buildContextStatus = (
         state.contextAwareness.managementPhaseShown = true
         state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
 
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. At a natural pause in your current work, review the prunable-tools list and refine your context for the work ahead — immediate task, expected follow-on, session/project goals.\n\nIf you cannot state the work ahead, defer management. If you're mid-task, continue — management is most productive at breakpoints.\n\n- Prune what dilutes signal (build outputs, confirmations, file listings)\n- Distill what informs your decisions into coherent synthesis\n- Compress trajectory-complete ranges into forward-serving synthesis\n- Preserve what you will need\n\nIf everything already serves the work ahead, no management needed.]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. At a natural pause in your current work, review the manageable-items list and refine your context for the work ahead — immediate task, expected follow-on, session/project goals.\n\nIf you cannot state the work ahead, defer management. If you're mid-task, continue — management is most productive at breakpoints.\n\n- Prune what dilutes signal (build outputs, confirmations, file listings)\n- Distill what informs your decisions into coherent synthesis\n- Compress trajectory-complete ranges into forward-serving synthesis\n- Preserve what you will need\n\nIf everything already serves the work ahead, no management needed.]`
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -115,11 +115,11 @@ const buildContextStatus = (
 }
 
 // XML wrappers
-export const wrapPrunableTools = (content: string, inManagementCycle: boolean): string => {
+export const wrapManageableItems = (content: string, inManagementCycle: boolean): string => {
     const header = inManagementCycle
         ? `MANAGEMENT PHASE. Review remaining items against the work ahead. Orient to purpose before managing.`
         : `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
-    return `<prunable-tools>\n${header}\n${content}\n</prunable-tools>`
+    return `<manageable-items>\n${header}\n${content}\n</manageable-items>`
 }
 
 export const wrapCooldownMessage = (_flags: {
@@ -152,14 +152,14 @@ function getItemHint(tool: string, tokenCount?: number): string | null {
     return null
 }
 
-const buildPrunableToolsList = (
+const buildManageableItemsList = (
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
 ): string => {
     const lines: string[] = []
     // Rebuild dense ID mapping fresh each hook call
-    const prunableIdMap: string[] = []
+    const manageableIdMap: string[] = []
 
     state.toolParameters.forEach((toolParameterEntry, toolCallId) => {
         if (state.prune.toolIds.has(toolCallId)) {
@@ -188,8 +188,8 @@ const buildPrunableToolsList = (
         }
 
         // Assign dense sequential ID (1-indexed for display)
-        prunableIdMap.push(toolCallId)
-        const denseId = prunableIdMap.length // 1-indexed
+        manageableIdMap.push(toolCallId)
+        const denseId = manageableIdMap.length // 1-indexed
 
         const paramKey = extractParameterKey(toolParameterEntry.tool, toolParameterEntry.parameters)
         const description = paramKey
@@ -203,18 +203,18 @@ const buildPrunableToolsList = (
         const hintSuffix = hint ? ` [${hint}]` : ""
         lines.push(`${denseId}: ${description}${tokenSuffix}${hintSuffix}`)
         logger.debug(
-            `Prunable tool found - Dense ID: ${denseId}, Tool: ${toolParameterEntry.tool}, Call ID: ${toolCallId}`,
+            `Manageable item found - Dense ID: ${denseId}, Tool: ${toolParameterEntry.tool}, Call ID: ${toolCallId}`,
         )
     })
 
     // Store mapping on state for validation in prune/distill tools
-    state.prunableIdMap = prunableIdMap
+    state.manageableIdMap = manageableIdMap
 
     if (lines.length === 0) {
         return ""
     }
 
-    return wrapPrunableTools(lines.join("\n"), state.contextAwareness.managementPhaseActive)
+    return wrapManageableItems(lines.join("\n"), state.contextAwareness.managementPhaseActive)
 }
 
 export const insertPruneToolContext = (
@@ -291,9 +291,9 @@ export const insertPruneToolContext = (
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
             if (pruneOrDistillEnabled) {
-                const prunableToolsList = buildPrunableToolsList(state, config, logger)
-                if (prunableToolsList) {
-                    contentParts.push(prunableToolsList)
+                const manageableItemsList = buildManageableItemsList(state, config, logger)
+                if (manageableItemsList) {
+                    contentParts.push(manageableItemsList)
                 }
             }
         }

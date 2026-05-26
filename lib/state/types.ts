@@ -61,6 +61,7 @@ export interface ContextAwareness {
     criticalShown: boolean
     usableCapacity: number | null
     managementCycleCount: number
+    lastManagementTimestamp: number | null
 }
 
 export interface SessionState {
@@ -73,8 +74,8 @@ export interface SessionState {
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>
     toolIdList: string[]
-    /** Maps dense display IDs (1-indexed) to callIDs. prunableIdMap[0] = callID for display ID 1. */
-    prunableIdMap: string[]
+    /** Maps dense display IDs (1-indexed) to callIDs. manageableIdMap[0] = callID for display ID 1. */
+    manageableIdMap: string[]
     messageRefs: MessageIdState
     lastManagementSucceeded: boolean
     lastStepHadManagementTool: boolean

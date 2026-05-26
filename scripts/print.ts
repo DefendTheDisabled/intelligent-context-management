@@ -2,7 +2,7 @@
 
 import { renderSystemPrompt, renderNudge, type ToolFlags } from "../lib/prompts/index.js"
 import {
-    wrapPrunableTools,
+    wrapManageableItems,
     wrapCooldownMessage,
 } from "../lib/messages/inject.js"
 
@@ -37,7 +37,7 @@ Usage: bun run icm [TYPE] [-d] [-c] [-p]
 Types:
   --system            System prompt
   --nudge             Nudge prompt
-  --prune-list        Example prunable tools list
+  --prune-list        Example manageable items list
   --cooldown          Cooldown message after pruning
 
 Tool flags (for --system and --nudge):
@@ -51,7 +51,7 @@ Examples:
    bun run icm --system -d -c -p   # System prompt with all tools
   bun run icm --system -p         # System prompt with prune only
   bun run icm --nudge -d -c       # Nudge with distill and compress
-  bun run icm --prune-list        # Example prunable tools list
+  bun run icm --prune-list        # Example manageable items list
 `)
     process.exit(0)
 }
@@ -88,12 +88,12 @@ if (showNudge) {
 }
 
 if (showPruneList) {
-    header("PRUNABLE TOOLS LIST (mock example)")
+    header("MANAGEABLE ITEMS LIST (mock example)")
     const mockList = `5: read, /path/to/file.ts
 8: bash, npm run build
 12: glob, src/**/*.ts
 15: read, /path/to/another-file.ts`
-    console.log(wrapPrunableTools(mockList))
+    console.log(wrapManageableItems(mockList))
 }
 
 if (showCooldown) {

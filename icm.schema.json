@@ -81,6 +81,11 @@
             "default": [],
             "description": "Glob patterns for files that should be protected from pruning (e.g., '**/*.config.ts')"
         },
+        "protectedUserMessages": {
+            "type": "boolean",
+            "default": true,
+            "description": "Protect user-authored messages from management operations. When true, user messages are excluded from compress ranges and tool outputs in user messages are skipped by prune."
+        },
         "tools": {
             "type": "object",
             "description": "Configuration for pruning tools",

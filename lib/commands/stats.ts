@@ -23,6 +23,7 @@ function formatStatsMessage(
     sessionTools: number,
     sessionMessages: number,
     allTime: AggregatedStats,
+    lastManagementTimestamp: number | null,
 ): string {
     const lines: string[] = []
 
@@ -35,6 +36,10 @@ function formatStatsMessage(
     lines.push(`  Tokens pruned:   ~${formatTokenCount(sessionTokens)}`)
     lines.push(`  Tools pruned:     ${sessionTools}`)
     lines.push(`  Messages pruned:  ${sessionMessages}`)
+    const lastMgmt = lastManagementTimestamp
+        ? new Date(lastManagementTimestamp).toISOString()
+        : "none"
+    lines.push(`  Last managed:    ${lastMgmt}`)
     lines.push("")
     lines.push("All-time:")
     lines.push("─".repeat(60))
@@ -57,7 +62,7 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
     // All-time stats from storage files
     const allTime = await loadAllSessionStats(logger)
 
-    const message = formatStatsMessage(sessionTokens, sessionTools, sessionMessages, allTime)
+    const message = formatStatsMessage(sessionTokens, sessionTools, sessionMessages, allTime, state.contextAwareness.lastManagementTimestamp)
 
     const params = getCurrentParams(state, messages, logger)
     await sendIgnoredMessage(client, sessionId, message, params, logger)

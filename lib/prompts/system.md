@@ -11,7 +11,7 @@ You have tools for managing context when your judgment warrants it:
 
 These form a conservation hierarchy: distill preserves the most signal, compress replaces with synthesis, prune deletes entirely. Start with the most conservative tool that serves your goals — distill individual outputs before compressing ranges that contain them. Match the tool to the content: trivial outputs with no knowledge to extract (build confirmations, commit hashes, glob results, "no changes" notes) should be pruned directly. Rich outputs with embedded knowledge warrant distillation. Favor signal preservation when signal exists; don't distill noise.
 
-The environment provides a `<prunable-tools>` list showing what can be managed. Only IDs in this list are valid targets. If no list is present, there is nothing to manage.
+The environment provides a `<manageable-items>` list showing what can be managed. Only IDs in this list are valid targets. If no list is present, there is nothing to manage.
 
 ## Context Value
 

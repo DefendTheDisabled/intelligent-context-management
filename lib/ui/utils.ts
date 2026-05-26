@@ -121,7 +121,7 @@ export function formatPruningResultForTool(
     workingDirectory?: string,
 ): string {
     const lines: string[] = []
-    lines.push(`Context pruning complete. Pruned ${prunedIds.length} tool outputs.`)
+    lines.push(`Context management complete. Pruned ${prunedIds.length} tool outputs.`)
     lines.push("")
 
     if (prunedIds.length > 0) {

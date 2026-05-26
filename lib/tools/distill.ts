@@ -15,7 +15,7 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                     tool.schema.object({
                         id: tool.schema
                             .string()
-                            .describe("Numeric ID from the <prunable-tools> list"),
+                            .describe("Numeric ID from the <manageable-items> list"),
                         distillation: tool.schema
                             .string()
                             .describe("Complete technical distillation for this tool output"),
@@ -33,7 +33,7 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                 if (!target.id || typeof target.id !== "string" || target.id.trim() === "") {
                     ctx.logger.debug("Distill target missing id: " + JSON.stringify(target))
                     throw new Error(
-                        "Each target must have an id (numeric string from <prunable-tools>).",
+                        "Each target must have an id (numeric string from <manageable-items>).",
                     )
                 }
                 if (!target.distillation || typeof target.distillation !== "string") {

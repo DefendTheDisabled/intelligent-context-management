@@ -34,7 +34,7 @@ export async function executePruneOperation(
     if (!ids || ids.length === 0) {
         logger.debug(`${toolName} tool called but ids is empty or undefined`)
         throw new Error(
-            `No IDs provided. Check the <prunable-tools> list for available IDs to ${toolName.toLowerCase()}.`,
+            `No IDs provided. Check the <manageable-items> list for available IDs to ${toolName.toLowerCase()}.`,
         )
     }
 
@@ -58,37 +58,37 @@ export async function executePruneOperation(
 
     const currentParams = getCurrentParams(state, messages, logger)
 
-    const prunableIdMap = state.prunableIdMap
+    const manageableIdMap = state.manageableIdMap
 
     const validCallIds: string[] = []
     const skippedIds: string[] = []
 
-    // Validate and filter IDs — dense IDs are 1-indexed, map via prunableIdMap
+    // Validate and filter IDs — dense IDs are 1-indexed, map via manageableIdMap
     for (const denseId of numericToolIds) {
         const index = denseId - 1 // Convert 1-indexed display ID to 0-indexed array position
 
         // Validate that index is within bounds of the dense map
-        if (index < 0 || index >= prunableIdMap.length) {
+        if (index < 0 || index >= manageableIdMap.length) {
             logger.debug(`Rejecting prune request - dense ID out of bounds: ${denseId}`)
             skippedIds.push(denseId.toString())
             continue
         }
 
-        const callId = prunableIdMap[index]
+        const callId = manageableIdMap[index]
         const metadata = state.toolParameters.get(callId)
 
         // Validate that the callID still exists in cache
-        // (prunableIdMap entries are pre-filtered, but defend against stale maps)
+        // (manageableIdMap entries are pre-filtered, but defend against stale maps)
         if (!metadata) {
             logger.debug(
-                "Rejecting prune request - callID not in cache (stale prunableIdMap entry)",
+                "Rejecting prune request - callID not in cache (stale manageableIdMap entry)",
                 { denseId, callId },
             )
             skippedIds.push(denseId.toString())
             continue
         }
 
-        // Defense-in-depth: re-check protection even though prunableIdMap is pre-filtered
+        // Defense-in-depth: re-check protection even though manageableIdMap is pre-filtered
         const allProtectedTools = config.tools.settings.protectedTools
         if (allProtectedTools.includes(metadata.tool)) {
             logger.debug("Rejecting prune request - protected tool", {
@@ -112,13 +112,31 @@ export async function executePruneOperation(
             continue
         }
 
+        // Protected user messages: skip tool outputs in user-role messages
+        if (config.protectedUserMessages) {
+            const containingMessage = messages.find((msg) =>
+                (Array.isArray(msg.parts) ? msg.parts : []).some(
+                    (part) => part.type === "tool" && part.callID === callId,
+                ),
+            )
+            if (containingMessage && containingMessage.info.role === "user") {
+                logger.debug("Rejecting prune request - tool output in protected user message", {
+                    denseId,
+                    callId,
+                    tool: metadata.tool,
+                })
+                skippedIds.push(denseId.toString())
+                continue
+            }
+        }
+
         validCallIds.push(callId)
     }
 
     if (validCallIds.length === 0) {
         const errorMsg =
             skippedIds.length > 0
-                ? `Invalid IDs provided: [${skippedIds.join(", ")}]. Only use numeric IDs from the <prunable-tools> list.`
+                ? `Invalid IDs provided: [${skippedIds.join(", ")}]. Only use numeric IDs from the <manageable-items> list.`
                 : `No valid IDs provided to ${toolName.toLowerCase()}.`
         throw new Error(errorMsg)
     }
@@ -169,6 +187,7 @@ export async function executePruneOperation(
 
     state.stats.totalPruneTokens += state.stats.pruneTokenCounter
     state.stats.pruneTokenCounter = 0
+    state.contextAwareness.lastManagementTimestamp = Date.now()
 
     saveSessionState(state, logger).catch((err) =>
         logger.error("Failed to persist state", { error: err.message }),

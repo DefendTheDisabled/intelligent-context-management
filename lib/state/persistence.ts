@@ -25,6 +25,7 @@ export interface PersistedContextAwareness {
     criticalActive: boolean
     managementPhaseActive: boolean
     managementCycleCount?: number
+    lastManagementTimestamp?: number | null
 }
 
 export interface PersistedSessionState {
@@ -98,6 +99,7 @@ export async function saveSessionState(
                 criticalActive: sessionState.contextAwareness.criticalActive,
                 managementPhaseActive: sessionState.contextAwareness.managementPhaseActive, // Written but NOT restored — see state.ts for rationale
                 managementCycleCount: sessionState.contextAwareness.managementCycleCount,
+                lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
             },
             messageRefs: {
                 byRawId: Object.fromEntries(sessionState.messageRefs.byRawId),

@@ -129,7 +129,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // to upstream DCP behavior (compress everything in range).
             const protectedTools = ctx.config.tools.compress.protectedTools
             const protectedToolIds = new Set<string>()
-            const prunableToolIds: string[] = []
+            const manageableToolIds: string[] = []
 
             for (const toolCallId of range.toolIds) {
                 const toolName = getToolNameFromMessages(
@@ -141,7 +141,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 if (toolName && protectedTools.includes(toolName)) {
                     protectedToolIds.add(toolCallId)
                 } else {
-                    prunableToolIds.push(toolCallId)
+                    manageableToolIds.push(toolCallId)
                 }
             }
 
@@ -154,11 +154,15 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // Filter message IDs: only prune messages where ALL tool parts are
             // unprotected (or the message has no tool parts). Messages containing
             // any protected tool part must be preserved to keep that content in context.
-            const prunableMessageIds: string[] = []
+            const manageableMessageIds: string[] = []
             for (const msgId of range.messageIds) {
                 const msg = rawMessages.find((m) => m.info.id === msgId)
                 if (!msg) {
-                    prunableMessageIds.push(msgId)
+                    manageableMessageIds.push(msgId)
+                    continue
+                }
+                // Protected user messages: skip user-role messages from compression
+                if (ctx.config.protectedUserMessages && msg.info.role === "user") {
                     continue
                 }
                 const parts = Array.isArray(msg.parts) ? msg.parts : []
@@ -169,7 +173,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                         protectedToolIds.has(part.callID),
                 )
                 if (!hasProtectedPart) {
-                    prunableMessageIds.push(msgId)
+                    manageableMessageIds.push(msgId)
                 }
             }
 
@@ -213,17 +217,17 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // 15. Apply message/tool ID tracking to prune state (Set-based)
             // Filter out IDs already pruned by previous operations (avoid double-counting tokens).
             // Adding already-present IDs to a Set is idempotent, so we still add all to state.prune.
-            const newToolIds = prunableToolIds.filter(
+            const newToolIds = manageableToolIds.filter(
                 (id) => !state.prune.toolIds.has(id),
             )
-            const newMessageIds = prunableMessageIds.filter(
+            const newMessageIds = manageableMessageIds.filter(
                 (id) => !state.prune.messageIds.has(id),
             )
 
-            for (const id of prunableToolIds) {
+            for (const id of manageableToolIds) {
                 state.prune.toolIds.add(id)
             }
-            for (const id of prunableMessageIds) {
+            for (const id of manageableMessageIds) {
                 state.prune.messageIds.add(id)
             }
 
@@ -317,8 +321,8 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 ctx.config,
                 state,
                 sessionId,
-                prunableToolIds,
-                prunableMessageIds,
+                manageableToolIds,
+                manageableMessageIds,
                 compressArgs.topic,
                 injected.expandedSummary,
                 rawStartResult,
@@ -329,6 +333,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
 
             state.stats.totalPruneTokens += state.stats.pruneTokenCounter
             state.stats.pruneTokenCounter = 0
+            state.contextAwareness.lastManagementTimestamp = Date.now()
             state.lastManagementSucceeded = true
             state.turnHadSuccessfulManagement = true
             logger.debug("compress: turnHadSuccessfulManagement set", {
@@ -342,7 +347,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // 19. Return result
             const messagesCompressed =
                 endReference.rawIndex - startReference.rawIndex + 1
-            let compressResult = `Compressed ${messagesCompressed} messages (${prunableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
+            let compressResult = `Compressed ${messagesCompressed} messages (${manageableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} protected tool output(s) preserved within range.`
             }
