@@ -19,6 +19,7 @@ export const prune = (
 ): void => {
     filterCompressedRanges(state, logger, messages)
     pruneFullTool(state, logger, messages)
+    applyExtractDistillReplacements(state, logger, messages)
     pruneToolOutputs(state, logger, messages)
     pruneToolInputs(state, logger, messages)
     pruneToolErrors(state, logger, messages)
@@ -69,6 +70,46 @@ const pruneFullTool = (state: SessionState, logger: Logger, messages: WithParts[
     }
 }
 
+/**
+ * Apply extract-distill in-place replacements.
+ * Runs BEFORE pruneToolOutputs so that extract-distilled items get their replacement
+ * content while pruneToolOutputs skips them (via extractDistillReplacements check).
+ */
+const applyExtractDistillReplacements = (
+    state: SessionState,
+    logger: Logger,
+    messages: WithParts[],
+): void => {
+    if (state.extractDistillReplacements.size === 0) {
+        return
+    }
+
+    for (const msg of messages) {
+        if (isMessageCompacted(state, msg)) {
+            continue
+        }
+
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        for (const part of parts) {
+            if (part.type !== "tool") {
+                continue
+            }
+            if (
+                !part.callID ||
+                !state.extractDistillReplacements.has(part.callID)
+            ) {
+                continue
+            }
+            if (part.state.status !== "completed") {
+                continue
+            }
+
+            part.state.output =
+                state.extractDistillReplacements.get(part.callID)!
+        }
+    }
+}
+
 const pruneToolOutputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) {
@@ -81,6 +122,11 @@ const pruneToolOutputs = (state: SessionState, logger: Logger, messages: WithPar
                 continue
             }
             if (!state.prune.toolIds.has(part.callID)) {
+                continue
+            }
+            // Skip extract-distilled items — their replacement was applied by
+            // applyExtractDistillReplacements() earlier in the pipeline
+            if (state.extractDistillReplacements.has(part.callID)) {
                 continue
             }
             if (part.state.status !== "completed") {

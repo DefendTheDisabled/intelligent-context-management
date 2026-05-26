@@ -45,6 +45,7 @@ export function resetOnCompaction(state: SessionState): void {
     state.compressSummaries = []
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()
+    state.extractDistillReplacements = new Map<string, string>()
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.lastManagementSucceeded = false
     state.lastStepHadManagementTool = false

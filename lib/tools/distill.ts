@@ -1,14 +1,190 @@
 import { tool } from "@opencode-ai/plugin"
 import type { PruneToolContext } from "./types"
-import { executePruneOperation } from "./prune-shared"
-import { PruneReason } from "../ui/notification"
+import type { WithParts, PruneOriginSource } from "../state"
+import { ensureSessionInitialized } from "../state"
+import { syncToolCache } from "../state/tool-cache"
+import { saveSessionState } from "../state/persistence"
+import { countTokens } from "../strategies/utils"
+import { formatTokenCount } from "../messages/inject"
+import { getLastUserMessage } from "../shared-utils"
+import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { loadPrompt } from "../prompts"
 
-const DISTILL_TOOL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
+const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
+
+// --- Boundary String Matching (SPEC §12.3) ---
+
+interface BoundaryMatch {
+    index: number
+    matchLength: number
+}
+
+/**
+ * Find a boundary string within content using priority matching:
+ * exact → case-insensitive. Returns the match position or an error.
+ * Ambiguity check: if boundary matches multiple locations → error.
+ */
+function findBoundary(
+    content: string,
+    boundary: string,
+): BoundaryMatch | { error: string } {
+    // Priority 1: Exact match
+    const exactIdx = content.indexOf(boundary)
+    if (exactIdx !== -1) {
+        const secondIdx = content.indexOf(boundary, exactIdx + 1)
+        if (secondIdx !== -1) {
+            return { error: "multiple matches" }
+        }
+        return { index: exactIdx, matchLength: boundary.length }
+    }
+
+    // Priority 2: Case-insensitive
+    const lowerContent = content.toLowerCase()
+    const lowerBoundary = boundary.toLowerCase()
+    const ciIdx = lowerContent.indexOf(lowerBoundary)
+    if (ciIdx !== -1) {
+        const secondCiIdx = lowerContent.indexOf(lowerBoundary, ciIdx + 1)
+        if (secondCiIdx !== -1) {
+            return { error: "multiple matches (case-insensitive)" }
+        }
+        return { index: ciIdx, matchLength: boundary.length }
+    }
+
+    return { error: "not found" }
+}
+
+// --- Extraction Execution ---
+
+interface ExtractionRange {
+    text: string
+    startIdx: number
+    endIdx: number
+}
+
+/**
+ * Execute all extraction ranges against a tool output's content.
+ * All-or-nothing: if ANY range fails, returns an error and no ranges are applied.
+ */
+function executeExtractions(
+    content: string,
+    extractions: Array<{ startString: string; endString: string }>,
+): { ranges: ExtractionRange[] } | { error: string; rangeIndex: number } {
+    const ranges: ExtractionRange[] = []
+
+    for (let i = 0; i < extractions.length; i++) {
+        const { startString, endString } = extractions[i]
+
+        const startResult = findBoundary(content, startString)
+        if ("error" in startResult) {
+            const detail =
+                startResult.error === "not found"
+                    ? "start boundary not found"
+                    : "multiple matches for start boundary"
+            return { error: detail, rangeIndex: i + 1 }
+        }
+
+        // Search for endString AFTER the start match
+        const afterStart = content.slice(startResult.index + startResult.matchLength)
+        const endResult = findBoundary(afterStart, endString)
+        if ("error" in endResult) {
+            const detail =
+                endResult.error === "not found"
+                    ? "end boundary not found"
+                    : "multiple matches for end boundary"
+            return { error: detail, rangeIndex: i + 1 }
+        }
+
+        const absoluteEndIdx =
+            startResult.index +
+            startResult.matchLength +
+            endResult.index +
+            endResult.matchLength
+        ranges.push({
+            text: content.slice(startResult.index, absoluteEndIdx),
+            startIdx: startResult.index,
+            endIdx: absoluteEndIdx,
+        })
+    }
+
+    return { ranges }
+}
+
+// --- Replacement Text Construction ---
+
+/**
+ * Build the replacement text from extracted ranges and/or distillation.
+ * Format follows SPEC §12.2 output structure deterministically.
+ */
+function buildReplacementText(
+    extractedRanges: ExtractionRange[] | undefined,
+    distillation: string | undefined,
+): string {
+    let text = "[extract-distill output]\n\n"
+
+    if (extractedRanges && extractedRanges.length > 0) {
+        for (let i = 0; i < extractedRanges.length; i++) {
+            if (i > 0) text += "\n"
+            text += `Extracted:\n${extractedRanges[i].text}`
+        }
+    }
+
+    if (distillation) {
+        if (extractedRanges && extractedRanges.length > 0) {
+            text += `\n\nDistilled remainder:\n${distillation}`
+        } else {
+            text += `Distilled:\n${distillation}`
+        }
+    }
+
+    return text
+}
+
+// --- Tool Output Content Lookup ---
+
+/**
+ * Find a tool part's output content by callID in the messages array.
+ * Returns the output text or null if not found or not completed.
+ */
+function findToolOutputContent(
+    messages: WithParts[],
+    callID: string,
+): string | null {
+    for (const msg of messages) {
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        for (const part of parts) {
+            if (part.type === "tool" && part.callID === callID) {
+                if (
+                    part.state?.status === "completed" &&
+                    typeof part.state.output === "string"
+                ) {
+                    return part.state.output
+                }
+                return null
+            }
+        }
+    }
+    return null
+}
+
+// --- Result Tracking ---
+
+interface TargetSuccess {
+    ref: string
+    callID: string
+    description: string
+    tokensSaved: number
+}
+
+interface TargetFailure {
+    ref: string
+    message: string
+}
+
+// --- Tool Factory ---
 
 export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool> {
     return tool({
-        description: DISTILL_TOOL_DESCRIPTION,
+        description: EXTRACT_DISTILL_DESCRIPTION,
         args: {
             targets: tool.schema
                 .array(
@@ -18,45 +194,353 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                             .describe(
                                 'Compound ref from the <manageable-items> list (e.g., "msg0005-01NFqK")',
                             ),
+                        extractions: tool.schema
+                            .array(
+                                tool.schema.object({
+                                    startString: tool.schema
+                                        .string()
+                                        .describe(
+                                            "Start boundary for extraction range",
+                                        ),
+                                    endString: tool.schema
+                                        .string()
+                                        .describe(
+                                            "End boundary for extraction range",
+                                        ),
+                                }),
+                            )
+                            .optional()
+                            .describe(
+                                "One or more extraction ranges — each extracted verbatim",
+                            ),
                         distillation: tool.schema
                             .string()
-                            .describe("Complete technical distillation for this tool output"),
+                            .optional()
+                            .describe(
+                                "Relevance-filtered replacement for non-extracted content or full output",
+                            ),
                     }),
                 )
-                .describe("Tool outputs to distill, each pairing a compound ref with its distillation"),
+                .describe(
+                    "Tool outputs to manage, each combining extraction ranges and/or distillation",
+                ),
         },
         async execute(args, toolCtx) {
-            if (!args.targets || !Array.isArray(args.targets) || args.targets.length === 0) {
-                ctx.logger.debug("Distill tool called without targets: " + JSON.stringify(args))
-                throw new Error("Missing targets. Provide at least one { id, distillation } entry.")
+            const { client, logger, config, workingDirectory } = ctx
+            const sessionId = toolCtx.sessionID
+            const state = ctx.getState(sessionId)
+
+            // Phase gate: management tools only during management phase (SPEC §5.4)
+            if (!state.contextAwareness.managementPhaseActive) {
+                throw new Error(
+                    "Invalid ICM tool use; respect phase boundaries.",
+                )
             }
+
+            // Assume failure until successful processing
+            state.lastManagementSucceeded = false
+
+            logger.info("Extract-distill tool invoked")
+
+            // Validate top-level args
+            if (
+                !args.targets ||
+                !Array.isArray(args.targets) ||
+                args.targets.length === 0
+            ) {
+                logger.debug(
+                    "Extract-distill called without targets: " +
+                        JSON.stringify(args),
+                )
+                throw new Error(
+                    "Missing targets. Provide at least one target with id and extractions/distillation.",
+                )
+            }
+
+            // Fetch messages for content access
+            const messagesResponse = await client.session.messages({
+                path: { id: sessionId },
+            })
+            const messages: WithParts[] =
+                messagesResponse.data || messagesResponse
+
+            await ensureSessionInitialized(state, sessionId, logger, messages)
+            syncToolCache(state, config, logger, messages)
+
+            const successes: TargetSuccess[] = []
+            const failures: TargetFailure[] = []
+            let totalTokensSaved = 0
 
             for (const target of args.targets) {
-                if (!target.id || typeof target.id !== "string" || target.id.trim() === "") {
-                    ctx.logger.debug("Distill target missing id: " + JSON.stringify(target))
-                    throw new Error(
-                        'Each target must have an id (compound ref from <manageable-items>, e.g., "msg0005-01NFqK").',
-                    )
+                const ref = target.id
+
+                // Validate: at least one of extractions or distillation
+                const hasExtractions =
+                    target.extractions &&
+                    Array.isArray(target.extractions) &&
+                    target.extractions.length > 0
+                const hasDistillation =
+                    target.distillation &&
+                    typeof target.distillation === "string" &&
+                    target.distillation.trim() !== ""
+
+                if (!hasExtractions && !hasDistillation) {
+                    failures.push({
+                        ref,
+                        message:
+                            "At least one of extractions or distillation must be provided.",
+                    })
+                    continue
                 }
-                if (!target.distillation || typeof target.distillation !== "string") {
-                    ctx.logger.debug(
-                        "Distill target missing distillation: " + JSON.stringify(target),
+
+                // Resolve compound ref via manageableIdMap
+                const callID = state.manageableIdMap.get(ref)
+                if (!callID) {
+                    failures.push({
+                        ref,
+                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                    })
+                    continue
+                }
+
+                // Defense-in-depth: re-check protection
+                const metadata = state.toolParameters.get(callID)
+                if (!metadata) {
+                    logger.debug(
+                        "Extract-distill: callID not in tool cache (stale manageableIdMap entry)",
+                        { ref, callID },
                     )
-                    throw new Error("Each target must have a distillation string.")
+                    failures.push({
+                        ref,
+                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                    })
+                    continue
+                }
+
+                const allProtectedTools = config.tools.settings.protectedTools
+                if (allProtectedTools.includes(metadata.tool)) {
+                    logger.debug(
+                        "Extract-distill: rejecting protected tool",
+                        { ref, callID, tool: metadata.tool },
+                    )
+                    failures.push({
+                        ref,
+                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                    })
+                    continue
+                }
+
+                const filePaths = getFilePathsFromParameters(
+                    metadata.tool,
+                    metadata.parameters,
+                )
+                if (isProtected(filePaths, config.protectedFilePatterns)) {
+                    logger.debug(
+                        "Extract-distill: rejecting protected file path",
+                        { ref, callID, tool: metadata.tool, filePaths },
+                    )
+                    failures.push({
+                        ref,
+                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                    })
+                    continue
+                }
+
+                // Protected user messages check
+                if (config.protectedUserMessages) {
+                    const containingMessage = messages.find((msg) =>
+                        (Array.isArray(msg.parts) ? msg.parts : []).some(
+                            (part) =>
+                                part.type === "tool" &&
+                                part.callID === callID,
+                        ),
+                    )
+                    if (
+                        containingMessage &&
+                        containingMessage.info.role === "user"
+                    ) {
+                        logger.debug(
+                            "Extract-distill: rejecting user message tool output",
+                            { ref, callID },
+                        )
+                        failures.push({
+                            ref,
+                            message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                        })
+                        continue
+                    }
+                }
+
+                // Find tool output content
+                const originalContent = findToolOutputContent(messages, callID)
+                if (originalContent === null) {
+                    logger.debug(
+                        "Extract-distill: tool output not found or not completed",
+                        { ref, callID },
+                    )
+                    failures.push({
+                        ref,
+                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                    })
+                    continue
+                }
+
+                // Process extractions if provided (all-or-nothing per target)
+                let extractedRanges: ExtractionRange[] | undefined
+                if (hasExtractions) {
+                    const extractionResult = executeExtractions(
+                        originalContent,
+                        target.extractions!,
+                    )
+                    if ("error" in extractionResult) {
+                        // Determine guidance based on error type
+                        const guidance = extractionResult.error.includes(
+                            "multiple matches",
+                        )
+                            ? "Use more specific boundary strings."
+                            : "Expand boundary strings with more surrounding context."
+                        failures.push({
+                            ref,
+                            message: `Extraction failed for ${ref} range ${extractionResult.rangeIndex}: ${extractionResult.error}. No changes applied to this target. ${guidance}`,
+                        })
+                        continue
+                    }
+                    extractedRanges = extractionResult.ranges
+                }
+
+                // Build replacement text
+                const replacementText = buildReplacementText(
+                    extractedRanges,
+                    hasDistillation ? target.distillation : undefined,
+                )
+
+                // Estimate token savings
+                const originalTokens = countTokens(originalContent)
+                const replacementTokens = countTokens(replacementText)
+                const saved = Math.max(0, originalTokens - replacementTokens)
+                totalTokensSaved += saved
+
+                // Store replacement for application in message transform
+                state.extractDistillReplacements.set(callID, replacementText)
+
+                // Mark as managed — add to prune.toolIds so the item won't
+                // appear in future manageable-items lists
+                state.prune.toolIds.add(callID)
+                const originMessageId =
+                    getLastUserMessage(messages)?.info.id || ""
+                if (originMessageId) {
+                    state.prune.origins.set(callID, {
+                        source: "distill" as PruneOriginSource,
+                        originMessageId,
+                    })
+                }
+
+                // Build description for result
+                let description = ""
+                if (hasExtractions && hasDistillation) {
+                    description = `${extractedRanges!.length} extraction${extractedRanges!.length > 1 ? "s" : ""} + distillation`
+                } else if (hasExtractions) {
+                    description = `${extractedRanges!.length} extraction${extractedRanges!.length > 1 ? "s" : ""} only`
+                } else {
+                    description = "distillation only"
+                }
+
+                successes.push({
+                    ref,
+                    callID,
+                    description,
+                    tokensSaved: saved,
+                })
+
+                logger.info("Extract-distill target processed", {
+                    ref,
+                    callID,
+                    description,
+                    originalTokens,
+                    replacementTokens,
+                    saved,
+                })
+            }
+
+            // At least one success means the operation succeeded
+            if (successes.length > 0) {
+                state.lastManagementSucceeded = true
+                state.turnHadSuccessfulManagement = true
+                logger.debug(
+                    "Extract-distill: turnHadSuccessfulManagement set",
+                    { lastUserMessageId: state.lastUserMessageId },
+                )
+            }
+
+            // Update stats
+            state.stats.pruneTokenCounter += totalTokensSaved
+            state.stats.totalPruneTokens += state.stats.pruneTokenCounter
+            state.stats.pruneTokenCounter = 0
+            state.contextAwareness.lastManagementTimestamp = Date.now()
+
+            // Persist state
+            saveSessionState(state, logger).catch((err) =>
+                logger.error("Failed to persist state", {
+                    error: err.message,
+                }),
+            )
+
+            // Build result string
+            let result: string
+            if (failures.length === 0) {
+                // All targets succeeded
+                result = `Extract-distill applied to ${successes.length} target(s):`
+                for (const s of successes) {
+                    result += `\n- ${s.ref}: ${s.description} → ~${formatTokenCount(s.tokensSaved)} saved`
+                }
+            } else if (successes.length === 0) {
+                // All targets failed
+                result = `Extract-distill failed for all targets:`
+                for (const f of failures) {
+                    result += `\nFailed: ${f.message}`
+                }
+            } else {
+                // Partial success
+                result = `Extract-distill partial result:`
+                for (const s of successes) {
+                    result += `\nApplied: ${s.ref} (${s.description})`
+                }
+                for (const f of failures) {
+                    result += `\nFailed: ${f.message}`
                 }
             }
 
-            const ids = args.targets.map((t) => t.id)
-            const distillations = args.targets.map((t) => t.distillation)
+            // Post-operation utilization feedback (matches prune-shared.ts pattern)
+            const lastTokens = state.contextAwareness.lastTokenCount
+            const contextLimit = state.modelContextLimit
+            if (
+                lastTokens !== null &&
+                contextLimit &&
+                contextLimit > 0 &&
+                successes.length > 0
+            ) {
+                const approxNewTokens = Math.max(
+                    0,
+                    lastTokens - totalTokensSaved,
+                )
+                const approxNewPct = Math.round(
+                    (approxNewTokens / contextLimit) * 100,
+                )
+                const prevPct = state.contextAwareness.lastUsagePct ?? 0
+                const usable =
+                    state.contextAwareness.usableCapacity ?? contextLimit
+                const approxRemaining = Math.max(0, usable - approxNewTokens)
+                result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
 
-            return executePruneOperation(
-                ctx,
-                toolCtx,
-                ids,
-                "extraction" as PruneReason,
-                "Distill",
-                distillations,
-            )
+                // Write estimate back to state so next injection and threshold
+                // logic use compensated values instead of stale pre-management
+                // data. Authoritative API-reported tokens will overwrite on the
+                // next step via updateContextUsage().
+                state.contextAwareness.lastTokenCount = approxNewTokens
+                state.contextAwareness.lastUsagePct = approxNewPct
+            }
+
+            return result
         },
     })
 }
