@@ -62,7 +62,13 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
     // All-time stats from storage files
     const allTime = await loadAllSessionStats(logger)
 
-    const message = formatStatsMessage(sessionTokens, sessionTools, sessionMessages, allTime, state.contextAwareness.lastManagementTimestamp)
+    const message = formatStatsMessage(
+        sessionTokens,
+        sessionTools,
+        sessionMessages,
+        allTime,
+        state.contextAwareness.lastManagementTimestamp,
+    )
 
     const params = getCurrentParams(state, messages, logger)
     await sendIgnoredMessage(client, sessionId, message, params, logger)

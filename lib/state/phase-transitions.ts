@@ -38,9 +38,7 @@ export interface ExitEvaluationResult {
  *
  * Precondition: managementPhaseActive === true (caller guards this).
  */
-export function evaluateExitCondition(
-    input: ExitEvaluationInput,
-): ExitEvaluationResult {
+export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluationResult {
     const {
         thresholdPct,
         managementPhaseThreshold,
@@ -111,8 +109,7 @@ export function evaluateExitCondition(
         newSteps = stepsSinceManagement + 1
     }
 
-    const shouldSunset =
-        !lastStepHadManagementTool && newSteps >= sunsetTurns
+    const shouldSunset = !lastStepHadManagementTool && newSteps >= sunsetTurns
 
     return {
         exitTier: shouldSunset ? 3 : null,

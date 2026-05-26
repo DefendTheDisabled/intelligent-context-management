@@ -9,7 +9,11 @@ export type ToolStatus = "pending" | "running" | "completed" | "error"
 
 export type ManagementMode = "cyclic" | "optimize" | "auto"
 
-export type PhaseReason = "capacity-threshold" | "optimization-checkpoint" | "in-session-reset" | null
+export type PhaseReason =
+    | "capacity-threshold"
+    | "optimization-checkpoint"
+    | "in-session-reset"
+    | null
 
 export interface ToolParameterEntry {
     tool: string
@@ -37,7 +41,13 @@ export interface MessageIdState {
     nextRef: number
 }
 
-export type PruneOriginSource = "prune" | "extract-distill" | "sweep" | "deduplication" | "supersedeWrites" | "purgeErrors"
+export type PruneOriginSource =
+    | "prune"
+    | "extract-distill"
+    | "sweep"
+    | "deduplication"
+    | "supersedeWrites"
+    | "purgeErrors"
 
 export interface PruneOrigin {
     source: PruneOriginSource

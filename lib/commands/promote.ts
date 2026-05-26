@@ -225,11 +225,7 @@ function promoteMessageRef(
     // Collect protected tool parts and their 6-char fragments
     const protectedParts: Array<{ part: any; fragment6: string }> = []
     for (const part of parts) {
-        if (
-            part.type === "tool" &&
-            part.callID &&
-            protectedTools.includes(part.tool)
-        ) {
+        if (part.type === "tool" && part.callID && protectedTools.includes(part.tool)) {
             protectedParts.push({
                 part,
                 fragment6: extractFragment(part.callID, 6),
@@ -245,18 +241,13 @@ function promoteMessageRef(
     // Detect 6-char fragment collisions — extend to 8 chars when needed
     const fragmentCounts = new Map<string, number>()
     for (const { fragment6 } of protectedParts) {
-        fragmentCounts.set(
-            fragment6,
-            (fragmentCounts.get(fragment6) || 0) + 1,
-        )
+        fragmentCounts.set(fragment6, (fragmentCounts.get(fragment6) || 0) + 1)
     }
 
     // Build compound ref and promote each protected tool part
     for (const { part, fragment6 } of protectedParts) {
         const hasCollision = (fragmentCounts.get(fragment6) || 0) > 1
-        const fragment = hasCollision
-            ? extractFragment(part.callID, 8)
-            : fragment6
+        const fragment = hasCollision ? extractFragment(part.callID, 8) : fragment6
         const compoundRef = `${msgRef}-${fragment}`
 
         const result = promoteCompoundRef(compoundRef, state, messages)
@@ -274,10 +265,7 @@ function promoteMessageRef(
  * Format the batched result message per §E.9.
  * Groups successes and failures into visually separated sections.
  */
-function formatBatchedResult(
-    successes: string[],
-    failures: string[],
-): string {
+function formatBatchedResult(successes: string[], failures: string[]): string {
     const parts: string[] = []
     if (successes.length > 0) {
         parts.push(`Promoted for management:\n${successes.join("\n")}`)

@@ -5,11 +5,7 @@ import type { WithParts } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
-import {
-    countTokens,
-    estimateTokensBatch,
-    getCurrentParams,
-} from "../strategies/utils"
+import { countTokens, estimateTokensBatch, getCurrentParams } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
@@ -57,9 +53,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
         args: {
             topic: tool.schema
                 .string()
-                .describe(
-                    "Short label (3-5 words) for display - e.g., 'Auth System Exploration'",
-                ),
+                .describe("Short label (3-5 words) for display - e.g., 'Auth System Exploration'"),
             content: tool.schema
                 .object({
                     startId: tool.schema
@@ -74,9 +68,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                         ),
                     summary: tool.schema
                         .string()
-                        .describe(
-                            "Complete technical summary replacing all content in range",
-                        ),
+                        .describe("Complete technical summary replacing all content in range"),
                 })
                 .describe("Compression details: ID boundaries and replacement summary"),
             preserve: tool.schema
@@ -204,9 +196,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 const parts = Array.isArray(msg.parts) ? msg.parts : []
                 const hasProtectedPart = parts.some(
                     (part) =>
-                        part.type === "tool" &&
-                        part.callID &&
-                        protectedToolIds.has(part.callID),
+                        part.type === "tool" && part.callID && protectedToolIds.has(part.callID),
                 )
                 if (!hasProtectedPart) {
                     manageableMessageIds.push(msgId)
@@ -253,9 +243,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // 15. Apply message/tool ID tracking to prune state (Set-based)
             // Filter out IDs already pruned by previous operations (avoid double-counting tokens).
             // Adding already-present IDs to a Set is idempotent, so we still add all to state.prune.
-            const newToolIds = manageableToolIds.filter(
-                (id) => !state.prune.toolIds.has(id),
-            )
+            const newToolIds = manageableToolIds.filter((id) => !state.prune.toolIds.has(id))
             const newMessageIds = manageableMessageIds.filter(
                 (id) => !state.prune.messageIds.has(id),
             )
@@ -290,11 +278,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             for (const msg of rawMessages) {
                 const parts = Array.isArray(msg.parts) ? msg.parts : []
                 for (const part of parts) {
-                    if (
-                        part.type === "tool" &&
-                        part.callID &&
-                        newToolIds.includes(part.callID)
-                    ) {
+                    if (part.type === "tool" && part.callID && newToolIds.includes(part.callID)) {
                         const toolState = part.state as any
                         if (toolState?.input) {
                             newContents.push(
@@ -303,19 +287,13 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                                     : JSON.stringify(toolState.input),
                             )
                         }
-                        if (
-                            toolState?.status === "completed" &&
-                            toolState?.output
-                        ) {
+                        if (toolState?.status === "completed" && toolState?.output) {
                             newContents.push(
                                 typeof toolState.output === "string"
                                     ? toolState.output
                                     : JSON.stringify(toolState.output),
                             )
-                        } else if (
-                            toolState?.status === "error" &&
-                            toolState?.error
-                        ) {
+                        } else if (toolState?.status === "error" && toolState?.error) {
                             newContents.push(
                                 typeof toolState.error === "string"
                                     ? toolState.error
@@ -335,8 +313,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 newMessageIds.length * MSG_OVERHEAD +
                 newToolIds.length * TOOL_OVERHEAD +
                 thinkingPartCount * THINKING_OVERHEAD
-            const estimatedCompressedTokens =
-                estimateTokensBatch(newContents) + structuralOverhead
+            const estimatedCompressedTokens = estimateTokensBatch(newContents) + structuralOverhead
 
             state.stats.pruneTokenCounter += estimatedCompressedTokens
 
@@ -381,8 +358,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             )
 
             // 19. Return result
-            const messagesCompressed =
-                endReference.rawIndex - startReference.rawIndex + 1
+            const messagesCompressed = endReference.rawIndex - startReference.rawIndex + 1
             let compressResult = `Compressed ${messagesCompressed} messages (${manageableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} protected tool output(s) preserved within range.`
@@ -400,13 +376,10 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                     0,
                     lastTokens - estimatedCompressedTokens + summaryTokens,
                 )
-                const approxNewPct = Math.round(
-                    (approxNewTokens / contextLimit) * 100,
-                )
+                const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
                 // Estimate remaining before compaction after this operation
-                const usable =
-                    state.contextAwareness.usableCapacity ?? contextLimit
+                const usable = state.contextAwareness.usableCapacity ?? contextLimit
                 const approxRemaining = Math.max(0, usable - approxNewTokens)
                 compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
 
@@ -425,17 +398,13 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
 function getBoundaryMessageId(reference: BoundaryReference): string {
     if (reference.kind === "message") {
         if (!reference.messageId) {
-            throw new Error(
-                "Failed to map boundary matches back to raw messages",
-            )
+            throw new Error("Failed to map boundary matches back to raw messages")
         }
         return reference.messageId
     }
 
     if (!reference.anchorMessageId) {
-        throw new Error(
-            "Failed to map boundary matches back to raw messages",
-        )
+        throw new Error("Failed to map boundary matches back to raw messages")
     }
     return reference.anchorMessageId
 }

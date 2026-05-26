@@ -214,7 +214,10 @@ export async function restoreFromPersistence(
     state.prune = {
         toolIds: new Set(persisted.prune.toolIds || []),
         messageIds: new Set(persisted.prune.messageIds || []),
-        origins: new Map(Object.entries(persisted.prune?.origins ?? {})) as Map<string, PruneOrigin>,
+        origins: new Map(Object.entries(persisted.prune?.origins ?? {})) as Map<
+            string,
+            PruneOrigin
+        >,
     }
     state.compressSummaries = persisted.compressSummaries || []
     state.stats = {
@@ -235,10 +238,12 @@ export async function restoreFromPersistence(
     // are not persisted, so restoring only the active flag creates an inconsistent state machine.
     // The phase will correctly re-enter via updateContextUsage() when thresholdPct >= 90%.
     if (persisted.contextAwareness?.managementCycleCount != null) {
-        state.contextAwareness.managementCycleCount = persisted.contextAwareness.managementCycleCount
+        state.contextAwareness.managementCycleCount =
+            persisted.contextAwareness.managementCycleCount
     }
     if (persisted.contextAwareness?.lastManagementTimestamp != null) {
-        state.contextAwareness.lastManagementTimestamp = persisted.contextAwareness.lastManagementTimestamp
+        state.contextAwareness.lastManagementTimestamp =
+            persisted.contextAwareness.lastManagementTimestamp
     }
     if (persisted.messageRefs) {
         state.messageRefs = {

@@ -264,8 +264,15 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
     }
 
-    if (config.protectedUserMessages !== undefined && typeof config.protectedUserMessages !== "boolean") {
-        errors.push({ key: "protectedUserMessages", expected: "boolean", actual: typeof config.protectedUserMessages })
+    if (
+        config.protectedUserMessages !== undefined &&
+        typeof config.protectedUserMessages !== "boolean"
+    ) {
+        errors.push({
+            key: "protectedUserMessages",
+            expected: "boolean",
+            actual: typeof config.protectedUserMessages,
+        })
     }
     if (config.protectedFilePatterns !== undefined) {
         if (!Array.isArray(config.protectedFilePatterns)) {
@@ -444,8 +451,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             if (!validModes.includes(contextAwareness.mode)) {
                 errors.push({
                     key: "contextAwareness.mode",
-                    expected:
-                        '"cyclic" | "optimize" | "auto" | "active"',
+                    expected: '"cyclic" | "optimize" | "auto" | "active"',
                     actual: JSON.stringify(contextAwareness.mode),
                 })
             }
@@ -480,8 +486,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             // permanently suppresses management-phase notice via inject.ts cascade)
             const t = contextAwareness.thresholds
             if (
-                typeof t.critical === "number" && t.critical > 0 &&
-                typeof t.managementPhase === "number" && t.managementPhase > 0 &&
+                typeof t.critical === "number" &&
+                t.critical > 0 &&
+                typeof t.managementPhase === "number" &&
+                t.managementPhase > 0 &&
                 t.critical < t.managementPhase
             ) {
                 errors.push({
@@ -491,8 +499,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
             if (
-                typeof t.managementPhase === "number" && t.managementPhase > 0 &&
-                typeof t.advisory === "number" && t.advisory > 0 &&
+                typeof t.managementPhase === "number" &&
+                t.managementPhase > 0 &&
+                typeof t.advisory === "number" &&
+                t.advisory > 0 &&
                 t.managementPhase < t.advisory
             ) {
                 errors.push({
@@ -501,7 +511,6 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     actual: `managementPhase (${t.managementPhase}) < advisory (${t.advisory}) — inverted ordering will suppress advisory notice`,
                 })
             }
-
         }
         // enabledAgents must be string[]
         if (contextAwareness.disabledAgents !== undefined) {
@@ -541,7 +550,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
         // assessmentStepLimit
         if (contextAwareness.assessmentStepLimit !== undefined) {
-            if (typeof contextAwareness.assessmentStepLimit !== "number" || contextAwareness.assessmentStepLimit < 1) {
+            if (
+                typeof contextAwareness.assessmentStepLimit !== "number" ||
+                contextAwareness.assessmentStepLimit < 1
+            ) {
                 errors.push({
                     key: "contextAwareness.assessmentStepLimit",
                     expected: "number >= 1",
@@ -559,7 +571,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     actual: typeof hf.enabled,
                 })
             }
-            if (hf.retentionPct !== undefined && (typeof hf.retentionPct !== "number" || hf.retentionPct < 0 || hf.retentionPct > 1)) {
+            if (
+                hf.retentionPct !== undefined &&
+                (typeof hf.retentionPct !== "number" || hf.retentionPct < 0 || hf.retentionPct > 1)
+            ) {
                 errors.push({
                     key: "contextAwareness.hardFloor.retentionPct",
                     expected: "number between 0.0 and 1.0",
@@ -569,7 +584,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
         // promotion
         if (contextAwareness.promotion) {
-            if (contextAwareness.promotion.enabled !== undefined && typeof contextAwareness.promotion.enabled !== "boolean") {
+            if (
+                contextAwareness.promotion.enabled !== undefined &&
+                typeof contextAwareness.promotion.enabled !== "boolean"
+            ) {
                 errors.push({
                     key: "contextAwareness.promotion.enabled",
                     expected: "boolean",
@@ -587,7 +605,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     actual: typeof rs.enabled,
                 })
             }
-            if (rs.cyclicTriggerCount !== undefined && (typeof rs.cyclicTriggerCount !== "number" || rs.cyclicTriggerCount < 2)) {
+            if (
+                rs.cyclicTriggerCount !== undefined &&
+                (typeof rs.cyclicTriggerCount !== "number" || rs.cyclicTriggerCount < 2)
+            ) {
                 errors.push({
                     key: "contextAwareness.reset.cyclicTriggerCount",
                     expected: "number >= 2",
@@ -597,7 +618,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
         // sunsetSteps
         if (contextAwareness.sunsetSteps !== undefined) {
-            if (typeof contextAwareness.sunsetSteps !== "number" || contextAwareness.sunsetSteps < 1) {
+            if (
+                typeof contextAwareness.sunsetSteps !== "number" ||
+                contextAwareness.sunsetSteps < 1
+            ) {
                 errors.push({
                     key: "contextAwareness.sunsetSteps",
                     expected: "number >= 1",
@@ -607,7 +631,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
         // turnProtection (contextAwareness-level — number, not object)
         if (contextAwareness.turnProtection !== undefined) {
-            if (typeof contextAwareness.turnProtection !== "number" || contextAwareness.turnProtection < 0) {
+            if (
+                typeof contextAwareness.turnProtection !== "number" ||
+                contextAwareness.turnProtection < 0
+            ) {
                 errors.push({
                     key: "contextAwareness.turnProtection",
                     expected: "number >= 0",
@@ -617,7 +644,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
         // modeAutoThreshold
         if (contextAwareness.modeAutoThreshold !== undefined) {
-            if (typeof contextAwareness.modeAutoThreshold !== "number" || contextAwareness.modeAutoThreshold <= 0) {
+            if (
+                typeof contextAwareness.modeAutoThreshold !== "number" ||
+                contextAwareness.modeAutoThreshold <= 0
+            ) {
                 errors.push({
                     key: "contextAwareness.modeAutoThreshold",
                     expected: "number > 0",
@@ -628,7 +658,11 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         // modelModes / agentModes — must be objects
         for (const key of ["modelModes", "agentModes"] as const) {
             if (contextAwareness[key] !== undefined) {
-                if (typeof contextAwareness[key] !== "object" || Array.isArray(contextAwareness[key]) || contextAwareness[key] === null) {
+                if (
+                    typeof contextAwareness[key] !== "object" ||
+                    Array.isArray(contextAwareness[key]) ||
+                    contextAwareness[key] === null
+                ) {
                     errors.push({
                         key: `contextAwareness.${key}`,
                         expected: "Record<string, string>",
@@ -637,7 +671,6 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 }
             }
         }
-
     }
 
     // Strategies validators
@@ -788,7 +821,7 @@ const defaultConfig: PluginConfig = {
         },
         accumulationInterval: { cyclic: 0, optimize: 150000 },
         assessmentStepLimit: 6,
-        hardFloor: { enabled: true, retentionPct: 0.50 },
+        hardFloor: { enabled: true, retentionPct: 0.5 },
         promotion: { enabled: true },
         reset: { enabled: true, cyclicTriggerCount: 4 },
         sunsetSteps: 6,
@@ -888,10 +921,14 @@ function getConfigPaths(ctx?: PluginInput): {
             configDirPath = configJson
         } else if (existsSync(legacyConfigJsonc)) {
             configDirPath = legacyConfigJsonc
-            console.warn("[ICM] Using legacy config dcp.jsonc in $OPENCODE_CONFIG_DIR — rename to icm.jsonc")
+            console.warn(
+                "[ICM] Using legacy config dcp.jsonc in $OPENCODE_CONFIG_DIR — rename to icm.jsonc",
+            )
         } else if (existsSync(legacyConfigJson)) {
             configDirPath = legacyConfigJson
-            console.warn("[ICM] Using legacy config dcp.json in $OPENCODE_CONFIG_DIR — rename to icm.json")
+            console.warn(
+                "[ICM] Using legacy config dcp.json in $OPENCODE_CONFIG_DIR — rename to icm.json",
+            )
         }
     }
 
@@ -1025,9 +1062,9 @@ const MODE_THRESHOLD_DEFAULTS: Record<
     string,
     { advisory: number; managementPhase: number; critical: number }
 > = {
-    "cyclic": { advisory: 0, managementPhase: 90, critical: 94 },
-    "active": { advisory: 90, managementPhase: 90, critical: 94 },
-    "optimize": { advisory: 0, managementPhase: 90, critical: 94 },
+    cyclic: { advisory: 0, managementPhase: 90, critical: 94 },
+    active: { advisory: 90, managementPhase: 90, critical: 94 },
+    optimize: { advisory: 0, managementPhase: 90, critical: 94 },
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
@@ -1041,7 +1078,9 @@ function resolveMode(mode: string | undefined): ManagementMode {
         return "cyclic"
     }
     if (mode === "active") {
-        console.warn(`[ICM] Mode "active" is deprecated — mapping to "cyclic". Use "optimize" for quality-driven management.`)
+        console.warn(
+            `[ICM] Mode "active" is deprecated — mapping to "cyclic". Use "optimize" for quality-driven management.`,
+        )
         return "cyclic"
     }
     if (mode === "optimize") return "optimize"
@@ -1068,11 +1107,14 @@ function mergeContextAwareness(
             // If user provides override.thresholds but not a specific key,
             // use mode defaults (not base defaults from prior merge layer).
             advisory:
-                override.thresholds?.advisory ?? (override.mode ? modeDefaults.advisory : base.thresholds.advisory),
+                override.thresholds?.advisory ??
+                (override.mode ? modeDefaults.advisory : base.thresholds.advisory),
             managementPhase:
-                override.thresholds?.managementPhase ?? (override.mode ? modeDefaults.managementPhase : base.thresholds.managementPhase),
+                override.thresholds?.managementPhase ??
+                (override.mode ? modeDefaults.managementPhase : base.thresholds.managementPhase),
             critical:
-                override.thresholds?.critical ?? (override.mode ? modeDefaults.critical : base.thresholds.critical),
+                override.thresholds?.critical ??
+                (override.mode ? modeDefaults.critical : base.thresholds.critical),
         },
         accumulationInterval: {
             cyclic: override.accumulationInterval?.cyclic ?? base.accumulationInterval.cyclic,
@@ -1244,7 +1286,8 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                         ...(result.data.protectedFilePatterns ?? []),
                     ]),
                 ],
-                protectedUserMessages: result.data.protectedUserMessages ?? config.protectedUserMessages,
+                protectedUserMessages:
+                    result.data.protectedUserMessages ?? config.protectedUserMessages,
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,
@@ -1295,7 +1338,8 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                         ...(result.data.protectedFilePatterns ?? []),
                     ]),
                 ],
-                protectedUserMessages: result.data.protectedUserMessages ?? config.protectedUserMessages,
+                protectedUserMessages:
+                    result.data.protectedUserMessages ?? config.protectedUserMessages,
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,
@@ -1343,7 +1387,8 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                         ...(result.data.protectedFilePatterns ?? []),
                     ]),
                 ],
-                protectedUserMessages: result.data.protectedUserMessages ?? config.protectedUserMessages,
+                protectedUserMessages:
+                    result.data.protectedUserMessages ?? config.protectedUserMessages,
                 tools: mergeTools(config.tools, result.data.tools as any),
                 contextAwareness: mergeContextAwareness(
                     config.contextAwareness,

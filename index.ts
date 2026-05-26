@@ -1,11 +1,7 @@
 import type { Plugin } from "@opencode-ai/plugin"
 import { getConfig } from "./lib/config"
 import { Logger } from "./lib/logger"
-import {
-    createSessionState,
-    isSubAgentSession,
-    restoreFromPersistence,
-} from "./lib/state"
+import { createSessionState, isSubAgentSession, restoreFromPersistence } from "./lib/state"
 import type { SessionState } from "./lib/state"
 import { createPruneTool, createDistillTool, createCompressTool } from "./lib/strategies"
 import {
@@ -63,11 +59,7 @@ const plugin: Plugin = (async (ctx) => {
     })
 
     return {
-        "experimental.chat.system.transform": createSystemPromptHandler(
-            sessions,
-            logger,
-            config,
-        ),
+        "experimental.chat.system.transform": createSystemPromptHandler(sessions, logger, config),
 
         "experimental.chat.messages.transform": createChatMessageTransformHandler(
             ctx.client,

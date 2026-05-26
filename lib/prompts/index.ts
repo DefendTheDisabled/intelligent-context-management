@@ -18,12 +18,7 @@ export interface ToolFlags {
 }
 
 function processConditionals(template: string, flags: ToolFlags): string {
-    const conditionalTags = [
-        "extract-distill",
-        "compress",
-        "prune",
-        "context-awareness",
-    ] as const
+    const conditionalTags = ["extract-distill", "compress", "prune", "context-awareness"] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
         compress: flags.compress,

@@ -352,10 +352,7 @@ export const stripHallucinations = (messages: WithParts[]): void => {
                 part.state?.status === "completed" &&
                 typeof part.state.output === "string"
             ) {
-                part.state.output = part.state.output.replace(
-                    ICM_MESSAGE_ID_TAG_REGEX,
-                    "",
-                )
+                part.state.output = part.state.output.replace(ICM_MESSAGE_ID_TAG_REGEX, "")
             }
         }
     }

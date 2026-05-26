@@ -43,15 +43,11 @@ export async function executePruneOperation(
         )
     }
 
-    const validRefs = ids.filter(
-        (id) => id && typeof id === "string" && id.trim() !== "",
-    )
+    const validRefs = ids.filter((id) => id && typeof id === "string" && id.trim() !== "")
 
     if (validRefs.length === 0) {
         logger.debug(`No valid compound refs provided for ${toolName}: ` + JSON.stringify(ids))
-        throw new Error(
-            `No valid compound refs provided. Format: ids: ["msg0005-01NFqK", ...]`,
-        )
+        throw new Error(`No valid compound refs provided. Format: ids: ["msg0005-01NFqK", ...]`)
     }
 
     // Fetch messages to calculate tokens and find current agent
@@ -75,7 +71,9 @@ export async function executePruneOperation(
         const callId = manageableIdMap.get(ref)
 
         if (!callId) {
-            logger.debug(`Rejecting ${toolName.toLowerCase()} request - compound ref not in map: ${ref}`)
+            logger.debug(
+                `Rejecting ${toolName.toLowerCase()} request - compound ref not in map: ${ref}`,
+            )
             skippedIds.push(ref)
             continue
         }
@@ -85,10 +83,10 @@ export async function executePruneOperation(
         // Validate that the callID still exists in cache
         // (manageableIdMap entries are pre-filtered, but defend against stale maps)
         if (!metadata) {
-            logger.debug(
-                "Rejecting request - callID not in cache (stale manageableIdMap entry)",
-                { ref, callId },
-            )
+            logger.debug("Rejecting request - callID not in cache (stale manageableIdMap entry)", {
+                ref,
+                callId,
+            })
             skippedIds.push(ref)
             continue
         }

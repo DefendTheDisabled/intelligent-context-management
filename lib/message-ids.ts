@@ -1,8 +1,5 @@
 import type { SessionState, WithParts } from "./state"
-import {
-    createSyntheticTextPart,
-    isIgnoredUserMessage,
-} from "./messages/utils"
+import { createSyntheticTextPart, isIgnoredUserMessage } from "./messages/utils"
 import type { PluginConfig } from "./config"
 import type { Logger } from "./logger"
 
@@ -93,10 +90,7 @@ export function formatMessageIdTag(ref: string): string {
     return `\n<${MESSAGE_ID_TAG_NAME}>${ref}</${MESSAGE_ID_TAG_NAME}>`
 }
 
-export function assignMessageRefs(
-    state: SessionState,
-    messages: WithParts[],
-): number {
+export function assignMessageRefs(state: SessionState, messages: WithParts[]): number {
     let assigned = 0
 
     for (const message of messages) {
@@ -153,14 +147,8 @@ function findLastToolPart(message: WithParts): any | null {
 }
 
 // Helper: append message ID tag to existing tool output (idempotent)
-function appendMessageIdTagToToolOutput(
-    part: any,
-    tag: string,
-): boolean {
-    if (
-        part.state?.status !== "completed" ||
-        typeof part.state.output !== "string"
-    ) {
+function appendMessageIdTagToToolOutput(part: any, tag: string): boolean {
+    if (part.state?.status !== "completed" || typeof part.state.output !== "string") {
         return false
     }
     if (part.state.output.includes(tag)) {
@@ -195,9 +183,7 @@ export const insertMessageIdContext = (
         const messageIdSeed = `${message.info.id}:message-id:${messageRef}`
 
         if (message.info.role === "user") {
-            message.parts.push(
-                createSyntheticTextPart(message, tag, messageIdSeed),
-            )
+            message.parts.push(createSyntheticTextPart(message, tag, messageIdSeed))
             continue
         }
 
@@ -216,8 +202,6 @@ export const insertMessageIdContext = (
         }
 
         // Text-only assistant message — no tool_use blocks, text part is safe.
-        message.parts.push(
-            createSyntheticTextPart(message, tag, messageIdSeed),
-        )
+        message.parts.push(createSyntheticTextPart(message, tag, messageIdSeed))
     }
 }

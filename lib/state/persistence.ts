@@ -190,7 +190,7 @@ export async function loadSessionState(
         let nextBlockId = 1
         for (const summary of state.compressSummaries) {
             if (typeof (summary as any).blockId !== "number") {
-                (summary as any).blockId = nextBlockId
+                ;(summary as any).blockId = nextBlockId
             }
             if ((summary as any).blockId >= nextBlockId) {
                 nextBlockId = (summary as any).blockId + 1

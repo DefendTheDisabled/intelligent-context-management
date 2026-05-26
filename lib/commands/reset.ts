@@ -46,8 +46,7 @@ export async function handleReset(ctx: ResetContext): Promise<void> {
 
     // Reset disabled in config
     if (!config.contextAwareness.reset.enabled) {
-        const message =
-            "In-session reset is disabled in the current configuration."
+        const message = "In-session reset is disabled in the current configuration."
         await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("reset rejected — disabled in config")
         return
@@ -76,8 +75,7 @@ export async function handleReset(ctx: ResetContext): Promise<void> {
     state.phaseReason = "in-session-reset"
 
     // Step 5: Capture managementEntryTokenCount (for relative hard floor — suspended during reset)
-    state.managementEntryTokenCount =
-        state.contextAwareness.lastTokenCount ?? 0
+    state.managementEntryTokenCount = state.contextAwareness.lastTokenCount ?? 0
 
     logger.info("In-session reset initiated", {
         phaseReason: state.phaseReason,

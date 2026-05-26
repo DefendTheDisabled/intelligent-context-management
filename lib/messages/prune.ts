@@ -94,18 +94,14 @@ const applyExtractDistillReplacements = (
             if (part.type !== "tool") {
                 continue
             }
-            if (
-                !part.callID ||
-                !state.extractDistillReplacements.has(part.callID)
-            ) {
+            if (!part.callID || !state.extractDistillReplacements.has(part.callID)) {
                 continue
             }
             if (part.state.status !== "completed") {
                 continue
             }
 
-            part.state.output =
-                state.extractDistillReplacements.get(part.callID)!
+            part.state.output = state.extractDistillReplacements.get(part.callID)!
         }
     }
 }
@@ -226,7 +222,12 @@ const filterCompressedRanges = (
                 // Fix 3: prefix is already stored in summary.summary at creation time
                 const summaryContent = summary.summary
                 result.push(
-                    createSyntheticUserMessage(userMessage, summaryContent, userInfo.variant, summary.anchorMessageId),
+                    createSyntheticUserMessage(
+                        userMessage,
+                        summaryContent,
+                        userInfo.variant,
+                        summary.anchorMessageId,
+                    ),
                 )
 
                 logger.info("Injected compress summary", {

@@ -41,9 +41,7 @@ export const getRemainingBeforeCompaction = (state: SessionState): number | null
 const formatCompactionSuffix = (state: SessionState): string => {
     const remaining = getRemainingBeforeCompaction(state)
     if (remaining === null) return ""
-    const estimateNote = state.lastStepHadManagementTool
-        ? ", post-management estimate"
-        : ""
+    const estimateNote = state.lastStepHadManagementTool ? ", post-management estimate" : ""
     return ` | ~${formatTokenCount(remaining)} before compaction${estimateNote}`
 }
 
@@ -117,7 +115,10 @@ const buildContextStatus = (
     ) {
         state.contextAwareness.advisoryShown = true
         const remaining = getRemainingBeforeCompaction(state)
-        const remainingStr = remaining !== null ? formatTokenCount(remaining) : formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)
+        const remainingStr =
+            remaining !== null
+                ? formatTokenCount(remaining)
+                : formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)
         return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context approaching advisory threshold. Remaining usable capacity: ${remainingStr} tokens. Auto-compaction may occur when usable capacity is exhausted, replacing older content with a lossy representation. Consider whether context allocation serves your current goals.]`
     }
 
@@ -248,8 +249,7 @@ const buildManageableItemsList = (
 
         const paramKey = extractParameterKey(entry.tool, entry.parameters)
         const description = paramKey ? `${entry.tool}, ${paramKey}` : entry.tool
-        const tokenSuffix =
-            entry.tokenCount !== undefined ? ` (~${entry.tokenCount} tokens)` : ""
+        const tokenSuffix = entry.tokenCount !== undefined ? ` (~${entry.tokenCount} tokens)` : ""
         const hint = getItemHint(entry.tool, entry.tokenCount)
         const hintSuffix = hint ? ` [${hint}]` : ""
         lines.push(`${compoundRef}: ${description}${tokenSuffix}${hintSuffix}`)
@@ -290,10 +290,10 @@ export const insertPruneToolContext = (
     const agentPerms = state.agentName
         ? config.hostPermissions.agentToolPermissions.get(state.agentName)
         : undefined
-    const hostDenies = (toolName: string) =>
-        agentPerms?.deny?.includes(toolName) ?? false
+    const hostDenies = (toolName: string) => agentPerms?.deny?.includes(toolName) ?? false
     const pruneEnabled = config.tools.prune.permission !== "deny" && !hostDenies("prune")
-    const distillEnabled = config.tools.distill.permission !== "deny" && !hostDenies("extract-distill")
+    const distillEnabled =
+        config.tools.distill.permission !== "deny" && !hostDenies("extract-distill")
     const compressEnabled = config.tools.compress.permission !== "deny" && !hostDenies("compress")
     const anyToolEnabled = pruneEnabled || distillEnabled || compressEnabled
 
@@ -308,12 +308,10 @@ export const insertPruneToolContext = (
     const thresholdPct = getThresholdPct(state)
     const thresholds = config.contextAwareness.thresholds
 
-    const shouldInjectCritical =
-        thresholds.critical > 0 && state.contextAwareness.criticalActive
+    const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =
         thresholds.managementPhase > 0 && state.contextAwareness.managementPhaseActive
-    const shouldInjectAdvisory =
-        thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
+    const shouldInjectAdvisory = thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
 
     // If no configured thresholds are met, check for management phase or pending cooldown
     if (!shouldInjectCritical && !shouldInjectManagementPhase && !shouldInjectAdvisory) {
@@ -365,11 +363,7 @@ export const insertPruneToolContext = (
     // Injected once when trigger criteria are met at a management-triggering event.
     // mode-optimize: after capacity-triggered management, at next capacity or assessment trigger.
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
-    if (
-        config.contextAwareness.reset.enabled &&
-        !state.resetNoticeShown &&
-        !state.resetActive
-    ) {
+    if (config.contextAwareness.reset.enabled && !state.resetNoticeShown && !state.resetActive) {
         const isOptimizeMode = config.contextAwareness.mode === "optimize"
         let shouldShowNotice = false
 
@@ -379,8 +373,7 @@ export const insertPruneToolContext = (
             shouldShowNotice =
                 state.capacityManagementOccurred &&
                 (state.contextAwareness.managementPhaseActive ||
-                    (state.assessmentCheckpointActive &&
-                        state.assessmentStepCounter === 1))
+                    (state.assessmentCheckpointActive && state.assessmentStepCounter === 1))
         } else {
             // mode-cyclic: when cycle count reaches threshold, at management phase
             shouldShowNotice =
@@ -397,8 +390,7 @@ export const insertPruneToolContext = (
             logger.info("Reset availability notice injected (E.12)", {
                 mode: config.contextAwareness.mode,
                 capacityManagementOccurred: state.capacityManagementOccurred,
-                managementCycleCount:
-                    state.contextAwareness.managementCycleCount,
+                managementCycleCount: state.contextAwareness.managementCycleCount,
             })
         }
     }
@@ -487,7 +479,12 @@ export const insertPruneToolContext = (
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
             if (pruneOrDistillEnabled) {
-                const manageableItemsList = buildManageableItemsList(state, config, logger, messages)
+                const manageableItemsList = buildManageableItemsList(
+                    state,
+                    config,
+                    logger,
+                    messages,
+                )
                 if (manageableItemsList) {
                     contentParts.push(manageableItemsList)
                 }
@@ -503,13 +500,10 @@ export const insertPruneToolContext = (
     // cooldownPending should always be consumed by the cooldown block above.
     // If it survives, something prevented the cooldown path from executing.
     if (state.cooldownPending) {
-        logger.warn(
-            "INVARIANT: cooldownPending not consumed by inject pipeline",
-            {
-                anyToolEnabled,
-                cooldownPending: state.cooldownPending,
-            },
-        )
+        logger.warn("INVARIANT: cooldownPending not consumed by inject pipeline", {
+            anyToolEnabled,
+            cooldownPending: state.cooldownPending,
+        })
     }
 
     const combinedContent = "\n" + contentParts.join("\n")
@@ -535,11 +529,20 @@ export const insertPruneToolContext = (
     // (Session 30's rejectsTextParts gate caused Anthropic API "tool_use without tool_result"
     // errors because empty modelID fell through to text parts for Claude sessions.)
     if (lastNonIgnoredMessage.info.role === "user") {
-        const textPart = createSyntheticTextPart(lastNonIgnoredMessage, combinedContent, `${lastNonIgnoredMessage.info.id}:context`)
+        const textPart = createSyntheticTextPart(
+            lastNonIgnoredMessage,
+            combinedContent,
+            `${lastNonIgnoredMessage.info.id}:context`,
+        )
         lastNonIgnoredMessage.parts.push(textPart)
     } else {
         const modelID = userInfo.model?.modelID || ""
-        const toolPart = createSyntheticToolPart(lastNonIgnoredMessage, combinedContent, modelID, `${lastNonIgnoredMessage.info.id}:context`)
+        const toolPart = createSyntheticToolPart(
+            lastNonIgnoredMessage,
+            combinedContent,
+            modelID,
+            `${lastNonIgnoredMessage.info.id}:context`,
+        )
         lastNonIgnoredMessage.parts.push(toolPart)
     }
 }

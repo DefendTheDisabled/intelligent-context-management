@@ -79,10 +79,7 @@ export function updateContextUsage(
             // When the previous step had a management tool, the API tokens from that step
             // reflect pre-management state. The tool's writeback estimate is more accurate.
             // Self-corrects on next step when fresh API data arrives.
-            if (
-                state.lastStepHadManagementTool &&
-                state.contextAwareness.lastTokenCount !== null
-            ) {
+            if (state.lastStepHadManagementTool && state.contextAwareness.lastTokenCount !== null) {
                 count = state.contextAwareness.lastTokenCount
                 displayPct = state.contextAwareness.lastUsagePct ?? displayPct
                 thresholdPct = Math.round((count / usable) * 100)
@@ -152,8 +149,7 @@ export function updateContextUsage(
                     state.assessmentCompletePending = true
                     logger.info("Assessment closed — turn boundary")
                 } else if (
-                    state.assessmentStepCounter >=
-                    config.contextAwareness.assessmentStepLimit
+                    state.assessmentStepCounter >= config.contextAwareness.assessmentStepLimit
                 ) {
                     state.assessmentCheckpointActive = false
                     state.assessmentCompletePending = true
@@ -188,10 +184,7 @@ export function updateContextUsage(
                     ? state.managementEntryTokenCount *
                       config.contextAwareness.hardFloor.retentionPct
                     : 0
-            const overManagementFloor =
-                hardFloorTokens > 0
-                    ? (hardFloorTokens / usable) * 100
-                    : 0
+            const overManagementFloor = hardFloorTokens > 0 ? (hardFloorTokens / usable) * 100 : 0
 
             if (managementPhaseThreshold > 0) {
                 // ENTRY: sticky — only set true when crossing UP through threshold
@@ -242,8 +235,7 @@ export function updateContextUsage(
                     })
 
                     // Apply exit result to state
-                    state.stepsSinceManagement =
-                        exitResult.newStepsSinceManagement
+                    state.stepsSinceManagement = exitResult.newStepsSinceManagement
                     if (exitResult.turnBoundaryConsumed) {
                         state.turnBoundaryExit = false
                     }
@@ -255,22 +247,16 @@ export function updateContextUsage(
                                 : exitResult.exitTier === 2
                                   ? "turn-end closure"
                                   : "within-turn sunset"
-                        logger.info(
-                            `Management cycle ended — ${tierName}`,
-                            {
-                                thresholdPct,
-                                exitTier: exitResult.exitTier,
-                                ...(exitResult.exitTier === 1
-                                    ? { overManagementFloor }
-                                    : {}),
-                                ...(exitResult.exitTier === 3
-                                    ? {
-                                          stepsSinceManagement:
-                                              exitResult.newStepsSinceManagement,
-                                      }
-                                    : {}),
-                            },
-                        )
+                        logger.info(`Management cycle ended — ${tierName}`, {
+                            thresholdPct,
+                            exitTier: exitResult.exitTier,
+                            ...(exitResult.exitTier === 1 ? { overManagementFloor } : {}),
+                            ...(exitResult.exitTier === 3
+                                ? {
+                                      stepsSinceManagement: exitResult.newStepsSinceManagement,
+                                  }
+                                : {}),
+                        })
                     }
 
                     // Phase preservation: managementPhaseActive stays true when cooldownPending
@@ -283,20 +269,12 @@ export function updateContextUsage(
             // === DEBUG INVARIANT CHECKS ===
             // Stale turnBoundaryExit while management phase inactive indicates
             // a signal leak — the guard at boundary detection should prevent this.
-            if (
-                !state.contextAwareness.managementPhaseActive &&
-                state.turnBoundaryExit
-            ) {
-                logger.warn(
-                    "INVARIANT: stale turnBoundaryExit while management phase inactive",
-                    {
-                        turnBoundaryExit: state.turnBoundaryExit,
-                        managementPhaseActive:
-                            state.contextAwareness.managementPhaseActive,
-                        managementCycleCount:
-                            state.contextAwareness.managementCycleCount,
-                    },
-                )
+            if (!state.contextAwareness.managementPhaseActive && state.turnBoundaryExit) {
+                logger.warn("INVARIANT: stale turnBoundaryExit while management phase inactive", {
+                    turnBoundaryExit: state.turnBoundaryExit,
+                    managementPhaseActive: state.contextAwareness.managementPhaseActive,
+                    managementCycleCount: state.contextAwareness.managementCycleCount,
+                })
             }
 
             // === ADVISORY RE-ARMING (uses thresholdPct) ===
@@ -420,7 +398,10 @@ export function createSystemPromptHandler(
             if (persisted) {
                 // Verify this was a managed session (primary or enabled agent)
                 const disabledAgents = config.contextAwareness.disabledAgents ?? []
-                const isExempt = recovered.isSubAgent && recovered.agentName != null && disabledAgents.includes(recovered.agentName)
+                const isExempt =
+                    recovered.isSubAgent &&
+                    recovered.agentName != null &&
+                    disabledAgents.includes(recovered.agentName)
                 if (!isExempt) {
                     sessions.set(input.sessionID, recovered)
                     state = recovered
@@ -459,8 +440,10 @@ export function createSystemPromptHandler(
         // Must happen AFTER caching model limits, BEFORE computing flags.
         let resolvedMode = config.contextAwareness.mode as import("./state/types").ManagementMode
         if (resolvedMode === "auto" && state.modelContextLimit) {
-            resolvedMode = state.modelContextLimit >= config.contextAwareness.modeAutoThreshold
-                ? "optimize" : "cyclic"
+            resolvedMode =
+                state.modelContextLimit >= config.contextAwareness.modeAutoThreshold
+                    ? "optimize"
+                    : "cyclic"
         }
         // Per-model mode override (§2.1): modelModes takes precedence over auto-resolution.
         // Primary source: state.modelId (cached from chat.message hook).
@@ -499,8 +482,11 @@ export function createSystemPromptHandler(
 
         const flags = {
             prune: config.tools.prune.permission !== "deny" && !hostDeniesForPrompt("prune"),
-            distill: config.tools.distill.permission !== "deny" && !hostDeniesForPrompt("extract-distill"),
-            compress: config.tools.compress.permission !== "deny" && !hostDeniesForPrompt("compress"),
+            distill:
+                config.tools.distill.permission !== "deny" &&
+                !hostDeniesForPrompt("extract-distill"),
+            compress:
+                config.tools.compress.permission !== "deny" && !hostDeniesForPrompt("compress"),
             contextAwareness: config.contextAwareness.enabled,
             modeOptimize: resolvedMode === "optimize",
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
@@ -717,9 +703,7 @@ export function createCommandExecuteHandler(
             }
 
             if (subcommand === "init-management") {
-                const { handleInitManagement } = await import(
-                    "./commands/init-management"
-                )
+                const { handleInitManagement } = await import("./commands/init-management")
                 await handleInitManagement({
                     client,
                     state,
@@ -732,9 +716,7 @@ export function createCommandExecuteHandler(
             }
 
             if (subcommand === "promote") {
-                const { handlePromote } = await import(
-                    "./commands/promote"
-                )
+                const { handlePromote } = await import("./commands/promote")
                 await handlePromote({
                     client,
                     state,
@@ -748,9 +730,7 @@ export function createCommandExecuteHandler(
             }
 
             if (subcommand === "reset") {
-                const { handleReset } = await import(
-                    "./commands/reset"
-                )
+                const { handleReset } = await import("./commands/reset")
                 await handleReset({
                     client,
                     state,
