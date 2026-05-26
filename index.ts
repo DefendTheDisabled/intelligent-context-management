@@ -27,10 +27,9 @@ const plugin: Plugin = (async (ctx) => {
 
     // Per-session state isolation: Map<sessionID, SessionState>
     // replaces singleton state for multi-session support.
-    // Primary session is always managed. Subagent sessions are managed
-    // only if their agent name is in config.contextAwareness.enabledAgents.
+    // All agents managed by default. Subagents in disabledAgents are exempt.
     const sessions = new Map<string, SessionState>()
-    const enabledAgents = config.contextAwareness.enabledAgents ?? []
+    const disabledAgents = config.contextAwareness.disabledAgents ?? []
 
     /**
      * State resolver for tool factories. Tools call this with the sessionID
@@ -60,7 +59,7 @@ const plugin: Plugin = (async (ctx) => {
 
     logger.info("ICM initialized", {
         strategies: config.strategies,
-        enabledAgents,
+        disabledAgents,
     })
 
     return {
@@ -109,18 +108,18 @@ const plugin: Plugin = (async (ctx) => {
             const isSubAgent = await isSubAgentSession(ctx.client, sessionID)
 
             if (isSubAgent) {
-                // Subagent session — only manage if agent is in enabledAgents
-                if (!agentName || !enabledAgents.includes(agentName)) {
-                    logger.debug("Skipping unmanaged subagent session", {
+                // Subagent session — skip if agent is in disabledAgents (exempt)
+                if (agentName && disabledAgents.includes(agentName)) {
+                    logger.debug("Skipping exempt subagent session", {
                         sessionID,
-                        agentName: agentName ?? "(unknown)",
-                        enabledAgents,
+                        agentName,
+                        disabledAgents,
                     })
                     return
                 }
-                logger.info("Creating managed session for enabled subagent", {
+                logger.info("Creating managed session for subagent", {
                     sessionID,
-                    agentName,
+                    agentName: agentName ?? "(unknown)",
                 })
             } else {
                 logger.info("Creating managed session for primary agent", { sessionID })
@@ -131,6 +130,7 @@ const plugin: Plugin = (async (ctx) => {
             state.sessionId = sessionID
             state.isSubAgent = isSubAgent
             state.agentName = agentName
+            state.modelId = input.model?.modelID
             state.variant = input.variant
 
             // Load persisted state (if process restarted mid-session).
@@ -189,38 +189,9 @@ const plugin: Plugin = (async (ctx) => {
                 }
             }
 
-            const toolsToAdd: string[] = []
-            if (config.tools.distill.permission !== "deny") toolsToAdd.push("distill")
-            if (config.tools.compress.permission !== "deny") toolsToAdd.push("compress")
-            if (config.tools.prune.permission !== "deny") toolsToAdd.push("prune")
-
-            if (toolsToAdd.length > 0) {
-                const existingPrimaryTools = opencodeConfig.experimental?.primary_tools ?? []
-                opencodeConfig.experimental = {
-                    ...opencodeConfig.experimental,
-                    primary_tools: [...existingPrimaryTools, ...toolsToAdd],
-                }
-                logger.info(
-                    `Added ${toolsToAdd.map((t) => `'${t}'`).join(" and ")} to experimental.primary_tools via config mutation`,
-                )
-            }
-
-            // C2 fix: Populate primary_tools_allow from enabledAgents.
-            // This tells OpenCode to exempt listed agents from primary_tools denial,
-            // allowing them to see ICM tools. Requires companion OpenCode change.
-            if (enabledAgents.length > 0 && toolsToAdd.length > 0) {
-                const primaryToolsAllow: Record<string, string[]> = {}
-                for (const agentName of enabledAgents) {
-                    primaryToolsAllow[agentName] = toolsToAdd
-                }
-                opencodeConfig.experimental = {
-                    ...opencodeConfig.experimental,
-                    primary_tools_allow: primaryToolsAllow,
-                }
-                logger.info("Populated primary_tools_allow for enabled agents", {
-                    primaryToolsAllow,
-                })
-            }
+            // ICM tools are available to all agents. Internal agents (title gen,
+            // summarizer) are filtered by H2 signature check and don't have Map entries.
+            // Phase gating provides defense-in-depth for any unexpected tool calls.
 
             // Set tool permissions from ICM config
             const permission = opencodeConfig.permission ?? {}

@@ -98,7 +98,7 @@ export interface ContextAwarenessConfig {
     /** Agent names that should receive ICM context management as subagents.
      *  Primary agent is always managed (not listed here).
      *  Empty array = primary agent only (default, backward compatible). */
-    enabledAgents: string[]
+    disabledAgents: string[]
 }
 
 export interface HostAgentPermissions {
@@ -190,7 +190,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.modeAutoThreshold",
     "contextAwareness.modelModes",
     "contextAwareness.agentModes",
-    "contextAwareness.enabledAgents",
+    "contextAwareness.disabledAgents",
     "strategies",
     // strategies.deduplication
     "strategies.deduplication",
@@ -504,16 +504,16 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
 
         }
         // enabledAgents must be string[]
-        if (contextAwareness.enabledAgents !== undefined) {
-            if (!Array.isArray(contextAwareness.enabledAgents)) {
+        if (contextAwareness.disabledAgents !== undefined) {
+            if (!Array.isArray(contextAwareness.disabledAgents)) {
                 errors.push({
-                    key: "contextAwareness.enabledAgents",
+                    key: "contextAwareness.disabledAgents",
                     expected: "string[]",
-                    actual: typeof contextAwareness.enabledAgents,
+                    actual: typeof contextAwareness.disabledAgents,
                 })
-            } else if (!contextAwareness.enabledAgents.every((v: any) => typeof v === "string")) {
+            } else if (!contextAwareness.disabledAgents.every((v: any) => typeof v === "string")) {
                 errors.push({
-                    key: "contextAwareness.enabledAgents",
+                    key: "contextAwareness.disabledAgents",
                     expected: "string[] (all entries must be strings)",
                     actual: "non-string entries",
                 })
@@ -796,7 +796,7 @@ const defaultConfig: PluginConfig = {
         modeAutoThreshold: 300000,
         modelModes: {},
         agentModes: {},
-        enabledAgents: [],
+        disabledAgents: [],
     },
     tools: {
         settings: {
@@ -1095,7 +1095,7 @@ function mergeContextAwareness(
         modeAutoThreshold: override.modeAutoThreshold ?? base.modeAutoThreshold,
         modelModes: override.modelModes ?? base.modelModes ?? {},
         agentModes: override.agentModes ?? base.agentModes ?? {},
-        enabledAgents: override.enabledAgents ?? base.enabledAgents ?? [],
+        disabledAgents: override.disabledAgents ?? base.disabledAgents ?? [],
     }
 }
 
@@ -1171,7 +1171,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             modeAutoThreshold: config.contextAwareness.modeAutoThreshold,
             modelModes: { ...config.contextAwareness.modelModes },
             agentModes: { ...config.contextAwareness.agentModes },
-            enabledAgents: [...config.contextAwareness.enabledAgents],
+            disabledAgents: [...config.contextAwareness.disabledAgents],
         },
         tools: {
             settings: {

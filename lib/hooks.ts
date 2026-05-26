@@ -419,8 +419,9 @@ export function createSystemPromptHandler(
             const persisted = await restoreFromPersistence(recovered, input.sessionID, logger)
             if (persisted) {
                 // Verify this was a managed session (primary or enabled agent)
-                const enabledAgents = config.contextAwareness.enabledAgents ?? []
-                if (!recovered.isSubAgent || enabledAgents.includes(recovered.agentName ?? "")) {
+                const disabledAgents = config.contextAwareness.disabledAgents ?? []
+                const isExempt = recovered.isSubAgent && recovered.agentName != null && disabledAgents.includes(recovered.agentName)
+                if (!isExempt) {
                     sessions.set(input.sessionID, recovered)
                     state = recovered
                     logger.info("Compaction-restart recovery: restored session from persistence", {
