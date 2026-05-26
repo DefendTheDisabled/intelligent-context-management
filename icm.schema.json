@@ -224,6 +224,8 @@
                             },
                             "default": [],
                             "description": "Tool names excluded from error purging"
+                        }
+                    }
                 }
             }
         },
@@ -239,9 +241,9 @@
                 },
                 "mode": {
                     "type": "string",
-                    "enum": ["cyclic", "active", "performance-plus-cache", "max-task-performance", "max-coding-performance"],
+                    "enum": ["cyclic", "optimize", "auto", "active", "performance-plus-cache", "max-task-performance", "max-coding-performance"],
                     "default": "cyclic",
-                    "description": "Management mode. 'cyclic' (default): phase-based management cycles with hard phase boundaries. 'active': continuous management with graduated thresholds. Legacy names accepted for backward compatibility."
+                    "description": "Management mode. 'cyclic' (default): capacity-threshold management cycles. 'optimize': model-driven quality assessment with accumulation checkpoints. 'auto': selects mode based on model context limit. 'active': deprecated, maps to cyclic. Legacy names accepted for backward compatibility."
                 },
                 "thresholds": {
                     "type": "object",
@@ -270,6 +272,109 @@
                         }
                     }
                 },
+                "accumulationInterval": {
+                    "type": "object",
+                    "description": "Token accumulation interval before assessment checkpoint fires",
+                    "additionalProperties": false,
+                    "properties": {
+                        "cyclic": {
+                            "type": "number",
+                            "default": 0,
+                            "minimum": 0,
+                            "description": "Accumulation interval for mode-cyclic (0 = disabled, default)"
+                        },
+                        "optimize": {
+                            "type": "number",
+                            "default": 150000,
+                            "minimum": 0,
+                            "description": "Accumulation interval for mode-optimize (default 150000)"
+                        }
+                    }
+                },
+                "assessmentStepLimit": {
+                    "type": "number",
+                    "default": 6,
+                    "minimum": 1,
+                    "description": "Maximum steps during assessment checkpoint before auto-closure"
+                },
+                "hardFloor": {
+                    "type": "object",
+                    "description": "Entry-relative hard floor prevents over-management",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Enable entry-relative hard floor"
+                        },
+                        "retentionPct": {
+                            "type": "number",
+                            "default": 0.5,
+                            "minimum": 0,
+                            "maximum": 1,
+                            "description": "Minimum retention as fraction of tokens at management entry (0.0-1.0)"
+                        }
+                    }
+                },
+                "promotion": {
+                    "type": "object",
+                    "description": "Protection promotion configuration",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Enable protection promotion (allowing management of normally-protected items)"
+                        }
+                    }
+                },
+                "reset": {
+                    "type": "object",
+                    "description": "In-session reset configuration",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Enable in-session reset capability"
+                        },
+                        "cyclicTriggerCount": {
+                            "type": "number",
+                            "default": 4,
+                            "minimum": 2,
+                            "description": "Number of management cycles before reset becomes available in mode-cyclic"
+                        }
+                    }
+                },
+                "sunsetSteps": {
+                    "type": "number",
+                    "default": 6,
+                    "minimum": 1,
+                    "description": "Steps without management activity before phase auto-closes"
+                },
+                "turnProtection": {
+                    "type": "number",
+                    "default": 4,
+                    "minimum": 0,
+                    "description": "Steps before tool output becomes eligible for management (0 = disabled)"
+                },
+                "modeAutoThreshold": {
+                    "type": "number",
+                    "default": 300000,
+                    "description": "Models with context limit >= this value get mode-optimize when mode is 'auto'"
+                },
+                "modelModes": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "default": {},
+                    "description": "Per-model mode overrides. Keys are model identifiers, values are mode names."
+                },
+                "agentModes": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "default": {},
+                    "description": "Per-agent mode overrides. Keys are agent names, values are mode names."
+                },
                 "enabledAgents": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -278,7 +383,5 @@
                 }
             }
         }
-    }
-}
     }
 }

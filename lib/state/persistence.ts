@@ -43,6 +43,15 @@ export interface PersistedSessionState {
     isSubAgent?: boolean
     /** Cached agent name for enablement checks on compaction-restart recovery */
     agentName?: string
+    // === ICM v2.0 persisted fields ===
+    /** Monotonic checkpoint counter (session lifetime, survives compaction) */
+    checkpointEpoch?: number
+    /** Session-lifetime reset counter (survives compaction) */
+    resetCount?: number
+    /** Tokens accumulated since last checkpoint/capacity-management */
+    accumulationCounter?: number
+    /** True after first capacity-triggered management in mode-optimize */
+    capacityManagementOccurred?: boolean
     lastUpdated: string
 }
 
@@ -106,6 +115,11 @@ export async function saveSessionState(
                 byRef: Object.fromEntries(sessionState.messageRefs.byRef),
                 nextRef: sessionState.messageRefs.nextRef,
             },
+            // ICM v2.0 persisted fields
+            checkpointEpoch: sessionState.checkpointEpoch,
+            resetCount: sessionState.resetCount,
+            accumulationCounter: sessionState.accumulationCounter,
+            capacityManagementOccurred: sessionState.capacityManagementOccurred,
             lastUpdated: new Date().toISOString(),
         }
 

@@ -66,4 +66,19 @@ export function resetOnCompaction(state: SessionState): void {
     state.contextAwareness.criticalActive = false // Usage dropped — not in critical
     state.contextAwareness.managementPhaseActive = false // Sticky entry requires explicit reset
     state.contextAwareness.managementPhaseShown = false
+
+    // === ICM v2.0 fields — reset on compaction ===
+    state.assessmentCheckpointActive = false
+    state.initManagementUsedThisEpoch = false
+    state.managementEntryTokenCount = 0
+    state.assessmentStepCounter = 0
+    state.assessmentCompletePending = false
+    state.accumulationCounter = 0
+    state.promotedCallIds = new Set<string>()
+    state.nudgePrimedThisPhase = false
+    state.phaseReason = null
+    state.allPromoted = false
+    state.resetActive = false
+    state.capacityManagementOccurred = false
+    // DO NOT RESET: checkpointEpoch, resetCount (session-lifetime diagnostic counters)
 }

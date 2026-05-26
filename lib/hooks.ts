@@ -373,7 +373,8 @@ export function createSystemPromptHandler(
             distill: config.tools.distill.permission !== "deny",
             compress: config.tools.compress.permission !== "deny",
             contextAwareness: config.contextAwareness.enabled,
-            modeCyclic: config.contextAwareness.mode === "cyclic",
+            modeOptimize: config.contextAwareness.mode === "optimize",
+            modeCyclic: config.contextAwareness.mode === "cyclic" || config.contextAwareness.mode === "auto",
         }
 
         if (!flags.prune && !flags.distill && !flags.compress) {

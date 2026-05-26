@@ -56,6 +56,25 @@ export interface TurnProtection {
     turns: number
 }
 
+export interface AccumulationInterval {
+    cyclic: number // 0 = disabled (default for mode-cyclic)
+    optimize: number // default 150000
+}
+
+export interface HardFloor {
+    enabled: boolean
+    retentionPct: number // entry-relative (default 0.50)
+}
+
+export interface PromotionConfig {
+    enabled: boolean
+}
+
+export interface ResetConfig {
+    enabled: boolean
+    cyclicTriggerCount: number // mode-cyclic: reset available after N cycles
+}
+
 export interface ContextAwarenessThresholds {
     activation: number
     advisory: number
@@ -65,8 +84,18 @@ export interface ContextAwarenessThresholds {
 
 export interface ContextAwarenessConfig {
     enabled: boolean
-    mode: ManagementMode
+    mode: ManagementMode | "active" // "active" accepted for backward compat, resolves to "cyclic"
     thresholds: ContextAwarenessThresholds
+    accumulationInterval: AccumulationInterval
+    assessmentStepLimit: number
+    hardFloor: HardFloor
+    promotion: PromotionConfig
+    reset: ResetConfig
+    sunsetSteps: number
+    turnProtection: number // 0 = disabled, >0 = steps before eligible for management
+    modeAutoThreshold: number // models >= this context limit get mode-optimize
+    modelModes: Record<string, string> // per-model mode overrides
+    agentModes: Record<string, string> // per-agent mode overrides
     /** Agent names that should receive ICM context management as subagents.
      *  Primary agent is always managed (not listed here).
      *  Empty array = primary agent only (default, backward compatible). */
@@ -139,6 +168,23 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.thresholds.advisory",
     "contextAwareness.thresholds.managementPhase",
     "contextAwareness.thresholds.critical",
+    "contextAwareness.accumulationInterval",
+    "contextAwareness.accumulationInterval.cyclic",
+    "contextAwareness.accumulationInterval.optimize",
+    "contextAwareness.assessmentStepLimit",
+    "contextAwareness.hardFloor",
+    "contextAwareness.hardFloor.enabled",
+    "contextAwareness.hardFloor.retentionPct",
+    "contextAwareness.promotion",
+    "contextAwareness.promotion.enabled",
+    "contextAwareness.reset",
+    "contextAwareness.reset.enabled",
+    "contextAwareness.reset.cyclicTriggerCount",
+    "contextAwareness.sunsetSteps",
+    "contextAwareness.turnProtection",
+    "contextAwareness.modeAutoThreshold",
+    "contextAwareness.modelModes",
+    "contextAwareness.agentModes",
     "contextAwareness.enabledAgents",
     "strategies",
     // strategies.deduplication
@@ -382,6 +428,8 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         if (contextAwareness.mode !== undefined) {
             const validModes = [
                 "cyclic",
+                "optimize",
+                "auto",
                 "active",
                 // Legacy mode names (backward compatibility)
                 "performance-plus-cache",
@@ -392,7 +440,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 errors.push({
                     key: "contextAwareness.mode",
                     expected:
-                        '"cyclic" | "active"',
+                        '"cyclic" | "optimize" | "auto" | "active"',
                     actual: JSON.stringify(contextAwareness.mode),
                 })
             }
@@ -474,6 +522,124 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     expected: "string[] (all entries must be strings)",
                     actual: "non-string entries",
                 })
+            }
+        }
+
+        // === ICM v2.0 config validators ===
+        // accumulationInterval
+        if (contextAwareness.accumulationInterval) {
+            const ai = contextAwareness.accumulationInterval
+            if (ai.cyclic !== undefined && (typeof ai.cyclic !== "number" || ai.cyclic < 0)) {
+                errors.push({
+                    key: "contextAwareness.accumulationInterval.cyclic",
+                    expected: "number >= 0",
+                    actual: String(ai.cyclic),
+                })
+            }
+            if (ai.optimize !== undefined && (typeof ai.optimize !== "number" || ai.optimize < 0)) {
+                errors.push({
+                    key: "contextAwareness.accumulationInterval.optimize",
+                    expected: "number >= 0",
+                    actual: String(ai.optimize),
+                })
+            }
+        }
+        // assessmentStepLimit
+        if (contextAwareness.assessmentStepLimit !== undefined) {
+            if (typeof contextAwareness.assessmentStepLimit !== "number" || contextAwareness.assessmentStepLimit < 1) {
+                errors.push({
+                    key: "contextAwareness.assessmentStepLimit",
+                    expected: "number >= 1",
+                    actual: String(contextAwareness.assessmentStepLimit),
+                })
+            }
+        }
+        // hardFloor
+        if (contextAwareness.hardFloor) {
+            const hf = contextAwareness.hardFloor
+            if (hf.enabled !== undefined && typeof hf.enabled !== "boolean") {
+                errors.push({
+                    key: "contextAwareness.hardFloor.enabled",
+                    expected: "boolean",
+                    actual: typeof hf.enabled,
+                })
+            }
+            if (hf.retentionPct !== undefined && (typeof hf.retentionPct !== "number" || hf.retentionPct < 0 || hf.retentionPct > 1)) {
+                errors.push({
+                    key: "contextAwareness.hardFloor.retentionPct",
+                    expected: "number between 0.0 and 1.0",
+                    actual: String(hf.retentionPct),
+                })
+            }
+        }
+        // promotion
+        if (contextAwareness.promotion) {
+            if (contextAwareness.promotion.enabled !== undefined && typeof contextAwareness.promotion.enabled !== "boolean") {
+                errors.push({
+                    key: "contextAwareness.promotion.enabled",
+                    expected: "boolean",
+                    actual: typeof contextAwareness.promotion.enabled,
+                })
+            }
+        }
+        // reset
+        if (contextAwareness.reset) {
+            const rs = contextAwareness.reset
+            if (rs.enabled !== undefined && typeof rs.enabled !== "boolean") {
+                errors.push({
+                    key: "contextAwareness.reset.enabled",
+                    expected: "boolean",
+                    actual: typeof rs.enabled,
+                })
+            }
+            if (rs.cyclicTriggerCount !== undefined && (typeof rs.cyclicTriggerCount !== "number" || rs.cyclicTriggerCount < 2)) {
+                errors.push({
+                    key: "contextAwareness.reset.cyclicTriggerCount",
+                    expected: "number >= 2",
+                    actual: String(rs.cyclicTriggerCount),
+                })
+            }
+        }
+        // sunsetSteps
+        if (contextAwareness.sunsetSteps !== undefined) {
+            if (typeof contextAwareness.sunsetSteps !== "number" || contextAwareness.sunsetSteps < 1) {
+                errors.push({
+                    key: "contextAwareness.sunsetSteps",
+                    expected: "number >= 1",
+                    actual: String(contextAwareness.sunsetSteps),
+                })
+            }
+        }
+        // turnProtection (contextAwareness-level — number, not object)
+        if (contextAwareness.turnProtection !== undefined) {
+            if (typeof contextAwareness.turnProtection !== "number" || contextAwareness.turnProtection < 0) {
+                errors.push({
+                    key: "contextAwareness.turnProtection",
+                    expected: "number >= 0",
+                    actual: String(contextAwareness.turnProtection),
+                })
+            }
+        }
+        // modeAutoThreshold
+        if (contextAwareness.modeAutoThreshold !== undefined) {
+            if (typeof contextAwareness.modeAutoThreshold !== "number" || contextAwareness.modeAutoThreshold <= 0) {
+                errors.push({
+                    key: "contextAwareness.modeAutoThreshold",
+                    expected: "number > 0",
+                    actual: String(contextAwareness.modeAutoThreshold),
+                })
+            }
+        }
+        // modelModes / agentModes — must be objects
+        for (const key of ["modelModes", "agentModes"] as const) {
+            if (contextAwareness[key] !== undefined) {
+                if (typeof contextAwareness[key] !== "object" || Array.isArray(contextAwareness[key]) || contextAwareness[key] === null) {
+                    errors.push({
+                        key: `contextAwareness.${key}`,
+                        expected: "Record<string, string>",
+                        actual: typeof contextAwareness[key],
+                    })
+                }
             }
         }
 
@@ -626,6 +792,16 @@ const defaultConfig: PluginConfig = {
             managementPhase: 90,
             critical: 94,
         },
+        accumulationInterval: { cyclic: 0, optimize: 150000 },
+        assessmentStepLimit: 6,
+        hardFloor: { enabled: true, retentionPct: 0.50 },
+        promotion: { enabled: true },
+        reset: { enabled: true, cyclicTriggerCount: 4 },
+        sunsetSteps: 6,
+        turnProtection: 4,
+        modeAutoThreshold: 300000,
+        modelModes: {},
+        agentModes: {},
         enabledAgents: [],
     },
     tools: {
@@ -851,11 +1027,12 @@ function mergeTools(
 
 // Mode-dependent threshold defaults
 const MODE_THRESHOLD_DEFAULTS: Record<
-    ManagementMode,
+    string,
     { activation: number; advisory: number; managementPhase: number; critical: number }
 > = {
     "cyclic": { activation: 88, advisory: 0, managementPhase: 90, critical: 94 },
     "active": { activation: 85, advisory: 90, managementPhase: 90, critical: 94 },
+    "optimize": { activation: 88, advisory: 0, managementPhase: 90, critical: 94 },
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
@@ -866,12 +1043,14 @@ function resolveMode(mode: string | undefined): ManagementMode {
     }
     if (mode === "max-task-performance") {
         console.warn(`[ICM] Mode "${mode}" renamed to "active" — update your config`)
-        return "active"
-    }
-    if (mode === "active") {
-        console.warn(`[ICM] Mode "active" is deprecated — mapping to "cyclic"`)
         return "cyclic"
     }
+    if (mode === "active") {
+        console.warn(`[ICM] Mode "active" is deprecated — mapping to "cyclic". Use "optimize" for quality-driven management.`)
+        return "cyclic"
+    }
+    if (mode === "optimize") return "optimize"
+    if (mode === "auto") return "auto"
     return "cyclic"
 }
 
@@ -883,7 +1062,8 @@ function mergeContextAwareness(
 
     // Resolve mode first — it determines threshold defaults
     const mode = resolveMode(override.mode ?? base.mode)
-    const modeDefaults = MODE_THRESHOLD_DEFAULTS[mode]
+    // "auto" has no own defaults — falls back to cyclic
+    const modeDefaults = MODE_THRESHOLD_DEFAULTS[mode] ?? MODE_THRESHOLD_DEFAULTS["cyclic"]
 
     return {
         enabled: override.enabled ?? base.enabled,
@@ -901,6 +1081,27 @@ function mergeContextAwareness(
             critical:
                 override.thresholds?.critical ?? (override.mode ? modeDefaults.critical : base.thresholds.critical),
         },
+        accumulationInterval: {
+            cyclic: override.accumulationInterval?.cyclic ?? base.accumulationInterval.cyclic,
+            optimize: override.accumulationInterval?.optimize ?? base.accumulationInterval.optimize,
+        },
+        assessmentStepLimit: override.assessmentStepLimit ?? base.assessmentStepLimit,
+        hardFloor: {
+            enabled: override.hardFloor?.enabled ?? base.hardFloor.enabled,
+            retentionPct: override.hardFloor?.retentionPct ?? base.hardFloor.retentionPct,
+        },
+        promotion: {
+            enabled: override.promotion?.enabled ?? base.promotion.enabled,
+        },
+        reset: {
+            enabled: override.reset?.enabled ?? base.reset.enabled,
+            cyclicTriggerCount: override.reset?.cyclicTriggerCount ?? base.reset.cyclicTriggerCount,
+        },
+        sunsetSteps: override.sunsetSteps ?? base.sunsetSteps,
+        turnProtection: override.turnProtection ?? base.turnProtection,
+        modeAutoThreshold: override.modeAutoThreshold ?? base.modeAutoThreshold,
+        modelModes: override.modelModes ?? base.modelModes ?? {},
+        agentModes: override.agentModes ?? base.agentModes ?? {},
         enabledAgents: override.enabledAgents ?? base.enabledAgents ?? [],
     }
 }
@@ -931,6 +1132,16 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             enabled: config.contextAwareness.enabled,
             mode: config.contextAwareness.mode,
             thresholds: { ...config.contextAwareness.thresholds },
+            accumulationInterval: { ...config.contextAwareness.accumulationInterval },
+            assessmentStepLimit: config.contextAwareness.assessmentStepLimit,
+            hardFloor: { ...config.contextAwareness.hardFloor },
+            promotion: { ...config.contextAwareness.promotion },
+            reset: { ...config.contextAwareness.reset },
+            sunsetSteps: config.contextAwareness.sunsetSteps,
+            turnProtection: config.contextAwareness.turnProtection,
+            modeAutoThreshold: config.contextAwareness.modeAutoThreshold,
+            modelModes: { ...config.contextAwareness.modelModes },
+            agentModes: { ...config.contextAwareness.agentModes },
             enabledAgents: [...config.contextAwareness.enabledAgents],
         },
         tools: {

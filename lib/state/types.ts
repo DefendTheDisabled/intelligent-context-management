@@ -7,9 +7,9 @@ export interface WithParts {
 
 export type ToolStatus = "pending" | "running" | "completed" | "error"
 
-export type ManagementMode =
-    | "cyclic"
-    | "active"
+export type ManagementMode = "cyclic" | "optimize" | "auto"
+
+export type PhaseReason = "capacity-threshold" | "optimization-checkpoint" | "in-session-reset" | null
 
 export interface ToolParameterEntry {
     tool: string
@@ -92,4 +92,33 @@ export interface SessionState {
     variant: string | undefined
     modelContextLimit: number | undefined
     contextAwareness: ContextAwareness
+    // === ICM v2.0 State Fields ===
+    /** True during assessment checkpoint (mutually exclusive with managementPhaseActive) */
+    assessmentCheckpointActive: boolean
+    /** Monotonic counter of checkpoints delivered (session lifetime, survives compaction) */
+    checkpointEpoch: number
+    /** Limits init-management CLI to once per accumulation interval */
+    initManagementUsedThisEpoch: boolean
+    /** Tokens at management phase entry — feeds entry-relative hard floor */
+    managementEntryTokenCount: number
+    /** Steps since assessment checkpoint started; closes at assessmentStepLimit */
+    assessmentStepCounter: number
+    /** Triggers assessment-complete closure notice on next hook call */
+    assessmentCompletePending: boolean
+    /** Tokens accumulated since last checkpoint or capacity-management; resets per §3.6 */
+    accumulationCounter: number
+    /** Protected items promoted during current management phase — cleared on phase exit */
+    promotedCallIds: Set<string>
+    /** True after nudge co-injection in capacity path; reset on phase exit */
+    nudgePrimedThisPhase: boolean
+    /** Tracks how management phase was entered */
+    phaseReason: PhaseReason
+    /** True during in-session reset — bypasses all protection checks */
+    allPromoted: boolean
+    /** True during in-session reset — gates reset-specific behavior */
+    resetActive: boolean
+    /** Session-lifetime counter of resets (not agent-facing, survives compaction) */
+    resetCount: number
+    /** mode-optimize: set true after first capacity-triggered management; enables reset trigger */
+    capacityManagementOccurred: boolean
 }

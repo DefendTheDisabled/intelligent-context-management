@@ -81,6 +81,21 @@ export function createSessionState(): SessionState {
             managementCycleCount: 0,
             lastManagementTimestamp: null,
         },
+        // === ICM v2.0 State Fields ===
+        assessmentCheckpointActive: false,
+        checkpointEpoch: 0,
+        initManagementUsedThisEpoch: false,
+        managementEntryTokenCount: 0,
+        assessmentStepCounter: 0,
+        assessmentCompletePending: false,
+        accumulationCounter: 0,
+        promotedCallIds: new Set<string>(),
+        nudgePrimedThisPhase: false,
+        phaseReason: null,
+        allPromoted: false,
+        resetActive: false,
+        resetCount: 0,
+        capacityManagementOccurred: false,
     }
 }
 
@@ -127,6 +142,21 @@ export function resetSessionState(state: SessionState): void {
         managementCycleCount: 0,
         lastManagementTimestamp: null,
     }
+    // === ICM v2.0 State Fields ===
+    state.assessmentCheckpointActive = false
+    state.checkpointEpoch = 0
+    state.initManagementUsedThisEpoch = false
+    state.managementEntryTokenCount = 0
+    state.assessmentStepCounter = 0
+    state.assessmentCompletePending = false
+    state.accumulationCounter = 0
+    state.promotedCallIds = new Set<string>()
+    state.nudgePrimedThisPhase = false
+    state.phaseReason = null
+    state.allPromoted = false
+    state.resetActive = false
+    state.resetCount = 0
+    state.capacityManagementOccurred = false
 }
 
 /**
@@ -216,6 +246,25 @@ export async function restoreFromPersistence(
     }
     if (persisted.agentName != null) {
         state.agentName = persisted.agentName
+    }
+
+    // === ICM v2.0 persisted fields ===
+    // checkpointEpoch, resetCount: session-lifetime diagnostic counters (survive compaction)
+    // accumulationCounter, capacityManagementOccurred: management state continuity
+    // Other v2 fields (assessmentCheckpointActive, phaseReason, managementEntryTokenCount,
+    // promotedCallIds, etc.) are NOT persisted — per-phase scope or management-phase-dependent
+    // (same rationale as managementPhaseActive above).
+    if (persisted.checkpointEpoch != null) {
+        state.checkpointEpoch = persisted.checkpointEpoch
+    }
+    if (persisted.resetCount != null) {
+        state.resetCount = persisted.resetCount
+    }
+    if (persisted.accumulationCounter != null) {
+        state.accumulationCounter = persisted.accumulationCounter
+    }
+    if (persisted.capacityManagementOccurred != null) {
+        state.capacityManagementOccurred = persisted.capacityManagementOccurred
     }
 
     return persisted

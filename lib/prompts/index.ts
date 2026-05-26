@@ -11,7 +11,7 @@ export interface ToolFlags {
     compress: boolean
     prune: boolean
     contextAwareness?: boolean
-    modeActive?: boolean
+    modeOptimize?: boolean
     modeCyclic?: boolean
 }
 
