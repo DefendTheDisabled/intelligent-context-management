@@ -56,20 +56,20 @@
                 "protectedTools": []
             }
         },
-        "turnProtection": {
+        "stepProtection": {
             "type": "object",
-            "description": "Protect recent tool outputs from being pruned",
+            "description": "Step-based recency protection for tool outputs. Prevents management of tool outputs from the most recent N steps (LLM API calls).",
             "additionalProperties": false,
             "properties": {
                 "enabled": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Enable turn-based protection"
+                    "description": "Enable step-based recency protection (top-level toggle, DCP-compatible)"
                 },
-                "turns": {
+                "steps": {
                     "type": "number",
                     "default": 4,
-                    "description": "Number of recent turns to protect from pruning"
+                    "description": "Number of recent steps (LLM API calls) to protect from pruning"
                 }
             }
         },
@@ -347,11 +347,11 @@
                     "minimum": 1,
                     "description": "Steps without management activity before phase auto-closes"
                 },
-                "turnProtection": {
+                "stepProtection": {
                     "type": "number",
                     "default": 4,
                     "minimum": 0,
-                    "description": "Steps before tool output becomes eligible for management (0 = disabled)"
+                    "description": "Steps (LLM API calls) before tool output becomes eligible for management (0 = disabled). Authoritative when contextAwareness is enabled."
                 },
                 "modeAutoThreshold": {
                     "type": "number",

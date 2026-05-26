@@ -20,7 +20,12 @@ export function findLastCompactionTimestamp(messages: WithParts[]): number {
     return 0
 }
 
-export function countTurns(state: SessionState, messages: WithParts[]): number {
+/**
+ * Count steps (LLM API calls) in the message history.
+ * Each step-start part represents one LLM API call. Multiple steps can occur
+ * within a single user-message turn (agentic loop). Populates state.currentStep.
+ */
+export function countSteps(state: SessionState, messages: WithParts[]): number {
     let turnCount = 0
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) {

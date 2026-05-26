@@ -51,9 +51,15 @@ export interface PurgeErrors {
     protectedTools: string[]
 }
 
-export interface TurnProtection {
+/**
+ * Step-based recency protection for tool outputs.
+ * Prevents management of tool outputs from the most recent N steps (LLM API calls).
+ * Top-level config: { enabled, steps } for DCP-compatible toggle.
+ * contextAwareness.stepProtection: number for v2 (0 = disabled).
+ */
+export interface StepProtection {
     enabled: boolean
-    turns: number
+    steps: number
 }
 
 export interface AccumulationInterval {
@@ -91,7 +97,8 @@ export interface ContextAwarenessConfig {
     promotion: PromotionConfig
     reset: ResetConfig
     sunsetSteps: number
-    turnProtection: number // 0 = disabled, >0 = steps before eligible for management
+    /** Step-based recency protection. 0 = disabled, >0 = steps before eligible for management. */
+    stepProtection: number
     modeAutoThreshold: number // models >= this context limit get mode-optimize
     modelModes: Record<string, string> // per-model mode overrides
     agentModes: Record<string, string> // per-agent mode overrides
@@ -112,7 +119,7 @@ export interface PluginConfig {
     pruneNotification: "off" | "minimal" | "detailed"
     pruneNotificationType: "chat" | "toast"
     commands: Commands
-    turnProtection: TurnProtection
+    stepProtection: StepProtection
     protectedFilePatterns: string[]
     protectedUserMessages: boolean
     tools: Tools
@@ -144,6 +151,10 @@ export const VALID_CONFIG_KEYS = new Set([
     "showUpdateToasts", // Deprecated but kept for backwards compatibility
     "pruneNotification",
     "pruneNotificationType",
+    "stepProtection",
+    "stepProtection.enabled",
+    "stepProtection.steps",
+    // Deprecated aliases (migration fallback — accepted without "unknown key" warning)
     "turnProtection",
     "turnProtection.enabled",
     "turnProtection.turns",
@@ -186,7 +197,8 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.reset.enabled",
     "contextAwareness.reset.cyclicTriggerCount",
     "contextAwareness.sunsetSteps",
-    "contextAwareness.turnProtection",
+    "contextAwareness.stepProtection",
+    "contextAwareness.turnProtection", // deprecated alias
     "contextAwareness.modeAutoThreshold",
     "contextAwareness.modelModes",
     "contextAwareness.agentModes",
@@ -290,26 +302,22 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
     }
 
-    // Top-level turnProtection validator
-    if (config.turnProtection) {
-        if (
-            config.turnProtection.enabled !== undefined &&
-            typeof config.turnProtection.enabled !== "boolean"
-        ) {
+    // Top-level stepProtection validator (also validates deprecated turnProtection)
+    const spObj = config.stepProtection || config.turnProtection
+    if (spObj) {
+        if (spObj.enabled !== undefined && typeof spObj.enabled !== "boolean") {
             errors.push({
-                key: "turnProtection.enabled",
+                key: "stepProtection.enabled",
                 expected: "boolean",
-                actual: typeof config.turnProtection.enabled,
+                actual: typeof spObj.enabled,
             })
         }
-        if (
-            config.turnProtection.turns !== undefined &&
-            typeof config.turnProtection.turns !== "number"
-        ) {
+        const stepsVal = spObj.steps ?? spObj.turns
+        if (stepsVal !== undefined && typeof stepsVal !== "number") {
             errors.push({
-                key: "turnProtection.turns",
+                key: "stepProtection.steps",
                 expected: "number",
-                actual: typeof config.turnProtection.turns,
+                actual: typeof stepsVal,
             })
         }
     }
@@ -629,16 +637,15 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
-        // turnProtection (contextAwareness-level — number, not object)
-        if (contextAwareness.turnProtection !== undefined) {
-            if (
-                typeof contextAwareness.turnProtection !== "number" ||
-                contextAwareness.turnProtection < 0
-            ) {
+        // stepProtection (contextAwareness-level — number, not object)
+        // Also validates deprecated contextAwareness.turnProtection
+        const caStepProt = contextAwareness.stepProtection ?? contextAwareness.turnProtection
+        if (caStepProt !== undefined) {
+            if (typeof caStepProt !== "number" || caStepProt < 0) {
                 errors.push({
-                    key: "contextAwareness.turnProtection",
+                    key: "contextAwareness.stepProtection",
                     expected: "number >= 0",
-                    actual: String(contextAwareness.turnProtection),
+                    actual: String(caStepProt),
                 })
             }
         }
@@ -805,9 +812,9 @@ const defaultConfig: PluginConfig = {
         enabled: true,
         protectedTools: [...DEFAULT_PROTECTED_TOOLS],
     },
-    turnProtection: {
+    stepProtection: {
         enabled: false,
-        turns: 4,
+        steps: 4,
     },
     protectedFilePatterns: [],
     protectedUserMessages: true,
@@ -825,7 +832,7 @@ const defaultConfig: PluginConfig = {
         promotion: { enabled: true },
         reset: { enabled: true, cyclicTriggerCount: 4 },
         sunsetSteps: 6,
-        turnProtection: 4,
+        stepProtection: 4,
         modeAutoThreshold: 300000,
         modelModes: {},
         agentModes: {},
@@ -956,6 +963,38 @@ function getConfigPaths(ctx?: PluginInput): {
     }
 
     return { global: globalPath, configDir: configDirPath, project: projectPath }
+}
+
+/**
+ * Migrate deprecated config key names in-place on parsed config data.
+ * Called after validation, before merge — so merge code only sees new names.
+ * - turnProtection → stepProtection (top-level)
+ * - turnProtection.turns → stepProtection.steps (inner field)
+ * - contextAwareness.turnProtection → contextAwareness.stepProtection
+ */
+function migrateConfigData(data: Record<string, any>): void {
+    // Top-level: turnProtection → stepProtection
+    if (data.turnProtection && !data.stepProtection) {
+        console.warn(
+            "[ICM] Config key 'turnProtection' is deprecated — rename to 'stepProtection' (field 'turns' → 'steps')",
+        )
+        data.stepProtection = {
+            enabled: data.turnProtection.enabled,
+            steps: data.turnProtection.turns ?? data.turnProtection.steps,
+        }
+        delete data.turnProtection
+    }
+    // contextAwareness: turnProtection → stepProtection
+    if (
+        data.contextAwareness?.turnProtection !== undefined &&
+        data.contextAwareness?.stepProtection === undefined
+    ) {
+        console.warn(
+            "[ICM] Config key 'contextAwareness.turnProtection' is deprecated — rename to 'contextAwareness.stepProtection'",
+        )
+        data.contextAwareness.stepProtection = data.contextAwareness.turnProtection
+        delete data.contextAwareness.turnProtection
+    }
 }
 
 function createDefaultConfig(): void {
@@ -1133,7 +1172,7 @@ function mergeContextAwareness(
             cyclicTriggerCount: override.reset?.cyclicTriggerCount ?? base.reset.cyclicTriggerCount,
         },
         sunsetSteps: override.sunsetSteps ?? base.sunsetSteps,
-        turnProtection: override.turnProtection ?? base.turnProtection,
+        stepProtection: override.stepProtection ?? (override as any).turnProtection ?? base.stepProtection,
         modeAutoThreshold: override.modeAutoThreshold ?? base.modeAutoThreshold,
         modelModes: override.modelModes ?? base.modelModes ?? {},
         agentModes: override.agentModes ?? base.agentModes ?? {},
@@ -1196,7 +1235,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             enabled: config.commands.enabled,
             protectedTools: [...config.commands.protectedTools],
         },
-        turnProtection: { ...config.turnProtection },
+        stepProtection: { ...config.stepProtection },
         protectedFilePatterns: [...config.protectedFilePatterns],
         protectedUserMessages: config.protectedUserMessages,
         contextAwareness: {
@@ -1209,7 +1248,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             promotion: { ...config.contextAwareness.promotion },
             reset: { ...config.contextAwareness.reset },
             sunsetSteps: config.contextAwareness.sunsetSteps,
-            turnProtection: config.contextAwareness.turnProtection,
+            stepProtection: config.contextAwareness.stepProtection,
             modeAutoThreshold: config.contextAwareness.modeAutoThreshold,
             modelModes: { ...config.contextAwareness.modelModes },
             agentModes: { ...config.contextAwareness.agentModes },
@@ -1269,6 +1308,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
         } else if (result.data) {
             // Validate config keys and types
             showConfigValidationWarnings(ctx, configPaths.global, result.data, false)
+            migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
@@ -1276,9 +1316,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 pruneNotificationType:
                     result.data.pruneNotificationType ?? config.pruneNotificationType,
                 commands: mergeCommands(config.commands, result.data.commands as any),
-                turnProtection: {
-                    enabled: result.data.turnProtection?.enabled ?? config.turnProtection.enabled,
-                    turns: result.data.turnProtection?.turns ?? config.turnProtection.turns,
+                stepProtection: {
+                    enabled: result.data.stepProtection?.enabled ?? config.stepProtection.enabled,
+                    steps: result.data.stepProtection?.steps ?? config.stepProtection.steps,
                 },
                 protectedFilePatterns: [
                     ...new Set([
@@ -1321,6 +1361,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
         } else if (result.data) {
             // Validate config keys and types
             showConfigValidationWarnings(ctx, configPaths.configDir, result.data, true)
+            migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
@@ -1328,9 +1369,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 pruneNotificationType:
                     result.data.pruneNotificationType ?? config.pruneNotificationType,
                 commands: mergeCommands(config.commands, result.data.commands as any),
-                turnProtection: {
-                    enabled: result.data.turnProtection?.enabled ?? config.turnProtection.enabled,
-                    turns: result.data.turnProtection?.turns ?? config.turnProtection.turns,
+                stepProtection: {
+                    enabled: result.data.stepProtection?.enabled ?? config.stepProtection.enabled,
+                    steps: result.data.stepProtection?.steps ?? config.stepProtection.steps,
                 },
                 protectedFilePatterns: [
                     ...new Set([
@@ -1370,6 +1411,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
         } else if (result.data) {
             // Validate config keys and types
             showConfigValidationWarnings(ctx, configPaths.project, result.data, true)
+            migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
@@ -1377,9 +1419,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 pruneNotificationType:
                     result.data.pruneNotificationType ?? config.pruneNotificationType,
                 commands: mergeCommands(config.commands, result.data.commands as any),
-                turnProtection: {
-                    enabled: result.data.turnProtection?.enabled ?? config.turnProtection.enabled,
-                    turns: result.data.turnProtection?.turns ?? config.turnProtection.turns,
+                stepProtection: {
+                    enabled: result.data.stepProtection?.enabled ?? config.stepProtection.enabled,
+                    steps: result.data.stepProtection?.steps ?? config.stepProtection.steps,
                 },
                 protectedFilePatterns: [
                     ...new Set([
@@ -1404,7 +1446,7 @@ export function getConfig(ctx: PluginInput): PluginConfig {
     config.hostPermissions = loadHostPermissions(ctx.directory)
 
     // Clamp numeric config values to safe minimums (prevents division-by-zero / infinite loops)
-    config.turnProtection.turns = Math.max(1, config.turnProtection.turns)
+    config.stepProtection.steps = Math.max(1, config.stepProtection.steps)
     config.strategies.purgeErrors.turns = Math.max(1, config.strategies.purgeErrors.turns)
 
     return config

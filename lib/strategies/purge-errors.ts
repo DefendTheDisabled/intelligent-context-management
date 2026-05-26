@@ -68,8 +68,8 @@ export const purgeErrors = (
         }
 
         // Check if the tool is old enough to prune
-        const turnAge = state.currentTurn - metadata.turn
-        if (turnAge >= turnThreshold) {
+        const stepAge = state.currentStep - metadata.step
+        if (stepAge >= turnThreshold) {
             newPruneIds.push(id)
         }
     }

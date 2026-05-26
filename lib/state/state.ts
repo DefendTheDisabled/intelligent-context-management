@@ -5,7 +5,7 @@ import type { PersistedSessionState } from "./persistence"
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
-    countTurns,
+    countSteps,
     resetOnCompaction,
 } from "./utils"
 import { getLastUserMessage } from "../shared-utils"
@@ -35,7 +35,7 @@ export const checkSession = async (
         )
     }
 
-    state.currentTurn = countTurns(state, messages)
+    state.currentStep = countSteps(state, messages)
 }
 
 export function createSessionState(): SessionState {
@@ -67,7 +67,7 @@ export function createSessionState(): SessionState {
         turnHadSuccessfulManagement: false,
         turnBoundaryExit: false,
         lastCompaction: 0,
-        currentTurn: 0,
+        currentStep: 0,
         variant: undefined,
         modelContextLimit: undefined,
         contextAwareness: {
@@ -132,7 +132,7 @@ export function resetSessionState(state: SessionState): void {
     state.turnHadSuccessfulManagement = false
     state.turnBoundaryExit = false
     state.lastCompaction = 0
-    state.currentTurn = 0
+    state.currentStep = 0
     state.variant = undefined
     state.modelContextLimit = undefined
     state.contextAwareness = {
@@ -191,7 +191,7 @@ export async function ensureSessionInitialized(
 
     if (messages) {
         state.lastCompaction = findLastCompactionTimestamp(messages)
-        state.currentTurn = countTurns(state, messages)
+        state.currentStep = countSteps(state, messages)
     }
 
     await restoreFromPersistence(state, sessionId, logger)

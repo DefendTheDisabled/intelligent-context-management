@@ -20,7 +20,8 @@ export interface ToolParameterEntry {
     parameters: any
     status?: ToolStatus
     error?: string
-    turn: number
+    /** Step number (LLM API call count) when this tool was cached. */
+    step: number
     tokenCount?: number
 }
 
@@ -102,7 +103,8 @@ export interface SessionState {
     /** Transient signal: turn boundary detected with successful management — consumed by hysteresis */
     turnBoundaryExit: boolean
     lastCompaction: number
-    currentTurn: number
+    /** Step count (LLM API calls). Set by countSteps(). */
+    currentStep: number
     variant: string | undefined
     modelContextLimit: number | undefined
     contextAwareness: ContextAwareness
