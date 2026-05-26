@@ -4,7 +4,7 @@ import { executePruneOperation } from "./prune-shared"
 import { PruneReason } from "../ui/notification"
 import { loadPrompt } from "../prompts"
 
-const DISTILL_TOOL_DESCRIPTION = loadPrompt("distill-tool-spec")
+const DISTILL_TOOL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
 
 export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool> {
     return tool({

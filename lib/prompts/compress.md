@@ -1,4 +1,4 @@
-The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing all messages in the range. Unlike `prune` and `distill` which target individual tool outputs by ID, `compress` operates on conversation ranges identified by message IDs. Each message is tagged with `<icm-id>msg0000</icm-id>` — use these IDs to specify the start and end of the range you want to compress.
+The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing all messages in the range. Unlike `prune` and `extract-distill` which target individual tool outputs by compound ref, `compress` operates on conversation ranges identified by message IDs. Each message is tagged with `<icm-id>msg0000</icm-id>` — use these IDs to specify the start and end of the range you want to compress.
 
 ## When to Compress
 
@@ -8,8 +8,14 @@ Compress becomes valuable when the product has separated from the process: you c
 
 Compression can also *improve* your reasoning — a dense summary is better attended to than verbose history buried in mid-context.
 
+Compress is valuable for any range — from a single message to an extended sequence — where
+the understanding has separated from the process and can be consolidated into a forward-serving
+summary. Extract-distill preserves specific content verbatim from individual tool outputs;
+compress synthesizes everything in the range. Use extract-distill when you need precision
+retention; use compress when you need consolidation.
+
 Before considering compress, verify:
-- **Have individual tool outputs been managed first?** Distill and prune operate on individual items with surgical precision. Compress replaces everything in the range — including any distillations you've already created. If the range contains tool outputs that could be individually distilled, do that first. Compress the remainder only if interconnected conversation structure still warrants consolidation.
+- **Have individual tool outputs been managed first?** Extract-distill and prune operate on individual items with surgical precision. Compress replaces everything in the range — including any extract-distill outputs you've already created. If the range contains tool outputs that could be individually managed via extract-distill, do that first.
 
 Two questions then help evaluate readiness:
 - **Has the understanding separated from the process?** Can you state what was learned without re-reading the transcript?
@@ -19,8 +25,8 @@ Two questions then help evaluate readiness:
 
 - **Active work** — understanding still entangled with process
 - **Recent context** — almost always still serving active reasoning
-- **Individual tool outputs** — use prune or distill; compress targets interconnected ranges
-- **Undistilled tool outputs in range** — distill those first; compress the conversational structure that remains
+- **Individual tool outputs** — use prune or extract-distill; compress targets conversation ranges
+- **Conservation hierarchy** — if individual outputs in the range would benefit from precision retention, extract-distill them; compress is for consolidation, not a substitute for precision management
 - **Uncertain territory** — uncertainty means separation is incomplete; wait
 
 Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. If a single compression would drop utilization far below your target, the scope is too broad — find the trajectory-complete subset.
@@ -30,6 +36,10 @@ Compression is **irreversible**. The summary permanently replaces the original.
 ## Range Selection
 
 `startId` and `endId` identify the range using message IDs (`msg0000`) or block IDs (`b1`, `b2`). Every message has an `<icm-id>` tag — these are your boundary references. Previously compressed blocks also have IDs (`b1`, `b2`, etc.) that you can use as boundaries.
+
+Single-message ranges are valid — `startId` and `endId` can reference the same message.
+Task returns within any compress range are preserved by default (`compress.protectedTools`);
+to include them in the synthesis, promote them first via `icm promote`.
 
 ### How IDs Work
 
@@ -71,3 +81,11 @@ THE FORMAT OF COMPRESS
   `startId`: Message or block ID marking the start of the range (e.g., `msg0003` or `b1`)
   `endId`: Message or block ID marking the end of the range (e.g., `msg0015` or `b2`)
   `summary`: Your complete summary replacing all content in the range. Include `(bN)` placeholders for any compressed blocks within the range.
+  `preserve`: Optional array of compound refs (e.g., `["msg0005-01NFqK"]`). Tool outputs
+  matching these refs survive alongside the summary in their containing messages. Adds to
+  automatic protection — task returns are always preserved regardless. Use when a range is
+  trajectory-complete but contains specific outputs worth retaining.
+
+To preserve specific tool outputs within a range, include their compound refs in the
+`preserve` parameter. Preserved outputs stay in context alongside the summary — the range is
+compressed around them.

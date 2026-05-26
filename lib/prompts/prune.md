@@ -1,8 +1,8 @@
 Removes tool outputs from context entirely. No preservation — pure deletion.
 
-## The Manageable List
+## The Manageable-Items List
 
-A `<manageable-items>` list surfaces in context showing outputs eligible for removal. Each line reads `ID: tool, parameter (~tokens)`. Reference outputs by their numeric ID — these are your only valid targets.
+A <manageable-items> list surfaces in context showing outputs eligible for removal. Each line reads compound-ref: tool, parameter (~tokens) [hint]. Reference outputs by their compound ref — these are your only valid targets.
 
 ## When Prune Fits
 

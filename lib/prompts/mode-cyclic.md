@@ -1,4 +1,4 @@
-**DO NOT use ICM tools (distill, prune, compress) in the work phase unless directed to by the user. Agents MUST respect phase boundaries**
+**DO NOT use ICM tools (extract-distill, prune, compress) in the work phase unless directed to by the user. Agents MUST respect phase boundaries**
 
 Context management operates in cycles, not continuously. Between cycles, focus entirely
 on problem-solving — context accumulation is by design.

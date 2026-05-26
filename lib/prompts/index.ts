@@ -1,9 +1,10 @@
 // Generated prompts (from .md files via scripts/generate-prompts.ts)
 import { SYSTEM as SYSTEM_PROMPT } from "./_codegen/system.generated"
 import { MODE_CYCLIC } from "./_codegen/mode-cyclic.generated"
+import { MODE_OPTIMIZE } from "./_codegen/mode-optimize.generated"
 import { NUDGE } from "./_codegen/nudge.generated"
 import { PRUNE as PRUNE_TOOL_SPEC } from "./_codegen/prune.generated"
-import { DISTILL as DISTILL_TOOL_SPEC } from "./_codegen/distill.generated"
+import { EXTRACT_DISTILL as EXTRACT_DISTILL_TOOL_SPEC } from "./_codegen/extract-distill.generated"
 import { COMPRESS as COMPRESS_TOOL_SPEC } from "./_codegen/compress.generated"
 
 export interface ToolFlags {
@@ -17,13 +18,13 @@ export interface ToolFlags {
 
 function processConditionals(template: string, flags: ToolFlags): string {
     const conditionalTags = [
-        "distill",
+        "extract-distill",
         "compress",
         "prune",
         "context-awareness",
     ] as const
     const flagMap: Record<string, boolean> = {
-        distill: flags.distill,
+        "extract-distill": flags.distill,
         compress: flags.compress,
         prune: flags.prune,
         "context-awareness": flags.contextAwareness ?? true,
@@ -43,7 +44,7 @@ function processConditionals(template: string, flags: ToolFlags): string {
 export function renderSystemPrompt(flags: ToolFlags): string {
     // Mode isolation: only the active mode's prompt is appended.
     // Agent never sees the other mode's instructions — no mode boundaries to navigate.
-    const modePrompt = MODE_CYCLIC
+    const modePrompt = flags.modeOptimize ? MODE_OPTIMIZE : MODE_CYCLIC
     const systemBase = processConditionals(SYSTEM_PROMPT, flags)
     return systemBase + "\n\n" + modePrompt.trim()
 }
@@ -54,7 +55,7 @@ export function renderNudge(flags: ToolFlags): string {
 
 const PROMPTS: Record<string, string> = {
     "prune-tool-spec": PRUNE_TOOL_SPEC,
-    "distill-tool-spec": DISTILL_TOOL_SPEC,
+    "extract-distill-tool-spec": EXTRACT_DISTILL_TOOL_SPEC,
     "compress-tool-spec": COMPRESS_TOOL_SPEC,
 }
 
