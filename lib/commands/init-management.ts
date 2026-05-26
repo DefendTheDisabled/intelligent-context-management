@@ -82,8 +82,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     state.phaseReason = "optimization-checkpoint"
     state.initManagementUsedThisEpoch = true
     state.managementEntryTokenCount = state.contextAwareness.lastTokenCount ?? 0
-    state.contextAwareness.managementCycleCount++
-    // TODO: move to exit with tool-use condition per SPEC §3.6
+    // H6: cycle count increments at exit, not entry (§3.6)
 
     logger.info("Management phase initiated via init-management", {
         phaseReason: state.phaseReason,

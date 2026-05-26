@@ -142,4 +142,8 @@ export interface SessionState {
     /** Runtime-resolved mode: "auto" resolved to "cyclic" or "optimize" based on model context limit.
      *  undefined before system prompt handler fires. Used by updateContextUsage for accumulation interval. */
     resolvedMode: ManagementMode | undefined
+    /** Exit tier that triggered management phase exit (1=hard floor, 2=turn-end, 3=sunset). null when not exiting. */
+    lastExitTier: number | null
+    /** True if at least one management tool succeeded during current management phase. Used for §3.6 cycle count. */
+    phaseHadManagementTool: boolean
 }

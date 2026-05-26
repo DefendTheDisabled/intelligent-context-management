@@ -100,6 +100,8 @@ export function createSessionState(): SessionState {
         capacityManagementOccurred: false,
         resetNoticeShown: false,
         resolvedMode: undefined,
+        lastExitTier: null,
+        phaseHadManagementTool: false,
     }
 }
 
@@ -165,6 +167,8 @@ export function resetSessionState(state: SessionState): void {
     state.capacityManagementOccurred = false
     state.resetNoticeShown = false
     state.resolvedMode = undefined
+    state.lastExitTier = null
+    state.phaseHadManagementTool = false
 }
 
 /**

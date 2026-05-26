@@ -73,7 +73,8 @@ const buildContextStatus = (
     if (state.assessmentCheckpointActive) {
         phaseSuffix = " — ASSESSMENT CHECKPOINT"
     } else if (state.contextAwareness.managementPhaseActive) {
-        const cycleN = state.contextAwareness.managementCycleCount
+        // H6: count increments at exit; during phase, +1 gives current cycle (§3.7)
+        const cycleN = state.contextAwareness.managementCycleCount + 1
         phaseSuffix = ` — MANAGEMENT PHASE (cycle ${cycleN})`
     }
     const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
@@ -194,37 +195,53 @@ function findMessageRefForCallID(
     return null
 }
 
-const buildManageableItemsList = (
+/**
+ * Build the frozen manageable-items ID map (§13.4).
+ * Called ONCE at the first injection after management phase entry.
+ * The map provides stable compound-ref resolution for the full phase.
+ * Only promotions (via `icm promote`) modify the map after initial build.
+ */
+function buildManageableIdMap(
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
-): string => {
-    const lines: string[] = []
-    // Build fresh map each injection (Phase 3 will freeze at management entry)
-    const manageableIdMap = new Map<string, string>()
-
-    // Track fragments per message for collision detection
+): void {
     const fragmentsByMessage = new Map<string, Map<string, string>>()
 
     state.toolParameters.forEach((entry, callID) => {
         // Skip pruned
         if (state.prune.toolIds.has(callID)) return
 
-        // Skip protected tools (unless allPromoted during in-session reset)
-        if (!state.allPromoted && config.tools.settings.protectedTools.includes(entry.tool)) return
+        // Skip protected tools — honor promotedCallIds and allPromoted (C1 fix)
+        if (
+            !state.allPromoted &&
+            config.tools.settings.protectedTools.includes(entry.tool) &&
+            !state.promotedCallIds.has(callID)
+        )
+            return
 
         // Skip protected file paths
         const filePaths = getFilePathsFromParameters(entry.tool, entry.parameters)
         if (isProtected(filePaths, config.protectedFilePatterns)) return
 
-        // Skip if not in current toolIdList
+        // Skip if not in current toolIdList (step protection already applied)
         if (!state.toolIdList.includes(callID)) {
             logger.warn(`Tool in cache but not in toolIdList - possible stale entry`, {
                 toolCallId: callID,
                 tool: entry.tool,
             })
             return
+        }
+
+        // M5 fix: skip user-message tool outputs at list construction, not just execution
+        if (config.protectedUserMessages) {
+            const containingMessage = messages.find((msg) =>
+                (Array.isArray(msg.parts) ? msg.parts : []).some(
+                    (part: any) => part.type === "tool" && part.callID === callID,
+                ),
+            )
+            if (containingMessage && containingMessage.info.role === "user") return
         }
 
         // Find which message this callID belongs to (for compound ref)
@@ -245,7 +262,38 @@ const buildManageableItemsList = (
         messageFragments.set(fragment, callID)
 
         const compoundRef = `${messageRef}-${fragment}`
-        manageableIdMap.set(compoundRef, callID)
+        state.manageableIdMap.set(compoundRef, callID)
+
+        logger.debug(
+            `Manageable item mapped — Ref: ${compoundRef}, Tool: ${entry.tool}, Call ID: ${callID}`,
+        )
+    })
+}
+
+const buildManageableItemsList = (
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+): string => {
+    // §13.4: Freeze map at management phase entry. Build once per phase;
+    // only promotions (icm promote) modify the map afterward.
+    if (state.manageableIdMap.size === 0) {
+        buildManageableIdMap(state, config, logger, messages)
+    }
+
+    // Generate display list from frozen map (§13.4 display list filtering)
+    // Filter out items managed during this phase (added to prune.toolIds)
+    const lines: string[] = []
+    for (const [compoundRef, callID] of state.manageableIdMap) {
+        // Skip items managed during this phase
+        if (state.prune.toolIds.has(callID)) continue
+
+        // Skip items no longer in toolIdList (safety — unlikely but defensive)
+        if (!state.toolIdList.includes(callID)) continue
+
+        const entry = state.toolParameters.get(callID)
+        if (!entry) continue
 
         const paramKey = extractParameterKey(entry.tool, entry.parameters)
         const description = paramKey ? `${entry.tool}, ${paramKey}` : entry.tool
@@ -253,15 +301,16 @@ const buildManageableItemsList = (
         const hint = getItemHint(entry.tool, entry.tokenCount)
         const hintSuffix = hint ? ` [${hint}]` : ""
         lines.push(`${compoundRef}: ${description}${tokenSuffix}${hintSuffix}`)
-        logger.debug(
-            `Manageable item found - Ref: ${compoundRef}, Tool: ${entry.tool}, Call ID: ${callID}`,
-        )
-    })
-
-    // Store mapping on state for validation in prune/distill/compress tools
-    state.manageableIdMap = manageableIdMap
+    }
 
     if (lines.length === 0) {
+        // H1/E.5: Starvation guard — feedback when list is empty during management
+        if (state.contextAwareness.managementPhaseActive) {
+            const promotionHint = config.contextAwareness.promotion.enabled
+                ? " Use `icm promote <ref>` to make protected items eligible, or use compress for message-range management."
+                : " Use compress for message-range management."
+            return `<manageable-items>\nNo unprotected items currently eligible for extract-distill or prune.${promotionHint}\n</manageable-items>`
+        }
         return ""
     }
 
@@ -313,20 +362,15 @@ export const insertPruneToolContext = (
         thresholds.managementPhase > 0 && state.contextAwareness.managementPhaseActive
     const shouldInjectAdvisory = thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
 
-    // If no configured thresholds are met, check for management phase or pending cooldown
+    // If no configured thresholds are met, check for management phase or pending cooldown.
+    // H5 fix: work phase still injects context status (§3.7) — no early return.
+    // Management-related injection gates handle their own state checks below.
     if (!shouldInjectCritical && !shouldInjectManagementPhase && !shouldInjectAdvisory) {
-        if (
-            !state.contextAwareness.managementPhaseActive &&
-            !state.cooldownPending &&
-            !state.assessmentCheckpointActive &&
-            !state.assessmentCompletePending
-        ) {
-            return // Work phase — no injection
-        }
         // managementPhaseActive = true → continue injection below normal thresholds
         // cooldownPending = true → allow cooldown message to fire (one-shot)
         // assessmentCheckpointActive = true → inject assessment checkpoint notice
         // assessmentCompletePending = true → inject assessment complete notice
+        // None of above = work phase — context status only (fall through)
     }
 
     const contentParts: string[] = []
@@ -432,6 +476,8 @@ export const insertPruneToolContext = (
                 state.nudgePrimedThisPhase = false
                 state.phaseReason = null
                 state.manageableIdMap.clear()
+                state.lastExitTier = null
+                state.phaseHadManagementTool = false
 
                 // E.4: Management complete notice (uses pre-reset cycle count)
                 contentParts.push(wrapCooldownMessage(cycleCount))
@@ -442,6 +488,11 @@ export const insertPruneToolContext = (
                 })
             } else {
                 // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
+
+                // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
+                if (state.phaseHadManagementTool) {
+                    state.contextAwareness.managementCycleCount++
+                }
                 const cycleCount = state.contextAwareness.managementCycleCount
                 const exitPct = getThresholdPct(state)
 
@@ -449,6 +500,9 @@ export const insertPruneToolContext = (
                 if (state.phaseReason === "capacity-threshold") {
                     state.capacityManagementOccurred = true
                 }
+
+                // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4)
+                const exitTier = state.lastExitTier
 
                 state.cooldownPending = false
                 state.contextAwareness.managementPhaseActive = false
@@ -459,9 +513,18 @@ export const insertPruneToolContext = (
                 state.nudgePrimedThisPhase = false
                 state.phaseReason = null
                 state.manageableIdMap.clear()
+                state.lastExitTier = null
+                state.phaseHadManagementTool = false
 
-                // E.4: Management complete notice
-                contentParts.push(wrapCooldownMessage(cycleCount))
+                if (exitTier === 1) {
+                    // E.7: Hard-floor exit — distinct notice
+                    contentParts.push(
+                        `<context-info>\nManagement cycle ${cycleCount} complete — reached the per-cycle retention floor.\nWORK PHASE. Respect phase boundaries.\n</context-info>`,
+                    )
+                } else {
+                    // E.4: Normal management complete notice
+                    contentParts.push(wrapCooldownMessage(cycleCount))
+                }
                 logger.info("Management cycle complete", {
                     cycleCount,
                     exitPct,

@@ -349,6 +349,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             state.contextAwareness.lastManagementTimestamp = Date.now()
             state.lastManagementSucceeded = true
             state.turnHadSuccessfulManagement = true
+            state.phaseHadManagementTool = true // H6: track for §3.6 cycle count
             logger.debug("compress: turnHadSuccessfulManagement set", {
                 lastUserMessageId: state.lastUserMessageId,
             })

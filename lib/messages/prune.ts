@@ -6,8 +6,9 @@ import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
 import { createSyntheticUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 
+// M4 fix: updated placeholder per SPEC §6.5
 const PRUNED_TOOL_OUTPUT_REPLACEMENT =
-    "[Output removed to save context - information superseded or no longer needed]"
+    "[Output removed — information served its purpose]"
 const PRUNED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
 const PRUNED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
 

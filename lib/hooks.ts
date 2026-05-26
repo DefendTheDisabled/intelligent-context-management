@@ -125,10 +125,21 @@ export function updateContextUsage(
                     ? config.contextAwareness.accumulationInterval.optimize
                     : config.contextAwareness.accumulationInterval.cyclic
 
+            // Pre-compute capacity-would-fire for §3.3 simultaneous trigger precedence
+            // and C2 fix (turn-boundary deferral). Computed early so checkpoint trigger
+            // can skip when capacity will take priority.
+            const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
+            const wouldCapacityFire =
+                managementPhaseThreshold > 0 &&
+                thresholdPct >= managementPhaseThreshold &&
+                !state.contextAwareness.managementPhaseActive
+
             if (
                 accumulationInterval > 0 &&
                 !state.contextAwareness.managementPhaseActive &&
-                !state.assessmentCheckpointActive
+                !state.assessmentCheckpointActive &&
+                !isNewTurn && // C2 fix: defer checkpoint to next step at turn boundary
+                !wouldCapacityFire // M2 fix: capacity takes priority per §3.3
             ) {
                 if (state.accumulationCounter >= accumulationInterval) {
                     // Event-driven activation: first checkpoint activates ICM
@@ -187,7 +198,7 @@ export function updateContextUsage(
             // Capacity thresholds apply to both modes (§2.4). Hysteresis and exit
             // hierarchy are shared. mode-optimize also enters management via
             // init-management CLI (handled in command handler).
-            const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
+            // managementPhaseThreshold pre-computed above (for checkpoint guard)
 
             // Entry-relative hard floor (§11)
             const hardFloorTokens =
@@ -207,9 +218,11 @@ export function updateContextUsage(
                     if (state.assessmentCheckpointActive) {
                         state.assessmentCheckpointActive = false
                         state.assessmentStepCounter = 0
-                        state.assessmentCompletePending = false
                         logger.info("Assessment closed — capacity threshold override")
                     }
+                    // C3 fix: unconditionally clear pending assessment notice.
+                    // Turn-boundary closure may have set this before capacity entry runs.
+                    state.assessmentCompletePending = false
 
                     // Event-driven activation: capacity threshold activates ICM
                     if (!state.contextAwareness.activated) {
@@ -219,8 +232,7 @@ export function updateContextUsage(
                     state.contextAwareness.managementPhaseActive = true
                     state.managementEntryTokenCount = count
                     state.phaseReason = "capacity-threshold"
-                    state.contextAwareness.managementCycleCount++
-                    // TODO: move to exit with tool-use condition per SPEC §3.6
+                    // H6: cycle count increments at exit, not entry (§3.6)
                     // Reset accumulation counter on capacity-triggered management (§3.6)
                     state.accumulationCounter = 0
                     state.initManagementUsedThisEpoch = false
@@ -252,6 +264,7 @@ export function updateContextUsage(
                     }
                     if (exitResult.shouldExit) {
                         state.cooldownPending = true
+                        state.lastExitTier = exitResult.exitTier // H2: track for E.7 notice
                         const tierName =
                             exitResult.exitTier === 1
                                 ? "over-management floor"

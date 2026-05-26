@@ -288,8 +288,12 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                     continue
                 }
 
+                // C1 fix: honor promotedCallIds — promoted items bypass protection
                 const allProtectedTools = config.tools.settings.protectedTools
-                if (allProtectedTools.includes(metadata.tool)) {
+                if (
+                    allProtectedTools.includes(metadata.tool) &&
+                    !state.promotedCallIds.has(callID)
+                ) {
                     logger.debug("Extract-distill: rejecting protected tool", {
                         ref,
                         callID,
@@ -429,6 +433,7 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
             if (successes.length > 0) {
                 state.lastManagementSucceeded = true
                 state.turnHadSuccessfulManagement = true
+                state.phaseHadManagementTool = true // H6: track for §3.6 cycle count
                 logger.debug("Extract-distill: turnHadSuccessfulManagement set", {
                     lastUserMessageId: state.lastUserMessageId,
                 })

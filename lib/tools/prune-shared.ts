@@ -92,8 +92,9 @@ export async function executePruneOperation(
         }
 
         // Defense-in-depth: re-check protection even though manageableIdMap is pre-filtered
+        // C1 fix: honor promotedCallIds — promoted items bypass protection
         const allProtectedTools = config.tools.settings.protectedTools
-        if (allProtectedTools.includes(metadata.tool)) {
+        if (allProtectedTools.includes(metadata.tool) && !state.promotedCallIds.has(callId)) {
             logger.debug("Rejecting request - protected tool", {
                 ref,
                 callId,
@@ -147,6 +148,7 @@ export async function executePruneOperation(
     // At least one ID validated — mark as successful
     state.lastManagementSucceeded = true
     state.turnHadSuccessfulManagement = true
+    state.phaseHadManagementTool = true // H6: track for §3.6 cycle count
     logger.debug(`${toolName}: turnHadSuccessfulManagement set`, {
         lastUserMessageId: state.lastUserMessageId,
     })

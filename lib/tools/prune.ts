@@ -17,6 +17,12 @@ export function createPruneTool(ctx: PruneToolContext): ReturnType<typeof tool> 
                 ),
         },
         async execute(args, toolCtx) {
+            // M1 fix: phase gate BEFORE argument validation (§5.4)
+            const state = ctx.getState(toolCtx.sessionID)
+            if (!state.contextAwareness.managementPhaseActive) {
+                throw new Error("Invalid ICM tool use; respect phase boundaries.")
+            }
+
             if (!args.ids || !Array.isArray(args.ids) || args.ids.length === 0) {
                 ctx.logger.debug("Prune tool called without ids: " + JSON.stringify(args))
                 throw new Error("Missing ids. You must provide at least one compound ref to prune.")
