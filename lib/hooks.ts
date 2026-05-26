@@ -38,6 +38,7 @@ function updateContextUsage(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    isNewTurn: boolean,
 ): void {
     if (!config.contextAwareness.enabled) {
         return
@@ -62,6 +63,9 @@ function updateContextUsage(
             const outputTokens = assistantInfo.tokens?.output ?? 0
             const reasoning = assistantInfo.tokens?.reasoning ?? 0
             let count = inputTokens + cacheRead + cacheWrite + outputTokens + reasoning
+
+            // Capture previous token count for accumulation delta (before writeback guard)
+            const previousTokenCount = state.contextAwareness.lastTokenCount
 
             // Dual-denominator system:
             // displayPct uses contextLimit (matches TUI, shown to model)
@@ -90,6 +94,66 @@ function updateContextUsage(
             } else {
                 state.contextAwareness.lastTokenCount = count
                 state.contextAwareness.lastUsagePct = displayPct // What the model sees
+            }
+
+            // === ACCUMULATION COUNTER (§3.6) ===
+            // Track token deltas for assessment checkpoint trigger.
+            // Only positive deltas count — management-induced reductions don't reduce counter.
+            if (previousTokenCount !== null) {
+                const delta = count - previousTokenCount
+                if (delta > 0) {
+                    state.accumulationCounter += delta
+                }
+            }
+
+            // === ASSESSMENT CHECKPOINT TRIGGER (§3.3) ===
+            // Fires when accumulation counter reaches the configured interval.
+            // mode-optimize: accumulationInterval.optimize (default 150000)
+            // mode-cyclic: accumulationInterval.cyclic (default 0 = disabled)
+            const accumulationInterval =
+                config.contextAwareness.mode === "optimize"
+                    ? config.contextAwareness.accumulationInterval.optimize
+                    : config.contextAwareness.accumulationInterval.cyclic
+
+            if (
+                accumulationInterval > 0 &&
+                !state.contextAwareness.managementPhaseActive &&
+                !state.assessmentCheckpointActive
+            ) {
+                if (state.accumulationCounter >= accumulationInterval) {
+                    state.assessmentCheckpointActive = true
+                    state.assessmentStepCounter = 0
+                    state.assessmentCompletePending = false
+                    state.checkpointEpoch++
+                    state.accumulationCounter = 0
+                    state.initManagementUsedThisEpoch = false // Reset for new epoch (§3.6)
+                    logger.info("Assessment checkpoint fired", {
+                        epoch: state.checkpointEpoch,
+                        interval: accumulationInterval,
+                    })
+                }
+            }
+
+            // === ASSESSMENT CLOSURE (§3.4) ===
+            // Assessment closes on: turn boundary, step limit, capacity threshold.
+            // Capacity threshold closure handled in the MANAGEMENT PHASE section below.
+            if (state.assessmentCheckpointActive) {
+                state.assessmentStepCounter++
+
+                if (isNewTurn) {
+                    state.assessmentCheckpointActive = false
+                    state.assessmentCompletePending = true
+                    logger.info("Assessment closed — turn boundary")
+                } else if (
+                    state.assessmentStepCounter >=
+                    config.contextAwareness.assessmentStepLimit
+                ) {
+                    state.assessmentCheckpointActive = false
+                    state.assessmentCompletePending = true
+                    logger.info("Assessment closed — step limit", {
+                        steps: state.assessmentStepCounter,
+                    })
+                }
             }
 
             // === ICM ACTIVATION STATE TRANSITION ===
@@ -121,25 +185,49 @@ function updateContextUsage(
                 state.contextAwareness.criticalActive = thresholdPct >= criticalThreshold
             }
 
-            // === MANAGEMENT PHASE — ACTION-COUPLED HYSTERESIS + THREE-TIER EXIT ===
-            // Hysteresis applies to cyclic mode only. In active mode, management is continuous
-            // with graduated threshold signals. The cycle count is cyclic-mode only —
-            // active mode's feedback mechanism is future work (see SPEC §8.5).
-            const isCyclicMode = config.contextAwareness.mode === "cyclic"
+            // === MANAGEMENT PHASE — CAPACITY THRESHOLD ENTRY + THREE-TIER EXIT ===
+            // Capacity thresholds apply to both modes (§2.4). Hysteresis and exit
+            // hierarchy are shared. mode-optimize also enters management via
+            // init-management CLI (handled in command handler).
             const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
-            const overManagementFloor = 0 // TODO Phase 3: compute entry-relative hard floor
 
-            if (managementPhaseThreshold > 0 && isCyclicMode) {
+            // Entry-relative hard floor (§11)
+            const hardFloorTokens =
+                config.contextAwareness.hardFloor.enabled && !state.resetActive
+                    ? state.managementEntryTokenCount *
+                      config.contextAwareness.hardFloor.retentionPct
+                    : 0
+            const overManagementFloor =
+                hardFloorTokens > 0
+                    ? (hardFloorTokens / usable) * 100
+                    : 0
+
+            if (managementPhaseThreshold > 0) {
                 // ENTRY: sticky — only set true when crossing UP through threshold
                 if (
                     thresholdPct >= managementPhaseThreshold &&
                     !state.contextAwareness.managementPhaseActive
                 ) {
+                    // §3.3: Capacity threshold overrides assessment checkpoint
+                    if (state.assessmentCheckpointActive) {
+                        state.assessmentCheckpointActive = false
+                        state.assessmentStepCounter = 0
+                        state.assessmentCompletePending = false
+                        logger.info("Assessment closed — capacity threshold override")
+                    }
+
                     state.contextAwareness.managementPhaseActive = true
+                    state.managementEntryTokenCount = count
+                    state.phaseReason = "capacity-threshold"
                     state.contextAwareness.managementCycleCount++
+                    // TODO: move to exit with tool-use condition per SPEC §3.6
+                    // Reset accumulation counter on capacity-triggered management (§3.6)
+                    state.accumulationCounter = 0
+                    state.initManagementUsedThisEpoch = false
                     logger.info("Management cycle entered", {
                         thresholdPct,
                         cycleCount: state.contextAwareness.managementCycleCount,
+                        phaseReason: "capacity-threshold",
                     })
                 }
 
@@ -149,12 +237,12 @@ function updateContextUsage(
                         thresholdPct,
                         managementPhaseThreshold,
                         overManagementFloor,
-                        phase3Active: false, // TODO Phase 3: replace with state.resetActive
+                        phase3Active: state.resetActive,
                         turnBoundaryExit: state.turnBoundaryExit,
                         lastStepHadManagementTool: state.lastStepHadManagementTool,
                         lastManagementSucceeded: state.lastManagementSucceeded,
                         stepsSinceManagement: state.stepsSinceManagement,
-                        sunsetTurns: 6, // Hardcoded; extract to config in future (D7)
+                        sunsetTurns: config.contextAwareness.sunsetSteps,
                     })
 
                     // Apply exit result to state
@@ -194,8 +282,6 @@ function updateContextUsage(
                     // to pass so cooldown can fire. inject.ts sets managementPhaseActive = false
                     // after firing the cooldown message.
                 }
-                // Phase 3 exit: TBD (§8.8). Process-driven, not window-bounded.
-                // Over-management interrupt does NOT apply during Phase 3.
             }
 
             // === DEBUG INVARIANT CHECKS ===
@@ -466,7 +552,7 @@ export function createChatMessageTransformHandler(
                     (p.tool === "prune" || p.tool === "distill" || p.tool === "compress"),
             ) ?? false
 
-        updateContextUsage(state, config, logger, output.messages)
+        updateContextUsage(state, config, logger, output.messages, isNewTurn)
         syncToolCache(state, config, logger, output.messages)
         buildToolIdList(state, output.messages, logger)
 
@@ -579,6 +665,21 @@ export function createCommandExecuteHandler(
                     workingDirectory,
                 })
                 throw new Error("__ICM_SWEEP_HANDLED__")
+            }
+
+            if (subcommand === "init-management") {
+                const { handleInitManagement } = await import(
+                    "./commands/init-management"
+                )
+                await handleInitManagement({
+                    client,
+                    state,
+                    config,
+                    logger,
+                    sessionId: input.sessionID,
+                    messages,
+                })
+                throw new Error("__ICM_INIT_MANAGEMENT_HANDLED__")
             }
 
             await handleHelpCommand({

@@ -1,0 +1,86 @@
+/**
+ * ICM init-management CLI command handler.
+ * Enters management phase for context optimization.
+ *
+ * CLI command (NOT a registered tool) — requires deliberate, prompt-informed
+ * invocation. Anti-eagerness by design: no tool-use schema push (§8.1).
+ *
+ * Usage conditions (§8.2):
+ *   - At user direction, OR
+ *   - When assessment concludes context optimization would serve the work ahead
+ *
+ * Rate-limited to once per accumulation interval (epoch).
+ */
+
+import type { SessionState, WithParts } from "../state"
+import type { PluginConfig } from "../config"
+import type { Logger } from "../logger"
+import { sendIgnoredMessage } from "../ui/notification"
+import { getCurrentParams } from "../strategies/utils"
+
+export interface InitManagementContext {
+    client: any
+    state: SessionState
+    config: PluginConfig
+    logger: Logger
+    sessionId: string
+    messages: WithParts[]
+}
+
+export async function handleInitManagement(ctx: InitManagementContext): Promise<void> {
+    const { client, state, config, logger, sessionId, messages } = ctx
+    const params = getCurrentParams(state, messages, logger)
+
+    // === VALIDATION ===
+
+    // Already in management phase
+    if (state.contextAwareness.managementPhaseActive) {
+        const message = "init-management unavailable: already in management phase."
+        await sendIgnoredMessage(client, sessionId, message, params, logger)
+        logger.info("init-management rejected — already in management phase")
+        return
+    }
+
+    // Epoch rate limit — one use per accumulation interval (§8.4)
+    if (state.initManagementUsedThisEpoch) {
+        const accumulationInterval =
+            config.contextAwareness.mode === "optimize"
+                ? config.contextAwareness.accumulationInterval.optimize
+                : config.contextAwareness.accumulationInterval.cyclic
+        const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)
+        const message = `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining / 1000)}K additional tokens of accumulated work.`
+        await sendIgnoredMessage(client, sessionId, message, params, logger)
+        logger.info("init-management rejected — epoch rate limit", {
+            remaining,
+            accumulationCounter: state.accumulationCounter,
+        })
+        return
+    }
+
+    // === STATE TRANSITION ===
+
+    // Close assessment if active (§8.3 step 1)
+    if (state.assessmentCheckpointActive) {
+        state.assessmentCheckpointActive = false
+        state.assessmentStepCounter = 0
+        state.assessmentCompletePending = false
+    }
+
+    // Enter management phase
+    state.contextAwareness.managementPhaseActive = true
+    state.phaseReason = "optimization-checkpoint"
+    state.initManagementUsedThisEpoch = true
+    state.managementEntryTokenCount = state.contextAwareness.lastTokenCount ?? 0
+    state.contextAwareness.managementCycleCount++
+    // TODO: move to exit with tool-use condition per SPEC §3.6
+
+    logger.info("Management phase initiated via init-management", {
+        phaseReason: state.phaseReason,
+        entryTokens: state.managementEntryTokenCount,
+        cycleCount: state.contextAwareness.managementCycleCount,
+    })
+
+    // E.8: Success message — brief confirmation; hook injects operational content
+    const message = "Management phase initiated."
+    await sendIgnoredMessage(client, sessionId, message, params, logger)
+}

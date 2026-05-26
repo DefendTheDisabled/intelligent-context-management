@@ -1,4 +1,4 @@
-import type { SessionState, WithParts } from "../state"
+import type { SessionState, WithParts, PhaseReason, ManagementMode } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
@@ -69,6 +69,15 @@ const buildContextStatus = (
     const limit = formatTokenCount(state.modelContextLimit)
     const compactionSuffix = formatCompactionSuffix(state)
     const advisoryThreshold = config.contextAwareness.thresholds.advisory
+
+    // Phase suffix for context status line (§3.7)
+    let phaseSuffix = ""
+    if (state.assessmentCheckpointActive) {
+        phaseSuffix = " — ASSESSMENT CHECKPOINT"
+    } else if (state.contextAwareness.managementPhaseActive) {
+        const cycleN = state.contextAwareness.managementCycleCount
+        phaseSuffix = ` — MANAGEMENT PHASE (cycle ${cycleN})`
+    }
     const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
     const criticalThreshold = config.contextAwareness.thresholds.critical
 
@@ -85,7 +94,7 @@ const buildContextStatus = (
             return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — near usable context limit. If auto-compaction triggers, some earlier detail will be summarized by the system (some detail may be lost). If you want specific material preserved verbatim, consider whether any completed work can be distilled or compressed now. Otherwise, continue with your task.]`
         }
         // Near-limit already shown this crossing — just show status
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}${phaseSuffix}]`
     }
 
     // Management-phase notice (uses thresholdPct for threshold check)
@@ -112,35 +121,42 @@ const buildContextStatus = (
         return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context approaching advisory threshold. Remaining usable capacity: ${remainingStr} tokens. Auto-compaction may occur when usable capacity is exhausted, replacing older content with a lossy representation. Consider whether context allocation serves your current goals.]`
     }
 
-    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
+    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}${phaseSuffix}]`
 }
 
 // XML wrappers
-export const wrapManageableItems = (content: string, inManagementCycle: boolean): string => {
-    const header = inManagementCycle
-        ? `MANAGEMENT PHASE. Review remaining items against the work ahead. Orient to purpose before managing.`
-        : `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
+export const wrapManageableItems = (
+    content: string,
+    inManagementCycle: boolean,
+    phaseReason?: PhaseReason,
+    mode?: ManagementMode | string,
+): string => {
+    let header: string
+    if (inManagementCycle) {
+        if (phaseReason === "optimization-checkpoint") {
+            // E.2: Optimization-checkpoint entry
+            header = `MANAGEMENT PHASE. Orient to your trajectory — what you are working on, what follows, and what the session serves. With care and circumspection, *thoughtfully* plan your context refinement for the work ahead.`
+        } else if (phaseReason === "capacity-threshold" && mode === "optimize") {
+            // E.2: Capacity-threshold entry in mode-optimize
+            header = `MANAGEMENT PHASE — capacity threshold reached. Orient to your trajectory — what you are working on, what follows, and what the session serves. With care and circumspection, *thoughtfully* plan your context refinement for the work ahead.`
+        } else {
+            // Existing mode-cyclic header (or null phaseReason for v1 compat)
+            header = `MANAGEMENT PHASE. Review remaining items against the work ahead. Orient to purpose before managing.`
+        }
+    } else {
+        header = `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
+    }
     return `<manageable-items>\n${header}\n${content}\n</manageable-items>`
 }
 
-export const wrapCooldownMessage = (_flags: {
-    prune: boolean
-    distill: boolean
-    compress: boolean
-}): string => {
+export const wrapCooldownMessage = (cycleCount: number): string => {
     return `<context-info>
-Context management was just performed. Return to your primary work and related tasks.
+Management cycle ${cycleCount} complete. Context refined for the work ahead.
 WORK PHASE. Respect phase boundaries.
 </context-info>`
 }
 
-const getCooldownMessage = (config: PluginConfig): string => {
-    return wrapCooldownMessage({
-        prune: config.tools.prune.permission !== "deny",
-        distill: config.tools.distill.permission !== "deny",
-        compress: config.tools.compress.permission !== "deny",
-    })
-}
+// getCooldownMessage removed — wrapCooldownMessage now takes cycleCount directly
 
 function getItemHint(tool: string, tokenCount?: number): string | null {
     if (tool === "bash" && (tokenCount ?? 0) < 200) return "build/command output"
@@ -246,7 +262,12 @@ const buildManageableItemsList = (
         return ""
     }
 
-    return wrapManageableItems(lines.join("\n"), state.contextAwareness.managementPhaseActive)
+    return wrapManageableItems(
+        lines.join("\n"),
+        state.contextAwareness.managementPhaseActive,
+        state.phaseReason,
+        config.contextAwareness.mode,
+    )
 }
 
 export const insertPruneToolContext = (
@@ -286,11 +307,18 @@ export const insertPruneToolContext = (
 
     // If no configured thresholds are met, check for management phase or pending cooldown
     if (!shouldInjectCritical && !shouldInjectManagementPhase && !shouldInjectAdvisory) {
-        if (!state.contextAwareness.managementPhaseActive && !state.cooldownPending) {
+        if (
+            !state.contextAwareness.managementPhaseActive &&
+            !state.cooldownPending &&
+            !state.assessmentCheckpointActive &&
+            !state.assessmentCompletePending
+        ) {
             return // Work phase — no injection
         }
         // managementPhaseActive = true → continue injection below normal thresholds
         // cooldownPending = true → allow cooldown message to fire (one-shot)
+        // assessmentCheckpointActive = true → inject assessment checkpoint notice
+        // assessmentCompletePending = true → inject assessment complete notice
     }
 
     const contentParts: string[] = []
@@ -302,6 +330,27 @@ export const insertPruneToolContext = (
         logger.debug("Context status injected", { status: contextStatus })
     }
 
+    // === ASSESSMENT CHECKPOINT NOTICE (E.1) ===
+    // Injected once when checkpoint fires (assessmentStepCounter === 1 = first step)
+    if (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) {
+        contentParts.push(
+            `<context-info>\nASSESSMENT CHECKPOINT.\n\nMetacognitive check-in. You have been and are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would constructive refinement strengthen your capacity for the work ahead? Initiate management (\`icm init-management\`), continue working, or plan to manage at a later stage.\n</context-info>`,
+        )
+        logger.info("Assessment checkpoint notice injected", {
+            epoch: state.checkpointEpoch,
+            stepCounter: state.assessmentStepCounter,
+        })
+    }
+
+    // === ASSESSMENT COMPLETE NOTICE (E.3) ===
+    if (state.assessmentCompletePending) {
+        contentParts.push(
+            `<context-info>\nAssessment complete. If you identified optimization opportunities for a later stage, \`icm init-management\` is available until the next checkpoint. WORK PHASE.\n</context-info>`,
+        )
+        state.assessmentCompletePending = false
+        logger.info("Assessment complete notice injected")
+    }
+
     if (anyToolEnabled) {
         if (state.cooldownPending) {
             // Cooldown — one-shot mechanism. Fire cooldown + work phase transition.
@@ -311,15 +360,37 @@ export const insertPruneToolContext = (
             state.contextAwareness.managementPhaseActive = false
             state.contextAwareness.managementPhaseShown = false // Re-arm for next cycle entry
             state.stepsSinceManagement = 0
+            // v2 phase exit cleanup
+            state.promotedCallIds.clear()
+            state.nudgePrimedThisPhase = false
+            state.phaseReason = null
+            state.manageableIdMap.clear()
 
-            // D3: Post-cycle observability — include cycle number in cooldown
-            const postCycleStatus = `Management cycle ${cycleCount} complete.`
-            contentParts.push(`${postCycleStatus}\n\n${getCooldownMessage(config)}`)
+            // E.4: Management complete notice
+            contentParts.push(wrapCooldownMessage(cycleCount))
             logger.info("Management cycle complete", {
                 cycleCount,
                 exitPct,
             })
         } else {
+            // §E.6 Nudge co-injection: when advisory = 0 and capacity threshold
+            // triggered management, inject nudge as preliminary priming before
+            // the manageable-items list.
+            if (
+                config.contextAwareness.thresholds.advisory === 0 &&
+                state.contextAwareness.managementPhaseActive &&
+                state.phaseReason === "capacity-threshold" &&
+                !state.nudgePrimedThisPhase
+            ) {
+                const nudgeFlags = {
+                    prune: pruneEnabled,
+                    distill: distillEnabled,
+                    compress: compressEnabled,
+                }
+                contentParts.push(renderNudge(nudgeFlags))
+                state.nudgePrimedThisPhase = true
+            }
+
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
             if (pruneOrDistillEnabled) {
