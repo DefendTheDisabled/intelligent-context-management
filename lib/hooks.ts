@@ -7,7 +7,7 @@ import { prune, insertPruneToolContext } from "./messages"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
 import { checkSession } from "./state"
-import { renderSystemPrompt } from "./prompts"
+import { renderSystemPrompt, renderResetPrompt } from "./prompts"
 import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
@@ -471,6 +471,12 @@ export function createSystemPromptHandler(
         // No activation gate. Modes of Management section orients the model.
         // This is part of the static cached prefix — identical every turn.
         output.system.push(renderSystemPrompt(flags))
+
+        // §13.5.1: Inject reset protocol prompt during active reset.
+        // reset.md provides batch processing guidance — only present while resetActive.
+        if (state.resetActive) {
+            output.system.push(renderResetPrompt())
+        }
     }
 }
 
@@ -696,6 +702,21 @@ export function createCommandExecuteHandler(
                     args: _subArgs,
                 })
                 throw new Error("__ICM_PROMOTE_HANDLED__")
+            }
+
+            if (subcommand === "reset") {
+                const { handleReset } = await import(
+                    "./commands/reset"
+                )
+                await handleReset({
+                    client,
+                    state,
+                    config,
+                    logger,
+                    sessionId: input.sessionID,
+                    messages,
+                })
+                throw new Error("__ICM_RESET_HANDLED__")
             }
 
             await handleHelpCommand({

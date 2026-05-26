@@ -81,5 +81,6 @@ export function resetOnCompaction(state: SessionState): void {
     state.allPromoted = false
     state.resetActive = false
     state.capacityManagementOccurred = false
+    state.resetNoticeShown = false
     // DO NOT RESET: checkpointEpoch, resetCount (session-lifetime diagnostic counters)
 }

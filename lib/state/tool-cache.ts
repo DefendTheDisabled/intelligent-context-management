@@ -38,7 +38,9 @@ export function syncToolCache(
 
                 const turnProtectionEnabled = config.turnProtection.enabled
                 const turnProtectionTurns = config.turnProtection.turns
+                // §13.5.3: Turn protection bypassed during reset — recent content must be manageable
                 const isProtectedByTurn =
+                    !state.resetActive &&
                     turnProtectionEnabled &&
                     turnProtectionTurns > 0 &&
                     state.currentTurn - turnCounter < turnProtectionTurns

@@ -3,6 +3,7 @@ import { SYSTEM as SYSTEM_PROMPT } from "./_codegen/system.generated"
 import { MODE_CYCLIC } from "./_codegen/mode-cyclic.generated"
 import { MODE_OPTIMIZE } from "./_codegen/mode-optimize.generated"
 import { NUDGE } from "./_codegen/nudge.generated"
+import { RESET } from "./_codegen/reset.generated"
 import { PRUNE as PRUNE_TOOL_SPEC } from "./_codegen/prune.generated"
 import { EXTRACT_DISTILL as EXTRACT_DISTILL_TOOL_SPEC } from "./_codegen/extract-distill.generated"
 import { COMPRESS as COMPRESS_TOOL_SPEC } from "./_codegen/compress.generated"
@@ -57,6 +58,10 @@ const PROMPTS: Record<string, string> = {
     "prune-tool-spec": PRUNE_TOOL_SPEC,
     "extract-distill-tool-spec": EXTRACT_DISTILL_TOOL_SPEC,
     "compress-tool-spec": COMPRESS_TOOL_SPEC,
+}
+
+export function renderResetPrompt(): string {
+    return RESET
 }
 
 export function loadPrompt(name: string, vars?: Record<string, string>): string {

@@ -133,7 +133,10 @@ export const wrapManageableItems = (
 ): string => {
     let header: string
     if (inManagementCycle) {
-        if (phaseReason === "optimization-checkpoint") {
+        if (phaseReason === "in-session-reset") {
+            // E.12b: In-session reset management phase header
+            header = `MANAGEMENT PHASE (in-session reset). All context eligible. Hard floor suspended.`
+        } else if (phaseReason === "optimization-checkpoint") {
             // E.2: Optimization-checkpoint entry
             header = `MANAGEMENT PHASE. Orient to your trajectory — what you are working on, what follows, and what the session serves. With care and circumspection, *thoughtfully* plan your context refinement for the work ahead.`
         } else if (phaseReason === "capacity-threshold" && mode === "optimize") {
@@ -351,27 +354,110 @@ export const insertPruneToolContext = (
         logger.info("Assessment complete notice injected")
     }
 
+    // === RESET AVAILABILITY NOTICE (E.12) — ONE-SHOT (§13.5.2) ===
+    // Injected once when trigger criteria are met at a management-triggering event.
+    // mode-optimize: after capacity-triggered management, at next capacity or assessment trigger.
+    // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
+    if (
+        config.contextAwareness.reset.enabled &&
+        !state.resetNoticeShown &&
+        !state.resetActive
+    ) {
+        const isOptimizeMode = config.contextAwareness.mode === "optimize"
+        let shouldShowNotice = false
+
+        if (isOptimizeMode) {
+            // mode-optimize: after first capacity-triggered cycle completes,
+            // inject at next management-triggering event (capacity or assessment)
+            shouldShowNotice =
+                state.capacityManagementOccurred &&
+                (state.contextAwareness.managementPhaseActive ||
+                    (state.assessmentCheckpointActive &&
+                        state.assessmentStepCounter === 1))
+        } else {
+            // mode-cyclic: when cycle count reaches threshold, at management phase
+            shouldShowNotice =
+                state.contextAwareness.managementCycleCount >=
+                    config.contextAwareness.reset.cyclicTriggerCount &&
+                state.contextAwareness.managementPhaseActive
+        }
+
+        if (shouldShowNotice) {
+            contentParts.push(
+                `<context-info>\nIN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset via \`icm reset\`. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.\n</context-info>`,
+            )
+            state.resetNoticeShown = true
+            logger.info("Reset availability notice injected (E.12)", {
+                mode: config.contextAwareness.mode,
+                capacityManagementOccurred: state.capacityManagementOccurred,
+                managementCycleCount:
+                    state.contextAwareness.managementCycleCount,
+            })
+        }
+    }
+
     if (anyToolEnabled) {
         if (state.cooldownPending) {
-            // Cooldown — one-shot mechanism. Fire cooldown + work phase transition.
-            const cycleCount = state.contextAwareness.managementCycleCount
-            const exitPct = getThresholdPct(state)
-            state.cooldownPending = false
-            state.contextAwareness.managementPhaseActive = false
-            state.contextAwareness.managementPhaseShown = false // Re-arm for next cycle entry
-            state.stepsSinceManagement = 0
-            // v2 phase exit cleanup
-            state.promotedCallIds.clear()
-            state.nudgePrimedThisPhase = false
-            state.phaseReason = null
-            state.manageableIdMap.clear()
+            if (state.resetActive) {
+                // Full reset completion (§13.5.5)
+                const cycleCount = state.contextAwareness.managementCycleCount
+                const exitPct = getThresholdPct(state)
 
-            // E.4: Management complete notice
-            contentParts.push(wrapCooldownMessage(cycleCount))
-            logger.info("Management cycle complete", {
-                cycleCount,
-                exitPct,
-            })
+                // Reset-specific cleanup
+                state.allPromoted = false
+                state.resetActive = false
+                state.resetCount++
+                state.accumulationCounter = 0
+                state.contextAwareness.managementCycleCount = 0
+                state.capacityManagementOccurred = false
+                state.initManagementUsedThisEpoch = false
+                state.assessmentCheckpointActive = false // belt-and-suspenders
+                state.resetNoticeShown = false // allow re-trigger after reset
+
+                // Normal phase-exit cleanup
+                state.cooldownPending = false
+                state.contextAwareness.managementPhaseActive = false
+                state.contextAwareness.managementPhaseShown = false
+                state.stepsSinceManagement = 0
+                state.promotedCallIds.clear()
+                state.nudgePrimedThisPhase = false
+                state.phaseReason = null
+                state.manageableIdMap.clear()
+
+                // E.4: Management complete notice (uses pre-reset cycle count)
+                contentParts.push(wrapCooldownMessage(cycleCount))
+                logger.info("Reset complete", {
+                    resetCount: state.resetCount,
+                    cycleCount,
+                    exitPct,
+                })
+            } else {
+                // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
+                const cycleCount = state.contextAwareness.managementCycleCount
+                const exitPct = getThresholdPct(state)
+
+                // Track capacity management for reset trigger (§13.5.2)
+                if (state.phaseReason === "capacity-threshold") {
+                    state.capacityManagementOccurred = true
+                }
+
+                state.cooldownPending = false
+                state.contextAwareness.managementPhaseActive = false
+                state.contextAwareness.managementPhaseShown = false // Re-arm for next cycle entry
+                state.stepsSinceManagement = 0
+                // v2 phase exit cleanup
+                state.promotedCallIds.clear()
+                state.nudgePrimedThisPhase = false
+                state.phaseReason = null
+                state.manageableIdMap.clear()
+
+                // E.4: Management complete notice
+                contentParts.push(wrapCooldownMessage(cycleCount))
+                logger.info("Management cycle complete", {
+                    cycleCount,
+                    exitPct,
+                })
+            }
         } else {
             // §E.6 Nudge co-injection: when advisory = 0 and capacity threshold
             // triggered management, inject nudge as preliminary priming before

@@ -28,6 +28,7 @@ function formatHelpMessage(): string {
     lines.push("  /icm sweep [n]        Prune tools since last user message, or last n tools")
     lines.push("  /icm init-management  Enter management phase for context optimization")
     lines.push("  /icm promote <ref> [...]  Promote protected items to eligible for current phase")
+    lines.push("  /icm reset            Initiate in-session reset (full context management)")
     lines.push("")
 
     return lines.join("\n")

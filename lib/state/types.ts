@@ -123,4 +123,6 @@ export interface SessionState {
     resetCount: number
     /** mode-optimize: set true after first capacity-triggered management; enables reset trigger */
     capacityManagementOccurred: boolean
+    /** One-shot gate: true after reset availability notice (E.12) injected; prevents re-injection */
+    resetNoticeShown: boolean
 }
