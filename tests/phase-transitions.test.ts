@@ -11,7 +11,7 @@ const defaults: ExitEvaluationInput = {
     thresholdPct: 70,
     managementPhaseThreshold: 90,
     overManagementFloor: 40,
-    phase3Active: false,
+    resetActive: false,
     turnBoundaryExit: false,
     lastStepHadManagementTool: false,
     lastManagementSucceeded: false,
@@ -27,19 +27,19 @@ describe("evaluateExitCondition", () => {
     // ================================================================
     // Phase 3 guard
     // ================================================================
-    describe("Phase 3 guard", () => {
-        it("skips all exit logic when phase3Active", () => {
+    describe("Reset guard", () => {
+        it("skips all exit logic when resetActive", () => {
             const result = evaluateExitCondition(
-                input({ phase3Active: true, thresholdPct: 30 }),
+                input({ resetActive: true, thresholdPct: 30 }),
             )
             assert.equal(result.shouldExit, false)
             assert.equal(result.exitTier, null)
         })
 
-        it("preserves stepsSinceManagement when phase3Active", () => {
+        it("preserves stepsSinceManagement when resetActive", () => {
             const result = evaluateExitCondition(
                 input({
-                    phase3Active: true,
+                    resetActive: true,
                     stepsSinceManagement: 10,
                     thresholdPct: 30,
                 }),
@@ -47,10 +47,10 @@ describe("evaluateExitCondition", () => {
             assert.equal(result.newStepsSinceManagement, 10)
         })
 
-        it("does not consume turnBoundaryExit when phase3Active", () => {
+        it("does not consume turnBoundaryExit when resetActive", () => {
             const result = evaluateExitCondition(
                 input({
-                    phase3Active: true,
+                    resetActive: true,
                     turnBoundaryExit: true,
                     thresholdPct: 30,
                 }),

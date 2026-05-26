@@ -125,4 +125,7 @@ export interface SessionState {
     capacityManagementOccurred: boolean
     /** One-shot gate: true after reset availability notice (E.12) injected; prevents re-injection */
     resetNoticeShown: boolean
+    /** Runtime-resolved mode: "auto" resolved to "cyclic" or "optimize" based on model context limit.
+     *  undefined before system prompt handler fires. Used by updateContextUsage for accumulation interval. */
+    resolvedMode: ManagementMode | undefined
 }

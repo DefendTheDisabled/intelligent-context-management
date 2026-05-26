@@ -15,7 +15,7 @@ export interface ExitEvaluationInput {
     thresholdPct: number
     managementPhaseThreshold: number
     overManagementFloor: number
-    phase3Active: boolean
+    resetActive: boolean
     turnBoundaryExit: boolean
     lastStepHadManagementTool: boolean
     lastManagementSucceeded: boolean
@@ -45,7 +45,7 @@ export function evaluateExitCondition(
         thresholdPct,
         managementPhaseThreshold,
         overManagementFloor,
-        phase3Active,
+        resetActive,
         turnBoundaryExit,
         lastStepHadManagementTool,
         lastManagementSucceeded,
@@ -53,8 +53,8 @@ export function evaluateExitCondition(
         sunsetTurns,
     } = input
 
-    // Phase 3 has its own process-driven completion — skip all exit logic
-    if (phase3Active) {
+    // In-session reset has its own process-driven completion — skip all exit logic
+    if (resetActive) {
         return {
             exitTier: null,
             shouldExit: false,

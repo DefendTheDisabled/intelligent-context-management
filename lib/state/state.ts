@@ -98,6 +98,7 @@ export function createSessionState(): SessionState {
         resetCount: 0,
         capacityManagementOccurred: false,
         resetNoticeShown: false,
+        resolvedMode: undefined,
     }
 }
 
@@ -161,6 +162,7 @@ export function resetSessionState(state: SessionState): void {
     state.resetCount = 0
     state.capacityManagementOccurred = false
     state.resetNoticeShown = false
+    state.resolvedMode = undefined
 }
 
 /**

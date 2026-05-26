@@ -110,8 +110,10 @@ function updateContextUsage(
             // Fires when accumulation counter reaches the configured interval.
             // mode-optimize: accumulationInterval.optimize (default 150000)
             // mode-cyclic: accumulationInterval.cyclic (default 0 = disabled)
+            // Uses state.resolvedMode (runtime-resolved "auto") with config fallback.
+            const effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
             const accumulationInterval =
-                config.contextAwareness.mode === "optimize"
+                effectiveMode === "optimize"
                     ? config.contextAwareness.accumulationInterval.optimize
                     : config.contextAwareness.accumulationInterval.cyclic
 
@@ -237,7 +239,7 @@ function updateContextUsage(
                         thresholdPct,
                         managementPhaseThreshold,
                         overManagementFloor,
-                        phase3Active: state.resetActive,
+                        resetActive: state.resetActive,
                         turnBoundaryExit: state.turnBoundaryExit,
                         lastStepHadManagementTool: state.lastStepHadManagementTool,
                         lastManagementSucceeded: state.lastManagementSucceeded,
@@ -454,13 +456,32 @@ export function createSystemPromptHandler(
             })
         }
 
+        // === AUTO-MODE RESOLUTION (§2.1) ===
+        // Resolve "auto" to "cyclic" or "optimize" based on model context limit.
+        // Must happen AFTER caching model limits, BEFORE computing flags.
+        let resolvedMode = config.contextAwareness.mode as import("./state/types").ManagementMode
+        if (resolvedMode === "auto" && state.modelContextLimit) {
+            resolvedMode = state.modelContextLimit >= config.contextAwareness.modeAutoThreshold
+                ? "optimize" : "cyclic"
+        }
+        state.resolvedMode = resolvedMode
+        // Per-model and per-agent overrides
+        // config.contextAwareness.modelModes / config.contextAwareness.agentModes
+        // (implementation deferred — requires model ID and agent name from hook input)
+
+        // TODO §13.1.A (Host Permissions): Read per-agent tool permissions from
+        // opencodeConfig when available. The config hook input currently provides
+        // only { sessionID, model } — no host config or per-agent permission data.
+        // When OpenCode exposes opencodeConfig (or equivalent) in the hook input,
+        // implement "most restrictive wins" between ICM protection and host permissions.
+
         const flags = {
             prune: config.tools.prune.permission !== "deny",
             distill: config.tools.distill.permission !== "deny",
             compress: config.tools.compress.permission !== "deny",
             contextAwareness: config.contextAwareness.enabled,
-            modeOptimize: config.contextAwareness.mode === "optimize",
-            modeCyclic: config.contextAwareness.mode === "cyclic" || config.contextAwareness.mode === "auto",
+            modeOptimize: resolvedMode === "optimize",
+            modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
         }
 
         if (!flags.prune && !flags.distill && !flags.compress) {
