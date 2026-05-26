@@ -24,7 +24,7 @@ interface BoundaryMatch {
  * exact → case-insensitive. Returns the match position or an error.
  * Ambiguity check: if boundary matches multiple locations → error.
  */
-function findBoundary(
+export function findBoundary(
     content: string,
     boundary: string,
 ): BoundaryMatch | { error: string } {
@@ -65,7 +65,7 @@ interface ExtractionRange {
  * Execute all extraction ranges against a tool output's content.
  * All-or-nothing: if ANY range fails, returns an error and no ranges are applied.
  */
-function executeExtractions(
+export function executeExtractions(
     content: string,
     extractions: Array<{ startString: string; endString: string }>,
 ): { ranges: ExtractionRange[] } | { error: string; rangeIndex: number } {
@@ -115,7 +115,7 @@ function executeExtractions(
  * Build the replacement text from extracted ranges and/or distillation.
  * Format follows SPEC §12.2 output structure deterministically.
  */
-function buildReplacementText(
+export function buildReplacementText(
     extractedRanges: ExtractionRange[] | undefined,
     distillation: string | undefined,
 ): string {

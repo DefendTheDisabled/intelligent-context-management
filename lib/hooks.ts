@@ -33,7 +33,7 @@ import { getLastUserMessage } from "./shared-utils"
  * especially with ICM active (message modifications invalidate prefix caches,
  * shifting tokens from cache.read to cache.write).
  */
-function updateContextUsage(
+export function updateContextUsage(
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
