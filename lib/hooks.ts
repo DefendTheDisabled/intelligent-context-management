@@ -123,6 +123,11 @@ function updateContextUsage(
                 !state.assessmentCheckpointActive
             ) {
                 if (state.accumulationCounter >= accumulationInterval) {
+                    // Event-driven activation: first checkpoint activates ICM
+                    if (!state.contextAwareness.activated) {
+                        state.contextAwareness.activated = true
+                        logger.info("ICM activated — assessment checkpoint event")
+                    }
                     state.assessmentCheckpointActive = true
                     state.assessmentStepCounter = 0
                     state.assessmentCompletePending = false
@@ -158,23 +163,26 @@ function updateContextUsage(
                 }
             }
 
-            // === ICM ACTIVATION STATE TRANSITION ===
+            // === ICM EVENT-DRIVEN ACTIVATION ===
+            // Activation fires when the first management-relevant event occurs:
+            // assessment checkpoint (accumulation-driven) or capacity threshold.
+            // Replaces percentage-based activation which suppressed mode-optimize's
+            // value proposition (quality assessment at any utilization level).
+            // activation=0 (default) means event-driven only.
+            // Non-zero activation is deprecated — fires as supplementary trigger.
             const activationThreshold = config.contextAwareness.thresholds.activation
-
-            // activation=0 means always-on (backward compatible with DCP)
             if (activationThreshold === 0 && !state.contextAwareness.activated) {
-                state.contextAwareness.activated = true
-                logger.info("ICM activated (activation=0, always-on mode)")
-            }
-
-            // One-time activation: when threshold first reached (uses thresholdPct)
-            if (
+                // Event-driven: activation deferred to first checkpoint or capacity event.
+                // (The activation flips happen inside the checkpoint trigger and
+                // capacity threshold sections below.)
+            } else if (
                 !state.contextAwareness.activated &&
                 activationThreshold > 0 &&
                 thresholdPct >= activationThreshold
             ) {
+                // Deprecated supplementary: percentage-based early activation
                 state.contextAwareness.activated = true
-                logger.info("ICM activated — one-time state transition", {
+                logger.info("ICM activated — percentage threshold (deprecated)", {
                     thresholdPct,
                     threshold: activationThreshold,
                 })
@@ -218,6 +226,11 @@ function updateContextUsage(
                         logger.info("Assessment closed — capacity threshold override")
                     }
 
+                    // Event-driven activation: capacity threshold activates ICM
+                    if (!state.contextAwareness.activated) {
+                        state.contextAwareness.activated = true
+                        logger.info("ICM activated — capacity threshold event")
+                    }
                     state.contextAwareness.managementPhaseActive = true
                     state.managementEntryTokenCount = count
                     state.phaseReason = "capacity-threshold"

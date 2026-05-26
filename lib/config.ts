@@ -793,7 +793,7 @@ const defaultConfig: PluginConfig = {
         enabled: true,
         mode: "cyclic",
         thresholds: {
-            activation: 88,
+            activation: 0,  // event-driven (activates on first checkpoint or capacity event)
             advisory: 0,
             managementPhase: 90,
             critical: 94,
@@ -1033,13 +1033,15 @@ function mergeTools(
 }
 
 // Mode-dependent threshold defaults
+// activation: 0 = event-driven (default). ICM activates when first checkpoint or
+// capacity threshold fires. Non-zero = deprecated supplementary percentage trigger.
 const MODE_THRESHOLD_DEFAULTS: Record<
     string,
     { activation: number; advisory: number; managementPhase: number; critical: number }
 > = {
-    "cyclic": { activation: 88, advisory: 0, managementPhase: 90, critical: 94 },
-    "active": { activation: 85, advisory: 90, managementPhase: 90, critical: 94 },
-    "optimize": { activation: 88, advisory: 0, managementPhase: 90, critical: 94 },
+    "cyclic": { activation: 0, advisory: 0, managementPhase: 90, critical: 94 },
+    "active": { activation: 0, advisory: 90, managementPhase: 90, critical: 94 },
+    "optimize": { activation: 0, advisory: 0, managementPhase: 90, critical: 94 },
 }
 
 function resolveMode(mode: string | undefined): ManagementMode {
