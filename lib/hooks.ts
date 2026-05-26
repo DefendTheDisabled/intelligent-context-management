@@ -108,7 +108,18 @@ export function updateContextUsage(
             // mode-optimize: accumulationInterval.optimize (default 150000)
             // mode-cyclic: accumulationInterval.cyclic (default 0 = disabled)
             // Uses state.resolvedMode (runtime-resolved "auto") with config fallback.
-            const effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+            // Defense-in-depth: resolve "auto" here using modelContextLimit (guaranteed
+            // non-zero by the gate at function entry). The system prompt handler SHOULD
+            // have resolved state.resolvedMode already, but if hook ordering or timing
+            // leaves it unresolved, "auto" would fall through to cyclic interval (0),
+            // permanently preventing checkpoints from firing — a deadlock.
+            let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+            if (effectiveMode === "auto") {
+                effectiveMode =
+                    state.modelContextLimit! >= config.contextAwareness.modeAutoThreshold
+                        ? "optimize"
+                        : "cyclic"
+            }
             const accumulationInterval =
                 effectiveMode === "optimize"
                     ? config.contextAwareness.accumulationInterval.optimize
@@ -324,6 +335,9 @@ export function updateContextUsage(
                 usableCapacity: usable,
                 activated: state.contextAwareness.activated,
                 criticalActive: state.contextAwareness.criticalActive,
+                accumulationCounter: state.accumulationCounter,
+                resolvedMode: state.resolvedMode,
+                effectiveAccumulationInterval: accumulationInterval,
                 breakdown: { inputTokens, cacheRead, cacheWrite, outputTokens, reasoning },
             })
             return

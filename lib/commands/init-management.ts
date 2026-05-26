@@ -44,7 +44,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     // Epoch rate limit — one use per accumulation interval (§8.4)
     if (state.initManagementUsedThisEpoch) {
         const accumulationInterval =
-            config.contextAwareness.mode === "optimize"
+            (state.resolvedMode ?? config.contextAwareness.mode) === "optimize"
                 ? config.contextAwareness.accumulationInterval.optimize
                 : config.contextAwareness.accumulationInterval.cyclic
         const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)

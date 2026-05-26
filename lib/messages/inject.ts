@@ -211,8 +211,8 @@ const buildManageableItemsList = (
         // Skip pruned
         if (state.prune.toolIds.has(callID)) return
 
-        // Skip protected tools
-        if (config.tools.settings.protectedTools.includes(entry.tool)) return
+        // Skip protected tools (unless allPromoted during in-session reset)
+        if (!state.allPromoted && config.tools.settings.protectedTools.includes(entry.tool)) return
 
         // Skip protected file paths
         const filePaths = getFilePathsFromParameters(entry.tool, entry.parameters)
@@ -269,7 +269,7 @@ const buildManageableItemsList = (
         lines.join("\n"),
         state.contextAwareness.managementPhaseActive,
         state.phaseReason,
-        config.contextAwareness.mode,
+        state.resolvedMode ?? config.contextAwareness.mode,
     )
 }
 
@@ -364,7 +364,7 @@ export const insertPruneToolContext = (
     // mode-optimize: after capacity-triggered management, at next capacity or assessment trigger.
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
     if (config.contextAwareness.reset.enabled && !state.resetNoticeShown && !state.resetActive) {
-        const isOptimizeMode = config.contextAwareness.mode === "optimize"
+        const isOptimizeMode = (state.resolvedMode ?? config.contextAwareness.mode) === "optimize"
         let shouldShowNotice = false
 
         if (isOptimizeMode) {
