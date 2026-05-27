@@ -353,7 +353,11 @@ export function updateContextUsage(
                 effectiveAccumulationInterval: accumulationInterval,
                 managementPhaseThreshold,
                 criticalThreshold: config.contextAwareness.thresholds.critical,
-                breakdown: { inputTokens, cacheRead, cacheWrite, outputTokens, reasoning },
+                tkInput: inputTokens,
+                tkCacheRead: cacheRead,
+                tkCacheWrite: cacheWrite,
+                tkOutput: outputTokens,
+                tkReasoning: reasoning,
             })
             return
         }
