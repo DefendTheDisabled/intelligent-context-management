@@ -18,8 +18,8 @@
 import type { SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
-import { sendIgnoredMessage } from "../ui/notification"
-import { getCurrentParams } from "../strategies/utils"
+// sendIgnoredMessage removed — handlers called from IPC server (F46).
+// Feedback via IPC JSON response + hook injection on next step.
 import {
     isCompoundRef,
     isMessageRef,
@@ -40,27 +40,23 @@ export interface PromoteContext {
 }
 
 export async function handlePromote(ctx: PromoteContext): Promise<CommandResult> {
-    const { client, state, config, logger, sessionId, messages, args } = ctx
-    const params = getCurrentParams(state, messages, logger)
+    const { state, config, logger, messages, args } = ctx
 
     // === Whole-command validation (§E.9) ===
     if (!state.contextAwareness.managementPhaseActive) {
         const message = "Promotion requires active management phase."
-        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("promote rejected — not in management phase")
         return { success: false, message }
     }
 
     if (!config.contextAwareness.promotion.enabled) {
         const message = "Promotion is disabled in the current configuration."
-        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("promote rejected — promotion disabled")
         return { success: false, message }
     }
 
     if (args.length === 0) {
         const message = "No refs provided. Usage: icm promote <ref> [<ref> ...]"
-        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("promote rejected — no refs provided")
         return { success: false, message }
     }
@@ -86,9 +82,8 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
         }
     }
 
-    // === Format and send batched result (§E.9) ===
+    // === Format batched result (§E.9) ===
     const output = formatBatchedResult(successes, failures)
-    await sendIgnoredMessage(client, sessionId, output, params, logger)
 
     logger.info("promote command completed", {
         successes: successes.length,

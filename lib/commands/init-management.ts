@@ -15,8 +15,9 @@
 import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
-import { sendIgnoredMessage } from "../ui/notification"
-import { getCurrentParams } from "../strategies/utils"
+// sendIgnoredMessage removed — handlers are called from IPC server (F46).
+// Feedback goes via IPC JSON response (immediate) and hook injection (next step).
+// TUI rejection in hooks.ts handles its own notification.
 import type { CommandResult } from "./types"
 
 export interface InitManagementContext {
@@ -29,15 +30,13 @@ export interface InitManagementContext {
 }
 
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
-    const { client, state, config, logger, sessionId, messages } = ctx
-    const params = getCurrentParams(state, messages, logger)
+    const { state, config, logger } = ctx
 
     // === VALIDATION ===
 
     // Already in management phase
     if (state.contextAwareness.managementPhaseActive) {
         const message = "init-management unavailable: already in management phase."
-        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("init-management rejected — already in management phase")
         return { success: false, message }
     }
@@ -61,7 +60,6 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
                 : config.contextAwareness.accumulationInterval.cyclic
         const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)
         const message = `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining / 1000)}K additional tokens of accumulated work.`
-        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("init-management rejected — epoch rate limit", {
             remaining,
             accumulationCounter: state.accumulationCounter,
@@ -79,6 +77,12 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     }
 
     // Enter management phase
+    // Event-driven activation: init-management activates ICM if not already
+    // (handles direct init-management without prior checkpoint — F50)
+    if (!state.contextAwareness.activated) {
+        state.contextAwareness.activated = true
+        logger.info("ICM activated — init-management event")
+    }
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "optimization-checkpoint"
     state.initManagementUsedThisEpoch = true
@@ -91,8 +95,6 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         cycleCount: state.contextAwareness.managementCycleCount,
     })
 
-    // E.8: Success message — brief confirmation; hook injects operational content
     const message = "Management phase initiated."
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
     return { success: true, message }
 }

@@ -18,8 +18,8 @@
 import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
-import { sendIgnoredMessage } from "../ui/notification"
-import { getCurrentParams } from "../strategies/utils"
+// sendIgnoredMessage removed — handlers called from IPC server (F46).
+// Feedback via IPC JSON response + hook injection on next step.
 import type { CommandResult } from "./types"
 
 export interface ResetContext {
@@ -32,15 +32,13 @@ export interface ResetContext {
 }
 
 export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
-    const { client, state, config, logger, sessionId, messages } = ctx
-    const params = getCurrentParams(state, messages, logger)
+    const { state, config, logger } = ctx
 
     // === VALIDATION (§13.5.3, E.13) ===
 
     // Already in reset
     if (state.resetActive) {
         const message = "icm reset unavailable: reset already active."
-        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("reset rejected — already active")
         return { success: false, message }
     }
@@ -48,7 +46,6 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // Reset disabled in config
     if (!config.contextAwareness.reset.enabled) {
         const message = "In-session reset is disabled in the current configuration."
-        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("reset rejected — disabled in config")
         return { success: false, message }
     }
@@ -72,6 +69,11 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     }
 
     // Step 4: Enter management phase
+    // Event-driven activation: reset activates ICM if not already
+    if (!state.contextAwareness.activated) {
+        state.contextAwareness.activated = true
+        logger.info("ICM activated — reset event")
+    }
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "in-session-reset"
 
@@ -84,9 +86,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         resetCount: state.resetCount,
     })
 
-    // E.13: Success message
     const message =
         "In-session reset initiated. All content eligible for management. Hard floor suspended. Review context, plan management in batches, execute in close sequence."
-    await sendIgnoredMessage(client, sessionId, message, params, logger)
     return { success: true, message }
 }
