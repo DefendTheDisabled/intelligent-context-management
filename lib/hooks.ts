@@ -25,13 +25,19 @@ import { getLastUserMessage } from "./shared-utils"
  *   - thresholdPct: count / usableCapacity (internal, for all threshold comparisons)
  *
  * Counts all tokens the model processes:
- *   count = input + cache.read + cache.write + output + reasoning
+ *   count = input + cache.read + cache.write + output
  *
  * For Anthropic, input/cache.read/cache.write are disjoint partitions of total input
  * (per Anthropic docs: total_input = input_tokens + cache_read + cache_creation).
  * cache.write MUST be included — excluding it causes dramatic underreporting,
  * especially with ICM active (message modifications invalidate prefix caches,
  * shifting tokens from cache.read to cache.write).
+ *
+ * NOTE: reasoning tokens are NOT added separately. For Anthropic extended thinking,
+ * outputTokens already includes reasoning (the AI SDK maps output_tokens which
+ * covers both visible output and thinking tokens). Adding reasoning separately
+ * would double-count. This matches OpenCode's own compaction formula
+ * (session/compaction.ts isOverflow: input + output + cache.read + cache.write).
  */
 export function updateContextUsage(
     state: SessionState,
@@ -62,7 +68,10 @@ export function updateContextUsage(
             const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0
             const outputTokens = assistantInfo.tokens?.output ?? 0
             const reasoning = assistantInfo.tokens?.reasoning ?? 0
-            let count = inputTokens + cacheRead + cacheWrite + outputTokens + reasoning
+            // outputTokens already includes reasoning for Anthropic extended thinking
+            // (AI SDK: outputTokens = output_tokens which covers visible + thinking).
+            // Do NOT add reasoning separately — that double-counts.
+            let count = inputTokens + cacheRead + cacheWrite + outputTokens
 
             // Capture previous token count for accumulation delta (before writeback guard)
             const previousTokenCount = state.contextAwareness.lastTokenCount
