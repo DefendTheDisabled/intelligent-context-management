@@ -1,4 +1,4 @@
-import { ICM_CLI_COMMANDS, ICM_CLI_MARKER } from "./commands/types.js"
+import { ICM_CLI_COMMANDS } from "./commands/types.js"
 
 const USAGE = `Usage: icm <command> [args]
 
@@ -7,14 +7,14 @@ Commands:
   promote <ref> [...]    Promote protected items for this management phase
   reset                  Initiate in-session reset`
 
-interface IcmErrorBody {
-    name?: string
-    message?: string
+interface IpcResponse {
+    success: boolean
+    message: string
 }
 
-function fail(message: string, exitCode = 1): never {
+function fail(message: string): never {
     console.error(message)
-    process.exit(exitCode)
+    process.exit(1)
 }
 
 function requireEnv(name: string): string {
@@ -25,93 +25,65 @@ function requireEnv(name: string): string {
     return value
 }
 
-function getAuthHeader(): string | undefined {
-    const password = process.env.OPENCODE_SERVER_PASSWORD
-    if (!password) return undefined
-
-    const username = process.env.OPENCODE_SERVER_USERNAME || "opencode"
-    const token = Buffer.from(`${username}:${password}`).toString("base64")
-    return `Basic ${token}`
+function buildCommandUrl(ipcUrl: string): string {
+    return `${ipcUrl.replace(/\/$/, "")}/command`
 }
 
-function buildCommandArguments(args: string[]): string {
-    return [ICM_CLI_MARKER, ...args].join(" ")
-}
-
-function buildCommandUrl(serverUrl: string, sessionId: string): string {
-    const base = serverUrl.replace(/\/$/, "")
-    return `${base}/session/${encodeURIComponent(sessionId)}/command`
-}
-
-async function readResponseBody(response: Response): Promise<IcmErrorBody & { raw: string }> {
-    const raw = await response.text()
-    if (!raw) return { raw }
-
+async function readIpcResponse(response: Response): Promise<IpcResponse> {
     try {
-        const parsed = JSON.parse(raw) as IcmErrorBody
-        return { ...parsed, raw }
+        const parsed = (await response.json()) as Partial<IpcResponse>
+        if (typeof parsed.success === "boolean" && typeof parsed.message === "string") {
+            return parsed as IpcResponse
+        }
+        return { success: false, message: "Invalid response from ICM runtime." }
     } catch {
-        return { raw, message: raw }
+        return { success: false, message: "Invalid response from ICM runtime." }
     }
-}
-
-function firstLine(text: string): string {
-    return text.split(/\r?\n/, 1)[0] || text
 }
 
 async function main(): Promise<void> {
     const args = process.argv.slice(2)
-    const subcommand = args[0]
+    const command = args[0]
+    const commandArgs = args.slice(1)
     const validCommands = ICM_CLI_COMMANDS as readonly string[]
 
-    if (!subcommand || !validCommands.includes(subcommand)) {
+    if (!command || !validCommands.includes(command)) {
         fail(USAGE)
     }
 
+    const ipcUrl = requireEnv("ICM_IPC_URL")
+    const ipcToken = requireEnv("ICM_IPC_TOKEN")
     const sessionId = requireEnv("ICM_SESSION_ID")
-    const serverUrl = requireEnv("ICM_SERVER_URL")
-    const directory = requireEnv("ICM_DIRECTORY")
-
-    const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        "x-opencode-directory": encodeURIComponent(directory),
-    }
-    const authHeader = getAuthHeader()
-    if (authHeader) {
-        headers.Authorization = authHeader
-    }
 
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 15_000)
+    const timeout = setTimeout(() => controller.abort(), 5_000)
 
     try {
-        const response = await fetch(buildCommandUrl(serverUrl, sessionId), {
+        const response = await fetch(buildCommandUrl(ipcUrl), {
             method: "POST",
-            headers,
+            headers: {
+                Authorization: `Bearer ${ipcToken}`,
+                "Content-Type": "application/json",
+            },
             body: JSON.stringify({
-                command: "icm",
-                arguments: buildCommandArguments(args),
+                command,
+                args: commandArgs,
+                sessionId,
             }),
             signal: controller.signal,
         })
 
-        const body = await readResponseBody(response)
-        const message = body.message ?? body.raw
+        const result = await readIpcResponse(response)
 
-        if (response.status === 500 && message.includes("__ICM_")) {
-            console.log("OK")
-            return
+        if (response.status === 401) {
+            fail(result.message || "Authentication failed.")
         }
 
-        if (response.status === 401 || response.status === 403) {
-            fail("Server authentication required.")
+        if (!response.ok || !result.success) {
+            fail(result.message)
         }
 
-        if (!response.ok) {
-            fail(firstLine(message || `ICM runtime returned HTTP ${response.status}.`))
-        }
-
-        fail("Unexpected response from ICM runtime.")
+        console.log(result.message)
     } catch (error) {
         if (error instanceof Error && error.name === "AbortError") {
             fail("ICM runtime unavailable.")

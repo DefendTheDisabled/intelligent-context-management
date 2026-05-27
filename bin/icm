@@ -1,2 +1,2 @@
 #!/usr/bin/env sh
-exec node "$ICM_CLI" "$@"
+exec "$ICM_RUNTIME" "$ICM_CLI" "$@"

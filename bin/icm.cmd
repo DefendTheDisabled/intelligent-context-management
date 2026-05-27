@@ -1,1 +1,1 @@
-@node "%ICM_CLI%" %*
+@"%ICM_RUNTIME%" "%ICM_CLI%" %*

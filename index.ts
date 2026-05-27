@@ -13,6 +13,7 @@ import {
     createTextCompleteHandler,
 } from "./lib/hooks"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
+import { createIcmIpcServer } from "./lib/ipc-server"
 
 type ShellEnvHook = (
     input: { cwd: string; sessionID?: string; callID?: string },
@@ -31,10 +32,10 @@ const plugin: Plugin = (async (ctx) => {
     }
 
     const logger = new Logger(config.debug)
-    const serverUrl = ctx.serverUrl?.origin ?? ""
     const pluginDir = dirname(fileURLToPath(import.meta.url))
     const cliPath = join(pluginDir, "lib", "cli.js")
     const shimDir = join(pluginDir, "..", "bin")
+    const runtimePath = process.execPath
 
     // Per-session state isolation: Map<sessionID, SessionState>
     // replaces singleton state for multi-session support.
@@ -68,9 +69,17 @@ const plugin: Plugin = (async (ctx) => {
         configureClientAuth(ctx.client)
     }
 
+    const ipcServer = createIcmIpcServer({
+        client: ctx.client,
+        sessions,
+        config,
+        logger,
+    })
+
     logger.info("ICM initialized", {
         strategies: config.strategies,
         disabledAgents,
+        ipcUrl: ipcServer.url,
     })
 
     return {
@@ -163,11 +172,11 @@ const plugin: Plugin = (async (ctx) => {
         ) => {
             if (!input.sessionID) return
             if (!sessions.has(input.sessionID)) return
-            if (!serverUrl) return
 
             output.env.ICM_SESSION_ID = input.sessionID
-            output.env.ICM_SERVER_URL = serverUrl
-            output.env.ICM_DIRECTORY = ctx.directory
+            output.env.ICM_IPC_URL = ipcServer.url
+            output.env.ICM_IPC_TOKEN = ipcServer.token
+            output.env.ICM_RUNTIME = runtimePath
             output.env.ICM_CLI = cliPath
 
             const existingPath = output.env.PATH ?? process.env.PATH ?? ""

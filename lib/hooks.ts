@@ -12,7 +12,7 @@ import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
-import { ICM_CLI_COMMANDS, ICM_CLI_MARKER, type CommandResult } from "./commands/types"
+import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
@@ -713,14 +713,12 @@ export function createCommandExecuteHandler(
                 await restoreFromPersistence(state, input.sessionID, logger)
             }
 
-            const rawArgs = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
-            const isCliInvocation = rawArgs[0] === ICM_CLI_MARKER
-            const args = isCliInvocation ? rawArgs.slice(1) : rawArgs
+            const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
             const subcommand = args[0]?.toLowerCase() || ""
             const _subArgs = args.slice(1)
             const isCliOnlyCommand = CLI_COMMAND_SET.has(subcommand)
 
-            if (isCliOnlyCommand && !isCliInvocation) {
+            if (isCliOnlyCommand) {
                 const message = `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
                 await sendIgnoredMessage(
                     client,
@@ -731,23 +729,6 @@ export function createCommandExecuteHandler(
                 )
                 logger.info("CLI-only command rejected from slash-command path", { subcommand })
                 throw new Error(getCliCommandSentinel(subcommand))
-            }
-
-            if (isCliOnlyCommand && !realState) {
-                const message = "ICM not active for this session."
-                await sendIgnoredMessage(
-                    client,
-                    input.sessionID,
-                    message,
-                    getCurrentParams(state, messages, logger),
-                    logger,
-                )
-                logger.info("CLI command rejected — no managed session state", { subcommand })
-                throw new Error(getCliCommandSentinel(subcommand))
-            }
-
-            if (isCliOnlyCommand) {
-                state = realState!
             }
 
             if (subcommand === "context") {
