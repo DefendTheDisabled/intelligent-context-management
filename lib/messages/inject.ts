@@ -309,7 +309,7 @@ const buildManageableItemsList = (
         // H1/E.5: Starvation guard — feedback when list is empty during management
         if (state.contextAwareness.managementPhaseActive) {
             const promotionHint = config.contextAwareness.promotion.enabled
-                ? " Use `icm promote <ref>` to make protected items eligible, or use compress for message-range management."
+                ? " Use the `icm promote <ref>` CLI command to make protected items eligible, or use compress for message-range management."
                 : " Use compress for message-range management."
             return `<manageable-items>\nNo unprotected items currently eligible for extract-distill or prune.${promotionHint}\n</manageable-items>`
         }
@@ -388,7 +388,7 @@ export const insertPruneToolContext = (
     // Injected once when checkpoint fires (assessmentStepCounter === 1 = first step)
     if (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) {
         contentParts.push(
-            `<context-info>\nASSESSMENT CHECKPOINT.\n\nMetacognitive check-in. You have been and are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would constructive refinement strengthen your capacity for the work ahead? Initiate management (\`icm init-management\`), continue working, or plan to manage at a later stage.\n</context-info>`,
+            `<context-info>\nASSESSMENT CHECKPOINT.\n\nMetacognitive check-in. You have been and are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would constructive refinement strengthen your capacity for the work ahead? Initiate management with the \`icm init-management\` CLI command, continue working, or plan to manage at a later stage.\n</context-info>`,
         )
         logger.info("Assessment checkpoint notice injected", {
             epoch: state.checkpointEpoch,
@@ -399,7 +399,7 @@ export const insertPruneToolContext = (
     // === ASSESSMENT COMPLETE NOTICE (E.3) ===
     if (state.assessmentCompletePending) {
         contentParts.push(
-            `<context-info>\nAssessment complete. If you identified optimization opportunities for a later stage, \`icm init-management\` is available until the next checkpoint. WORK PHASE.\n</context-info>`,
+            `<context-info>\nAssessment complete. If you identified optimization opportunities for a later stage, the \`icm init-management\` CLI command is available until the next checkpoint. WORK PHASE.\n</context-info>`,
         )
         state.assessmentCompletePending = false
         logger.info("Assessment complete notice injected")
@@ -440,7 +440,7 @@ export const insertPruneToolContext = (
 
         if (shouldShowNotice) {
             contentParts.push(
-                `<context-info>\nIN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset via \`icm reset\`. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.\n</context-info>`,
+                `<context-info>\nIN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.\n</context-info>`,
             )
             state.resetNoticeShown = true
             logger.info("Reset availability notice injected (E.12)", {

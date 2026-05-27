@@ -1,4 +1,6 @@
 import type { Plugin } from "@opencode-ai/plugin"
+import { dirname, join, delimiter } from "path"
+import { fileURLToPath } from "url"
 import { getConfig } from "./lib/config"
 import { Logger } from "./lib/logger"
 import { createSessionState, isSubAgentSession, restoreFromPersistence } from "./lib/state"
@@ -12,6 +14,15 @@ import {
 } from "./lib/hooks"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 
+type ShellEnvHook = (
+    input: { cwd: string; sessionID?: string; callID?: string },
+    output: { env: Record<string, string> },
+) => Promise<void>
+
+type PluginHooksWithShellEnv = Awaited<ReturnType<Plugin>> & {
+    "shell.env"?: ShellEnvHook
+}
+
 const plugin: Plugin = (async (ctx) => {
     const config = getConfig(ctx)
 
@@ -20,6 +31,10 @@ const plugin: Plugin = (async (ctx) => {
     }
 
     const logger = new Logger(config.debug)
+    const serverUrl = ctx.serverUrl?.origin ?? ""
+    const pluginDir = dirname(fileURLToPath(import.meta.url))
+    const cliPath = join(pluginDir, "lib", "cli.js")
+    const shimDir = join(pluginDir, "..", "bin")
 
     // Per-session state isolation: Map<sessionID, SessionState>
     // replaces singleton state for multi-session support.
@@ -142,6 +157,23 @@ const plugin: Plugin = (async (ctx) => {
             ctx.directory,
         ),
 
+        "shell.env": async (
+            input: { cwd: string; sessionID?: string; callID?: string },
+            output: { env: Record<string, string> },
+        ) => {
+            if (!input.sessionID) return
+            if (!sessions.has(input.sessionID)) return
+            if (!serverUrl) return
+
+            output.env.ICM_SESSION_ID = input.sessionID
+            output.env.ICM_SERVER_URL = serverUrl
+            output.env.ICM_DIRECTORY = ctx.directory
+            output.env.ICM_CLI = cliPath
+
+            const existingPath = output.env.PATH ?? process.env.PATH ?? ""
+            output.env.PATH = shimDir + delimiter + existingPath
+        },
+
         tool: {
             ...(config.tools.distill.permission !== "deny" && {
                 "extract-distill": createDistillTool({
@@ -194,7 +226,7 @@ const plugin: Plugin = (async (ctx) => {
                 prune: config.tools.prune.permission,
             } as typeof permission
         },
-    }
+    } satisfies PluginHooksWithShellEnv
 }) satisfies Plugin
 
 export default plugin

@@ -17,6 +17,7 @@ import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 import { sendIgnoredMessage } from "../ui/notification"
 import { getCurrentParams } from "../strategies/utils"
+import type { CommandResult } from "./types"
 
 export interface InitManagementContext {
     client: any
@@ -27,7 +28,7 @@ export interface InitManagementContext {
     messages: WithParts[]
 }
 
-export async function handleInitManagement(ctx: InitManagementContext): Promise<void> {
+export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
     const { client, state, config, logger, sessionId, messages } = ctx
     const params = getCurrentParams(state, messages, logger)
 
@@ -38,7 +39,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         const message = "init-management unavailable: already in management phase."
         await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("init-management rejected — already in management phase")
-        return
+        return { success: false, message }
     }
 
     // Epoch rate limit — one use per accumulation interval (§8.4)
@@ -65,7 +66,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
             remaining,
             accumulationCounter: state.accumulationCounter,
         })
-        return
+        return { success: false, message }
     }
 
     // === STATE TRANSITION ===
@@ -93,4 +94,5 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     // E.8: Success message — brief confirmation; hook injects operational content
     const message = "Management phase initiated."
     await sendIgnoredMessage(client, sessionId, message, params, logger)
+    return { success: true, message }
 }

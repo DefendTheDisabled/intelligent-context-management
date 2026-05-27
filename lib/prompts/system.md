@@ -15,6 +15,11 @@ The environment provides a `<manageable-items>` list showing what can be managed
 
 Protected and managed tool outputs do not appear in the manageable-items list. If your assessment identifies protected content that would genuinely benefit from optimization, `icm promote <ref> [<ref> ...]` makes items eligible for the current management phase. Batch promotions in one call. A message ref (e.g., `icm promote msg0012`) promotes all protected tool parts in that message. Promotion is an intentional decision requiring the same deliberation as any irreversible operation — promoted items return to protected status when management concludes.
 
+ICM CLI commands are terminal commands invoked via Bash. The environment is preconfigured.
+
+- `icm init-management` — enter management phase (after assessment or at user direction)
+- `icm promote <ref> [<ref> ...]` — make protected items eligible during management
+
 ## Context Value
 
 Context earns its place by serving your problem-solving:

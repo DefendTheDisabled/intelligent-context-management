@@ -27,6 +27,7 @@ import {
     extractFragment,
     extractParameterKey,
 } from "../messages/utils"
+import type { CommandResult } from "./types"
 
 export interface PromoteContext {
     client: any
@@ -38,45 +39,30 @@ export interface PromoteContext {
     args: string[]
 }
 
-export async function handlePromote(ctx: PromoteContext): Promise<void> {
+export async function handlePromote(ctx: PromoteContext): Promise<CommandResult> {
     const { client, state, config, logger, sessionId, messages, args } = ctx
     const params = getCurrentParams(state, messages, logger)
 
     // === Whole-command validation (§E.9) ===
     if (!state.contextAwareness.managementPhaseActive) {
-        await sendIgnoredMessage(
-            client,
-            sessionId,
-            "Promotion requires active management phase.",
-            params,
-            logger,
-        )
+        const message = "Promotion requires active management phase."
+        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("promote rejected — not in management phase")
-        return
+        return { success: false, message }
     }
 
     if (!config.contextAwareness.promotion.enabled) {
-        await sendIgnoredMessage(
-            client,
-            sessionId,
-            "Promotion is disabled in the current configuration.",
-            params,
-            logger,
-        )
+        const message = "Promotion is disabled in the current configuration."
+        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("promote rejected — promotion disabled")
-        return
+        return { success: false, message }
     }
 
     if (args.length === 0) {
-        await sendIgnoredMessage(
-            client,
-            sessionId,
-            "No refs provided. Usage: icm promote <ref> [<ref> ...]",
-            params,
-            logger,
-        )
+        const message = "No refs provided. Usage: icm promote <ref> [<ref> ...]"
+        await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("promote rejected — no refs provided")
-        return
+        return { success: false, message }
     }
 
     // === Process each ref ===
@@ -108,6 +94,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<void> {
         successes: successes.length,
         failures: failures.length,
     })
+    return { success: failures.length === 0, message: output }
 }
 
 // === Internal helpers ===

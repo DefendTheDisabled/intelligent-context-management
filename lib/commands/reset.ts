@@ -20,6 +20,7 @@ import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 import { sendIgnoredMessage } from "../ui/notification"
 import { getCurrentParams } from "../strategies/utils"
+import type { CommandResult } from "./types"
 
 export interface ResetContext {
     client: any
@@ -30,7 +31,7 @@ export interface ResetContext {
     messages: WithParts[]
 }
 
-export async function handleReset(ctx: ResetContext): Promise<void> {
+export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     const { client, state, config, logger, sessionId, messages } = ctx
     const params = getCurrentParams(state, messages, logger)
 
@@ -41,7 +42,7 @@ export async function handleReset(ctx: ResetContext): Promise<void> {
         const message = "icm reset unavailable: reset already active."
         await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("reset rejected — already active")
-        return
+        return { success: false, message }
     }
 
     // Reset disabled in config
@@ -49,7 +50,7 @@ export async function handleReset(ctx: ResetContext): Promise<void> {
         const message = "In-session reset is disabled in the current configuration."
         await sendIgnoredMessage(client, sessionId, message, params, logger)
         logger.info("reset rejected — disabled in config")
-        return
+        return { success: false, message }
     }
 
     // User-directed reset is always valid per §13.5.2, so no further
@@ -87,4 +88,5 @@ export async function handleReset(ctx: ResetContext): Promise<void> {
     const message =
         "In-session reset initiated. All content eligible for management. Hard floor suspended. Review context, plan management in batches, execute in close sequence."
     await sendIgnoredMessage(client, sessionId, message, params, logger)
+    return { success: true, message }
 }

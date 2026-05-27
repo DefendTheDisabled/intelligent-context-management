@@ -14,9 +14,9 @@ Constructive refinement transforms accumulated context into higher-signal, forwa
 form — through targeted extraction, synthesis, or release. Context that already serves your
 trajectory requires no intervention at any utilization level.
 
-If specific refinement would serve your work, enter management phase via `icm init-management`
-— the `<manageable-items>` list surfaces to support your planning. If your context serves your
-trajectory, continue working. If optimization would better serve a later stage, plan
+If specific refinement would serve your work, enter management phase via the `icm init-management`
+CLI command — the `<manageable-items>` list surfaces to support your planning. If your context
+serves your trajectory, continue working. If optimization would better serve a later stage, plan
 accordingly and use `icm init-management` when the time comes. Use it ONLY: (1) at user
 direction, or (2) when your assessment concludes that context optimization would serve your
 work. One use per accumulation interval.

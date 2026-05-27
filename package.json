@@ -69,6 +69,7 @@
     },
     "files": [
         "dist/",
+        "bin/",
         "README.md",
         "LICENSE"
     ]

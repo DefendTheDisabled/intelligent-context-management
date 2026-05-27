@@ -12,10 +12,13 @@ import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
+import { ICM_CLI_COMMANDS, ICM_CLI_MARKER, type CommandResult } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage } from "./shared-utils"
+import { sendIgnoredMessage } from "./ui/notification"
+import { getCurrentParams } from "./strategies/utils"
 
 /**
  * Extract token usage from the last assistant message and update context awareness state.
@@ -671,6 +674,11 @@ export function createTextCompleteHandler() {
     }
 }
 
+const CLI_COMMAND_SET = new Set<string>(ICM_CLI_COMMANDS)
+
+const getCliCommandSentinel = (subcommand: string): string =>
+    `__ICM_${subcommand.toUpperCase().replace(/-/g, "_")}_HANDLED__`
+
 export function createCommandExecuteHandler(
     client: any,
     sessions: Map<string, SessionState>,
@@ -696,7 +704,8 @@ export function createCommandExecuteHandler(
             // before chat.message, or session is not ICM-managed), create a
             // temporary state for diagnostic output WITHOUT adding to the Map.
             // This prevents /icm commands from bypassing the enablement gate.
-            let state = sessions.get(input.sessionID)
+            const realState = sessions.get(input.sessionID)
+            let state = realState
             if (!state) {
                 state = createSessionState()
                 state.sessionId = input.sessionID
@@ -704,9 +713,42 @@ export function createCommandExecuteHandler(
                 await restoreFromPersistence(state, input.sessionID, logger)
             }
 
-            const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
+            const rawArgs = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
+            const isCliInvocation = rawArgs[0] === ICM_CLI_MARKER
+            const args = isCliInvocation ? rawArgs.slice(1) : rawArgs
             const subcommand = args[0]?.toLowerCase() || ""
             const _subArgs = args.slice(1)
+            const isCliOnlyCommand = CLI_COMMAND_SET.has(subcommand)
+
+            if (isCliOnlyCommand && !isCliInvocation) {
+                const message = `${subcommand} is a CLI command for agents. Instruct the agent if you want management initiated.`
+                await sendIgnoredMessage(
+                    client,
+                    input.sessionID,
+                    message,
+                    getCurrentParams(state, messages, logger),
+                    logger,
+                )
+                logger.info("CLI-only command rejected from slash-command path", { subcommand })
+                throw new Error(getCliCommandSentinel(subcommand))
+            }
+
+            if (isCliOnlyCommand && !realState) {
+                const message = "ICM not active for this session."
+                await sendIgnoredMessage(
+                    client,
+                    input.sessionID,
+                    message,
+                    getCurrentParams(state, messages, logger),
+                    logger,
+                )
+                logger.info("CLI command rejected — no managed session state", { subcommand })
+                throw new Error(getCliCommandSentinel(subcommand))
+            }
+
+            if (isCliOnlyCommand) {
+                state = realState!
+            }
 
             if (subcommand === "context") {
                 await handleContextCommand({
@@ -746,7 +788,7 @@ export function createCommandExecuteHandler(
 
             if (subcommand === "init-management") {
                 const { handleInitManagement } = await import("./commands/init-management")
-                await handleInitManagement({
+                const result: CommandResult = await handleInitManagement({
                     client,
                     state,
                     config,
@@ -754,12 +796,13 @@ export function createCommandExecuteHandler(
                     sessionId: input.sessionID,
                     messages,
                 })
+                logger.debug("init-management command result", { success: result.success })
                 throw new Error("__ICM_INIT_MANAGEMENT_HANDLED__")
             }
 
             if (subcommand === "promote") {
                 const { handlePromote } = await import("./commands/promote")
-                await handlePromote({
+                const result: CommandResult = await handlePromote({
                     client,
                     state,
                     config,
@@ -768,12 +811,13 @@ export function createCommandExecuteHandler(
                     messages,
                     args: _subArgs,
                 })
+                logger.debug("promote command result", { success: result.success })
                 throw new Error("__ICM_PROMOTE_HANDLED__")
             }
 
             if (subcommand === "reset") {
                 const { handleReset } = await import("./commands/reset")
-                await handleReset({
+                const result: CommandResult = await handleReset({
                     client,
                     state,
                     config,
@@ -781,6 +825,7 @@ export function createCommandExecuteHandler(
                     sessionId: input.sessionID,
                     messages,
                 })
+                logger.debug("reset command result", { success: result.success })
                 throw new Error("__ICM_RESET_HANDLED__")
             }
 
