@@ -351,6 +351,8 @@ export function updateContextUsage(
                 accumulationCounter: state.accumulationCounter,
                 resolvedMode: state.resolvedMode,
                 effectiveAccumulationInterval: accumulationInterval,
+                managementPhaseThreshold,
+                criticalThreshold: config.contextAwareness.thresholds.critical,
                 breakdown: { inputTokens, cacheRead, cacheWrite, outputTokens, reasoning },
             })
             return
