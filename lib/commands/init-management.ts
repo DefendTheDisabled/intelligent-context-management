@@ -41,6 +41,17 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         return { success: false, message }
     }
 
+    // B2 (§8.3 step 1, Addendum A.1): activation precondition. ICM must have activated via a
+    // prior assessment checkpoint or capacity threshold — init-management is NOT an activation
+    // event. Checked BEFORE the epoch limit per §8.3 ordering. No user-directed bypass: user
+    // direction overrides the agent's discretion, not the system's precondition (§8.2).
+    if (!state.contextAwareness.activated) {
+        const message =
+            "init-management unavailable: no assessment checkpoint or capacity-threshold event has occurred yet."
+        logger.info("init-management rejected — not activated")
+        return { success: false, message }
+    }
+
     // Epoch rate limit — one use per accumulation interval (§8.4)
     if (state.initManagementUsedThisEpoch) {
         // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage).
@@ -76,13 +87,8 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         state.assessmentCompletePending = false
     }
 
-    // Enter management phase
-    // Event-driven activation: init-management activates ICM if not already
-    // (handles direct init-management without prior checkpoint — F50)
-    if (!state.contextAwareness.activated) {
-        state.contextAwareness.activated = true
-        logger.info("ICM activated — init-management event")
-    }
+    // Enter management phase. No self-activation — activation is a precondition (B2);
+    // init-management is NOT an activation event (§8.3, Addendum A.1).
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "optimization-checkpoint"
     state.initManagementUsedThisEpoch = true
