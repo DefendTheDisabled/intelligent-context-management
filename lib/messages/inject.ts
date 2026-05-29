@@ -481,6 +481,8 @@ export const insertPruneToolContext = (
                 state.manageableIdMapFrozen = false
                 state.lastExitTier = null
                 state.phaseHadManagementTool = false
+                state.managementListInjected = false // B4 / §13.5.5
+                state.cliManagementOccurredLastStep = false // C1 / §13.5.5 (defensive)
 
                 // E.4: Management complete notice (uses pre-reset cycle count)
                 contentParts.push(wrapCooldownMessage(cycleCount))
@@ -492,8 +494,11 @@ export const insertPruneToolContext = (
             } else {
                 // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
 
+                // Capture before any reset — drives both cycle accounting and the C2 notice.
+                const hadManagementTool = state.phaseHadManagementTool
+
                 // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
-                if (state.phaseHadManagementTool) {
+                if (hadManagementTool) {
                     state.contextAwareness.managementCycleCount++
                 }
                 const cycleCount = state.contextAwareness.managementCycleCount
@@ -519,6 +524,8 @@ export const insertPruneToolContext = (
                 state.manageableIdMapFrozen = false
                 state.lastExitTier = null
                 state.phaseHadManagementTool = false
+                state.managementListInjected = false // B4: re-arm list inject-once for next phase
+                state.cliManagementOccurredLastStep = false // C1: defensive (normally consumed each step)
 
                 if (exitTier === 1) {
                     // E.7: Hard-floor exit — distinct notice per SPEC E.7
@@ -527,6 +534,13 @@ export const insertPruneToolContext = (
                     contentParts.push(
                         `<context-info>\nManagement phase has reached the per-cycle retention floor. Context refined for the work ahead. WORK PHASE.\n</context-info>`,
                     )
+                } else if (!hadManagementTool) {
+                    // C2 / E.4b: No-tool exit — agent entered management (init-management or
+                    // capacity) but no management tool succeeded. Neutral close; no cycle count
+                    // (managementCycleCount did not increment, §3.6) — "cycle 0 complete" is invalid.
+                    contentParts.push(
+                        `<context-info>\nManagement phase closed. WORK PHASE.\n</context-info>`,
+                    )
                 } else {
                     // E.4: Normal management complete notice
                     contentParts.push(wrapCooldownMessage(cycleCount))
@@ -534,6 +548,7 @@ export const insertPruneToolContext = (
                 logger.info("Management cycle complete", {
                     cycleCount,
                     exitPct,
+                    hadManagementTool,
                 })
             }
         } else {
@@ -557,9 +572,16 @@ export const insertPruneToolContext = (
 
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
-            // §3.7: Manageable-items list is ONLY injected during management phase.
-            // Work phase and assessment checkpoint receive context status and notices only.
-            if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
+            // §3.7/§13.4 (B4): Manageable-items list injected ONCE at management phase entry,
+            // not re-injected each step. The frozen map supports compound-ref resolution for the
+            // whole phase; `icm promote` confirmations supplement the list when items are added.
+            // The starvation guard (E.5) likewise fires once at entry — it lives inside
+            // buildManageableItemsList, so gating the whole call+push covers it.
+            if (
+                pruneOrDistillEnabled &&
+                state.contextAwareness.managementPhaseActive &&
+                !state.managementListInjected
+            ) {
                 const manageableItemsList = buildManageableItemsList(
                     state,
                     config,
@@ -569,6 +591,7 @@ export const insertPruneToolContext = (
                 if (manageableItemsList) {
                     contentParts.push(manageableItemsList)
                 }
+                state.managementListInjected = true
             }
         }
     }
