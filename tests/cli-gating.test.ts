@@ -448,3 +448,84 @@ describe("manageable-items list injected once (B4)", () => {
         assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
 })
+
+// ================================================================
+// D2: both cooldown branches route through exitManagementPhase
+// ================================================================
+describe("D2: exitManagementPhase shared by both cooldown branches", () => {
+    const read13 = (s: any) => ({
+        cooldownPending: s.cooldownPending,
+        managementPhaseActive: s.contextAwareness.managementPhaseActive,
+        managementPhaseShown: s.contextAwareness.managementPhaseShown,
+        stepsSinceManagement: s.stepsSinceManagement,
+        promotedCallIdsSize: s.promotedCallIds.size,
+        nudgePrimedThisPhase: s.nudgePrimedThisPhase,
+        phaseReason: s.phaseReason,
+        manageableIdMapSize: s.manageableIdMap.size,
+        manageableIdMapFrozen: s.manageableIdMapFrozen,
+        lastExitTier: s.lastExitTier,
+        phaseHadManagementTool: s.phaseHadManagementTool,
+        managementListInjected: s.managementListInjected,
+        cliManagementOccurredLastStep: s.cliManagementOccurredLastStep,
+    })
+    const CANONICAL = {
+        cooldownPending: false,
+        managementPhaseActive: false,
+        managementPhaseShown: false,
+        stepsSinceManagement: 0,
+        promotedCallIdsSize: 0,
+        nudgePrimedThisPhase: false,
+        phaseReason: null,
+        manageableIdMapSize: 0,
+        manageableIdMapFrozen: false,
+        lastExitTier: null,
+        phaseHadManagementTool: false,
+        managementListInjected: false,
+        cliManagementOccurredLastStep: false,
+    }
+
+    // A management phase at exit, with every shared field dirty.
+    function dirtyExitState(): any {
+        const s = createSessionState()
+        s.contextAwareness.activated = true
+        s.contextAwareness.managementPhaseActive = true
+        s.contextAwareness.managementPhaseShown = true
+        s.cooldownPending = true
+        s.phaseHadManagementTool = true
+        s.lastExitTier = 2
+        s.managementListInjected = true
+        s.promotedCallIds.add("toolu_z")
+        s.manageableIdMap.set("msg0001-aaaaaa", "toolu_z")
+        s.manageableIdMapFrozen = true
+        s.nudgePrimedThisPhase = true
+        s.stepsSinceManagement = 4
+        s.cliManagementOccurredLastStep = true
+        s.modelContextLimit = 1_000_000
+        s.contextAwareness.usableCapacity = 1_000_000
+        s.contextAwareness.lastTokenCount = 500_000
+        s.contextAwareness.lastUsagePct = 50
+        return s
+    }
+
+    it("reset-completion and normal-cooldown leave the 13 shared fields identical + canonical", () => {
+        // Normal cooldown exit (this is also the capacity-path exit — P3 oracle).
+        const normal = dirtyExitState()
+        normal.resetActive = false
+        normal.phaseReason = "capacity-threshold"
+        insertPruneToolContext(normal, makeConfig(), noopLogger, [makeUserMessage("u_n")])
+
+        // Reset-completion exit.
+        const reset = dirtyExitState()
+        reset.resetActive = true
+        reset.allPromoted = true
+        reset.phaseReason = "in-session-reset"
+        insertPruneToolContext(reset, makeConfig(), noopLogger, [makeUserMessage("u_r")])
+
+        assert.deepEqual(
+            read13(normal),
+            read13(reset),
+            "both branches canonicalize the 13 shared fields identically",
+        )
+        assert.deepEqual(read13(normal), CANONICAL, "and match the canonical post-exit state")
+    })
+})

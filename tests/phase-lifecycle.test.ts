@@ -1,0 +1,98 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState } from "../lib/state/state.js"
+import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
+
+// The 13 fields exitManagementPhase canonicalizes (D2 shared cleanup).
+function read13(state: any) {
+    return {
+        cooldownPending: state.cooldownPending,
+        managementPhaseActive: state.contextAwareness.managementPhaseActive,
+        managementPhaseShown: state.contextAwareness.managementPhaseShown,
+        stepsSinceManagement: state.stepsSinceManagement,
+        promotedCallIdsSize: state.promotedCallIds.size,
+        nudgePrimedThisPhase: state.nudgePrimedThisPhase,
+        phaseReason: state.phaseReason,
+        manageableIdMapSize: state.manageableIdMap.size,
+        manageableIdMapFrozen: state.manageableIdMapFrozen,
+        lastExitTier: state.lastExitTier,
+        phaseHadManagementTool: state.phaseHadManagementTool,
+        managementListInjected: state.managementListInjected,
+        cliManagementOccurredLastStep: state.cliManagementOccurredLastStep,
+    }
+}
+
+const CANONICAL = {
+    cooldownPending: false,
+    managementPhaseActive: false,
+    managementPhaseShown: false,
+    stepsSinceManagement: 0,
+    promotedCallIdsSize: 0,
+    nudgePrimedThisPhase: false,
+    phaseReason: null,
+    manageableIdMapSize: 0,
+    manageableIdMapFrozen: false,
+    lastExitTier: null,
+    phaseHadManagementTool: false,
+    managementListInjected: false,
+    cliManagementOccurredLastStep: false,
+}
+
+// A state with every one of the 13 shared fields set to a non-canonical value.
+function dirtyState(): any {
+    const state = createSessionState()
+    state.cooldownPending = true
+    state.contextAwareness.managementPhaseActive = true
+    state.contextAwareness.managementPhaseShown = true
+    state.stepsSinceManagement = 5
+    state.promotedCallIds.add("toolu_x")
+    state.nudgePrimedThisPhase = true
+    state.phaseReason = "capacity-threshold"
+    state.manageableIdMap.set("msg0001-aaaaaa", "toolu_x")
+    state.manageableIdMapFrozen = true
+    state.lastExitTier = 3
+    state.phaseHadManagementTool = true
+    state.managementListInjected = true
+    state.cliManagementOccurredLastStep = true
+    return state
+}
+
+describe("exitManagementPhase (D2 shared cleanup)", () => {
+    it("canonicalizes all 13 phase-exit fields", () => {
+        const state = dirtyState()
+        exitManagementPhase(state)
+        assert.deepEqual(read13(state), CANONICAL)
+    })
+
+    it("does NOT touch reset-specific, cycle-count, or per-turn fields", () => {
+        const state = dirtyState()
+        // Fields that MUST stay inline at call sites / are per-turn — helper must not clear them.
+        state.allPromoted = true
+        state.resetActive = true
+        state.contextAwareness.managementCycleCount = 4
+        state.capacityManagementOccurred = true
+        state.initManagementUsedThisEpoch = true
+        state.accumulationCounter = 12345
+        state.resetNoticeShown = true
+        state.contextAwareness.activated = true
+        state.turnHadSuccessfulManagement = true // per-turn (drives Tier-2), intentionally excluded
+        state.turnBoundaryExit = true // per-turn signal, not part of the shared phase-exit set
+
+        exitManagementPhase(state)
+
+        assert.equal(state.allPromoted, true, "allPromoted untouched (reset-specific)")
+        assert.equal(state.resetActive, true, "resetActive untouched (reset-specific)")
+        assert.equal(state.contextAwareness.managementCycleCount, 4, "cycle count untouched")
+        assert.equal(state.capacityManagementOccurred, true, "untouched")
+        assert.equal(state.initManagementUsedThisEpoch, true, "untouched")
+        assert.equal(state.accumulationCounter, 12345, "untouched")
+        assert.equal(state.resetNoticeShown, true, "untouched")
+        assert.equal(state.contextAwareness.activated, true, "activated untouched")
+        assert.equal(
+            state.turnHadSuccessfulManagement,
+            true,
+            "per-turn field NOT cleared by phase exit (intentional — drives Tier-2 closure)",
+        )
+        assert.equal(state.turnBoundaryExit, true, "per-turn signal not in shared phase-exit set")
+    })
+})

@@ -12,6 +12,7 @@ import {
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage } from "../shared-utils"
+import { exitManagementPhase } from "../state/phase-lifecycle"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -469,20 +470,8 @@ export const insertPruneToolContext = (
                 state.assessmentCheckpointActive = false // belt-and-suspenders
                 state.resetNoticeShown = false // allow re-trigger after reset
 
-                // Normal phase-exit cleanup
-                state.cooldownPending = false
-                state.contextAwareness.managementPhaseActive = false
-                state.contextAwareness.managementPhaseShown = false
-                state.stepsSinceManagement = 0
-                state.promotedCallIds.clear()
-                state.nudgePrimedThisPhase = false
-                state.phaseReason = null
-                state.manageableIdMap.clear()
-                state.manageableIdMapFrozen = false
-                state.lastExitTier = null
-                state.phaseHadManagementTool = false
-                state.managementListInjected = false // B4 / §13.5.5
-                state.cliManagementOccurredLastStep = false // C1 / §13.5.5 (defensive)
+                // Shared phase-exit cleanup (D2) — see exitManagementPhase
+                exitManagementPhase(state)
 
                 // E.4: Management complete notice (uses pre-reset cycle count)
                 contentParts.push(wrapCooldownMessage(cycleCount))
@@ -509,23 +498,12 @@ export const insertPruneToolContext = (
                     state.capacityManagementOccurred = true
                 }
 
-                // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4)
+                // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4).
+                // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.
                 const exitTier = state.lastExitTier
 
-                state.cooldownPending = false
-                state.contextAwareness.managementPhaseActive = false
-                state.contextAwareness.managementPhaseShown = false // Re-arm for next cycle entry
-                state.stepsSinceManagement = 0
-                // v2 phase exit cleanup
-                state.promotedCallIds.clear()
-                state.nudgePrimedThisPhase = false
-                state.phaseReason = null
-                state.manageableIdMap.clear()
-                state.manageableIdMapFrozen = false
-                state.lastExitTier = null
-                state.phaseHadManagementTool = false
-                state.managementListInjected = false // B4: re-arm list inject-once for next phase
-                state.cliManagementOccurredLastStep = false // C1: defensive (normally consumed each step)
+                // Shared phase-exit cleanup (D2) — see exitManagementPhase
+                exitManagementPhase(state)
 
                 if (exitTier === 1) {
                     // E.7: Hard-floor exit — distinct notice per SPEC E.7
