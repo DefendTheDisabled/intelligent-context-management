@@ -50,16 +50,52 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         return { success: false, message }
     }
 
-    // User-directed reset is always valid per §13.5.2, so no further
-    // trigger criteria checks needed — user direction is always valid.
+    // B3 (§13.5.3, E.13): criteria gate. resetNoticeShown is the single source of truth —
+    // it is set only when the E.12 notice fired (criteria met, §13.5.2). There is NO
+    // user-directed bypass: the handler enforces criteria for ALL invocations. This gate
+    // also guarantees the agent saw the E.12 state-persistence MUST before any reset proceeds.
+    if (!state.resetNoticeShown) {
+        const message =
+            "icm reset unavailable: reset criteria not yet met. Continue with normal management."
+        logger.info("reset rejected — criteria not met (resetNoticeShown false)")
+        return { success: false, message }
+    }
+
+    // Invariant: a reset should not be initiated mid-cooldown — the prior injection should
+    // have consumed cooldownPending. Surface a violation rather than silently overriding.
+    if (state.cooldownPending) {
+        logger.warn("INVARIANT: cooldownPending true at reset command time", {
+            cooldownPending: state.cooldownPending,
+        })
+    }
 
     // === STATE TRANSITION (§13.5.3) ===
 
-    // Step 1: allPromoted — bypasses all protection checks
+    // A3: rebuild the frozen manageable map under all-promote. Clearing the frozen flag
+    // forces buildManageableIdMap to re-run on the next injection with allPromoted active,
+    // so formerly-protected items enter the list. The prune.toolIds skip stays intact, so
+    // pruned/auto-removed content is correctly excluded (P4).
+    state.manageableIdMap.clear()
+    state.manageableIdMapFrozen = false
+    state.promotedCallIds.clear()
+
+    // Step 1: allPromoted — bypasses protected-tool + step-protection checks for EXISTING
+    // content (does NOT resurrect pruned content or auto-removals; file-path safeguards stay — P4)
     state.allPromoted = true
 
-    // Step 2: resetActive — gates reset-specific behavior
+    // Step 2: resetActive — gates reset-specific behavior (and hard-floor suspension)
     state.resetActive = true
+
+    // D1: reset phase-local exit/management state so stale values from a prior management
+    // phase cannot cause premature closure during reset review/planning (defect 4).
+    state.stepsSinceManagement = 0
+    state.turnBoundaryExit = false
+    state.lastExitTier = null
+    state.phaseHadManagementTool = false
+    state.nudgePrimedThisPhase = false
+    state.turnHadSuccessfulManagement = false
+    state.managementListInjected = false
+    state.cliManagementOccurredLastStep = false
 
     // Step 3: Close assessment if active
     if (state.assessmentCheckpointActive) {
@@ -68,12 +104,8 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         state.assessmentCompletePending = false
     }
 
-    // Step 4: Enter management phase
-    // Event-driven activation: reset activates ICM if not already
-    if (!state.contextAwareness.activated) {
-        state.contextAwareness.activated = true
-        logger.info("ICM activated — reset event")
-    }
+    // Step 4: Enter management phase. No self-activation — reset is reachable only after
+    // resetNoticeShown, which requires prior ICM activation (B2/B3 verified foundation).
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "in-session-reset"
 
