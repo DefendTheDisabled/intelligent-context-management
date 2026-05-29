@@ -257,6 +257,12 @@ export function updateContextUsage(
 
                 // EXIT CONDITIONS — evaluated by pure function for testability
                 if (state.contextAwareness.managementPhaseActive) {
+                    // C1 (§3.5): consume the promote-management signal for this step before
+                    // exit evaluation. A successful `icm promote` last step resets the sunset
+                    // counter WITHOUT setting lastStepHadManagementTool (which drives the
+                    // post-management token writeback guard, hooks.ts:94) or managementCycleCount.
+                    const cliManaged = state.cliManagementOccurredLastStep
+                    state.cliManagementOccurredLastStep = false
                     const exitResult = evaluateExitCondition({
                         thresholdPct,
                         managementPhaseThreshold,
@@ -267,6 +273,7 @@ export function updateContextUsage(
                         lastManagementSucceeded: state.lastManagementSucceeded,
                         stepsSinceManagement: state.stepsSinceManagement,
                         sunsetTurns: config.contextAwareness.sunsetSteps,
+                        cliManagementOccurred: cliManaged,
                     })
 
                     // Apply exit result to state

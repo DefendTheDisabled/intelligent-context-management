@@ -21,6 +21,10 @@ export interface ExitEvaluationInput {
     lastManagementSucceeded: boolean
     stepsSinceManagement: number
     sunsetTurns: number
+    /** C1 (§3.5): true for the step after a successful `icm promote`. Resets the within-turn
+     *  sunset counter ONLY — distinct from lastStepHadManagementTool so it does not touch the
+     *  post-management token writeback or managementCycleCount. */
+    cliManagementOccurred: boolean
 }
 
 export interface ExitEvaluationResult {
@@ -49,6 +53,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         lastManagementSucceeded,
         stepsSinceManagement,
         sunsetTurns,
+        cliManagementOccurred,
     } = input
 
     // In-session reset: hard floor (Tier 1) is SUSPENDED by the caller passing
@@ -92,18 +97,23 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     // Sunset counter logic:
     //   - Reset to 0 when agent successfully uses management tool
     //     (requires BOTH per-step detection AND success filter)
+    //   - Reset to 0 on a successful `icm promote` (cliManagementOccurred, C1 §3.5):
+    //     promotion is active management work, so the sunset fallback must not advance
+    //     and force a premature exit before the agent reaches extract-distill/prune/compress.
     //   - Increment when no management tool on last step
     //   - Failed tool attempt: counter neither resets nor increments
     //     (intent-based: attempt keeps phase active, but failed attempt
     //     cannot hold sunset at 0 indefinitely)
     //   - Expire when counter reaches sunsetTurns
     let newSteps = stepsSinceManagement
-    if (lastStepHadManagementTool && lastManagementSucceeded) {
-        newSteps = 0 // Agent resumed management
+    if ((lastStepHadManagementTool && lastManagementSucceeded) || cliManagementOccurred) {
+        newSteps = 0 // Agent resumed management (tool use or successful `icm promote`)
     } else if (!lastStepHadManagementTool) {
         newSteps = stepsSinceManagement + 1
     }
 
+    // shouldSunset stays false when cliManagementOccurred reset newSteps to 0
+    // (0 >= sunsetTurns is false for any positive sunsetTurns).
     const shouldSunset = !lastStepHadManagementTool && newSteps >= sunsetTurns
 
     return {

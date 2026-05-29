@@ -85,6 +85,15 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     // === Format batched result (§E.9) ===
     const output = formatBatchedResult(successes, failures)
 
+    // C1 (§3.5): a successful promote (≥1 item) is active management work. Signal the
+    // exit evaluation (consumed next step) to reset the within-turn sunset counter so the
+    // agent is not forced to exit before reaching extract-distill/prune/compress. This does
+    // NOT set lastStepHadManagementTool/phaseHadManagementTool — promote changes eligibility,
+    // not token count, and does not count as a completed management cycle.
+    if (successes.length >= 1) {
+        state.cliManagementOccurredLastStep = true
+    }
+
     logger.info("promote command completed", {
         successes: successes.length,
         failures: failures.length,
