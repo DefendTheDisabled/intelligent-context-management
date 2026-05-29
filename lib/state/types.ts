@@ -149,4 +149,11 @@ export interface SessionState {
     lastExitTier: number | null
     /** True if at least one management tool succeeded during current management phase. Used for §3.6 cycle count. */
     phaseHadManagementTool: boolean
+    /** True once the manageable-items list has been injected for the current management phase.
+     *  Gates the list to inject ONCE at entry (§3.7/§13.4, B4) — phase-local, not persisted. */
+    managementListInjected: boolean
+    /** True for one step after a successful `icm promote`. Consumed by the exit evaluation to
+     *  reset the within-turn sunset counter without touching token-accounting flags (§3.5, C1).
+     *  Per-step, not persisted. */
+    cliManagementOccurredLastStep: boolean
 }

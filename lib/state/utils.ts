@@ -90,5 +90,7 @@ export function resetOnCompaction(state: SessionState): void {
     state.resetNoticeShown = false
     state.lastExitTier = null
     state.phaseHadManagementTool = false
+    state.managementListInjected = false
+    state.cliManagementOccurredLastStep = false
     // DO NOT RESET: checkpointEpoch, resetCount (session-lifetime diagnostic counters)
 }

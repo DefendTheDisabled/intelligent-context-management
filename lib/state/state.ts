@@ -103,6 +103,8 @@ export function createSessionState(): SessionState {
         resolvedMode: undefined,
         lastExitTier: null,
         phaseHadManagementTool: false,
+        managementListInjected: false,
+        cliManagementOccurredLastStep: false,
     }
 }
 
@@ -171,6 +173,8 @@ export function resetSessionState(state: SessionState): void {
     state.resolvedMode = undefined
     state.lastExitTier = null
     state.phaseHadManagementTool = false
+    state.managementListInjected = false
+    state.cliManagementOccurredLastStep = false
 }
 
 /**
