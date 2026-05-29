@@ -17,6 +17,7 @@ const defaults: ExitEvaluationInput = {
     lastManagementSucceeded: false,
     stepsSinceManagement: 0,
     sunsetTurns: 6,
+    cliManagementOccurred: false,
 }
 
 function input(overrides: Partial<ExitEvaluationInput>): ExitEvaluationInput {
@@ -289,6 +290,72 @@ describe("evaluateExitCondition", () => {
             )
             // Counter resets to 0, AND lastStepHadManagementTool blocks the sunset check
             assert.equal(result.shouldExit, false)
+        })
+    })
+
+    // ================================================================
+    // C1: cliManagementOccurred (successful `icm promote`) resets sunset (§3.5)
+    // ================================================================
+    describe("C1: promote resets sunset counter", () => {
+        it("resets counter to 0 (no tool, below threshold)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: false,
+                    cliManagementOccurred: true,
+                }),
+            )
+            assert.equal(result.newStepsSinceManagement, 0, "promote reset the counter")
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
+        })
+
+        it("suppresses a sunset that would otherwise fire", () => {
+            // Without promote: 5 + 1 = 6 >= 6 → sunset (Tier 3). With promote: reset → no sunset.
+            const withPromote = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: false,
+                    cliManagementOccurred: true,
+                }),
+            )
+            const without = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    stepsSinceManagement: 5,
+                    lastStepHadManagementTool: false,
+                    cliManagementOccurred: false,
+                }),
+            )
+            assert.equal(withPromote.shouldExit, false, "promote suppresses sunset")
+            assert.equal(without.shouldExit, true, "control: sunset fires without promote")
+            assert.equal(without.exitTier, 3)
+        })
+
+        it("does NOT override the hard floor (Tier 1 still wins)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 30, // below floor 40
+                    stepsSinceManagement: 5,
+                    cliManagementOccurred: true,
+                }),
+            )
+            assert.equal(result.exitTier, 1, "hard floor takes priority over promote")
+            assert.equal(result.shouldExit, true)
+        })
+
+        it("does NOT override turn-end closure (Tier 2 still fires)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: 70,
+                    turnBoundaryExit: true,
+                    cliManagementOccurred: true,
+                }),
+            )
+            assert.equal(result.exitTier, 2, "turn boundary still closes")
+            assert.equal(result.shouldExit, true)
         })
     })
 

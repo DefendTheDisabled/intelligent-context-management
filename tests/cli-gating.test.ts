@@ -1,0 +1,450 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState } from "../lib/state/state.js"
+import { handleInitManagement } from "../lib/commands/init-management.js"
+import { handleReset } from "../lib/commands/reset.js"
+import { handlePromote } from "../lib/commands/promote.js"
+import { insertPruneToolContext } from "../lib/messages/inject.js"
+import { extractFragment } from "../lib/messages/utils.js"
+
+// --- Test Helpers ---
+
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+}
+
+// Full-ish config mirroring lib/config.ts defaultConfig for the paths these handlers and
+// insertPruneToolContext touch. Returns a fresh object each call.
+function makeConfig(): any {
+    return {
+        contextAwareness: {
+            enabled: true,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
+            accumulationInterval: { cyclic: 0, optimize: 150_000 },
+            assessmentStepLimit: 6,
+            hardFloor: { enabled: true, retentionPct: 0.5 },
+            promotion: { enabled: true },
+            reset: { enabled: true, cyclicTriggerCount: 4 },
+            sunsetSteps: 6,
+            stepProtection: 4,
+            modeAutoThreshold: 300_000,
+            modelModes: {},
+            agentModes: {},
+            disabledAgents: [],
+        },
+        tools: {
+            settings: {
+                protectedTools: [
+                    "task",
+                    "write",
+                    "edit",
+                    "multiedit",
+                    "apply_patch",
+                    "skill",
+                    "question",
+                ],
+            },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            prune: { permission: "allow" },
+        },
+        strategies: {
+            deduplication: { enabled: true, protectedTools: [] },
+            supersedeWrites: { enabled: false },
+            purgeErrors: { enabled: true, turns: 4, protectedTools: [] },
+        },
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        hostPermissions: { agentToolPermissions: new Map() },
+    }
+}
+
+function makeUserMessage(id: string): any {
+    return {
+        info: { id, sessionID: "ses_test", role: "user", time: { created: Date.now() } },
+        parts: [{ type: "text", text: "user turn", id: id + "_p", messageID: id, sessionID: "ses_test" }],
+    }
+}
+
+function makeAssistantMessage(id: string, parts: any[]): any {
+    return {
+        info: { id, sessionID: "ses_test", role: "assistant", time: { created: Date.now() } },
+        parts,
+    }
+}
+
+// Collect all injected text from any message part (text parts or synthetic tool parts).
+function collectInjectedText(messages: any[]): string {
+    let out = ""
+    for (const m of messages) {
+        for (const p of m.parts || []) {
+            if (typeof p.text === "string") out += "\n" + p.text
+            if (p.state && typeof p.state.output === "string") out += "\n" + p.state.output
+        }
+    }
+    return out
+}
+
+const cmdCtx = (state: any, config: any, messages: any[] = [], args?: string[]): any => ({
+    client: {},
+    state,
+    config,
+    logger: noopLogger,
+    sessionId: "ses_test",
+    messages,
+    ...(args !== undefined ? { args } : {}),
+})
+
+// ================================================================
+// B2: init-management activation precondition (§8.3)
+// ================================================================
+describe("init-management activation precondition (B2)", () => {
+    it("rejected when !activated", async () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = false
+        const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+        assert.equal(result.success, false)
+        assert.match(
+            result.message,
+            /no assessment checkpoint or capacity-threshold event has occurred yet/,
+        )
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.contextAwareness.activated, false, "no self-activation (F50 removed)")
+    })
+
+    it("accepted when activated (normal path intact)", async () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+        assert.equal(result.success, true)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.phaseReason, "optimization-checkpoint")
+        assert.equal(state.initManagementUsedThisEpoch, true)
+    })
+
+    it("rejected when epoch already used (rate limit intact)", async () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.initManagementUsedThisEpoch = true
+        state.resolvedMode = "optimize"
+        const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+        assert.equal(result.success, false)
+        assert.match(result.message, /the management opportunity for this interval has been used/)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("activation precondition checked BEFORE epoch limit (§8.3 ordering)", async () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = false
+        state.initManagementUsedThisEpoch = true
+        const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+        assert.equal(result.success, false)
+        assert.match(
+            result.message,
+            /no assessment checkpoint or capacity-threshold/,
+            "activation rejection fires first",
+        )
+    })
+})
+
+// ================================================================
+// B3 / A3 / D1: reset criteria gate + entry cleanup (§13.5.3)
+// ================================================================
+describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
+    it("B3: rejected when !resetNoticeShown", async () => {
+        const state = createSessionState()
+        state.resetNoticeShown = false
+        const result = await handleReset(cmdCtx(state, makeConfig()))
+        assert.equal(result.success, false)
+        assert.match(result.message, /reset criteria not yet met\. Continue with normal management/)
+        assert.equal(state.resetActive, false, "no state transition on rejection")
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("B3: accepted when resetNoticeShown (E.12 fired)", async () => {
+        const state = createSessionState()
+        state.resetNoticeShown = true
+        const result = await handleReset(cmdCtx(state, makeConfig()))
+        assert.equal(result.success, true)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.allPromoted, true)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.phaseReason, "in-session-reset")
+    })
+
+    it("A3: clears + unfreezes the manageable map and promotedCallIds on entry", async () => {
+        const state = createSessionState()
+        state.resetNoticeShown = true
+        // Simulate an EXISTING (already frozen) management phase — defect 3.
+        state.manageableIdMap.set("msg0001-aaaaaa", "toolu_x")
+        state.manageableIdMapFrozen = true
+        state.promotedCallIds.add("toolu_y")
+        await handleReset(cmdCtx(state, makeConfig()))
+        assert.equal(state.manageableIdMap.size, 0, "map cleared")
+        assert.equal(
+            state.manageableIdMapFrozen,
+            false,
+            "frozen flag cleared so next injection rebuilds under allPromoted (protected items appear)",
+        )
+        assert.equal(state.promotedCallIds.size, 0, "individual promotions cleared (allPromoted governs)")
+        assert.equal(state.allPromoted, true, "rebuild precondition: all-promote active")
+    })
+
+    it("D1: clears stale phase-local exit state on entry", async () => {
+        const state = createSessionState()
+        state.resetNoticeShown = true
+        state.stepsSinceManagement = 5
+        state.turnBoundaryExit = true
+        state.lastExitTier = 3
+        state.phaseHadManagementTool = true
+        state.nudgePrimedThisPhase = true
+        state.turnHadSuccessfulManagement = true
+        state.managementListInjected = true
+        state.cliManagementOccurredLastStep = true
+        await handleReset(cmdCtx(state, makeConfig()))
+        assert.equal(state.stepsSinceManagement, 0)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.lastExitTier, null)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.nudgePrimedThisPhase, false)
+        assert.equal(state.turnHadSuccessfulManagement, false)
+        assert.equal(state.managementListInjected, false)
+        assert.equal(state.cliManagementOccurredLastStep, false)
+    })
+
+    it("rejected when reset disabled in config", async () => {
+        const state = createSessionState()
+        state.resetNoticeShown = true
+        const config = makeConfig()
+        config.contextAwareness.reset.enabled = false
+        const result = await handleReset(cmdCtx(state, config))
+        assert.equal(result.success, false)
+        assert.match(result.message, /disabled in the current configuration/)
+    })
+})
+
+// ================================================================
+// A1 / A2 / C1: promote re-eligibility, compress union, sunset flag (§6.3/§10.4)
+// ================================================================
+describe("promote re-eligibility + union (A1/A2/C1)", () => {
+    it("rejected when not in management phase", async () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = false
+        const result = await handlePromote(cmdCtx(state, makeConfig(), [], ["msg0005-01NFqK"]))
+        assert.equal(result.success, false)
+        assert.match(result.message, /Promotion requires active management phase/)
+    })
+
+    it("A1: extract-distilled item re-eligible — removed from prune.toolIds, distillation retained", async () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        const callID = "toolu_distilled1"
+        const ref = "msg0005-" + extractFragment(callID, 6)
+        state.manageableIdMap.set(ref, callID) // still in frozen map (within-phase)
+        state.prune.toolIds.add(callID) // managed
+        state.extractDistillReplacements.set(callID, "[extract-distill output]\n\nDistilled:\nsummary")
+        state.toolParameters.set(callID, {
+            tool: "read",
+            parameters: { filePath: "/x" },
+            step: 0,
+            tokenCount: 100,
+        })
+
+        const result = await handlePromote(cmdCtx(state, makeConfig(), [], [ref]))
+
+        assert.equal(result.success, true)
+        assert.match(result.message, /re-eligible/)
+        assert.equal(state.prune.toolIds.has(callID), false, "removed from managed set → reappears in list")
+        assert.equal(state.extractDistillReplacements.has(callID), true, "distillation retained")
+        assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
+        assert.equal(state.manageableIdMap.get(ref), callID, "remains targetable for re-distill")
+        assert.equal(state.cliManagementOccurredLastStep, true, "C1: sunset-reset flag set on success")
+    })
+
+    it("A1: purely-pruned item rejected — 'content was pruned — nothing to re-manage'", async () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        const callID = "toolu_pruned1"
+        const ref = "msg0006-" + extractFragment(callID, 6)
+        state.manageableIdMap.set(ref, callID)
+        state.prune.toolIds.add(callID)
+        // NOT in extractDistillReplacements → purely pruned
+        state.toolParameters.set(callID, { tool: "bash", parameters: {}, step: 0, tokenCount: 50 })
+
+        const result = await handlePromote(cmdCtx(state, makeConfig(), [], [ref]))
+
+        assert.equal(result.success, false)
+        assert.match(result.message, /content was pruned — nothing to re-manage/)
+        assert.equal(state.cliManagementOccurredLastStep, false, "no success → no sunset flag")
+    })
+
+    it("A2: message-ref promotes a compress-only protected tool (union of protection lists)", async () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        const config = makeConfig()
+        config.tools.settings.protectedTools = ["task"]
+        config.tools.compress.protectedTools = ["task", "special"]
+
+        const callID = "toolu_special1"
+        const compoundRef = "msg0007-" + extractFragment(callID, 6)
+        // compress-only-protected → present in map (map's protected check uses settings only)
+        state.manageableIdMap.set(compoundRef, callID)
+        state.toolParameters.set(callID, { tool: "special", parameters: {}, step: 0, tokenCount: 80 })
+
+        const rawId = "raw_msg7"
+        state.messageRefs.byRef.set("msg0007", rawId)
+        state.messageRefs.byRawId.set(rawId, "msg0007")
+        const messages = [
+            makeUserMessage("raw_u"),
+            makeAssistantMessage(rawId, [
+                { type: "tool", callID, tool: "special", state: { status: "completed", output: "x" } },
+            ]),
+        ]
+
+        const result = await handlePromote(cmdCtx(state, config, messages, ["msg0007"]))
+
+        assert.equal(result.success, true)
+        assert.match(result.message, /promoted \(compress eligibility\)/)
+        assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
+    })
+
+    it("C1: an all-failure promote does NOT set the sunset-reset flag", async () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        const result = await handlePromote(cmdCtx(state, makeConfig(), [], ["msg9999-zzzzzz"]))
+        assert.equal(result.success, false)
+        assert.equal(state.cliManagementOccurredLastStep, false)
+    })
+})
+
+// ================================================================
+// C2: no-tool management exit notice (E.4b) via insertPruneToolContext
+// ================================================================
+describe("no-tool management exit notice (C2)", () => {
+    function cooldownState(phaseHadTool: boolean, exitTier: number): any {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.managementCycleCount = 0
+        state.cooldownPending = true
+        state.resetActive = false
+        state.phaseHadManagementTool = phaseHadTool
+        state.lastExitTier = exitTier
+        state.phaseReason = "optimization-checkpoint"
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 500_000
+        state.contextAwareness.lastUsagePct = 50
+        return state
+    }
+
+    it("no tool used → neutral E.4b notice, no cycle increment", () => {
+        const state = cooldownState(false, 3) // sunset exit, no tool
+        const messages = [makeUserMessage("raw_u1")]
+        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+
+        const injected = collectInjectedText(messages)
+        assert.match(injected, /Management phase closed\. WORK PHASE\./, "E.4b neutral notice")
+        assert.doesNotMatch(injected, /Management cycle \d+ complete/, "no E.4 cycle notice")
+        assert.equal(state.contextAwareness.managementCycleCount, 0, "cycle count NOT incremented")
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "phase closed")
+    })
+
+    it("tool used → E.4 cycle-complete notice + cycle increment", () => {
+        const state = cooldownState(true, 2) // turn-end exit, tool succeeded
+        const messages = [makeUserMessage("raw_u2")]
+        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+
+        const injected = collectInjectedText(messages)
+        assert.match(injected, /Management cycle 1 complete/, "E.4 cycle notice")
+        assert.equal(state.contextAwareness.managementCycleCount, 1, "cycle count incremented")
+    })
+
+    it("hard-floor exit (Tier 1) keeps the E.7 notice regardless of tool use", () => {
+        const state = cooldownState(false, 1) // hard floor, no tool
+        const messages = [makeUserMessage("raw_u3")]
+        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+
+        const injected = collectInjectedText(messages)
+        assert.match(injected, /per-cycle retention floor/, "E.7 hard-floor notice retained")
+        assert.doesNotMatch(injected, /Management phase closed\. WORK PHASE\./, "not E.4b")
+    })
+})
+
+// ================================================================
+// B4: manageable-items list injected once per phase
+// ================================================================
+describe("manageable-items list injected once (B4)", () => {
+    function listState(): any {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "optimization-checkpoint"
+        state.managementListInjected = false
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 500_000
+        state.contextAwareness.lastUsagePct = 50
+
+        const callID = "toolu_read1"
+        const rawId = "raw_a1"
+        state.toolParameters.set(callID, {
+            tool: "read",
+            parameters: { filePath: "/x" },
+            step: 0,
+            tokenCount: 100,
+        })
+        state.toolIdList = [callID]
+        state.messageRefs.byRawId.set(rawId, "msg0001")
+        state.messageRefs.byRef.set("msg0001", rawId)
+        return { state, callID, rawId }
+    }
+
+    function baseMessages(rawId: string, callID: string): any[] {
+        return [
+            makeUserMessage("raw_u"),
+            makeAssistantMessage(rawId, [
+                { type: "tool", callID, tool: "read", state: { status: "completed", output: "file" } },
+            ]),
+        ]
+    }
+
+    it("list injected on first management step, NOT on subsequent steps", () => {
+        const { state, callID, rawId } = listState()
+
+        const m1 = baseMessages(rawId, callID)
+        insertPruneToolContext(state, makeConfig(), noopLogger, m1)
+        assert.match(collectInjectedText(m1), /<manageable-items>/, "list injected at entry")
+        assert.equal(state.managementListInjected, true, "flag set after first injection")
+
+        const m2 = baseMessages(rawId, callID)
+        insertPruneToolContext(state, makeConfig(), noopLogger, m2)
+        assert.doesNotMatch(
+            collectInjectedText(m2),
+            /<manageable-items>/,
+            "list NOT re-injected on subsequent step",
+        )
+    })
+
+    it("flag cleared on phase exit re-arms the list for the next phase", () => {
+        const { state, callID, rawId } = listState()
+
+        // First phase — inject once.
+        const m1 = baseMessages(rawId, callID)
+        insertPruneToolContext(state, makeConfig(), noopLogger, m1)
+        assert.equal(state.managementListInjected, true)
+
+        // Simulate phase exit cooldown (normal branch clears managementListInjected).
+        state.cooldownPending = true
+        state.phaseHadManagementTool = true
+        state.lastExitTier = 2
+        const mExit = [makeUserMessage("raw_exit")]
+        insertPruneToolContext(state, makeConfig(), noopLogger, mExit)
+        assert.equal(state.managementListInjected, false, "re-armed on phase exit")
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+    })
+})
