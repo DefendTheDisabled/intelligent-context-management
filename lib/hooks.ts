@@ -12,7 +12,7 @@ import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
 import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
-import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
+import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
@@ -774,48 +774,12 @@ export function createCommandExecuteHandler(
                 throw new Error("__ICM_SWEEP_HANDLED__")
             }
 
-            if (subcommand === "init-management") {
-                const { handleInitManagement } = await import("./commands/init-management")
-                const result: CommandResult = await handleInitManagement({
-                    client,
-                    state,
-                    config,
-                    logger,
-                    sessionId: input.sessionID,
-                    messages,
-                })
-                logger.debug("init-management command result", { success: result.success })
-                throw new Error("__ICM_INIT_MANAGEMENT_HANDLED__")
-            }
-
-            if (subcommand === "promote") {
-                const { handlePromote } = await import("./commands/promote")
-                const result: CommandResult = await handlePromote({
-                    client,
-                    state,
-                    config,
-                    logger,
-                    sessionId: input.sessionID,
-                    messages,
-                    args: _subArgs,
-                })
-                logger.debug("promote command result", { success: result.success })
-                throw new Error("__ICM_PROMOTE_HANDLED__")
-            }
-
-            if (subcommand === "reset") {
-                const { handleReset } = await import("./commands/reset")
-                const result: CommandResult = await handleReset({
-                    client,
-                    state,
-                    config,
-                    logger,
-                    sessionId: input.sessionID,
-                    messages,
-                })
-                logger.debug("reset command result", { success: result.success })
-                throw new Error("__ICM_RESET_HANDLED__")
-            }
+            // D3 (defect 12): init-management / promote / reset are CLI-only commands handled
+            // by the IPC server (ipc-server.ts), which imports and invokes the handlers directly.
+            // The slash-command path rejects them above (CLI_COMMAND_SET → throws before reaching
+            // here), so per-command dispatch branches would be unreachable dead code. The TUI
+            // rejection (defense-in-depth) and the user-facing branches (context/stats/sweep/help)
+            // remain.
 
             await handleHelpCommand({
                 client,
