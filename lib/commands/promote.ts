@@ -145,46 +145,79 @@ function formatToolDescription(entry: ToolParameterEntry): string {
 }
 
 /**
- * Promote a single compound ref to eligible status.
- * Adds to both manageableIdMap (extract-distill/prune targeting)
- * and promotedCallIds (compress protection override §5.5).
+ * Promote a single compound ref toward the full promoted state (§6.3): present in
+ * manageableIdMap, NOT in the managed/pruned set, and registered in promotedCallIds
+ * (the compress-protection override, §5.5). "Already eligible" fires only when the item
+ * is already in that complete state — not merely from map membership.
+ *
+ * Resolves the callID via the frozen map first, then by scanning messages — so a managed
+ * (extract-distilled / pruned) item is detected for re-eligibility (§10.4) even when a
+ * rebuilt map in a later phase has filtered it out (it lives in prune.toolIds).
  */
 function promoteCompoundRef(
     ref: string,
     state: SessionState,
     messages: WithParts[],
 ): { success: boolean; line?: string; error?: string } {
-    // Already in manageableIdMap — already eligible for management
-    if (state.manageableIdMap.has(ref)) {
-        return { success: false, error: `${ref}: already eligible` }
-    }
-
-    // Resolve compound ref to callID via message content
-    const callID = resolveRefToCallID(ref, state, messages)
+    // Resolve to callID: frozen map (authoritative this phase) then message scan.
+    const callID = state.manageableIdMap.get(ref) ?? resolveRefToCallID(ref, state, messages)
     if (!callID) {
         return { success: false, error: `${ref}: ref not found` }
     }
 
-    // Verify tool part exists in tracked state
     const entry = state.toolParameters.get(callID)
     if (!entry) {
         return { success: false, error: `${ref}: ref not found` }
     }
 
-    // Promote: add to manageableIdMap (makes targetable by management tools)
-    // and promotedCallIds (overrides compress protection check)
+    // CASE 1 — managed item (in prune.toolIds): re-eligibility per §10.4.
+    if (state.prune.toolIds.has(callID)) {
+        if (state.extractDistillReplacements.has(callID)) {
+            // Extract-distilled: remove from the managed set so it reappears in the display
+            // list; the distillation stays visible (applyExtractDistillReplacements is keyed
+            // on extractDistillReplacements, which is RETAINED). Re-add to the map so the
+            // tools can target it, and add the compress override.
+            state.prune.toolIds.delete(callID)
+            state.manageableIdMap.set(ref, callID)
+            state.promotedCallIds.add(callID)
+            return {
+                success: true,
+                line: `${ref}: re-eligible (managed content) — re-distill to concentrate further`,
+            }
+        }
+        // Purely pruned: content was removed; un-managing would re-inflate the original.
+        return {
+            success: false,
+            error: `${ref}: content was pruned — nothing to re-manage`,
+        }
+    }
+
+    // CASE 2 — already in the map (unmanaged): compress override or already in full state.
+    if (state.manageableIdMap.has(ref)) {
+        if (!state.promotedCallIds.has(callID)) {
+            // In the map but no compress override yet (e.g. a compress-only-protected tool:
+            // present in the map because the map's protected check uses settings.protectedTools).
+            // Adding it to promotedCallIds lets compress consume it; extract-distill/prune already can.
+            state.promotedCallIds.add(callID)
+            return { success: true, line: `${ref}: promoted (compress eligibility)` }
+        }
+        // Already in the full promoted state.
+        return { success: false, error: `${ref}: already eligible` }
+    }
+
+    // CASE 3 — protected item not yet promoted: standard promote into map + compress override.
     state.manageableIdMap.set(ref, callID)
     state.promotedCallIds.add(callID)
-
-    // Format success line per §E.9
     const description = formatToolDescription(entry)
     const tokenStr = entry.tokenCount ? ` (~${entry.tokenCount} tokens)` : ""
     return { success: true, line: `${ref}: ${description}${tokenStr}` }
 }
 
 /**
- * Promote all protected tool parts in a message.
- * Builds compound refs for each protected part and delegates to promoteCompoundRef.
+ * Promote all promotable tool parts in a message (DD-3): protected outputs (UNION of
+ * settings + compress protection lists, A2/§6.3) AND extract-distilled outputs eligible
+ * for re-refinement (§10.4). Normal unprotected/unmanaged parts are already eligible and
+ * need no promotion. Builds a compound ref for each and delegates to promoteCompoundRef.
  * Handles 6-char fragment collisions by extending to 8 chars.
  */
 function promoteMessageRef(
@@ -195,7 +228,12 @@ function promoteMessageRef(
 ): { successes: string[]; failures: string[] } {
     const successes: string[] = []
     const failures: string[] = []
-    const protectedTools = config.tools.settings.protectedTools
+    // A2 (§5.5/§6.3): union of both protection systems — a message ref bridges
+    // settings-protected (extract-distill/prune) and compress-protected items.
+    const protectedTools = new Set([
+        ...config.tools.settings.protectedTools,
+        ...config.tools.compress.protectedTools,
+    ])
 
     // Resolve message ref to raw message ID
     const rawId = state.messageRefs.byRef.get(msgRef)
@@ -213,30 +251,33 @@ function promoteMessageRef(
 
     const parts = Array.isArray(msg.parts) ? msg.parts : []
 
-    // Collect protected tool parts and their 6-char fragments
-    const protectedParts: Array<{ part: any; fragment6: string }> = []
+    // Collect promotable tool parts: protected (union) OR extract-distilled (re-eligible).
+    const promotableParts: Array<{ part: any; fragment6: string }> = []
     for (const part of parts) {
-        if (part.type === "tool" && part.callID && protectedTools.includes(part.tool)) {
-            protectedParts.push({
+        if (part.type !== "tool" || !part.callID) continue
+        const isProtectedPart = protectedTools.has(part.tool)
+        const isExtractDistilled = state.extractDistillReplacements.has(part.callID)
+        if (isProtectedPart || isExtractDistilled) {
+            promotableParts.push({
                 part,
                 fragment6: extractFragment(part.callID, 6),
             })
         }
     }
 
-    if (protectedParts.length === 0) {
-        failures.push(`${msgRef}: no protected tool parts found in message`)
+    if (promotableParts.length === 0) {
+        failures.push(`${msgRef}: no promotable tool parts found in message`)
         return { successes, failures }
     }
 
     // Detect 6-char fragment collisions — extend to 8 chars when needed
     const fragmentCounts = new Map<string, number>()
-    for (const { fragment6 } of protectedParts) {
+    for (const { fragment6 } of promotableParts) {
         fragmentCounts.set(fragment6, (fragmentCounts.get(fragment6) || 0) + 1)
     }
 
-    // Build compound ref and promote each protected tool part
-    for (const { part, fragment6 } of protectedParts) {
+    // Build compound ref and promote each promotable tool part via the unified logic
+    for (const { part, fragment6 } of promotableParts) {
         const hasCollision = (fragmentCounts.get(fragment6) || 0) > 1
         const fragment = hasCollision ? extractFragment(part.callID, 8) : fragment6
         const compoundRef = `${msgRef}-${fragment}`
