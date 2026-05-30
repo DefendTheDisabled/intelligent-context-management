@@ -15,7 +15,6 @@ export interface ExitEvaluationInput {
     thresholdPct: number
     managementPhaseThreshold: number
     overManagementFloor: number
-    resetActive: boolean
     turnBoundaryExit: boolean
     lastStepHadManagementTool: boolean
     lastManagementSucceeded: boolean
@@ -47,7 +46,6 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         thresholdPct,
         managementPhaseThreshold,
         overManagementFloor,
-        resetActive,
         turnBoundaryExit,
         lastStepHadManagementTool,
         lastManagementSucceeded,
@@ -61,8 +59,12 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     // and Tier 3 (sunset) still evaluate normally — SPEC §13.5.5: "Exit via exit hierarchy
     // or explicit completion." The exit hierarchy works during reset, just without hard floor.
 
-    // PATH A: Above threshold — phase active by threshold authority, counter stays 0
-    if (thresholdPct >= managementPhaseThreshold) {
+    // PATH A: Above threshold — phase active by threshold authority, counter stays 0.
+    // C3 (defect 13) guard: a disabled/zero managementPhaseThreshold has no "stay above
+    // threshold" authority. Skip PATH A so CLI-entered (init-management/reset) phases fall
+    // through to the exit tiers below. For threshold > 0 this is identical to the prior
+    // condition (`X > 0 && t >= X` ≡ `t >= X` when X > 0).
+    if (managementPhaseThreshold > 0 && thresholdPct >= managementPhaseThreshold) {
         return {
             exitTier: null,
             shouldExit: false,

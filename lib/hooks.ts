@@ -254,59 +254,64 @@ export function updateContextUsage(
                         phaseReason: "capacity-threshold",
                     })
                 }
+            }
 
-                // EXIT CONDITIONS — evaluated by pure function for testability
-                if (state.contextAwareness.managementPhaseActive) {
-                    // C1 (§3.5): consume the promote-management signal for this step before
-                    // exit evaluation. A successful `icm promote` last step resets the sunset
-                    // counter WITHOUT setting lastStepHadManagementTool (which drives the
-                    // post-management token writeback guard, hooks.ts:94) or managementCycleCount.
-                    const cliManaged = state.cliManagementOccurredLastStep
-                    state.cliManagementOccurredLastStep = false
-                    const exitResult = evaluateExitCondition({
-                        thresholdPct,
-                        managementPhaseThreshold,
-                        overManagementFloor,
-                        resetActive: state.resetActive,
-                        turnBoundaryExit: state.turnBoundaryExit,
-                        lastStepHadManagementTool: state.lastStepHadManagementTool,
-                        lastManagementSucceeded: state.lastManagementSucceeded,
-                        stepsSinceManagement: state.stepsSinceManagement,
-                        sunsetTurns: config.contextAwareness.sunsetSteps,
-                        cliManagementOccurred: cliManaged,
-                    })
+            // EXIT CONDITIONS — evaluated by pure function for testability.
+            // C3 (defect 13): this is a SIBLING of the capacity-entry gate above, NOT nested
+            // inside it — so an active management phase exits regardless of
+            // managementPhaseThreshold. For threshold > 0, entry then exit still run on the same
+            // step, in the same order, with the same effects (capacity-entered phases unchanged).
+            // For threshold === 0 (capacity management disabled), init-management/reset-entered
+            // phases can still exit via the tiers (PATH A is guarded off in evaluateExitCondition).
+            if (state.contextAwareness.managementPhaseActive) {
+                // C1 (§3.5): consume the promote-management signal for this step before
+                // exit evaluation. A successful `icm promote` last step resets the sunset
+                // counter WITHOUT setting lastStepHadManagementTool (which drives the
+                // post-management token writeback guard, hooks.ts:94) or managementCycleCount.
+                const cliManaged = state.cliManagementOccurredLastStep
+                state.cliManagementOccurredLastStep = false
+                const exitResult = evaluateExitCondition({
+                    thresholdPct,
+                    managementPhaseThreshold,
+                    overManagementFloor,
+                    turnBoundaryExit: state.turnBoundaryExit,
+                    lastStepHadManagementTool: state.lastStepHadManagementTool,
+                    lastManagementSucceeded: state.lastManagementSucceeded,
+                    stepsSinceManagement: state.stepsSinceManagement,
+                    sunsetTurns: config.contextAwareness.sunsetSteps,
+                    cliManagementOccurred: cliManaged,
+                })
 
-                    // Apply exit result to state
-                    state.stepsSinceManagement = exitResult.newStepsSinceManagement
-                    if (exitResult.turnBoundaryConsumed) {
-                        state.turnBoundaryExit = false
-                    }
-                    if (exitResult.shouldExit) {
-                        state.cooldownPending = true
-                        state.lastExitTier = exitResult.exitTier // H2: track for E.7 notice
-                        const tierName =
-                            exitResult.exitTier === 1
-                                ? "over-management floor"
-                                : exitResult.exitTier === 2
-                                  ? "turn-end closure"
-                                  : "within-turn sunset"
-                        logger.info(`Management cycle ended — ${tierName}`, {
-                            thresholdPct,
-                            exitTier: exitResult.exitTier,
-                            ...(exitResult.exitTier === 1 ? { overManagementFloor } : {}),
-                            ...(exitResult.exitTier === 3
-                                ? {
-                                      stepsSinceManagement: exitResult.newStepsSinceManagement,
-                                  }
-                                : {}),
-                        })
-                    }
-
-                    // Phase preservation: managementPhaseActive stays true when cooldownPending
-                    // is set. This allows the threshold gate in insertPruneToolContext (§7.5)
-                    // to pass so cooldown can fire. inject.ts sets managementPhaseActive = false
-                    // after firing the cooldown message.
+                // Apply exit result to state
+                state.stepsSinceManagement = exitResult.newStepsSinceManagement
+                if (exitResult.turnBoundaryConsumed) {
+                    state.turnBoundaryExit = false
                 }
+                if (exitResult.shouldExit) {
+                    state.cooldownPending = true
+                    state.lastExitTier = exitResult.exitTier // H2: track for E.7 notice
+                    const tierName =
+                        exitResult.exitTier === 1
+                            ? "over-management floor"
+                            : exitResult.exitTier === 2
+                              ? "turn-end closure"
+                              : "within-turn sunset"
+                    logger.info(`Management cycle ended — ${tierName}`, {
+                        thresholdPct,
+                        exitTier: exitResult.exitTier,
+                        ...(exitResult.exitTier === 1 ? { overManagementFloor } : {}),
+                        ...(exitResult.exitTier === 3
+                            ? {
+                                  stepsSinceManagement: exitResult.newStepsSinceManagement,
+                              }
+                            : {}),
+                    })
+                }
+
+                // Phase preservation: managementPhaseActive stays true when cooldownPending
+                // is set. This allows the threshold gate in insertPruneToolContext (§7.5)
+                // to pass so cooldown can fire. inject.ts sets managementPhaseActive = false
+                // after firing the cooldown message.
             }
 
             // === DEBUG INVARIANT CHECKS ===

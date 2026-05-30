@@ -1,6 +1,8 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { evaluateExitCondition, type ExitEvaluationInput } from "../lib/state/phase-transitions.js"
+import { updateContextUsage } from "../lib/hooks.js"
+import { createSessionState } from "../lib/state/state.js"
 
 // Default input: below threshold (70 < 90), above floor (70 > 40),
 // no signals, no management tools.
@@ -8,7 +10,6 @@ const defaults: ExitEvaluationInput = {
     thresholdPct: 70,
     managementPhaseThreshold: 90,
     overManagementFloor: 40,
-    resetActive: false,
     turnBoundaryExit: false,
     lastStepHadManagementTool: false,
     lastManagementSucceeded: false,
@@ -33,7 +34,7 @@ describe("evaluateExitCondition", () => {
             // During reset, caller passes overManagementFloor=0 — Tier 1 cannot fire.
             // No other exit signals → no exit.
             const result = evaluateExitCondition(
-                input({ resetActive: true, overManagementFloor: 0, thresholdPct: 30 }),
+                input({ overManagementFloor: 0, thresholdPct: 30 }),
             )
             assert.equal(result.shouldExit, false)
             assert.equal(result.exitTier, null)
@@ -42,7 +43,6 @@ describe("evaluateExitCondition", () => {
         it("Tier 3 sunset still fires during reset", () => {
             const result = evaluateExitCondition(
                 input({
-                    resetActive: true,
                     overManagementFloor: 0,
                     stepsSinceManagement: 10,
                     thresholdPct: 30,
@@ -55,7 +55,6 @@ describe("evaluateExitCondition", () => {
         it("Tier 2 turn-end closure still fires during reset", () => {
             const result = evaluateExitCondition(
                 input({
-                    resetActive: true,
                     overManagementFloor: 0,
                     turnBoundaryExit: true,
                     thresholdPct: 30,
@@ -64,6 +63,66 @@ describe("evaluateExitCondition", () => {
             assert.equal(result.shouldExit, true)
             assert.equal(result.exitTier, 2)
             assert.equal(result.turnBoundaryConsumed, true)
+        })
+    })
+
+    // ================================================================
+    // C3 (defect 13): managementPhaseThreshold = 0 no longer pins the phase
+    // ================================================================
+    // A CLI-entered (init-management/reset) phase with capacity management disabled
+    // (managementPhaseThreshold = 0) must still exit via the tiers — PATH A is guarded off.
+    describe("C3: managementPhaseThreshold = 0 (capacity management disabled)", () => {
+        it("Tier 2 turn-end closure fires (PATH A no longer pins)", () => {
+            const result = evaluateExitCondition(
+                input({ managementPhaseThreshold: 0, thresholdPct: 40, turnBoundaryExit: true }),
+            )
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, 2)
+        })
+
+        it("Tier 3 sunset fires (PATH A no longer pins)", () => {
+            const result = evaluateExitCondition(
+                input({
+                    managementPhaseThreshold: 0,
+                    thresholdPct: 40,
+                    stepsSinceManagement: 10,
+                }),
+            )
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, 3)
+        })
+
+        it("Tier 1 hard floor still fires when below floor", () => {
+            const result = evaluateExitCondition(
+                input({ managementPhaseThreshold: 0, thresholdPct: 30, overManagementFloor: 40 }),
+            )
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, 1)
+        })
+
+        it("contrast: threshold > 0 PATH A pins above threshold; threshold 0 releases it", () => {
+            // threshold > 0 and above it: PATH A returns no-exit even with turn/sunset signals.
+            const pinned = evaluateExitCondition(
+                input({
+                    managementPhaseThreshold: 90,
+                    thresholdPct: 95,
+                    turnBoundaryExit: true,
+                    stepsSinceManagement: 10,
+                }),
+            )
+            assert.equal(pinned.shouldExit, false, "PATH A pins when threshold > 0 and above it")
+            assert.equal(pinned.exitTier, null)
+            // Same signals with threshold 0: PATH A skipped → tiers evaluate → turn-end wins.
+            const released = evaluateExitCondition(
+                input({
+                    managementPhaseThreshold: 0,
+                    thresholdPct: 95,
+                    turnBoundaryExit: true,
+                    stepsSinceManagement: 10,
+                }),
+            )
+            assert.equal(released.shouldExit, true, "threshold 0 releases PATH A → tiers evaluate")
+            assert.equal(released.exitTier, 2)
         })
     })
 
@@ -448,5 +507,67 @@ describe("evaluateExitCondition", () => {
             assert.equal(result.shouldExit, false)
             assert.equal(result.newStepsSinceManagement, 100)
         })
+    })
+})
+
+// ================================================================
+// C3 (defect 13) — hooks-level: the EXIT block is a sibling of the capacity-entry
+// gate, so an active management phase exits even when managementPhaseThreshold = 0.
+// Validates the gate split (Change 1): updateContextUsage must reach evaluateExitCondition
+// for an active phase regardless of the threshold.
+// ================================================================
+describe("C3 hooks-level: exit runs for an active phase when managementPhaseThreshold = 0", () => {
+    const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+
+    const cfg = (managementPhase: number): any => ({
+        contextAwareness: {
+            enabled: true,
+            mode: "cyclic",
+            thresholds: { advisory: 0, managementPhase, critical: 0 },
+            accumulationInterval: { cyclic: 0, optimize: 150_000 },
+            assessmentStepLimit: 6,
+            hardFloor: { enabled: false, retentionPct: 0.5 }, // overManagementFloor = 0 → no Tier 1
+            sunsetSteps: 6,
+            modeAutoThreshold: 300_000,
+        },
+    })
+
+    const msgs = (total: number): any[] => [
+        {
+            info: {
+                role: "assistant",
+                tokens: { input: total - 100, output: 100, cache: { read: 0, write: 0 }, reasoning: 0 },
+            },
+            parts: [],
+        },
+    ]
+
+    function activePhaseState(tokens: number): any {
+        const state = createSessionState()
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.activated = true
+        state.resolvedMode = "cyclic"
+        state.contextAwareness.managementPhaseActive = true // CLI-entered (init-management/reset)
+        state.stepsSinceManagement = 10
+        state.lastStepHadManagementTool = false
+        state.contextAwareness.lastTokenCount = tokens
+        return state
+    }
+
+    it("threshold 0: CLI-entered phase exits via Tier 3 sunset", () => {
+        const state = activePhaseState(500_000)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(500_000), false)
+        assert.equal(state.cooldownPending, true, "sibling exit ran and set cooldown")
+        assert.equal(state.lastExitTier, 3, "Tier 3 sunset")
+        assert.equal(state.contextAwareness.managementPhaseActive, true, "phase preserved until inject fires cooldown")
+    })
+
+    it("control (threshold 90, above it): PATH A pins — no exit, behavior unchanged", () => {
+        const state = activePhaseState(950_000)
+        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), false)
+        // thresholdPct = 95 >= 90 → entry no-op (already active) + PATH A → no exit.
+        assert.equal(state.cooldownPending, false, "PATH A pins above threshold")
+        assert.equal(state.lastExitTier, null)
     })
 })
