@@ -1,9 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import {
-    evaluateExitCondition,
-    type ExitEvaluationInput,
-} from "../lib/state/phase-transitions.js"
+import { evaluateExitCondition, type ExitEvaluationInput } from "../lib/state/phase-transitions.js"
 
 // Default input: below threshold (70 < 90), above floor (70 > 40),
 // no signals, no management tools.
@@ -75,21 +72,13 @@ describe("evaluateExitCondition", () => {
     // ================================================================
     describe("Path A: Above threshold", () => {
         it("no exit when above managementPhaseThreshold", () => {
-            const result = evaluateExitCondition(
-                input({ thresholdPct: 92 }),
-            )
+            const result = evaluateExitCondition(input({ thresholdPct: 92 }))
             assert.equal(result.shouldExit, false)
-            assert.equal(
-                result.newStepsSinceManagement,
-                0,
-                "counter resets to 0 in Path A",
-            )
+            assert.equal(result.newStepsSinceManagement, 0, "counter resets to 0 in Path A")
         })
 
         it("no exit at exact threshold boundary", () => {
-            const result = evaluateExitCondition(
-                input({ thresholdPct: 90 }),
-            )
+            const result = evaluateExitCondition(input({ thresholdPct: 90 }))
             assert.equal(result.shouldExit, false)
             assert.equal(result.exitTier, null)
         })
@@ -115,9 +104,7 @@ describe("evaluateExitCondition", () => {
     // ================================================================
     describe("Tier 1: Hard floor", () => {
         it("exits when below overManagementFloor", () => {
-            const result = evaluateExitCondition(
-                input({ thresholdPct: 35 }),
-            )
+            const result = evaluateExitCondition(input({ thresholdPct: 35 }))
             assert.equal(result.exitTier, 1)
             assert.equal(result.shouldExit, true)
         })
@@ -131,23 +118,17 @@ describe("evaluateExitCondition", () => {
         })
 
         it("does NOT exit at exact floor boundary (40 is not < 40)", () => {
-            const result = evaluateExitCondition(
-                input({ thresholdPct: 40 }),
-            )
+            const result = evaluateExitCondition(input({ thresholdPct: 40 }))
             assert.notEqual(result.exitTier, 1)
         })
 
         it("exits just below floor", () => {
-            const result = evaluateExitCondition(
-                input({ thresholdPct: 39 }),
-            )
+            const result = evaluateExitCondition(input({ thresholdPct: 39 }))
             assert.equal(result.exitTier, 1)
         })
 
         it("exits at 0%", () => {
-            const result = evaluateExitCondition(
-                input({ thresholdPct: 0 }),
-            )
+            const result = evaluateExitCondition(input({ thresholdPct: 0 }))
             assert.equal(result.exitTier, 1)
         })
     })
@@ -166,9 +147,7 @@ describe("evaluateExitCondition", () => {
         })
 
         it("does NOT exit without turn boundary signal", () => {
-            const result = evaluateExitCondition(
-                input({ thresholdPct: 70 }),
-            )
+            const result = evaluateExitCondition(input({ thresholdPct: 70 }))
             assert.equal(result.exitTier, null)
             assert.equal(result.shouldExit, false)
         })
@@ -235,11 +214,7 @@ describe("evaluateExitCondition", () => {
                 }),
             )
             assert.equal(result.shouldExit, false)
-            assert.equal(
-                result.newStepsSinceManagement,
-                5,
-                "failed attempt: counter unchanged",
-            )
+            assert.equal(result.newStepsSinceManagement, 5, "failed attempt: counter unchanged")
         })
 
         it("increments counter when no management tool", () => {

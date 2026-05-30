@@ -66,7 +66,15 @@ function makeConfig(): any {
 function makeUserMessage(id: string): any {
     return {
         info: { id, sessionID: "ses_test", role: "user", time: { created: Date.now() } },
-        parts: [{ type: "text", text: "user turn", id: id + "_p", messageID: id, sessionID: "ses_test" }],
+        parts: [
+            {
+                type: "text",
+                text: "user turn",
+                id: id + "_p",
+                messageID: id,
+                sessionID: "ses_test",
+            },
+        ],
     }
 }
 
@@ -190,7 +198,11 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
             false,
             "frozen flag cleared so next injection rebuilds under allPromoted (protected items appear)",
         )
-        assert.equal(state.promotedCallIds.size, 0, "individual promotions cleared (allPromoted governs)")
+        assert.equal(
+            state.promotedCallIds.size,
+            0,
+            "individual promotions cleared (allPromoted governs)",
+        )
         assert.equal(state.allPromoted, true, "rebuild precondition: all-promote active")
     })
 
@@ -246,7 +258,10 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const ref = "msg0005-" + extractFragment(callID, 6)
         state.manageableIdMap.set(ref, callID) // still in frozen map (within-phase)
         state.prune.toolIds.add(callID) // managed
-        state.extractDistillReplacements.set(callID, "[extract-distill output]\n\nDistilled:\nsummary")
+        state.extractDistillReplacements.set(
+            callID,
+            "[extract-distill output]\n\nDistilled:\nsummary",
+        )
         state.toolParameters.set(callID, {
             tool: "read",
             parameters: { filePath: "/x" },
@@ -258,11 +273,19 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
 
         assert.equal(result.success, true)
         assert.match(result.message, /re-eligible/)
-        assert.equal(state.prune.toolIds.has(callID), false, "removed from managed set → reappears in list")
+        assert.equal(
+            state.prune.toolIds.has(callID),
+            false,
+            "removed from managed set → reappears in list",
+        )
         assert.equal(state.extractDistillReplacements.has(callID), true, "distillation retained")
         assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
         assert.equal(state.manageableIdMap.get(ref), callID, "remains targetable for re-distill")
-        assert.equal(state.cliManagementOccurredLastStep, true, "C1: sunset-reset flag set on success")
+        assert.equal(
+            state.cliManagementOccurredLastStep,
+            true,
+            "C1: sunset-reset flag set on success",
+        )
     })
 
     it("A1: purely-pruned item rejected — 'content was pruned — nothing to re-manage'", async () => {
@@ -293,7 +316,12 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const compoundRef = "msg0007-" + extractFragment(callID, 6)
         // compress-only-protected → present in map (map's protected check uses settings only)
         state.manageableIdMap.set(compoundRef, callID)
-        state.toolParameters.set(callID, { tool: "special", parameters: {}, step: 0, tokenCount: 80 })
+        state.toolParameters.set(callID, {
+            tool: "special",
+            parameters: {},
+            step: 0,
+            tokenCount: 80,
+        })
 
         const rawId = "raw_msg7"
         state.messageRefs.byRef.set("msg0007", rawId)
@@ -301,7 +329,12 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const messages = [
             makeUserMessage("raw_u"),
             makeAssistantMessage(rawId, [
-                { type: "tool", callID, tool: "special", state: { status: "completed", output: "x" } },
+                {
+                    type: "tool",
+                    callID,
+                    tool: "special",
+                    state: { status: "completed", output: "x" },
+                },
             ]),
         ]
 
@@ -408,7 +441,12 @@ describe("manageable-items list injected once (B4)", () => {
         return [
             makeUserMessage("raw_u"),
             makeAssistantMessage(rawId, [
-                { type: "tool", callID, tool: "read", state: { status: "completed", output: "file" } },
+                {
+                    type: "tool",
+                    callID,
+                    tool: "read",
+                    state: { status: "completed", output: "file" },
+                },
             ]),
         ]
     }
