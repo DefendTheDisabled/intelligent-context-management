@@ -11,6 +11,14 @@ import { homedir } from "os"
 // and prefix-corrupted lines) this change exists to fix.
 const writeChains = new Map<string, Promise<void>>()
 const ensuredLogDirs = new Set<string>()
+// Per-session start-date cache (DD-1 / MED fix). The daily-file bucket date is
+// captured ONCE per sessionId for the lifetime of the PROCESS. The runtime
+// re-creates a forSession wrapper every step, so caching the date here (not on
+// the wrapper) keeps a session in one start-date file even across UTC midnight.
+// Cross-RESTART stability is intentionally out of scope: a restart is a new
+// process, and re-bucketing by the restart date is acceptable (persisted-state
+// territory — see CP-ICM-state-persistence).
+const sessionStartDates = new Map<string, string>()
 let writeFailureReported = false
 let exitDrainRegistered = false
 
@@ -39,6 +47,18 @@ export async function flushLogs(): Promise<void> {
     await Promise.allSettled([...writeChains.values()])
 }
 
+/**
+ * Test-only: clear module-scope logging state so the per-session start-date
+ * cache (and the chain/dir maps) cannot leak across tests. Not used in
+ * production. Does NOT touch the one-time beforeExit registration.
+ */
+export function __resetSessionLogState(): void {
+    sessionStartDates.clear()
+    writeChains.clear()
+    ensuredLogDirs.clear()
+    writeFailureReported = false
+}
+
 // Best-effort flush on natural process exit (DD-2 / R5). `beforeExit` does NOT
 // fire on process.exit(), fatal errors, or signals — those residual cases may
 // drop queued writes. We deliberately do NOT install SIGINT/SIGTERM handlers:
@@ -65,15 +85,23 @@ export class Logger {
 
     /**
      * Derive a session-scoped logger (DD-1). The returned logger carries the
-     * sessionId and a start-date captured ONCE here, so a session that crosses
-     * midnight stays in its start-date file. Returns a `Logger` — preserving the
-     * type means the existing `logger: Logger` call sites accept it with no change.
+     * sessionId and the session's start-date. The start-date is captured ONCE per
+     * sessionId (module-scope cache) and reused by every subsequent forSession for
+     * that session — the runtime re-creates this wrapper each step, so a fresh
+     * `new Date()` here would re-bucket the session at UTC midnight (the MED bug).
+     * Returns a `Logger` — preserving the type means the existing `logger: Logger`
+     * call sites accept it with no change.
      */
     forSession(sessionId: string): Logger {
+        let startDate = sessionStartDates.get(sessionId)
+        if (startDate === undefined) {
+            startDate = new Date().toISOString().split("T")[0]
+            sessionStartDates.set(sessionId, startDate)
+        }
         const scoped = new Logger(this.enabled)
         scoped.logDir = this.logDir
         scoped.sessionId = sessionId
-        scoped.startDate = new Date().toISOString().split("T")[0]
+        scoped.startDate = startDate
         return scoped
     }
 
@@ -285,6 +313,10 @@ export class Logger {
             const timestamp = new Date().toISOString().replace(/[:.]/g, "-")
             const contextFile = join(contextDir, `${timestamp}.json`)
             await writeFile(contextFile, JSON.stringify(minimized, null, 2))
-        } catch (error) {}
+        } catch (error) {
+            // LOW (scope-adjacent): surface snapshot write failures rather than
+            // swallowing them — the same anti-pattern C2 removed from the daily path.
+            reportLogWriteFailure(error)
+        }
     }
 }

@@ -271,9 +271,11 @@ function buildManageableIdMap(
     })
 
     // C3: authoritative summary + membership snapshot for log-based verification.
-    // Pairs 1:1 with the per-item "Manageable item mapped" lines above, so a
-    // verifier can detect a DROPPED log line (count mismatch) instead of misreading
-    // it as a functional map gap — the S78 false diagnosis this CP fixes.
+    // Pairs with the per-item "Manageable item mapped" lines above so a verifier
+    // can cross-check counts. Interpreting a mismatch: per-item lines < count ⇒ a
+    // DROPPED log line (the S78 false-diagnosis failure mode); per-item lines >
+    // count ⇒ a compound-ref COLLISION (a later set() overwrote an earlier entry —
+    // one map slot, two log lines), NOT a drop.
     // `count` uses the data object → renders as "| count=N". The refs list is built
     // INTO the message string (R3): formatData slices arrays to 3 elements, which
     // would silently truncate a refs data-array.

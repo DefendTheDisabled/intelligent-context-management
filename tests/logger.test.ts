@@ -1,9 +1,9 @@
-import { describe, it, mock, after } from "node:test"
+import { describe, it, mock, after, beforeEach } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
-import { Logger, flushLogs } from "../lib/logger.js"
+import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
 import { insertPruneToolContext } from "../lib/messages/inject.js"
 import { createSessionState } from "../lib/state/state.js"
 
@@ -38,6 +38,14 @@ function today(): string {
     return new Date().toISOString().split("T")[0]
 }
 
+// Reset module-scope logging state before each test so the per-session
+// start-date cache (and the chain/dir maps + failure flag) never leak across
+// tests. Without this, a cached start-date or stale chain would make the suite
+// order-dependent.
+beforeEach(() => {
+    __resetSessionLogState()
+})
+
 after(() => {
     if (ORIGINAL_XDG === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = ORIGINAL_XDG
@@ -66,7 +74,7 @@ describe("C1 — per-session daily files", () => {
         assert.match(readFileSync(p, "utf8"), /hello world/)
     })
 
-    it("start-date bucketing: a midnight-crossing session stays in its START-date file", async () => {
+    it("start-date stability: REPEATED forSession() across UTC midnight stays in the START-date file", async () => {
         const home = freshHome()
         const startDay = "2026-03-14"
         const nextDay = "2026-03-15"
@@ -76,24 +84,31 @@ describe("C1 — per-session daily files", () => {
             now: new Date(`${startDay}T23:59:30Z`).getTime(),
         })
         try {
-            // forSession captures startDate=2026-03-14 (mocked clock)
-            const slog = new Logger(true).forSession("ses_mid")
-            // Cross midnight, THEN log. write() resolves the path from the
-            // captured startDate, not "now" — so the line lands in the 14th's file.
+            const base = new Logger(true)
+            // First forSession (before midnight) caches startDate = 2026-03-14.
+            base.forSession("ses_mid").info("before midnight")
+            // Cross midnight, then RE-CREATE the wrapper — the real runtime pattern
+            // (a fresh forSession every step). Pre-fix, these calls re-captured
+            // 2026-03-15 and split the session across two date folders; post-fix the
+            // module-scope cache reuses 2026-03-14.
             mock.timers.setTime(new Date(`${nextDay}T00:00:30Z`).getTime())
-            slog.info("after midnight line")
+            base.forSession("ses_mid").info("after midnight 1")
+            base.forSession("ses_mid").info("after midnight 2")
         } finally {
-            // Restore real Date BEFORE flushing (path/line already captured synchronously).
+            // Restore real Date BEFORE flushing (paths/lines captured synchronously).
             mock.timers.reset()
         }
         await flushLogs()
 
         const startFile = sessionLogPath(home, startDay, "ses_mid")
-        assert.ok(existsSync(startFile), "log lands in the START-date file")
-        assert.match(readFileSync(startFile, "utf8"), /after midnight line/)
+        assert.ok(existsSync(startFile), "all lines land in the START-date file")
+        const content = readFileSync(startFile, "utf8")
+        assert.match(content, /before midnight/)
+        assert.match(content, /after midnight 1/)
+        assert.match(content, /after midnight 2/)
         assert.ok(
             !existsSync(join(dailyDir(home), nextDay)),
-            "no next-day folder created for a midnight-crossing session",
+            "NO next-day folder — forSession() re-created after midnight reused the cached start-date",
         )
     })
 
@@ -205,6 +220,42 @@ describe("C2 — serialized non-lossy writes", () => {
         assert.ok(captured.length >= 1, "a write failure surfaced via console.error")
         assert.match(String((captured[0] as unknown[])[0]), /ICM logger/)
     })
+
+    it("a failed append keeps the per-file chain healthy (next write to same file succeeds)", async () => {
+        const home = freshHome()
+        const date = today()
+        // Block the session's date FOLDER with a FILE so the first append fails (ENOTDIR).
+        mkdirSync(dailyDir(home), { recursive: true })
+        writeFileSync(join(dailyDir(home), date), "blocking file, not a directory")
+
+        const originalError = console.error
+        console.error = () => {} // silence the expected one-time failure warning
+        try {
+            const slog = new Logger(true).forSession("ses_chain")
+            slog.info("A — should fail (folder is a file)")
+            await flushLogs() // A's append fails, is caught, and the chain RESOLVES
+
+            // Unblock: replace the blocking file with the real date directory.
+            rmSync(join(dailyDir(home), date), { force: true })
+            mkdirSync(join(dailyDir(home), date), { recursive: true })
+
+            slog.info("B — must still be written after the prior failure")
+            await flushLogs()
+        } finally {
+            console.error = originalError
+        }
+
+        // Without the `.catch(reportLogWriteFailure)`, A's rejection would poison
+        // the file's chain and B's append would be skipped — B present proves the
+        // chain survived the failure.
+        const p = sessionLogPath(home, date, "ses_chain")
+        assert.ok(existsSync(p), "session file exists after unblocking")
+        assert.match(
+            readFileSync(p, "utf8"),
+            /B — must still be written/,
+            "subsequent write succeeded (per-file chain survived the failure)",
+        )
+    })
 })
 
 // ================================================================
@@ -255,7 +306,9 @@ describe("C3 — authoritative manageable-map summary line", () => {
         const home = freshHome()
         const date = today()
 
-        const callIds = ["toolu_aaaaaa", "toolu_bbbbbb", "toolu_cccccc"]
+        // FOUR refs: formatData only truncates ABOVE 3 elements, so 4 makes the R3
+        // message-string guard real — a data-array regression would emit "...+1".
+        const callIds = ["toolu_aaaaaa", "toolu_bbbbbb", "toolu_cccccc", "toolu_dddddd"]
         const state = createSessionState()
         state.sessionId = "ses_c3"
         state.contextAwareness.activated = true
@@ -308,16 +361,20 @@ describe("C3 — authoritative manageable-map summary line", () => {
         const built = lines.filter((l) => l.includes("Manageable map built"))
         const refs = lines.filter((l) => l.includes("Manageable map refs"))
 
-        assert.equal(state.manageableIdMap.size, 3, "all three items mapped")
-        assert.equal(mapped.length, 3, "one per-item line per mapped item")
+        assert.equal(state.manageableIdMap.size, 4, "all four items mapped")
+        assert.equal(mapped.length, 4, "one per-item line per mapped item")
         assert.equal(built.length, 1, "exactly one summary line per build")
-        assert.match(built[0], /count=3/, "count equals map size and per-item line count")
+        assert.match(built[0], /count=4/, "count equals map size and per-item line count")
 
-        // R3: refs snapshot is a full message-string list (untruncated), one line.
+        // R3: refs snapshot is the FULL message-string list (untruncated), one line.
         assert.equal(refs.length, 1, "exactly one refs snapshot line")
         for (const id of callIds) {
             const frag = id.slice("toolu_".length, "toolu_".length + 6)
             assert.match(refs[0], new RegExp(`msg0001-${frag}`), `refs snapshot lists ${frag}`)
         }
+        assert.ok(
+            !refs[0].includes("...+"),
+            "refs snapshot is NOT truncated (a data-array regression would emit '...+N')",
+        )
     })
 })
