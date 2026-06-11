@@ -240,6 +240,13 @@ export async function restoreFromPersistence(
         >,
     }
     state.compressSummaries = persisted.compressSummaries || []
+    // DD-2/B1: rebuild extract-distill replacements (presence-guarded; absent → empty Map,
+    // identical to pre-CP). Restored in the same snapshot as prune.toolIds so the transform
+    // re-applies the distillation (prune.ts applyExtractDistillReplacements before
+    // pruneToolOutputs) instead of overwriting it with the bare stub — the §1.2 fix.
+    state.extractDistillReplacements = new Map(
+        Object.entries(persisted.extractDistillReplacements ?? {}),
+    )
     state.stats = {
         pruneTokenCounter: persisted.stats?.pruneTokenCounter || 0,
         totalPruneTokens: persisted.stats?.totalPruneTokens || 0,

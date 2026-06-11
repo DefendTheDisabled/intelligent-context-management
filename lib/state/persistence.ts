@@ -33,6 +33,11 @@ export interface PersistedSessionState {
     sessionName?: string
     prune: PersistedPrune
     compressSummaries: CompressSummary[]
+    /** Extract-distill replacement text (callID -> distillation). Homologous to
+     *  compressSummaries (DD-2/B1) — persisted so a restart re-applies the distillation
+     *  instead of downgrading the item to the bare prune stub (the §1.2 data loss).
+     *  Reconstruction state re-applied each transform, NOT a retrieval store. */
+    extractDistillReplacements?: Record<string, string>
     stats: SessionStats
     contextAwareness?: PersistedContextAwareness
     // messageRefs is NOT persisted (DD-5/B6) — rebuilt by assignMessageRefs from the
@@ -96,15 +101,21 @@ async function writeStateFile(
     content: string,
     logger: Logger,
     byteLength: number,
+    extractDistillEntries: number,
 ): Promise<void> {
     await ensureStorageDir()
     const filePath = getSessionFilePath(sessionId)
     const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
     await fs.writeFile(tmpPath, content, "utf-8")
     await fs.rename(tmpPath, filePath)
-    // Sidecar byte-length signal (DD-6 / DD-2 GC residual): watch persisted-state growth
-    // empirically without per-step GC.
-    logger.info("Saved session state to disk", { sessionId, bytes: byteLength })
+    // Sidecar signals (DD-6 / DD-2 GC residual): watch persisted-state growth and the
+    // extractDistillReplacements entry count empirically — informs the deferred-GC decision
+    // without adding per-step GC.
+    logger.info("Saved session state to disk", {
+        sessionId,
+        bytes: byteLength,
+        extractDistillEntries,
+    })
 }
 
 export async function saveSessionState(
@@ -122,6 +133,7 @@ export async function saveSessionState(
     // the per-session queue preserves submission order.
     let content: string
     let byteLength: number
+    let extractDistillEntries: number
     try {
         const state: PersistedSessionState = {
             sessionName: sessionName,
@@ -133,6 +145,9 @@ export async function saveSessionState(
                 origins: Object.fromEntries(sessionState.prune.origins),
             },
             compressSummaries: sessionState.compressSummaries,
+            // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
+            // as prune.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
+            extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
             stats: sessionState.stats,
             contextAwareness: {
                 usableCapacity: sessionState.contextAwareness.usableCapacity,
@@ -153,6 +168,7 @@ export async function saveSessionState(
         }
         content = JSON.stringify(state, null, 2)
         byteLength = Buffer.byteLength(content, "utf-8")
+        extractDistillEntries = sessionState.extractDistillReplacements.size
     } catch (error: any) {
         logger.error("Failed to serialize session state", {
             sessionId,
@@ -166,7 +182,7 @@ export async function saveSessionState(
     const prev = saveQueues.get(sessionId) ?? Promise.resolve()
     const thisWrite = prev
         .catch(() => undefined)
-        .then(() => writeStateFile(sessionId, content, logger, byteLength))
+        .then(() => writeStateFile(sessionId, content, logger, byteLength, extractDistillEntries))
     saveQueues.set(
         sessionId,
         thisWrite.catch(() => undefined),

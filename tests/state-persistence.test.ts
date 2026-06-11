@@ -21,6 +21,7 @@ let createSessionState: any
 let updateContextUsage: any
 let markPersistPending: any
 let flushPendingPersistence: any
+let prune: any
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
@@ -70,6 +71,7 @@ before(async () => {
         await import("../lib/state/persistence.js"))
     ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
     ;({ updateContextUsage } = await import("../lib/hooks.js"))
+    ;({ prune } = await import("../lib/messages/index.js"))
 })
 
 after(async () => {
@@ -305,6 +307,98 @@ describe("coalesced flush cadence (A1)", () => {
             existsSync(join(ICM_DIR, "noflush.json")),
             false,
             "no file written when not pending",
+        )
+    })
+})
+
+// ================================================================
+// DD-2/B1 — persist extractDistillReplacements (fixes §1.2 downgrade-on-resume)
+// ================================================================
+const PRUNE_STUB = "[Output removed — information served its purpose]"
+
+function toolMessages(callID: string): any[] {
+    return [
+        {
+            info: { id: "m1", role: "assistant", time: { created: 100 } },
+            parts: [
+                {
+                    type: "tool",
+                    callID,
+                    tool: "bash",
+                    state: { status: "completed", output: "ORIGINAL FULL OUTPUT" },
+                },
+            ],
+        },
+    ]
+}
+
+describe("extractDistillReplacements persistence (DD-2/B1)", () => {
+    it("round-trips the callID -> distillation map, paired with prune.toolIds", async () => {
+        const s = createSessionState()
+        s.sessionId = "ed-roundtrip"
+        s.contextAwareness.activated = true
+        s.extractDistillReplacements.set("call-1", "DISTILLED ONE")
+        s.extractDistillReplacements.set("call-2", "DISTILLED TWO")
+        s.prune.toolIds.add("call-1")
+        s.prune.toolIds.add("call-2")
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "ed-roundtrip", noopLogger)
+        assert.equal(r.extractDistillReplacements.size, 2)
+        assert.equal(r.extractDistillReplacements.get("call-1"), "DISTILLED ONE")
+        assert.equal(r.extractDistillReplacements.get("call-2"), "DISTILLED TWO")
+        // Same-snapshot atomicity (§8): the prune.toolIds it pairs with also restored.
+        assert.equal(r.prune.toolIds.has("call-1"), true)
+    })
+
+    it("absent entries → restores to an empty Map (no throw)", async () => {
+        const s = createSessionState()
+        s.sessionId = "ed-absent"
+        s.contextAwareness.activated = true
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "ed-absent", noopLogger)
+        assert.equal(r.extractDistillReplacements.size, 0)
+    })
+
+    it("§1.2 regression: on resume the prune transform re-applies the distillation, NOT the stub", () => {
+        // Resumed session: prune.toolIds has the distilled item AND extractDistillReplacements
+        // (restored via B1) has its distillation text.
+        const r = createSessionState()
+        r.sessionId = "ed-nodowngrade"
+        r.prune.toolIds.add("call-x")
+        r.extractDistillReplacements.set("call-x", "CURATED DISTILLATION")
+
+        const messages = toolMessages("call-x")
+        // prune() runs applyExtractDistillReplacements (sets the distillation) BEFORE
+        // pruneToolOutputs (which skips items present in extractDistillReplacements).
+        prune(r, noopLogger, {} as any, messages)
+
+        assert.equal(
+            messages[0].parts[0].state.output,
+            "CURATED DISTILLATION",
+            "distillation survives resume",
+        )
+        assert.notEqual(messages[0].parts[0].state.output, PRUNE_STUB)
+    })
+
+    it("control (non-vacuity): WITHOUT the restored replacement the same item downgrades to the stub", () => {
+        // Negative control proving the regression test above is meaningful: with an EMPTY
+        // replacements map (the §1.2 bug state) pruneToolOutputs overwrites with the stub.
+        const r = createSessionState()
+        r.sessionId = "ed-control"
+        r.prune.toolIds.add("call-y")
+        // extractDistillReplacements intentionally EMPTY
+
+        const messages = toolMessages("call-y")
+        prune(r, noopLogger, {} as any, messages)
+
+        assert.equal(
+            messages[0].parts[0].state.output,
+            PRUNE_STUB,
+            "empty replacements → prune stub (the bug B1 fixes)",
         )
     })
 })
