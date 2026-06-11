@@ -109,6 +109,11 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
         hostname: HOSTNAME,
         port: 0,
         fetch: async (request: Request): Promise<Response> => {
+            // Defaults to the base logger; upgraded to the per-session logger once
+            // the payload sessionId is validated (LOW-1). A post-validation handler
+            // throw is then logged to the session's file, while pre-validation
+            // failures (no valid sessionId yet) correctly stay on the base logger.
+            let slog = logger
             try {
                 const url = new URL(request.url)
                 if (request.method !== "POST" || url.pathname !== "/command") {
@@ -133,9 +138,10 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     return reject("ICM not active for this session.")
                 }
 
-                // Session-scoped logger (DD-1/R1): CLI command handling logs to
-                // this session's per-session daily file.
-                const slog = logger.forSession(payload.sessionId)
+                // Upgrade to the session-scoped logger now that sessionId is
+                // validated (DD-1/R1): handler dispatch AND any post-validation
+                // catch both log to this session's per-session daily file.
+                slog = logger.forSession(payload.sessionId)
 
                 const messagesResponse = await client.session.messages({
                     path: { id: payload.sessionId },
@@ -178,7 +184,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 return jsonResponse(result, result.success ? 200 : 400)
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
-                logger.error("ICM IPC command failed", { error: message })
+                slog.error("ICM IPC command failed", { error: message })
                 return reject(`ICM IPC command failed: ${message}`)
             }
         },
