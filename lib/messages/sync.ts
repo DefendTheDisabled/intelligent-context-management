@@ -19,6 +19,9 @@ export const syncToolOrigins = (
     let removedToolCount = 0
     let removedOriginCount = 0
 
+    // DERIVED prune.* reconciliation — recomputed from persisted origins + the current message set
+    // every transform; idempotent, so it re-derives on resume and is intentionally NOT flushed
+    // (audit F6; see persistence.ts PersistedPrune for the STORE-vs-DERIVED note).
     for (const [toolId, origin] of state.prune.origins.entries()) {
         // Orphan: tool is no longer in the prune set
         if (!state.prune.toolIds.has(toolId)) {

@@ -92,7 +92,9 @@ export interface SessionState {
     /** True when manageableIdMap has been frozen for the current management phase.
      *  Distinguishes "not yet built" from "built and legitimately empty." */
     manageableIdMapFrozen: boolean
-    /** Extract-distill replacements pending application in message transform. callID → replacement text. Not persisted — applied during same process lifetime. */
+    /** Extract-distill replacements (callID → distillation text) re-applied each transform by
+     *  prune.ts. PERSISTED (DD-2/B1): a reconstruction overlay so a restart re-applies the
+     *  distillation instead of downgrading the item to the prune stub — NOT a retrieval store. */
     extractDistillReplacements: Map<string, string>
     messageRefs: MessageIdState
     lastManagementSucceeded: boolean
@@ -165,6 +167,9 @@ export interface SessionState {
     /** Set at every persisted-field set-site (via markPersistPending); drives the coalesced
      *  end-of-step flush (A1). Reset false on compaction. */
     persistPending: boolean
+    /** Last reason passed to markPersistPending — surfaced in the flush debug log for
+     *  live-verification traceability (audit F8). Not persisted; last-writer-wins per step. */
+    persistPendingReason: string | undefined
     /** True for the first post-resume step: updateContextUsage reconstructs
      *  accumulationCounter from accumulationAnchor, then clears this (DD-1/B5). */
     accumulationNeedsDerive: boolean

@@ -481,7 +481,16 @@ export const insertPruneToolContext = (
                 state.resetActive = false
                 state.resetCount++
                 state.accumulationCounter = 0
-                state.accumulationAnchorNeedsReset = true // DD-1/B5: re-anchor next non-writeback step
+                // DD-1/B5: re-anchor on the next non-writeback step (kept uniform with the
+                // compaction path). Accepted narrow edge (audit F7): a restart in the one-step
+                // window after this reset but before the next-step capture restores the OLD
+                // (pre-reset) anchor with needsDerive=true. The max(0, count - anchor) clamp covers
+                // the common case (post-reset count usually drops below the old anchor → 0); the
+                // residual is a rare one-step overestimate → at most one premature checkpoint that
+                // self-heals at the next zeroing — homologous to the management-path underestimate.
+                // Not inlined here (would couple the reset anchor to lastTokenCount/writeback
+                // semantics); documented-accept keeps reset and compaction on one mechanism.
+                state.accumulationAnchorNeedsReset = true
                 state.contextAwareness.managementCycleCount = 0
                 state.capacityManagementOccurred = false
                 state.initManagementUsedThisEpoch = false

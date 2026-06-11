@@ -13,7 +13,19 @@ import { join } from "path"
 import type { SessionState, SessionStats, CompressSummary } from "./types"
 import type { Logger } from "../logger"
 
-/** Prune state as stored on disk (arrays for JSON compatibility) */
+/**
+ * Prune state as stored on disk (arrays for JSON compatibility).
+ *
+ * STORE-vs-DERIVED note (audit F6): `prune.*` holds two classes of mutation.
+ *   - Agent-directed tool ops (tools/prune-shared, tools/distill, tools/compress, commands/sweep)
+ *     are durable DECISIONS — persisted; each tool handler calls saveSessionState.
+ *   - The automatic strategies (strategies/deduplication, strategies/supersede-writes,
+ *     strategies/purge-errors) and origin reconciliation (messages/sync) are DERIVED: they
+ *     recompute their prune.* mutations from the CURRENT message set on every transform (the hook
+ *     runs them each step before prune), so they re-derive on resume and are intentionally NOT
+ *     flagged with markPersistPending. They were never persisted incrementally pre-CP either; the
+ *     save-cadence covers durable maturity/decision state, not these idempotent recomputations.
+ */
 export interface PersistedPrune {
     toolIds: string[]
     messageIds: string[]
@@ -229,7 +241,7 @@ export async function saveSessionState(
  */
 export function markPersistPending(state: SessionState, reason: string): void {
     state.persistPending = true
-    void reason
+    state.persistPendingReason = reason // surfaced in the flush debug log (audit F8)
 }
 
 /**
@@ -247,6 +259,8 @@ export async function flushPendingPersistence(state: SessionState, logger: Logge
     if (!state.persistPending || !state.sessionId) {
         return
     }
+    // Observability (audit F8): record which set-site armed this flush in the per-session log.
+    logger.debug("Flushing pending persistence", { reason: state.persistPendingReason })
     state.persistPending = false
     const ok = await saveSessionState(state, logger)
     if (!ok) {

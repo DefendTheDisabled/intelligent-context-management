@@ -108,6 +108,7 @@ export function createSessionState(): SessionState {
         cliManagementOccurredLastStep: false,
         // Persistence transients (NOT persisted)
         persistPending: false,
+        persistPendingReason: undefined,
         accumulationNeedsDerive: false,
         accumulationAnchorNeedsReset: false,
     }
@@ -183,6 +184,7 @@ export function resetSessionState(state: SessionState): void {
     state.cliManagementOccurredLastStep = false
     // Persistence transients (NOT persisted)
     state.persistPending = false
+    state.persistPendingReason = undefined
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = false
 }

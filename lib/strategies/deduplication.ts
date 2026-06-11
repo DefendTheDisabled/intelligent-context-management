@@ -82,6 +82,8 @@ export const deduplicate = (
     state.stats.totalPruneTokens += calculateTokensSaved(state, messages, newPruneIds)
 
     if (newPruneIds.length > 0) {
+        // DERIVED prune.* mutation — recomputed from toolIdList every transform; intentionally
+        // NOT flushed (audit F6; see persistence.ts PersistedPrune for the STORE-vs-DERIVED note).
         const originMessageId = getLastUserMessage(messages)?.info.id || ""
         for (const id of newPruneIds) {
             state.prune.toolIds.add(id)

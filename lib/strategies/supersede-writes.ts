@@ -98,6 +98,8 @@ export const supersedeWrites = (
     }
 
     if (newPruneIds.length > 0) {
+        // DERIVED prune.* mutation — recomputed from toolIdList every transform; intentionally
+        // NOT flushed (audit F6; see persistence.ts PersistedPrune for the STORE-vs-DERIVED note).
         state.stats.totalPruneTokens += calculateTokensSaved(state, messages, newPruneIds)
         const originMessageId = getLastUserMessage(messages)?.info.id || ""
         for (const id of newPruneIds) {
