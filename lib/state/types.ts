@@ -126,6 +126,11 @@ export interface SessionState {
     assessmentCompletePending: boolean
     /** Tokens accumulated since last checkpoint or capacity-management; resets per §3.6 */
     accumulationCounter: number
+    /** Token `count` at the last accumulationCounter zeroing (checkpoint, capacity entry,
+     *  reset, compaction, or session start). Persisted IN PLACE OF accumulationCounter
+     *  (DD-1/B5); the counter is derived on resume as max(0, count - accumulationAnchor).
+     *  undefined until the first capture. */
+    accumulationAnchor: number | undefined
     /** Protected items promoted during current management phase — cleared on phase exit */
     promotedCallIds: Set<string>
     /** True after nudge co-injection in capacity path; reset on phase exit */
@@ -156,4 +161,15 @@ export interface SessionState {
      *  reset the within-turn sunset counter without touching token-accounting flags (§3.5, C1).
      *  Per-step, not persisted. */
     cliManagementOccurredLastStep: boolean
+    // === Persistence transients (CP-ICM-state-persistence — NOT persisted) ===
+    /** Set at every persisted-field set-site (via markPersistPending); drives the coalesced
+     *  end-of-step flush (A1). Reset false on compaction. */
+    persistPending: boolean
+    /** True for the first post-resume step: updateContextUsage reconstructs
+     *  accumulationCounter from accumulationAnchor, then clears this (DD-1/B5). */
+    accumulationNeedsDerive: boolean
+    /** Set when a counter zeroing happened before `count` was in scope (reset in inject.ts,
+     *  compaction in utils.ts); updateContextUsage captures the fresh accumulationAnchor on
+     *  the next non-writeback step, then clears this (DD-1/B5). */
+    accumulationAnchorNeedsReset: boolean
 }

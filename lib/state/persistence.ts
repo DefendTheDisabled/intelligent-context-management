@@ -7,6 +7,7 @@
 
 import * as fs from "fs/promises"
 import { existsSync } from "fs"
+import { randomUUID } from "crypto"
 import { homedir } from "os"
 import { join } from "path"
 import type { SessionState, SessionStats, CompressSummary } from "./types"
@@ -34,11 +35,8 @@ export interface PersistedSessionState {
     compressSummaries: CompressSummary[]
     stats: SessionStats
     contextAwareness?: PersistedContextAwareness
-    messageRefs?: {
-        byRawId: Record<string, string>
-        byRef: Record<string, string>
-        nextRef: number
-    }
+    // messageRefs is NOT persisted (DD-5/B6) — rebuilt by assignMessageRefs from the
+    // current messages each transform; nothing persisted references the msgNNNN labels.
     /** Whether this session is a subagent session (has parentID) */
     isSubAgent?: boolean
     /** Cached agent name for enablement checks on compaction-restart recovery */
@@ -48,8 +46,10 @@ export interface PersistedSessionState {
     checkpointEpoch?: number
     /** Session-lifetime reset counter (survives compaction) */
     resetCount?: number
-    /** Tokens accumulated since last checkpoint/capacity-management */
-    accumulationCounter?: number
+    /** Token count at the last accumulationCounter zeroing. accumulationCounter itself is
+     *  DERIVED on resume (DD-1/B5): max(0, count - accumulationAnchor). Replaces the former
+     *  persisted accumulationCounter. */
+    accumulationAnchor?: number
     /** True after first capacity-triggered management in mode-optimize */
     capacityManagementOccurred?: boolean
     lastUpdated: string
@@ -79,18 +79,50 @@ function getLegacySessionFilePath(sessionId: string): string {
     return join(LEGACY_STORAGE_DIR, `${sessionId}.json`)
 }
 
+// Per-session write queue (DD-6): chains each session's saves so an older
+// fire-and-forget write can never land after — and overwrite — a newer one (the
+// stale-snapshot rollback that intermittently reproduces ISSUE-6). One resolved
+// Promise per session that has ever saved; bounded by session count.
+const saveQueues = new Map<string, Promise<void>>()
+
+/**
+ * Atomic single write (DD-6): serialize to a UNIQUE temp path then rename. The unique
+ * suffix (pid + uuid) prevents two writers clobbering each other's temp; rename is
+ * atomic on the same filesystem, so a concurrent reader never sees a half-written JSON
+ * (a torn file → JSON.parse → null → the ISSUE-6 triple-zero).
+ */
+async function writeStateFile(
+    sessionId: string,
+    content: string,
+    logger: Logger,
+    byteLength: number,
+): Promise<void> {
+    await ensureStorageDir()
+    const filePath = getSessionFilePath(sessionId)
+    const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+    await fs.writeFile(tmpPath, content, "utf-8")
+    await fs.rename(tmpPath, filePath)
+    // Sidecar byte-length signal (DD-6 / DD-2 GC residual): watch persisted-state growth
+    // empirically without per-step GC.
+    logger.info("Saved session state to disk", { sessionId, bytes: byteLength })
+}
+
 export async function saveSessionState(
     sessionState: SessionState,
     logger: Logger,
     sessionName?: string,
-): Promise<void> {
+): Promise<boolean> {
+    if (!sessionState.sessionId) {
+        return false
+    }
+    const sessionId = sessionState.sessionId
+
+    // Snapshot the persisted shape SYNCHRONOUSLY at call time (DD-6 ordering): capture
+    // state-as-of-now BEFORE queuing, so the newest call writes the newest content and
+    // the per-session queue preserves submission order.
+    let content: string
+    let byteLength: number
     try {
-        if (!sessionState.sessionId) {
-            return
-        }
-
-        await ensureStorageDir()
-
         const state: PersistedSessionState = {
             sessionName: sessionName,
             isSubAgent: sessionState.isSubAgent,
@@ -110,32 +142,72 @@ export async function saveSessionState(
                 managementCycleCount: sessionState.contextAwareness.managementCycleCount,
                 lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
             },
-            messageRefs: {
-                byRawId: Object.fromEntries(sessionState.messageRefs.byRawId),
-                byRef: Object.fromEntries(sessionState.messageRefs.byRef),
-                nextRef: sessionState.messageRefs.nextRef,
-            },
+            // messageRefs NOT persisted (DD-5/B6) — re-derived by assignMessageRefs.
             // ICM v2.0 persisted fields
             checkpointEpoch: sessionState.checkpointEpoch,
             resetCount: sessionState.resetCount,
-            accumulationCounter: sessionState.accumulationCounter,
+            // accumulationCounter is DERIVED on resume (DD-1) — persist the anchor, not the counter.
+            accumulationAnchor: sessionState.accumulationAnchor,
             capacityManagementOccurred: sessionState.capacityManagementOccurred,
             lastUpdated: new Date().toISOString(),
         }
-
-        const filePath = getSessionFilePath(sessionState.sessionId)
-        const content = JSON.stringify(state, null, 2)
-        await fs.writeFile(filePath, content, "utf-8")
-
-        logger.info("Saved session state to disk", {
-            sessionId: sessionState.sessionId,
-            totalTokensSaved: state.stats.totalPruneTokens,
-        })
+        content = JSON.stringify(state, null, 2)
+        byteLength = Buffer.byteLength(content, "utf-8")
     } catch (error: any) {
-        logger.error("Failed to save session state", {
-            sessionId: sessionState.sessionId,
+        logger.error("Failed to serialize session state", {
+            sessionId,
             error: error?.message,
         })
+        return false
+    }
+
+    // Chain onto the per-session queue; tolerate a prior write's failure so the chain
+    // never deadlocks, but always run THIS write after the previous one (submission order).
+    const prev = saveQueues.get(sessionId) ?? Promise.resolve()
+    const thisWrite = prev
+        .catch(() => undefined)
+        .then(() => writeStateFile(sessionId, content, logger, byteLength))
+    saveQueues.set(
+        sessionId,
+        thisWrite.catch(() => undefined),
+    )
+
+    try {
+        await thisWrite
+        return true
+    } catch (error: any) {
+        logger.error("Failed to save session state", {
+            sessionId,
+            error: error?.message,
+        })
+        return false
+    }
+}
+
+/**
+ * Mark session state dirty so the coalesced end-of-step flush (CP A1) persists it.
+ * `reason` documents the triggering set-site for auditability/grep — every
+ * persisted-field mutation routes through here so a future set-site cannot silently
+ * miss the flag.
+ */
+export function markPersistPending(state: SessionState, reason: string): void {
+    state.persistPending = true
+    void reason
+}
+
+/**
+ * Coalesced end-of-step persistence flush (CP A1). Called fire-and-forget at the end of
+ * the message-transform handler when persistPending is set. Clears the flag ONLY on a
+ * successful write and re-arms (leaves true) on failure, so a failed write is retried at
+ * the next lifecycle flush rather than silently dropping the pending update.
+ */
+export async function flushPendingPersistence(state: SessionState, logger: Logger): Promise<void> {
+    if (!state.persistPending || !state.sessionId) {
+        return
+    }
+    const ok = await saveSessionState(state, logger)
+    if (ok) {
+        state.persistPending = false
     }
 }
 

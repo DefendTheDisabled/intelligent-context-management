@@ -92,5 +92,11 @@ export function resetOnCompaction(state: SessionState): void {
     state.phaseHadManagementTool = false
     state.managementListInjected = false
     state.cliManagementOccurredLastStep = false
+    // Persistence transients (CP-ICM-state-persistence): compaction zeroed
+    // accumulationCounter above (before `count` is in scope this step) — flag a
+    // one-step-deferred re-anchor (DD-1/B5). Clear the other transients.
+    state.persistPending = false
+    state.accumulationNeedsDerive = false
+    state.accumulationAnchorNeedsReset = true
     // DO NOT RESET: checkpointEpoch, resetCount (session-lifetime diagnostic counters)
 }

@@ -14,6 +14,7 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
+import { flushPendingPersistence, markPersistPending } from "./state/persistence"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage } from "./shared-utils"
@@ -103,6 +104,31 @@ export function updateContextUsage(
             } else {
                 state.contextAwareness.lastTokenCount = count
                 state.contextAwareness.lastUsagePct = displayPct // What the model sees
+
+                // === ACCUMULATION ANCHOR / RESUME DERIVE (CP-ICM-state-persistence DD-1/B5) ===
+                // Runs only on a NON-writeback step so `count` is the clean API total
+                // (§8: the anchor must capture the fresh, non-writeback count). Precedence:
+                // resume-derive > deferred re-anchor (reset/compaction) > session-start seed.
+                if (state.accumulationNeedsDerive) {
+                    // First post-resume step: reconstruct the counter from the anchor.
+                    // restoreFromPersistence only sets this flag when the anchor was present,
+                    // so an absent anchor never reaches here (no max(0, count - undefined) → NaN).
+                    if (state.accumulationAnchor !== undefined) {
+                        state.accumulationCounter = Math.max(0, count - state.accumulationAnchor)
+                    }
+                    state.accumulationNeedsDerive = false
+                } else if (state.accumulationAnchorNeedsReset) {
+                    // One-step-deferred capture: a prior reset (inject.ts) or compaction
+                    // (utils.ts) zeroed the counter before `count` was in scope.
+                    state.accumulationAnchor = count
+                    state.accumulationAnchorNeedsReset = false
+                    markPersistPending(state, "accumulation-anchor-reset")
+                } else if (state.accumulationAnchor === undefined) {
+                    // Session-start seed: first valid count of a session that has not yet hit a
+                    // checkpoint/capacity zeroing — the one new once-per-session persist.
+                    state.accumulationAnchor = count
+                    markPersistPending(state, "accumulation-anchor-session-start")
+                }
             }
 
             // === ACCUMULATION COUNTER (§3.6) ===
@@ -164,11 +190,13 @@ export function updateContextUsage(
                     state.assessmentCompletePending = false
                     state.checkpointEpoch++
                     state.accumulationCounter = 0
+                    state.accumulationAnchor = count // DD-1/B5: re-anchor at the live zeroing
                     state.initManagementUsedThisEpoch = false // Reset for new epoch (§3.6)
                     logger.info("Assessment checkpoint fired", {
                         epoch: state.checkpointEpoch,
                         interval: accumulationInterval,
                     })
+                    markPersistPending(state, "checkpoint-fire")
                 }
             }
 
@@ -247,12 +275,14 @@ export function updateContextUsage(
                     // H6: cycle count increments at exit, not entry (§3.6)
                     // Reset accumulation counter on capacity-triggered management (§3.6)
                     state.accumulationCounter = 0
+                    state.accumulationAnchor = count // DD-1/B5: re-anchor at the live zeroing
                     state.initManagementUsedThisEpoch = false
                     logger.info("Management cycle entered", {
                         thresholdPct,
                         cycleCount: state.contextAwareness.managementCycleCount,
                         phaseReason: "capacity-threshold",
                     })
+                    markPersistPending(state, "capacity-entry")
                 }
             }
 
@@ -672,6 +702,14 @@ export function createChatMessageTransformHandler(
 
         if (state.sessionId) {
             await slog.saveContext(state.sessionId, output.messages)
+        }
+
+        // Coalesced end-of-step persistence flush (CP-ICM-state-persistence A1): at most
+        // one disk write per transform step, only when a persisted field changed this step.
+        // flushPendingPersistence clears the flag on success, re-arms on failure. Uses slog
+        // (not logger) so the save log de-interleaves into the per-session file.
+        if (state.persistPending && state.sessionId) {
+            void flushPendingPersistence(state, slog)
         }
     }
 }

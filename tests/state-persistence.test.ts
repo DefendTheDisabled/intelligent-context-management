@@ -1,0 +1,310 @@
+import { describe, it, before, after } from "node:test"
+import assert from "node:assert/strict"
+import * as fs from "fs/promises"
+import { existsSync } from "fs"
+import { join } from "path"
+import { tmpdir } from "os"
+
+// ================================================================
+// CP-ICM-state-persistence (ISSUE-6) — save-cadence + resume fidelity
+// ================================================================
+// STORAGE_BASE in persistence.ts is computed at module-eval from process.env.XDG_DATA_HOME.
+// persistence.ts is pulled in transitively by hooks/state, so we point storage at an isolated
+// temp dir and dynamic-import every ICM module in `before` (after the env is set).
+
+const TEST_XDG = join(tmpdir(), `icm-persist-${process.pid}-${Date.now()}`)
+const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
+
+let saveSessionState: any
+let restoreFromPersistence: any
+let createSessionState: any
+let updateContextUsage: any
+let markPersistPending: any
+let flushPendingPersistence: any
+
+const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+
+const cfg = (managementPhase: number): any => ({
+    contextAwareness: {
+        enabled: true,
+        mode: "optimize",
+        thresholds: { advisory: 0, managementPhase, critical: 0 },
+        accumulationInterval: { cyclic: 0, optimize: 150_000 },
+        assessmentStepLimit: 6,
+        hardFloor: { enabled: false, retentionPct: 0.5 },
+        sunsetSteps: 6,
+        modeAutoThreshold: 300_000,
+    },
+})
+
+// count = input + cache.read + cache.write + output === total
+const msgs = (total: number): any[] => [
+    {
+        info: {
+            role: "assistant",
+            tokens: {
+                input: total - 100,
+                output: 100,
+                cache: { read: 0, write: 0 },
+                reasoning: 0,
+            },
+        },
+        parts: [],
+    },
+]
+
+function resumeState(anchor: number): any {
+    const state = createSessionState()
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.resolvedMode = "optimize"
+    // Resume conditions: anchor restored, derive flagged, lastTokenCount null (not persisted).
+    state.accumulationAnchor = anchor
+    state.accumulationNeedsDerive = true
+    return state
+}
+
+before(async () => {
+    process.env.XDG_DATA_HOME = TEST_XDG
+    ;({ saveSessionState, markPersistPending, flushPendingPersistence } =
+        await import("../lib/state/persistence.js"))
+    ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
+    ;({ updateContextUsage } = await import("../lib/hooks.js"))
+})
+
+after(async () => {
+    await fs.rm(TEST_XDG, { recursive: true, force: true })
+})
+
+// ================================================================
+// DD-1/B5 — accumulationCounter is DERIVED on resume from accumulationAnchor
+// ================================================================
+describe("accumulation derive (DD-1/B5)", () => {
+    it("exact on the no-management path: counter == count - anchor", () => {
+        const state = resumeState(100_000)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(150_000), false)
+        assert.equal(state.accumulationCounter, 50_000, "max(0, 150000 - 100000)")
+        assert.equal(state.accumulationNeedsDerive, false, "derive flag cleared after first step")
+    })
+
+    it("safe-direction clamp when count < anchor (management reduced context): counter == 0, never negative/NaN", () => {
+        const state = resumeState(200_000)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(180_000), false)
+        assert.equal(state.accumulationCounter, 0, "max(0, 180000 - 200000) === 0")
+        assert.equal(Number.isNaN(state.accumulationCounter), false)
+        assert.equal(state.accumulationNeedsDerive, false)
+    })
+
+    it("does not derive twice: a second step accumulates normally on top of the derived value", () => {
+        const state = resumeState(100_000)
+        // Step 1 (resume): derive → 50000, lastTokenCount := 150000.
+        updateContextUsage(state, cfg(0), noopLogger, msgs(150_000), false)
+        assert.equal(state.accumulationCounter, 50_000)
+        // Step 2: +delta (160000 - 150000 = 10000) on top of the derived 50000.
+        updateContextUsage(state, cfg(0), noopLogger, msgs(160_000), false)
+        assert.equal(state.accumulationCounter, 60_000, "derived 50000 + delta 10000")
+    })
+})
+
+// ================================================================
+// B5 anchor-absent guard (legacy / never-flushed file) — NO derive, NO NaN
+// ================================================================
+describe("anchor-absent guard (B5 / legacy)", () => {
+    it("restore without an anchor does not flag derive; updateContextUsage seeds the anchor at session-start, no NaN", async () => {
+        const s = createSessionState()
+        s.sessionId = "anchor-absent"
+        s.contextAwareness.activated = true
+        s.checkpointEpoch = 3
+        // accumulationAnchor stays undefined → JSON.stringify omits the key (a v0-shaped file).
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "anchor-absent", noopLogger)
+        assert.equal(r.accumulationAnchor, undefined, "no anchor restored")
+        assert.equal(r.accumulationNeedsDerive, false, "derive NOT flagged when anchor absent")
+        assert.equal(r.accumulationCounter, 0, "counter stays at the 0 default")
+        assert.equal(r.contextAwareness.activated, true, "CM latch still restored")
+
+        // First post-resume step must NOT produce NaN and must seed the anchor (session-start).
+        r.modelContextLimit = 1_000_000
+        r.contextAwareness.usableCapacity = 1_000_000
+        r.resolvedMode = "optimize"
+        updateContextUsage(r, cfg(0), noopLogger, msgs(50_000), false)
+        assert.equal(
+            Number.isNaN(r.accumulationCounter),
+            false,
+            "no max(0, count - undefined) → NaN",
+        )
+        assert.equal(
+            r.accumulationAnchor,
+            50_000,
+            "session-start seed set the anchor on first valid count",
+        )
+    })
+})
+
+// ================================================================
+// A1/B5 — round-trip + S38 invariant (CM restored; PT tuple + lastTokenCount NEVER restored)
+// ================================================================
+describe("save/restore round-trip + S38 invariant", () => {
+    it("restores cumulative-maturity fields but NOT the per-phase tuple or lastTokenCount", async () => {
+        const s = createSessionState()
+        s.sessionId = "s38"
+        s.contextAwareness.activated = true
+        s.contextAwareness.managementCycleCount = 4
+        s.checkpointEpoch = 7
+        s.resetCount = 2
+        s.capacityManagementOccurred = true
+        s.accumulationAnchor = 123_456
+        // PT / load-bearing fields that MUST NOT survive restore (Session-38):
+        s.contextAwareness.managementPhaseActive = true
+        s.contextAwareness.lastTokenCount = 99_999
+        s.stepsSinceManagement = 5
+        s.cooldownPending = true
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        const persisted = await restoreFromPersistence(r, "s38", noopLogger)
+        assert.notEqual(persisted, null)
+
+        // CM restored:
+        assert.equal(r.contextAwareness.activated, true)
+        assert.equal(r.contextAwareness.managementCycleCount, 4)
+        assert.equal(r.checkpointEpoch, 7)
+        assert.equal(r.resetCount, 2)
+        assert.equal(r.capacityManagementOccurred, true)
+        assert.equal(r.accumulationAnchor, 123_456)
+        assert.equal(
+            r.accumulationNeedsDerive,
+            true,
+            "anchor present → derive flagged for first step",
+        )
+
+        // PT tuple + load-bearing NOT restored (S38):
+        assert.equal(
+            r.contextAwareness.managementPhaseActive,
+            false,
+            "managementPhaseActive NOT restored",
+        )
+        assert.equal(
+            r.contextAwareness.lastTokenCount,
+            null,
+            "lastTokenCount NOT restored (load-bearing)",
+        )
+        assert.equal(r.stepsSinceManagement, 0, "stepsSinceManagement NOT persisted")
+        assert.equal(r.cooldownPending, false, "cooldownPending NOT persisted")
+        assert.equal(
+            r.accumulationCounter,
+            0,
+            "accumulationCounter not restored directly (derived later)",
+        )
+    })
+})
+
+// ================================================================
+// B6 — messageRefs is NOT persisted/restored (re-derived by assignMessageRefs)
+// ================================================================
+describe("messageRefs derive (DD-5/B6)", () => {
+    it("does not persist or restore messageRefs", async () => {
+        const s = createSessionState()
+        s.sessionId = "msgrefs"
+        s.contextAwareness.activated = true
+        s.messageRefs.byRawId.set("raw-1", "msg0001")
+        s.messageRefs.byRef.set("msg0001", "raw-1")
+        s.messageRefs.nextRef = 5
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "msgrefs.json"), "utf-8"))
+        assert.equal("messageRefs" in raw, false, "messageRefs not written to disk")
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "msgrefs", noopLogger)
+        assert.equal(
+            r.messageRefs.byRawId.size,
+            0,
+            "byRawId starts empty (rebuilt by assignMessageRefs)",
+        )
+        assert.equal(r.messageRefs.byRef.size, 0)
+        assert.equal(r.messageRefs.nextRef, 0)
+    })
+})
+
+// ================================================================
+// DD-6 — atomic + ordered write
+// ================================================================
+describe("atomic + ordered write (DD-6)", () => {
+    it("produces a valid, parseable file and leaves no .tmp residue", async () => {
+        const s = createSessionState()
+        s.sessionId = "atomic"
+        s.contextAwareness.activated = true
+        s.checkpointEpoch = 11
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        const persisted = await restoreFromPersistence(r, "atomic", noopLogger)
+        assert.notEqual(persisted, null, "file parsed (not a torn file → null)")
+        assert.equal(r.checkpointEpoch, 11)
+
+        const files = await fs.readdir(ICM_DIR)
+        assert.equal(
+            files.filter((f) => f.includes(".tmp")).length,
+            0,
+            "no temp residue after rename",
+        )
+        assert.equal(files.includes("atomic.json"), true)
+    })
+
+    it("per-session queue: of two overlapping saves the NEWER submission wins (no stale rollback)", async () => {
+        const s = createSessionState()
+        s.sessionId = "ordering"
+        s.contextAwareness.activated = true
+        // Snapshot is captured synchronously at call time, so p1 captures epoch=1.
+        s.checkpointEpoch = 1
+        const p1 = saveSessionState(s, noopLogger)
+        s.checkpointEpoch = 2
+        const p2 = saveSessionState(s, noopLogger)
+        const [r1, r2] = await Promise.all([p1, p2])
+        assert.equal(r1, true)
+        assert.equal(r2, true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "ordering", noopLogger)
+        assert.equal(r.checkpointEpoch, 2, "newest submission (epoch 2) lands last")
+    })
+})
+
+// ================================================================
+// A1 — coalesced flush cadence (markPersistPending + flushPendingPersistence)
+// ================================================================
+describe("coalesced flush cadence (A1)", () => {
+    it("multiple marks in a step → one flag → one flush that clears the flag and writes state", async () => {
+        const s = createSessionState()
+        s.sessionId = "flush"
+        s.contextAwareness.activated = true
+        s.checkpointEpoch = 9
+        assert.equal(s.persistPending, false)
+
+        markPersistPending(s, "set-site-a")
+        markPersistPending(s, "set-site-b")
+        assert.equal(s.persistPending, true, "marks set the dirty flag")
+
+        await flushPendingPersistence(s, noopLogger)
+        assert.equal(s.persistPending, false, "flag cleared on successful flush")
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "flush", noopLogger)
+        assert.equal(r.checkpointEpoch, 9, "coalesced flush wrote the state")
+    })
+
+    it("is a no-op when persistPending is false (no per-step write — §3.9)", async () => {
+        const s = createSessionState()
+        s.sessionId = "noflush"
+        s.persistPending = false
+        await flushPendingPersistence(s, noopLogger)
+        assert.equal(
+            existsSync(join(ICM_DIR, "noflush.json")),
+            false,
+            "no file written when not pending",
+        )
+    })
+})

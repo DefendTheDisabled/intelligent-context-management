@@ -13,6 +13,7 @@ import {
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage } from "../shared-utils"
 import { exitManagementPhase } from "../state/phase-lifecycle"
+import { markPersistPending } from "../state/persistence"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -456,6 +457,10 @@ export const insertPruneToolContext = (
                 `<context-info>\nIN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.\n</context-info>`,
             )
             state.resetNoticeShown = true
+            // Own flag-set (CP A1): E.12 is OUTSIDE the cooldown block and reachable on a
+            // non-flushing step (e.g. an assessment-checkpoint step), so the cooldown-block
+            // flag would miss it — leaving DD-3's anti-re-injection guarantee a reachable hole.
+            markPersistPending(state, "reset-notice-shown-e12")
             logger.info("Reset availability notice injected (E.12)", {
                 mode: config.contextAwareness.mode,
                 capacityManagementOccurred: state.capacityManagementOccurred,
@@ -476,6 +481,7 @@ export const insertPruneToolContext = (
                 state.resetActive = false
                 state.resetCount++
                 state.accumulationCounter = 0
+                state.accumulationAnchorNeedsReset = true // DD-1/B5: re-anchor next non-writeback step
                 state.contextAwareness.managementCycleCount = 0
                 state.capacityManagementOccurred = false
                 state.initManagementUsedThisEpoch = false
@@ -541,6 +547,14 @@ export const insertPruneToolContext = (
                     hadManagementTool,
                 })
             }
+
+            // Both cooldown sub-branches (reset-completion and normal) mutate persisted
+            // fields (resetCount / managementCycleCount / capacityManagementOccurred / gates).
+            // Flag once here — the final statement INSIDE the cooldownPending true-branch.
+            // NEVER in the `else` below: it runs every management-phase step (per-step nudge /
+            // manageable-list injection), so a flag-set there would fire a write every step,
+            // violating §3.9.
+            markPersistPending(state, "phase-exit-cooldown")
         } else {
             // §E.6 Nudge co-injection: when advisory = 0 and capacity threshold
             // triggered management, inject nudge as preliminary priming before

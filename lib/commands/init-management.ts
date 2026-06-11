@@ -19,6 +19,7 @@ import type { Logger } from "../logger"
 // Feedback goes via IPC JSON response (immediate) and hook injection (next step).
 // TUI rejection in hooks.ts handles its own notification.
 import type { CommandResult } from "./types"
+import { saveSessionState } from "../state/persistence"
 
 export interface InitManagementContext {
     client: any
@@ -100,6 +101,14 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         entryTokens: state.managementEntryTokenCount,
         cycleCount: state.contextAwareness.managementCycleCount,
     })
+
+    // A2: flush so initManagementUsedThisEpoch=true survives a restart (DD-3). Runs on the
+    // IPC path (outside the message pipeline), so a direct write carries no §3.9 concern;
+    // the per-session queue (DD-6) orders it with hook saves. `state` is the real session
+    // state (ipc-server.ts: sessions.get) and `logger` is already session-scoped (slog).
+    saveSessionState(state, logger).catch((err) =>
+        logger.error("Failed to persist init-management state", { error: err?.message }),
+    )
 
     const message = "Management phase initiated."
     return { success: true, message }

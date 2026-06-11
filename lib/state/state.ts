@@ -92,6 +92,7 @@ export function createSessionState(): SessionState {
         assessmentStepCounter: 0,
         assessmentCompletePending: false,
         accumulationCounter: 0,
+        accumulationAnchor: undefined,
         promotedCallIds: new Set<string>(),
         nudgePrimedThisPhase: false,
         phaseReason: null,
@@ -105,6 +106,10 @@ export function createSessionState(): SessionState {
         phaseHadManagementTool: false,
         managementListInjected: false,
         cliManagementOccurredLastStep: false,
+        // Persistence transients (NOT persisted)
+        persistPending: false,
+        accumulationNeedsDerive: false,
+        accumulationAnchorNeedsReset: false,
     }
 }
 
@@ -162,6 +167,7 @@ export function resetSessionState(state: SessionState): void {
     state.assessmentStepCounter = 0
     state.assessmentCompletePending = false
     state.accumulationCounter = 0
+    state.accumulationAnchor = undefined
     state.promotedCallIds = new Set<string>()
     state.nudgePrimedThisPhase = false
     state.phaseReason = null
@@ -175,6 +181,10 @@ export function resetSessionState(state: SessionState): void {
     state.phaseHadManagementTool = false
     state.managementListInjected = false
     state.cliManagementOccurredLastStep = false
+    // Persistence transients (NOT persisted)
+    state.persistPending = false
+    state.accumulationNeedsDerive = false
+    state.accumulationAnchorNeedsReset = false
 }
 
 /**
@@ -255,13 +265,9 @@ export async function restoreFromPersistence(
         state.contextAwareness.lastManagementTimestamp =
             persisted.contextAwareness.lastManagementTimestamp
     }
-    if (persisted.messageRefs) {
-        state.messageRefs = {
-            byRawId: new Map(Object.entries(persisted.messageRefs.byRawId || {})),
-            byRef: new Map(Object.entries(persisted.messageRefs.byRef || {})),
-            nextRef: persisted.messageRefs.nextRef ?? 0,
-        }
-    }
+    // messageRefs is NOT restored (DD-5/B6) — assignMessageRefs rebuilds it
+    // deterministically from the current messages each transform; nothing persisted
+    // references the msgNNNN labels, so re-deriving avoids stale-alias accumulation.
 
     // Restore subagent metadata for compaction-restart recovery
     if (persisted.isSubAgent != null) {
@@ -283,8 +289,14 @@ export async function restoreFromPersistence(
     if (persisted.resetCount != null) {
         state.resetCount = persisted.resetCount
     }
-    if (persisted.accumulationCounter != null) {
-        state.accumulationCounter = persisted.accumulationCounter
+    // accumulationCounter is DERIVED, not restored (DD-1/B5): restore the anchor and flag
+    // the first post-resume step to recompute the counter in updateContextUsage as
+    // max(0, count - accumulationAnchor). Anchor-absent (legacy/never-flushed file) → do
+    // NOT derive (leaves the counter at its 0 default, anchor re-seeded at session-start) —
+    // this is the guard that prevents max(0, count - undefined) → NaN.
+    if (persisted.accumulationAnchor != null) {
+        state.accumulationAnchor = persisted.accumulationAnchor
+        state.accumulationNeedsDerive = true
     }
     if (persisted.capacityManagementOccurred != null) {
         state.capacityManagementOccurred = persisted.capacityManagementOccurred
