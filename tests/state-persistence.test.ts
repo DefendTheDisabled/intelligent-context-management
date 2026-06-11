@@ -479,3 +479,82 @@ describe("paired one-shot gates (DD-3/B2)", () => {
         )
     })
 })
+
+// ================================================================
+// DD-4/B3 — persistedVersion + v0→v1 migration
+// ================================================================
+describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
+    it("loads a legacy v0 file with no crash/NaN, ignores unread legacy keys, defaults new fields", async () => {
+        await writeRawSessionFile("v0-file", {
+            prune: { toolIds: ["t1"], messageIds: [] },
+            compressSummaries: [],
+            stats: { pruneTokenCounter: 0, totalPruneTokens: 5 },
+            contextAwareness: { activated: true, managementCycleCount: 2 },
+            // Legacy keys the CP stopped reading:
+            messageRefs: { byRawId: { raw1: "msg0001" }, byRef: { msg0001: "raw1" }, nextRef: 2 },
+            accumulationCounter: 80_000,
+            // v1-only fields ABSENT: accumulationAnchor, persistedVersion, the gates
+            checkpointEpoch: 5,
+            resetCount: 1,
+            capacityManagementOccurred: true,
+            lastUpdated: new Date().toISOString(),
+        })
+
+        const r = createSessionState()
+        const persisted = await restoreFromPersistence(r, "v0-file", noopLogger)
+        assert.notEqual(persisted, null, "v0 file loads")
+        // CM restored:
+        assert.equal(r.contextAwareness.activated, true)
+        assert.equal(r.checkpointEpoch, 5)
+        assert.equal(r.resetCount, 1)
+        assert.equal(r.capacityManagementOccurred, true)
+        assert.equal(r.prune.toolIds.has("t1"), true)
+        // Legacy keys ignored:
+        assert.equal(r.accumulationAnchor, undefined, "no anchor in v0 → undefined")
+        assert.equal(r.accumulationNeedsDerive, false, "derive NOT flagged (anchor absent)")
+        assert.equal(r.accumulationCounter, 0, "legacy accumulationCounter ignored")
+        assert.equal(
+            r.messageRefs.byRawId.size,
+            0,
+            "legacy messageRefs ignored (rebuilt by assignMessageRefs)",
+        )
+        // New gates default false:
+        assert.equal(r.initManagementUsedThisEpoch, false)
+        assert.equal(r.resetNoticeShown, false)
+
+        // First post-resume step: no NaN, session-start seeds the anchor.
+        r.modelContextLimit = 1_000_000
+        r.contextAwareness.usableCapacity = 1_000_000
+        r.resolvedMode = "optimize"
+        updateContextUsage(r, cfg(0), noopLogger, msgs(40_000), false)
+        assert.equal(Number.isNaN(r.accumulationCounter), false, "no NaN from a v0 file")
+        assert.equal(r.accumulationAnchor, 40_000, "session-start seeded the anchor")
+    })
+
+    it("forward-migrates: re-saving a loaded v0 file rewrites it in v1 shape", async () => {
+        await writeRawSessionFile("v0-migrate", {
+            prune: { toolIds: [], messageIds: [] },
+            compressSummaries: [],
+            stats: { pruneTokenCounter: 0, totalPruneTokens: 0 },
+            contextAwareness: { activated: true, managementCycleCount: 0 },
+            messageRefs: { byRawId: {}, byRef: {}, nextRef: 0 },
+            accumulationCounter: 12_345,
+            checkpointEpoch: 1,
+            lastUpdated: new Date().toISOString(),
+        })
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "v0-migrate", noopLogger)
+        // restoreFromPersistence does not set sessionId (the caller owns it, as in
+        // ensureSessionInitialized / the compaction-restart hook) — mirror that here.
+        r.sessionId = "v0-migrate"
+        r.accumulationAnchor = 7_000 // as if the session-start step seeded it
+        assert.equal(await saveSessionState(r, noopLogger), true)
+
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "v0-migrate.json"), "utf-8"))
+        assert.equal(raw.persistedVersion, 1, "stamped v1")
+        assert.equal("accumulationCounter" in raw, false, "legacy accumulationCounter dropped")
+        assert.equal("messageRefs" in raw, false, "legacy messageRefs dropped")
+        assert.equal(raw.accumulationAnchor, 7_000, "anchor written")
+    })
+})

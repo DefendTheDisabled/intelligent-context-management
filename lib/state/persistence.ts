@@ -64,8 +64,16 @@ export interface PersistedSessionState {
      *  when its partner capacityManagementOccurred is present. Prevents E.12 re-injection
      *  (and, per CP-ICM-cli-gating B3, spurious `icm reset` re-eligibility) after resume. */
     resetNoticeShown?: boolean
+    /** Schema version (DD-4/B3). Written as PERSISTED_VERSION; absent in a pre-CP file is
+     *  treated as 0 (legacy). Migration is otherwise presence-guarded per field. Coordinate
+     *  semantics with CP-ICM-schema-coherence's read-shim. */
+    persistedVersion?: number
     lastUpdated: string
 }
+
+/** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
+ *  in a way that needs migration logic beyond per-field presence guards. */
+const PERSISTED_VERSION = 1
 
 const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
@@ -174,6 +182,9 @@ export async function saveSessionState(
             // DD-3/B2: one-shot gates travel with their partner latch (restore is paired).
             initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
             resetNoticeShown: sessionState.resetNoticeShown,
+            // DD-4/B3: stamp the v1 shape. Loading a v0 file then re-saving rewrites it as v1
+            // (legacy accumulationCounter/messageRefs keys dropped — we build a fresh object).
+            persistedVersion: PERSISTED_VERSION,
             lastUpdated: new Date().toISOString(),
         }
         content = JSON.stringify(state, null, 2)
