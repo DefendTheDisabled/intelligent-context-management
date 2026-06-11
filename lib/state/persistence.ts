@@ -117,6 +117,20 @@ function getLegacySessionFilePath(sessionId: string): string {
 // Promise per session that has ever saved; bounded by session count.
 const saveQueues = new Map<string, Promise<void>>()
 
+// Physical temp-write+rename, extracted as an overridable seam so tests can deterministically
+// delay or fail the write to exercise the DD-6 per-session-queue ordering and atomic-rename
+// guarantees (audit F4). Production always uses the default; NOT public API.
+type PhysicalWriteFn = (tmpPath: string, filePath: string, content: string) => Promise<void>
+const defaultPhysicalWrite: PhysicalWriteFn = async (tmpPath, filePath, content) => {
+    await fs.writeFile(tmpPath, content, "utf-8")
+    await fs.rename(tmpPath, filePath)
+}
+let physicalWrite: PhysicalWriteFn = defaultPhysicalWrite
+/** Test-only seam (audit F4): install a wrapper around the physical temp-write+rename; null restores the default. */
+export function __setPhysicalWriteForTests(fn: PhysicalWriteFn | null): void {
+    physicalWrite = fn ?? defaultPhysicalWrite
+}
+
 /**
  * Atomic single write (DD-6): serialize to a UNIQUE temp path then rename. The unique
  * suffix (pid + uuid) prevents two writers clobbering each other's temp; rename is
@@ -133,8 +147,7 @@ async function writeStateFile(
     await ensureStorageDir()
     const filePath = getSessionFilePath(sessionId)
     const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
-    await fs.writeFile(tmpPath, content, "utf-8")
-    await fs.rename(tmpPath, filePath)
+    await physicalWrite(tmpPath, filePath, content)
     // Sidecar signals (DD-6 / DD-2 GC residual): watch persisted-state growth and the
     // extractDistillReplacements entry count empirically — informs the deferred-GC decision
     // without adding per-step GC.

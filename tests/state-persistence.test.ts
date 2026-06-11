@@ -22,6 +22,10 @@ let updateContextUsage: any
 let markPersistPending: any
 let flushPendingPersistence: any
 let prune: any
+let resetOnCompaction: any
+let insertPruneToolContext: any
+let handleInitManagement: any
+let setPhysicalWriteForTests: any
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
@@ -67,11 +71,64 @@ function resumeState(anchor: number): any {
 
 before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
-    ;({ saveSessionState, markPersistPending, flushPendingPersistence } =
-        await import("../lib/state/persistence.js"))
+    ;({
+        saveSessionState,
+        markPersistPending,
+        flushPendingPersistence,
+        __setPhysicalWriteForTests: setPhysicalWriteForTests,
+    } = await import("../lib/state/persistence.js"))
     ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
+    ;({ resetOnCompaction } = await import("../lib/state/utils.js"))
     ;({ updateContextUsage } = await import("../lib/hooks.js"))
     ;({ prune } = await import("../lib/messages/index.js"))
+    ;({ insertPruneToolContext } = await import("../lib/messages/inject.js"))
+    ;({ handleInitManagement } = await import("../lib/commands/init-management.js"))
+})
+
+// Full-ish config for the insertPruneToolContext / handleInitManagement paths
+// (mirrors tests/cli-gating.test.ts makeConfig). Fresh object per call.
+function makeConfig(): any {
+    return {
+        contextAwareness: {
+            enabled: true,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
+            accumulationInterval: { cyclic: 0, optimize: 150_000 },
+            assessmentStepLimit: 6,
+            hardFloor: { enabled: true, retentionPct: 0.5 },
+            promotion: { enabled: true },
+            reset: { enabled: true, cyclicTriggerCount: 4 },
+            sunsetSteps: 6,
+            stepProtection: 4,
+            modeAutoThreshold: 300_000,
+            modelModes: {},
+            agentModes: {},
+            disabledAgents: [],
+        },
+        tools: {
+            settings: { protectedTools: ["task", "write", "edit", "question"] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            prune: { permission: "allow" },
+        },
+        strategies: {
+            deduplication: { enabled: true, protectedTools: [] },
+            supersedeWrites: { enabled: false },
+            purgeErrors: { enabled: true, turns: 4, protectedTools: [] },
+        },
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        hostPermissions: { agentToolPermissions: new Map() },
+    }
+}
+
+const cmdCtx = (state: any, config: any, messages: any[] = []): any => ({
+    client: {},
+    state,
+    config,
+    logger: noopLogger,
+    sessionId: state.sessionId ?? "ses_test",
+    messages,
 })
 
 after(async () => {
@@ -595,5 +652,269 @@ describe("flush-flag race (F1)", () => {
         const r = createSessionState()
         await restoreFromPersistence(r, "flush-race", noopLogger)
         assert.equal(r.checkpointEpoch, 2, "newer lifecycle mutation reaches disk")
+    })
+})
+
+// ================================================================
+// F3 (audit S2) — deferred re-anchor (accumulationAnchorNeedsReset → next-step capture)
+// ================================================================
+describe("deferred re-anchor (DD-1/B5)", () => {
+    it("compaction sets the flag; the next non-writeback step captures the post-compaction anchor", () => {
+        const state = createSessionState()
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.resolvedMode = "optimize"
+        state.accumulationAnchor = 40_000
+        state.contextAwareness.lastTokenCount = 300_000 // pre-compaction high
+
+        resetOnCompaction(state)
+        assert.equal(state.accumulationAnchorNeedsReset, true, "compaction flags a re-anchor")
+        assert.equal(state.accumulationCounter, 0, "compaction zeroed the counter")
+
+        // Next step: realistic post-compaction LOW count → negative delta, no spurious accumulation.
+        updateContextUsage(state, cfg(0), noopLogger, msgs(60_000), false)
+        assert.equal(state.accumulationAnchor, 60_000, "re-anchored at the post-compaction count")
+        assert.equal(state.accumulationAnchorNeedsReset, false, "flag cleared")
+        assert.equal(state.accumulationCounter, 0, "no spurious accumulation (count dropped)")
+        assert.equal(state.persistPending, true, "re-anchor armed the flush")
+
+        // Subsequent growth is measured from the new anchor/baseline.
+        updateContextUsage(state, cfg(0), noopLogger, msgs(90_000), false)
+        assert.equal(state.accumulationCounter, 30_000, "delta 90000-60000 from the new baseline")
+    })
+
+    it("defers the capture on a writeback step, captures on the next non-writeback step (§8 clean count)", () => {
+        const state = createSessionState()
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.resolvedMode = "optimize"
+        state.accumulationAnchorNeedsReset = true
+        // Writeback step: the writeback branch runs (NOT the non-writeback else), so the capture
+        // must defer rather than anchor on a writeback estimate.
+        state.lastStepHadManagementTool = true
+        state.contextAwareness.lastTokenCount = 90_000
+        updateContextUsage(state, cfg(0), noopLogger, msgs(500_000), false)
+        assert.equal(
+            state.accumulationAnchorNeedsReset,
+            true,
+            "capture deferred on a writeback step",
+        )
+        assert.equal(state.accumulationAnchor, undefined, "no anchor from a writeback estimate")
+
+        // Next non-writeback step captures the clean count.
+        state.lastStepHadManagementTool = false
+        updateContextUsage(state, cfg(0), noopLogger, msgs(200_000), false)
+        assert.equal(
+            state.accumulationAnchorNeedsReset,
+            false,
+            "flag cleared on a non-writeback step",
+        )
+        assert.equal(state.accumulationAnchor, 200_000, "anchor captured = clean count")
+    })
+
+    it("reset (inject path) flags the same deferred re-anchor (uniform with compaction)", () => {
+        const state = createSessionState()
+        state.sessionId = "reset-reanchor"
+        state.contextAwareness.activated = true
+        state.resolvedMode = "optimize"
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 300_000
+        // Reset-completion cooldown state (drives the inject.ts reset branch).
+        state.cooldownPending = true
+        state.resetActive = true
+        state.contextAwareness.managementPhaseActive = true
+
+        insertPruneToolContext(state, makeConfig(), noopLogger, [])
+        assert.equal(state.accumulationAnchorNeedsReset, true, "reset flags the deferred re-anchor")
+        assert.equal(state.accumulationCounter, 0, "reset zeroed the counter")
+        assert.equal(state.persistPending, true, "cooldown convergence armed the flush")
+    })
+})
+
+// ================================================================
+// F4 (audit SHOULD) — DD-6 durability under forced interleavings
+// ================================================================
+describe("DD-6 durability — forced interleavings (F4)", () => {
+    it("per-session writes are serialized; the newest snapshot wins even when writes overlap", async () => {
+        const s = createSessionState()
+        s.sessionId = "dd6-order"
+        s.contextAwareness.activated = true
+        let inFlight = 0
+        let maxConcurrent = 0
+        setPhysicalWriteForTests(async (tmp: string, file: string, content: string) => {
+            inFlight++
+            maxConcurrent = Math.max(maxConcurrent, inFlight)
+            await new Promise((r) => setTimeout(r, 15)) // hold long enough to observe any overlap
+            await fs.writeFile(tmp, content, "utf-8")
+            await fs.rename(tmp, file)
+            inFlight--
+        })
+        try {
+            s.checkpointEpoch = 1
+            const p1 = saveSessionState(s, noopLogger) // snapshot epoch 1
+            s.checkpointEpoch = 2
+            const p2 = saveSessionState(s, noopLogger) // snapshot epoch 2
+            const [r1, r2] = await Promise.all([p1, p2])
+            assert.equal(r1 && r2, true, "both writes succeed")
+            assert.equal(maxConcurrent, 1, "per-session queue serializes writes (no overlap)")
+        } finally {
+            setPhysicalWriteForTests(null)
+        }
+        const r = createSessionState()
+        await restoreFromPersistence(r, "dd6-order", noopLogger)
+        assert.equal(r.checkpointEpoch, 2, "newest submission lands last")
+    })
+
+    it("a write failing before rename leaves the previous valid file intact (atomic rename)", async () => {
+        const sid = "dd6-atomic"
+        const good = createSessionState()
+        good.sessionId = sid
+        good.contextAwareness.activated = true
+        good.checkpointEpoch = 1
+        assert.equal(await saveSessionState(good, noopLogger), true) // valid file, epoch 1
+
+        setPhysicalWriteForTests(async (tmp: string, _file: string, content: string) => {
+            await fs.writeFile(tmp, content, "utf-8") // temp written...
+            throw new Error("simulated crash before rename") // ...rename never happens
+        })
+        let ok: boolean
+        try {
+            good.checkpointEpoch = 99
+            ok = await saveSessionState(good, noopLogger)
+        } finally {
+            setPhysicalWriteForTests(null)
+        }
+        assert.equal(ok, false, "failed write returns false")
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, sid, noopLogger)
+        assert.equal(
+            r.checkpointEpoch,
+            1,
+            "destination unchanged — a reader never sees a torn file",
+        )
+
+        // The per-session queue still works after a failed write.
+        good.checkpointEpoch = 7
+        assert.equal(await saveSessionState(good, noopLogger), true)
+        const r2 = createSessionState()
+        await restoreFromPersistence(r2, sid, noopLogger)
+        assert.equal(r2.checkpointEpoch, 7, "later save still lands through the queue")
+    })
+})
+
+// ================================================================
+// F5 (audit SHOULD) — save-side cadence integration (drive the REAL set-sites + coalesced flush)
+// ================================================================
+describe("save-side cadence integration (F5)", () => {
+    it("checkpoint-fire arms the flush; the coalesced flush persists activated/epoch/anchor", async () => {
+        const state = createSessionState()
+        state.sessionId = "cp-integration"
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.resolvedMode = "optimize"
+        state.contextAwareness.activated = false
+        state.accumulationAnchor = 500_000 // already set (no session-start seed this step)
+        state.accumulationCounter = 150_000 // at the interval
+        state.contextAwareness.lastTokenCount = 800_000 // previous → zero delta this step
+
+        updateContextUsage(state, cfg(0), noopLogger, msgs(800_000), false)
+        assert.equal(state.contextAwareness.activated, true, "checkpoint activated ICM")
+        assert.equal(state.checkpointEpoch, 1)
+        assert.equal(state.accumulationAnchor, 800_000, "re-anchored at the zeroing count")
+        assert.equal(state.persistPending, true, "checkpoint-fire armed the flush")
+
+        await flushPendingPersistence(state, noopLogger) // the handler's coalesced flush
+        const r = createSessionState()
+        await restoreFromPersistence(r, "cp-integration", noopLogger)
+        assert.equal(
+            r.contextAwareness.activated,
+            true,
+            "activated survives restart (the primary bug fix)",
+        )
+        assert.equal(r.checkpointEpoch, 1)
+        assert.equal(r.accumulationAnchor, 800_000)
+        assert.equal(r.accumulationNeedsDerive, true)
+    })
+
+    it("capacity-entry arms the flush; the coalesced flush persists activated/anchor", async () => {
+        const state = createSessionState()
+        state.sessionId = "cap-integration"
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.resolvedMode = "optimize"
+        state.contextAwareness.activated = false
+        state.accumulationAnchor = 100_000
+
+        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), false) // thresholdPct 95 >= 90
+        assert.equal(state.contextAwareness.activated, true, "capacity threshold activated ICM")
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.accumulationAnchor, 950_000)
+        assert.equal(state.persistPending, true, "capacity-entry armed the flush")
+
+        await flushPendingPersistence(state, noopLogger)
+        const r = createSessionState()
+        await restoreFromPersistence(r, "cap-integration", noopLogger)
+        assert.equal(r.contextAwareness.activated, true)
+        assert.equal(r.accumulationAnchor, 950_000)
+        assert.equal(r.contextAwareness.managementPhaseActive, false, "PT not restored (S38)")
+    })
+
+    it("init-management persists initManagementUsedThisEpoch on the IPC path (A2)", async () => {
+        const state = createSessionState()
+        state.sessionId = "im-integration"
+        state.contextAwareness.activated = true
+        state.resolvedMode = "optimize"
+        state.modelContextLimit = 1_000_000
+
+        // Deterministically await the fire-and-forget A2 save via the seam — WITHOUT adding our
+        // own write (so the test fails if handleInitManagement's save were removed).
+        let writeDone!: () => void
+        const done = new Promise<void>((res) => {
+            writeDone = res
+        })
+        setPhysicalWriteForTests(async (tmp: string, file: string, content: string) => {
+            await fs.writeFile(tmp, content, "utf-8")
+            await fs.rename(tmp, file)
+            writeDone()
+        })
+        try {
+            const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+            assert.equal(result.success, true)
+            assert.equal(state.initManagementUsedThisEpoch, true)
+            await done // the A2 save physically landed
+        } finally {
+            setPhysicalWriteForTests(null)
+        }
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "im-integration", noopLogger)
+        assert.equal(r.initManagementUsedThisEpoch, true, "epoch gate persisted by A2")
+        assert.equal(r.contextAwareness.managementPhaseActive, false, "PT not restored")
+    })
+
+    it("E.12 reset-notice arms the flush; resetNoticeShown is persisted", async () => {
+        const state = createSessionState()
+        state.sessionId = "e12-integration"
+        state.contextAwareness.activated = true
+        state.resolvedMode = "optimize"
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 400_000
+        // E.12 trigger (optimize): capacityManagementOccurred && first assessment step.
+        state.capacityManagementOccurred = true
+        state.checkpointEpoch = 2 // partner present so resetNoticeShown restores (B2)
+        state.assessmentCheckpointActive = true
+        state.assessmentStepCounter = 1
+
+        insertPruneToolContext(state, makeConfig(), noopLogger, [])
+        assert.equal(state.resetNoticeShown, true, "E.12 fired")
+        assert.equal(state.persistPending, true, "E.12 armed the flush")
+
+        await flushPendingPersistence(state, noopLogger)
+        const r = createSessionState()
+        await restoreFromPersistence(r, "e12-integration", noopLogger)
+        assert.equal(r.resetNoticeShown, true, "resetNoticeShown persisted (partner present)")
     })
 })
