@@ -1,7 +1,55 @@
-import { writeFile, mkdir } from "fs/promises"
+import { writeFile, appendFile, mkdir } from "fs/promises"
 import { join, dirname } from "path"
 import { existsSync } from "fs"
 import { homedir } from "os"
+
+// === Per-file write serialization (DD-2 / R4) ===
+// Appends are chained per log-file PATH at module scope, so that ALL Logger
+// instances — the base logger and any number of forSession-scoped instances
+// targeting the same file within a single hook pass — share one promise chain.
+// A per-instance chain would re-introduce the intra-file interleaving (dropped
+// and prefix-corrupted lines) this change exists to fix.
+const writeChains = new Map<string, Promise<void>>()
+const ensuredLogDirs = new Set<string>()
+let writeFailureReported = false
+let exitDrainRegistered = false
+
+async function ensureLogFileDir(dir: string): Promise<void> {
+    if (ensuredLogDirs.has(dir)) return
+    if (!existsSync(dir)) {
+        await mkdir(dir, { recursive: true })
+    }
+    ensuredLogDirs.add(dir)
+}
+
+function reportLogWriteFailure(error: unknown): void {
+    // DD-2: surface write failures instead of silently swallowing them. One-time
+    // stderr warning — keeps failures detectable without spamming on a storm.
+    if (writeFailureReported) return
+    writeFailureReported = true
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`[ICM logger] debug-log write failed (further failures suppressed): ${message}`)
+}
+
+/**
+ * Drain all pending per-file write chains. Exported for tests and used by the
+ * best-effort exit drain. Resolves once every currently-queued append settles.
+ */
+export async function flushLogs(): Promise<void> {
+    await Promise.allSettled([...writeChains.values()])
+}
+
+// Best-effort flush on natural process exit (DD-2 / R5). `beforeExit` does NOT
+// fire on process.exit(), fatal errors, or signals — those residual cases may
+// drop queued writes. We deliberately do NOT install SIGINT/SIGTERM handlers:
+// a plugin must not hijack the host's signal lifecycle.
+function registerExitDrain(): void {
+    if (exitDrainRegistered) return
+    exitDrainRegistered = true
+    process.on("beforeExit", () => {
+        void flushLogs()
+    })
+}
 
 export class Logger {
     private logDir: string
@@ -93,23 +141,30 @@ export class Logger {
         }
     }
 
-    private async write(level: string, component: string, message: string, data?: any) {
+    private write(level: string, component: string, message: string, data?: any): void {
         if (!this.enabled) return
 
-        try {
-            const timestamp = new Date().toISOString()
-            const dataStr = this.formatData(data)
+        // Compose the line synchronously so its timestamp reflects when the log
+        // was issued (not when the queued append eventually flushes).
+        const timestamp = new Date().toISOString()
+        const dataStr = this.formatData(data)
+        const logLine = `${timestamp} ${level.padEnd(5)} ${component}: ${message}${dataStr ? " | " + dataStr : ""}\n`
 
-            const logLine = `${timestamp} ${level.padEnd(5)} ${component}: ${message}${dataStr ? " | " + dataStr : ""}\n`
+        const logFile = this.getLogFilePath()
+        const logFileDir = dirname(logFile)
 
-            const logFile = this.getLogFilePath()
-            const logFileDir = dirname(logFile)
-            if (!existsSync(logFileDir)) {
-                await mkdir(logFileDir, { recursive: true })
-            }
+        registerExitDrain()
 
-            await writeFile(logFile, logLine, { flag: "a" })
-        } catch (error) {}
+        // Serialize appends per file (DD-2 / R4): chain on the previous write so
+        // lines cannot interleave, drop, or have their prefixes overwritten. The
+        // `.catch` keeps the chain alive (one failed append doesn't break the
+        // file's chain) and surfaces the failure once instead of swallowing it.
+        const prev = writeChains.get(logFile) ?? Promise.resolve()
+        const next = prev
+            .then(() => ensureLogFileDir(logFileDir))
+            .then(() => appendFile(logFile, logLine))
+            .catch(reportLogWriteFailure)
+        writeChains.set(logFile, next)
     }
 
     info(message: string, data?: any): void {
