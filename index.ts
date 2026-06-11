@@ -53,7 +53,7 @@ const plugin: Plugin = (async (ctx) => {
     const getState = (sessionID: string): SessionState => {
         const state = sessions.get(sessionID)
         if (!state) {
-            logger.error("getState called for unknown session — this indicates a bug", {
+            logger.forSession(sessionID).error("getState called for unknown session — this indicates a bug", {
                 sessionID,
                 managedSessions: [...sessions.keys()],
             })
@@ -104,12 +104,16 @@ const plugin: Plugin = (async (ctx) => {
         ) => {
             const sessionID = input.sessionID
 
+            // Session-scoped logger (DD-1/R1): session-lifecycle logging lands in
+            // this session's per-session daily file.
+            const slog = logger.forSession(sessionID)
+
             // Check if session already has a Map entry
             const existing = sessions.get(sessionID)
             if (existing) {
                 // Already managed — just update variant
                 existing.variant = input.variant
-                logger.debug("Cached variant from chat.message hook", {
+                slog.debug("Cached variant from chat.message hook", {
                     variant: input.variant,
                     sessionID,
                 })
@@ -126,19 +130,19 @@ const plugin: Plugin = (async (ctx) => {
             if (isSubAgent) {
                 // Subagent session — skip if agent is in disabledAgents (exempt)
                 if (agentName && disabledAgents.includes(agentName)) {
-                    logger.debug("Skipping exempt subagent session", {
+                    slog.debug("Skipping exempt subagent session", {
                         sessionID,
                         agentName,
                         disabledAgents,
                     })
                     return
                 }
-                logger.info("Creating managed session for subagent", {
+                slog.info("Creating managed session for subagent", {
                     sessionID,
                     agentName: agentName ?? "(unknown)",
                 })
             } else {
-                logger.info("Creating managed session for primary agent", { sessionID })
+                slog.info("Creating managed session for primary agent", { sessionID })
             }
 
             // Create and initialize Map entry
@@ -152,7 +156,7 @@ const plugin: Plugin = (async (ctx) => {
             // Load persisted state (if process restarted mid-session).
             // Called BEFORE sessions.set() so partial init doesn't leave
             // a deficient entry in the Map on error.
-            await restoreFromPersistence(state, sessionID, logger)
+            await restoreFromPersistence(state, sessionID, slog)
             sessions.set(sessionID, state)
         },
 

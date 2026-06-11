@@ -19,17 +19,20 @@ export function createPruneTool(ctx: PruneToolContext): ReturnType<typeof tool> 
         async execute(args, toolCtx) {
             // M1 fix: phase gate BEFORE argument validation (§5.4)
             const state = ctx.getState(toolCtx.sessionID)
+            // Session-scoped logger (DD-1/R1): arg-validation logs land in this
+            // session's per-session file. executePruneOperation self-scopes too.
+            const slog = ctx.logger.forSession(toolCtx.sessionID)
             if (!state.contextAwareness.managementPhaseActive) {
                 throw new Error("Invalid ICM tool use; respect phase boundaries.")
             }
 
             if (!args.ids || !Array.isArray(args.ids) || args.ids.length === 0) {
-                ctx.logger.debug("Prune tool called without ids: " + JSON.stringify(args))
+                slog.debug("Prune tool called without ids: " + JSON.stringify(args))
                 throw new Error("Missing ids. You must provide at least one compound ref to prune.")
             }
 
             if (!args.ids.every((id) => typeof id === "string" && id.trim() !== "")) {
-                ctx.logger.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
+                slog.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
                 throw new Error(
                     'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") from the <manageable-items> list.',
                 )

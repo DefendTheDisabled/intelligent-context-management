@@ -79,8 +79,11 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 ),
         },
         async execute(args, toolCtx) {
-            const { client, logger } = ctx
+            const { client } = ctx
             const sessionId = toolCtx.sessionID
+            // Session-scoped logger (DD-1/R1): tool-execution logs land in this
+            // session's per-session daily file.
+            const logger = ctx.logger.forSession(sessionId)
             const state = ctx.getState(sessionId)
 
             // Phase-based tool gating: management tools only during management phase

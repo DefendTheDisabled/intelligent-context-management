@@ -208,8 +208,11 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                 ),
         },
         async execute(args, toolCtx) {
-            const { client, logger, config, workingDirectory } = ctx
+            const { client, config, workingDirectory } = ctx
             const sessionId = toolCtx.sessionID
+            // Session-scoped logger (DD-1/R1): tool-execution logs land in this
+            // session's per-session daily file.
+            const logger = ctx.logger.forSession(sessionId)
             const state = ctx.getState(sessionId)
 
             // Phase gate: management tools only during management phase (SPEC §5.4)

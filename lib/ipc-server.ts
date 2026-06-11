@@ -133,6 +133,10 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     return reject("ICM not active for this session.")
                 }
 
+                // Session-scoped logger (DD-1/R1): CLI command handling logs to
+                // this session's per-session daily file.
+                const slog = logger.forSession(payload.sessionId)
+
                 const messagesResponse = await client.session.messages({
                     path: { id: payload.sessionId },
                 })
@@ -144,7 +148,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         client,
                         state,
                         config,
-                        logger,
+                        logger: slog,
                         sessionId: payload.sessionId,
                         messages,
                     })
@@ -153,7 +157,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         client,
                         state,
                         config,
-                        logger,
+                        logger: slog,
                         sessionId: payload.sessionId,
                         messages,
                         args: payload.args,
@@ -163,7 +167,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         client,
                         state,
                         config,
-                        logger,
+                        logger: slog,
                         sessionId: payload.sessionId,
                         messages,
                     })

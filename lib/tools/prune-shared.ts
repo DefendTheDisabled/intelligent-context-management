@@ -21,8 +21,11 @@ export async function executePruneOperation(
     toolName: string,
     distillation?: string[],
 ): Promise<string> {
-    const { client, logger, config, workingDirectory } = ctx
+    const { client, config, workingDirectory } = ctx
     const sessionId = toolCtx.sessionID
+    // Session-scoped logger (DD-1/R1): prune-operation logs land in this session's
+    // per-session daily file. Self-scoping here covers all callers (prune + sweep).
+    const logger = ctx.logger.forSession(sessionId)
     const state = ctx.getState(sessionId)
 
     // Phase-based tool gating: management tools only during management phase

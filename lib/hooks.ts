@@ -442,6 +442,10 @@ export function createSystemPromptHandler(
             return
         }
 
+        // Session-scoped logger (DD-1/R1): everything past this point logs to this
+        // session's per-session daily file.
+        const slog = logger.forSession(input.sessionID)
+
         // Map-based gating: look up session state
         let state = sessions.get(input.sessionID)
 
@@ -451,7 +455,7 @@ export function createSystemPromptHandler(
         if (!state) {
             const recovered = createSessionState()
             recovered.sessionId = input.sessionID
-            const persisted = await restoreFromPersistence(recovered, input.sessionID, logger)
+            const persisted = await restoreFromPersistence(recovered, input.sessionID, slog)
             if (persisted) {
                 // Verify this was a managed session (primary or enabled agent)
                 const disabledAgents = config.contextAwareness.disabledAgents ?? []
@@ -462,7 +466,7 @@ export function createSystemPromptHandler(
                 if (!isExempt) {
                     sessions.set(input.sessionID, recovered)
                     state = recovered
-                    logger.info("Compaction-restart recovery: restored session from persistence", {
+                    slog.info("Compaction-restart recovery: restored session from persistence", {
                         sessionID: input.sessionID,
                         agentName: recovered.agentName,
                         isSubAgent: recovered.isSubAgent,
@@ -481,13 +485,13 @@ export function createSystemPromptHandler(
             // Compute usableCapacity from model limits — matches OpenCode core isOverflow()
             const usable = computeUsableCapacity(input.model)
             state.contextAwareness.usableCapacity = usable
-            logger.debug("Cached model limits", {
+            slog.debug("Cached model limits", {
                 contextLimit: state.modelContextLimit,
                 usableCapacity: usable,
                 modelOutputLimit: input.model.limit.output,
                 modelInputLimit: input.model.limit.input,
             })
-            logger.debug("System prompt handler model object keys", {
+            slog.debug("System prompt handler model object keys", {
                 keys: Object.keys(input.model),
             })
         }
@@ -511,7 +515,7 @@ export function createSystemPromptHandler(
             const modelMode = config.contextAwareness.modelModes[modelId]
             if (modelMode === "cyclic" || modelMode === "optimize") {
                 resolvedMode = modelMode
-                logger.debug("Mode override from modelModes", { modelId, modelMode })
+                slog.debug("Mode override from modelModes", { modelId, modelMode })
             }
         }
 
@@ -520,7 +524,7 @@ export function createSystemPromptHandler(
             const agentMode = config.contextAwareness.agentModes[state.agentName]
             if (agentMode === "cyclic" || agentMode === "optimize") {
                 resolvedMode = agentMode
-                logger.debug("Mode override from agentModes", {
+                slog.debug("Mode override from agentModes", {
                     agentName: state.agentName,
                     agentMode,
                 })
@@ -586,19 +590,24 @@ export function createChatMessageTransformHandler(
             return
         }
 
+        // Session-scoped logger (DD-1/R1): the whole transform pipeline (context
+        // usage, tool-cache sync, manageable-map build, injection) logs to this
+        // session's per-session daily file.
+        const slog = logger.forSession(sessionID)
+
         // Backfill agentName from message data if not yet cached (H1 defense-in-depth)
         if (!state.agentName && lastUser?.info) {
             const msgAgent = (lastUser.info as any).agent
             if (typeof msgAgent === "string" && msgAgent) {
                 state.agentName = msgAgent
-                logger.debug("Backfilled agentName from lastUser.info.agent", {
+                slog.debug("Backfilled agentName from lastUser.info.agent", {
                     agentName: msgAgent,
                     sessionID,
                 })
             }
         }
 
-        await checkSession(state, logger, output.messages)
+        await checkSession(state, slog, output.messages)
 
         // Strip hallucinated ICM tags from prior assistant output before any processing.
         // Models sometimes echo <icm-id> tags; stripping early prevents reinforcement.
@@ -627,7 +636,7 @@ export function createChatMessageTransformHandler(
             // Reset per-turn tracking for the new turn
             state.turnHadSuccessfulManagement = false
             state.stepsSinceManagement = 0
-            logger.debug("Turn boundary detected", {
+            slog.debug("Turn boundary detected", {
                 previousUserMsgId: state.lastUserMessageId,
                 newUserMsgId: currentUserMsgId,
                 turnBoundaryExit: state.turnBoundaryExit,
@@ -644,25 +653,25 @@ export function createChatMessageTransformHandler(
                     (p.tool === "prune" || p.tool === "extract-distill" || p.tool === "compress"),
             ) ?? false
 
-        updateContextUsage(state, config, logger, output.messages, isNewTurn)
-        syncToolCache(state, config, logger, output.messages)
-        buildToolIdList(state, output.messages, logger)
+        updateContextUsage(state, config, slog, output.messages, isNewTurn)
+        syncToolCache(state, config, slog, output.messages)
+        buildToolIdList(state, output.messages, slog)
 
-        syncToolOrigins(state, logger, output.messages)
+        syncToolOrigins(state, slog, output.messages)
 
-        deduplicate(state, logger, config, output.messages)
-        supersedeWrites(state, logger, config, output.messages)
-        purgeErrors(state, logger, config, output.messages)
+        deduplicate(state, slog, config, output.messages)
+        supersedeWrites(state, slog, config, output.messages)
+        purgeErrors(state, slog, config, output.messages)
 
-        prune(state, logger, config, output.messages)
+        prune(state, slog, config, output.messages)
 
-        insertPruneToolContext(state, config, logger, output.messages)
+        insertPruneToolContext(state, config, slog, output.messages)
 
         // Insert <icm-id> tags into each message (must come after all other injections)
-        insertMessageIdContext(state, config, logger, output.messages)
+        insertMessageIdContext(state, config, slog, output.messages)
 
         if (state.sessionId) {
-            await logger.saveContext(state.sessionId, output.messages)
+            await slog.saveContext(state.sessionId, output.messages)
         }
     }
 }
@@ -707,6 +716,10 @@ export function createCommandExecuteHandler(
         }
 
         if (input.command === "icm") {
+            // Session-scoped logger (DD-1/R1): command handling logs to this
+            // session's per-session daily file.
+            const slog = logger.forSession(input.sessionID)
+
             const messagesResponse = await client.session.messages({
                 path: { id: input.sessionID },
             })
@@ -722,7 +735,7 @@ export function createCommandExecuteHandler(
                 state = createSessionState()
                 state.sessionId = input.sessionID
                 // Don't add to sessions Map — this is a temporary state for commands only
-                await restoreFromPersistence(state, input.sessionID, logger)
+                await restoreFromPersistence(state, input.sessionID, slog)
             }
 
             const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
@@ -736,10 +749,10 @@ export function createCommandExecuteHandler(
                     client,
                     input.sessionID,
                     message,
-                    getCurrentParams(state, messages, logger),
-                    logger,
+                    getCurrentParams(state, messages, slog),
+                    slog,
                 )
-                logger.info("CLI-only command rejected from slash-command path", { subcommand })
+                slog.info("CLI-only command rejected from slash-command path", { subcommand })
                 throw new Error(getCliCommandSentinel(subcommand))
             }
 
@@ -747,7 +760,7 @@ export function createCommandExecuteHandler(
                 await handleContextCommand({
                     client,
                     state,
-                    logger,
+                    logger: slog,
                     sessionId: input.sessionID,
                     messages,
                 })
@@ -758,7 +771,7 @@ export function createCommandExecuteHandler(
                 await handleStatsCommand({
                     client,
                     state,
-                    logger,
+                    logger: slog,
                     sessionId: input.sessionID,
                     messages,
                 })
@@ -770,7 +783,7 @@ export function createCommandExecuteHandler(
                     client,
                     state,
                     config,
-                    logger,
+                    logger: slog,
                     sessionId: input.sessionID,
                     messages,
                     args: _subArgs,
@@ -789,7 +802,7 @@ export function createCommandExecuteHandler(
             await handleHelpCommand({
                 client,
                 state,
-                logger,
+                logger: slog,
                 sessionId: input.sessionID,
                 messages,
             })

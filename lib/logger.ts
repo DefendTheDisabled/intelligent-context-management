@@ -1,10 +1,12 @@
 import { writeFile, mkdir } from "fs/promises"
-import { join } from "path"
+import { join, dirname } from "path"
 import { existsSync } from "fs"
 import { homedir } from "os"
 
 export class Logger {
     private logDir: string
+    private sessionId?: string
+    private startDate?: string
     public enabled: boolean
 
     constructor(enabled: boolean) {
@@ -13,10 +15,34 @@ export class Logger {
         this.logDir = join(configHome, "opencode", "logs", "icm")
     }
 
-    private async ensureLogDir() {
-        if (!existsSync(this.logDir)) {
-            await mkdir(this.logDir, { recursive: true })
+    /**
+     * Derive a session-scoped logger (DD-1). The returned logger carries the
+     * sessionId and a start-date captured ONCE here, so a session that crosses
+     * midnight stays in its start-date file. Returns a `Logger` — preserving the
+     * type means the existing `logger: Logger` call sites accept it with no change.
+     */
+    forSession(sessionId: string): Logger {
+        const scoped = new Logger(this.enabled)
+        scoped.logDir = this.logDir
+        scoped.sessionId = sessionId
+        scoped.startDate = new Date().toISOString().split("T")[0]
+        return scoped
+    }
+
+    /**
+     * Resolve the daily-log file path. Session-scoped loggers (DD-1/C1) write to
+     * `daily/<startDate>/<startDate>_<sessId>.log`, bucketed by the session START
+     * date (captured in forSession, not recomputed per write — a midnight-crossing
+     * session stays in its start-date file). The base (unscoped) instance keeps the
+     * legacy flat `daily/<date>.log` — forward-only migration (DD-4): existing flat
+     * logs remain as historical artifacts.
+     */
+    private getLogFilePath(): string {
+        const dailyDir = join(this.logDir, "daily")
+        if (this.sessionId && this.startDate) {
+            return join(dailyDir, this.startDate, `${this.startDate}_${this.sessionId}.log`)
         }
+        return join(dailyDir, `${new Date().toISOString().split("T")[0]}.log`)
     }
 
     private formatData(data?: any): string {
@@ -71,19 +97,17 @@ export class Logger {
         if (!this.enabled) return
 
         try {
-            await this.ensureLogDir()
-
             const timestamp = new Date().toISOString()
             const dataStr = this.formatData(data)
 
             const logLine = `${timestamp} ${level.padEnd(5)} ${component}: ${message}${dataStr ? " | " + dataStr : ""}\n`
 
-            const dailyLogDir = join(this.logDir, "daily")
-            if (!existsSync(dailyLogDir)) {
-                await mkdir(dailyLogDir, { recursive: true })
+            const logFile = this.getLogFilePath()
+            const logFileDir = dirname(logFile)
+            if (!existsSync(logFileDir)) {
+                await mkdir(logFileDir, { recursive: true })
             }
 
-            const logFile = join(dailyLogDir, `${new Date().toISOString().split("T")[0]}.log`)
             await writeFile(logFile, logLine, { flag: "a" })
         } catch (error) {}
     }
