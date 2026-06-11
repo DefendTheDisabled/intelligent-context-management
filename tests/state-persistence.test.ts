@@ -402,3 +402,80 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
         )
     })
 })
+
+// ================================================================
+// DD-3/B2 — pair-persist the one-shot gates
+// ================================================================
+async function writeRawSessionFile(sessionId: string, obj: any): Promise<void> {
+    await fs.mkdir(ICM_DIR, { recursive: true })
+    await fs.writeFile(join(ICM_DIR, `${sessionId}.json`), JSON.stringify(obj), "utf-8")
+}
+
+const legacyBase = () => ({
+    prune: { toolIds: [], messageIds: [] },
+    compressSummaries: [],
+    stats: { pruneTokenCounter: 0, totalPruneTokens: 0 },
+    contextAwareness: { activated: true, managementCycleCount: 0 },
+    lastUpdated: new Date().toISOString(),
+})
+
+describe("paired one-shot gates (DD-3/B2)", () => {
+    it("restores both gates when their partner latches are present", async () => {
+        const s = createSessionState()
+        s.sessionId = "gates-full"
+        s.contextAwareness.activated = true
+        s.checkpointEpoch = 4 // partner of initManagementUsedThisEpoch
+        s.initManagementUsedThisEpoch = true
+        s.capacityManagementOccurred = true // partner of resetNoticeShown
+        s.resetNoticeShown = true
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "gates-full", noopLogger)
+        assert.equal(
+            r.initManagementUsedThisEpoch,
+            true,
+            "epoch gate restored (checkpointEpoch present)",
+        )
+        assert.equal(
+            r.resetNoticeShown,
+            true,
+            "reset gate restored (capacityManagementOccurred present)",
+        )
+    })
+
+    it("legacy file without the gate fields → both default to false (no re-trigger)", async () => {
+        await writeRawSessionFile("gates-legacy", {
+            ...legacyBase(),
+            checkpointEpoch: 3,
+            capacityManagementOccurred: true,
+            // initManagementUsedThisEpoch / resetNoticeShown ABSENT
+        })
+        const r = createSessionState()
+        await restoreFromPersistence(r, "gates-legacy", noopLogger)
+        assert.equal(r.initManagementUsedThisEpoch, false, "absent gate defaults false")
+        assert.equal(r.resetNoticeShown, false, "absent gate defaults false")
+        assert.equal(r.checkpointEpoch, 3, "partner still restored")
+    })
+
+    it("does not restore a gate whose partner latch is absent (paired guard)", async () => {
+        await writeRawSessionFile("gates-orphan", {
+            ...legacyBase(),
+            // partners (checkpointEpoch / capacityManagementOccurred) ABSENT, gates present
+            initManagementUsedThisEpoch: true,
+            resetNoticeShown: true,
+        })
+        const r = createSessionState()
+        await restoreFromPersistence(r, "gates-orphan", noopLogger)
+        assert.equal(
+            r.initManagementUsedThisEpoch,
+            false,
+            "epoch gate NOT restored without checkpointEpoch",
+        )
+        assert.equal(
+            r.resetNoticeShown,
+            false,
+            "reset gate NOT restored without capacityManagementOccurred",
+        )
+    })
+})

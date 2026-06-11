@@ -308,6 +308,16 @@ export async function restoreFromPersistence(
     if (persisted.capacityManagementOccurred != null) {
         state.capacityManagementOccurred = persisted.capacityManagementOccurred
     }
+    // DD-3/B2: pair-persisted one-shot gates — restore each ONLY when its partner latch is
+    // present. A fresh-schema snapshot carries both together; a legacy/partial file safely
+    // defaults them to false (matches pre-CP behavior). Prevents a 2nd same-epoch
+    // init-management and E.12 re-injection / reset re-eligibility after resume.
+    if (persisted.checkpointEpoch != null && persisted.initManagementUsedThisEpoch != null) {
+        state.initManagementUsedThisEpoch = persisted.initManagementUsedThisEpoch
+    }
+    if (persisted.capacityManagementOccurred != null && persisted.resetNoticeShown != null) {
+        state.resetNoticeShown = persisted.resetNoticeShown
+    }
 
     return persisted
 }

@@ -57,6 +57,13 @@ export interface PersistedSessionState {
     accumulationAnchor?: number
     /** True after first capacity-triggered management in mode-optimize */
     capacityManagementOccurred?: boolean
+    /** One-shot gate (DD-3/B2): limits init-management to once per accumulation interval.
+     *  Restored only when its scope key checkpointEpoch is present. */
+    initManagementUsedThisEpoch?: boolean
+    /** One-shot gate (DD-3/B2): true after the E.12 reset notice injected. Restored only
+     *  when its partner capacityManagementOccurred is present. Prevents E.12 re-injection
+     *  (and, per CP-ICM-cli-gating B3, spurious `icm reset` re-eligibility) after resume. */
+    resetNoticeShown?: boolean
     lastUpdated: string
 }
 
@@ -164,6 +171,9 @@ export async function saveSessionState(
             // accumulationCounter is DERIVED on resume (DD-1) — persist the anchor, not the counter.
             accumulationAnchor: sessionState.accumulationAnchor,
             capacityManagementOccurred: sessionState.capacityManagementOccurred,
+            // DD-3/B2: one-shot gates travel with their partner latch (restore is paired).
+            initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
+            resetNoticeShown: sessionState.resetNoticeShown,
             lastUpdated: new Date().toISOString(),
         }
         content = JSON.stringify(state, null, 2)
