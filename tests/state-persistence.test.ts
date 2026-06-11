@@ -558,3 +558,42 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         assert.equal(raw.accumulationAnchor, 7_000, "anchor written")
     })
 })
+
+// ================================================================
+// F1 (audit MUST) — flush-flag race: a mark during an in-flight flush must not be lost
+// ================================================================
+describe("flush-flag race (F1)", () => {
+    it("a persisted-field mutation made while a prior flush is in flight survives", async () => {
+        const s = createSessionState()
+        s.sessionId = "flush-race"
+        s.contextAwareness.activated = true
+        s.checkpointEpoch = 1
+        markPersistPending(s, "step-N")
+
+        // Start flush A WITHOUT awaiting. flushPendingPersistence + saveSessionState run
+        // synchronously up to saveSessionState's internal `await thisWrite`, so by the time
+        // control returns here the snapshot (epoch=1) is captured and — with the optimistic
+        // clear — persistPending has already been cleared.
+        const flushA = flushPendingPersistence(s, noopLogger)
+
+        // Step N+1 lifecycle event mutates a persisted field and re-marks WHILE flush A is
+        // still in flight (its queued write has not resolved yet).
+        s.checkpointEpoch = 2
+        markPersistPending(s, "step-N+1")
+
+        await flushA
+
+        // Mechanism: the N+1 mark must survive flush A's completion. Clear-on-success clears it
+        // here (flag was true throughout, so flush A's success clears the mark step N+1 set) -> RED.
+        // Optimistic-clear cleared BEFORE the snapshot await, so the N+1 mark sets it true and
+        // flush A's success is a no-op -> GREEN.
+        assert.equal(s.persistPending, true, "later mark survives an in-flight flush")
+
+        // Consequence: a follow-up flush persists the NEWER value. (Under clear-on-success the
+        // flag is false here, so the follow-up no-ops and disk stays epoch=1.)
+        await flushPendingPersistence(s, noopLogger)
+        const r = createSessionState()
+        await restoreFromPersistence(r, "flush-race", noopLogger)
+        assert.equal(r.checkpointEpoch, 2, "newer lifecycle mutation reaches disk")
+    })
+})

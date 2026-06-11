@@ -233,18 +233,24 @@ export function markPersistPending(state: SessionState, reason: string): void {
 }
 
 /**
- * Coalesced end-of-step persistence flush (CP A1). Called fire-and-forget at the end of
- * the message-transform handler when persistPending is set. Clears the flag ONLY on a
- * successful write and re-arms (leaves true) on failure, so a failed write is retried at
- * the next lifecycle flush rather than silently dropping the pending update.
+ * Coalesced end-of-step persistence flush (CP A1). Called fire-and-forget at the end of the
+ * message-transform handler when persistPending is set.
+ *
+ * Optimistic clear (audit F1): clear persistPending SYNCHRONOUSLY before the await, then re-arm
+ * only on write failure. saveSessionState captures its snapshot synchronously (before its first
+ * await), so clearing the transient flag first cannot drop persisted content. This eliminates the
+ * race where a set-site firing during an in-flight flush re-marks the flag and the older flush's
+ * success then clears that just-set mark — which could otherwise silently drop a lifecycle save
+ * (e.g. activated=true) and reproduce ISSUE-6 on a restart.
  */
 export async function flushPendingPersistence(state: SessionState, logger: Logger): Promise<void> {
     if (!state.persistPending || !state.sessionId) {
         return
     }
+    state.persistPending = false
     const ok = await saveSessionState(state, logger)
-    if (ok) {
-        state.persistPending = false
+    if (!ok) {
+        state.persistPending = true
     }
 }
 
