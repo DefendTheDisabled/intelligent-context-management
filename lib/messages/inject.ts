@@ -269,6 +269,16 @@ function buildManageableIdMap(
             `Manageable item mapped — Ref: ${compoundRef}, Tool: ${entry.tool}, Call ID: ${callID}`,
         )
     })
+
+    // C3: authoritative summary + membership snapshot for log-based verification.
+    // Pairs 1:1 with the per-item "Manageable item mapped" lines above, so a
+    // verifier can detect a DROPPED log line (count mismatch) instead of misreading
+    // it as a functional map gap — the S78 false diagnosis this CP fixes.
+    // `count` uses the data object → renders as "| count=N". The refs list is built
+    // INTO the message string (R3): formatData slices arrays to 3 elements, which
+    // would silently truncate a refs data-array.
+    logger.debug("Manageable map built", { count: state.manageableIdMap.size })
+    logger.debug(`Manageable map refs | [${[...state.manageableIdMap.keys()].join(", ")}]`)
 }
 
 const buildManageableItemsList = (
