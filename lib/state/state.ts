@@ -266,6 +266,13 @@ export async function restoreFromPersistence(
     // Its companion fields (stepsSinceManagement, cooldownPending, lastStepHadManagementTool)
     // are not persisted, so restoring only the active flag creates an inconsistent state machine.
     // The phase will correctly re-enter via updateContextUsage() when thresholdPct >= 90%.
+    // CAVEAT (S83-A): that re-entry holds only for mode-cyclic / capacity-threshold phases. A
+    // mode-optimize phase entered via the optimization checkpoint at SUB-threshold utilization
+    // does NOT re-enter on resume — capacity re-entry cannot fire below threshold, and
+    // `icm init-management` is epoch-locked (initManagementUsedThisEpoch is persisted + restored),
+    // so management is unavailable until the next accumulation checkpoint. This is an ACCEPTED
+    // limitation (rare — requires a restart mid-management-phase; minor; the phase is dropped,
+    // not stuck, and self-recovers at the next checkpoint), not a bug to fix here.
     if (persisted.contextAwareness?.managementCycleCount != null) {
         state.contextAwareness.managementCycleCount =
             persisted.contextAwareness.managementCycleCount

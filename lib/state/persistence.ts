@@ -193,6 +193,11 @@ export async function saveSessionState(
                 usableCapacity: sessionState.contextAwareness.usableCapacity,
                 activated: sessionState.contextAwareness.activated,
                 criticalActive: sessionState.contextAwareness.criticalActive,
+                // S83-A: this persisted managementPhaseActive is DIAGNOSTIC / inspection-only —
+                // written here but never read back by restoreFromPersistence (state.ts), so the
+                // on-disk value can CONTRADICT live runtime state (e.g. disk `true` while the
+                // resumed session is in WORK PHASE). Readers and tools MUST treat live runtime
+                // state as authoritative; do not infer phase from this field.
                 managementPhaseActive: sessionState.contextAwareness.managementPhaseActive, // Written but NOT restored — see state.ts for rationale
                 managementCycleCount: sessionState.contextAwareness.managementCycleCount,
                 lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
