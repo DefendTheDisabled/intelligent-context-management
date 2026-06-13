@@ -26,6 +26,7 @@ import {
     parseCompoundRef,
     extractFragment,
     extractParameterKey,
+    formatPositionHint,
 } from "../messages/utils"
 import type { CommandResult } from "./types"
 
@@ -71,7 +72,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
             successes.push(...result.successes)
             failures.push(...result.failures)
         } else if (isCompoundRef(ref)) {
-            const result = promoteCompoundRef(ref, state, messages)
+            const result = promoteCompoundRef(ref, state, messages, config)
             if (result.success) {
                 successes.push(result.line!)
             } else {
@@ -163,6 +164,7 @@ function promoteCompoundRef(
     ref: string,
     state: SessionState,
     messages: WithParts[],
+    config: PluginConfig,
 ): { success: boolean; line?: string; error?: string } {
     // Resolve to callID: frozen map (authoritative this phase) then message scan.
     const callID = state.manageableIdMap.get(ref) ?? resolveRefToCallID(ref, state, messages)
@@ -187,7 +189,7 @@ function promoteCompoundRef(
             state.promotedCallIds.add(callID)
             return {
                 success: true,
-                line: `${ref}: re-eligible (managed content) — re-distill to concentrate further`,
+                line: `${ref}: re-eligible (managed content) — re-distill to concentrate further${formatPositionHint(ref, state, messages, config)}`,
             }
         }
         // Purely pruned: content was removed; un-managing would re-inflate the original.
@@ -204,7 +206,10 @@ function promoteCompoundRef(
             // present in the map because the map's protected check uses settings.protectedTools).
             // Adding it to promotedCallIds lets compress consume it; extract-distill/prune already can.
             state.promotedCallIds.add(callID)
-            return { success: true, line: `${ref}: promoted (compress eligibility)` }
+            return {
+                success: true,
+                line: `${ref}: promoted (compress eligibility)${formatPositionHint(ref, state, messages, config)}`,
+            }
         }
         // Already in the full promoted state.
         return { success: false, error: `${ref}: already eligible` }
@@ -215,7 +220,10 @@ function promoteCompoundRef(
     state.promotedCallIds.add(callID)
     const description = formatToolDescription(entry)
     const tokenStr = entry.tokenCount ? ` (~${entry.tokenCount} tokens)` : ""
-    return { success: true, line: `${ref}: ${description}${tokenStr}` }
+    return {
+        success: true,
+        line: `${ref}: ${description}${tokenStr}${formatPositionHint(ref, state, messages, config)}`,
+    }
 }
 
 /**
@@ -287,7 +295,7 @@ function promoteMessageRef(
         const fragment = hasCollision ? extractFragment(part.callID, 8) : fragment6
         const compoundRef = `${msgRef}-${fragment}`
 
-        const result = promoteCompoundRef(compoundRef, state, messages)
+        const result = promoteCompoundRef(compoundRef, state, messages, config)
         if (result.success) {
             successes.push(result.line!)
         } else {

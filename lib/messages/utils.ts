@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { isMessageCompacted } from "../shared-utils"
 import { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
+import type { PluginConfig } from "../config"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 
 export const COMPRESS_SUMMARY_PREFIX = "[Compressed conversation block]\n\n"
@@ -323,6 +324,32 @@ export function parseCompoundRef(ref: string): { messageRef: string; fragment: s
  */
 export function isCompoundRef(ref: string): boolean {
     return /^msg\d{4,5}-[a-zA-Z0-9]{6,8}$/.test(ref)
+}
+
+/**
+ * Format a continuous context-depth position hint for a manageable ref (F3a,
+ * CP-ICM-cache-aware-operations). Renders the item's message position in the CURRENT context as a
+ * percentile — a re-processing COST signal: managing an item invalidates the byte-exact prefix
+ * cache from its position to the tip, so low-% items sit in the cache-anchor region and high-%
+ * items are nearly free. Message-index proxy BY DESIGN (per-output `tokenCount` is not cumulative
+ * byte position). Inform-only — never gates eligibility. Returns "" when positionHints is off or
+ * the position cannot be resolved (no banding, no reordering — D2).
+ */
+export function formatPositionHint(
+    compoundRef: string,
+    state: SessionState,
+    messages: WithParts[],
+    config: PluginConfig,
+): string {
+    if (!config.contextAwareness.positionHints) return ""
+    const parsed = parseCompoundRef(compoundRef)
+    if (!parsed) return ""
+    const rawId = state.messageRefs.byRef.get(parsed.messageRef)
+    if (rawId === undefined) return ""
+    const idx = messages.findIndex((m) => m.info.id === rawId)
+    if (idx < 0) return ""
+    const denom = Math.max(1, messages.length - 1)
+    return ` (pos ~${Math.round((idx / denom) * 100)}%)`
 }
 
 /**

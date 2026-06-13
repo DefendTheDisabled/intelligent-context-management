@@ -9,6 +9,7 @@ import {
     createSyntheticTextPart,
     createSyntheticToolPart,
     isIgnoredUserMessage,
+    formatPositionHint,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage } from "../shared-utils"
@@ -316,7 +317,9 @@ const buildManageableItemsList = (
         const tokenSuffix = entry.tokenCount !== undefined ? ` (~${entry.tokenCount} tokens)` : ""
         const hint = getItemHint(entry.tool, entry.tokenCount)
         const hintSuffix = hint ? ` [${hint}]` : ""
-        lines.push(`${compoundRef}: ${description}${tokenSuffix}${hintSuffix}`)
+        // F3a (CP-ICM-cache-aware-operations): continuous context-depth cost signal, appended.
+        const posSuffix = formatPositionHint(compoundRef, state, messages, config)
+        lines.push(`${compoundRef}: ${description}${tokenSuffix}${hintSuffix}${posSuffix}`)
     }
 
     if (lines.length === 0) {
