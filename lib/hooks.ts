@@ -660,7 +660,17 @@ export function createChatMessageTransformHandler(
         // CP-ICM-cache-injection-gating: expose the turn-start signal to the status-injection
         // event predicate (inject.ts). Set UNCONDITIONALLY each step so it self-resets to false
         // on non-turn-start steps (a conditional set would latch true). Transient, NOT persisted.
-        state.isNewTurnThisStep = isNewTurn
+        // Audit L1: ALSO treat the first observed user message of an already-activated session as a
+        // status turn-start. lastUserMessageId is not restored across compaction/restart, so a
+        // resumed activated session would otherwise miss turn-start status until the next event.
+        // This broadens ONLY the cosmetic status flag — isNewTurn (which drives Tier-2 turn-end
+        // closure) keeps its lastUserMessageId !== null guard untouched. The `activated` gate
+        // prevents spurious pre-activation status on a fresh session's first turn.
+        state.isNewTurnThisStep =
+            isNewTurn ||
+            (currentUserMsgId !== null &&
+                state.lastUserMessageId === null &&
+                state.contextAwareness.activated)
 
         if (isNewTurn) {
             // Signal for hysteresis if previous turn had successful management

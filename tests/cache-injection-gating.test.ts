@@ -513,21 +513,49 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         )
     }
 
-    it("#3: isNewTurnThisStep is set true on a turn change and self-resets (unconditional)", async () => {
+    it("#3: isNewTurnThisStep tracks turn changes and self-resets (unconditional)", async () => {
         const state = createSessionState()
         state.sessionId = "ses_test"
         state.contextAwareness.activated = true
+        state.lastUserMessageId = "u0" // a prior turn was already observed (avoid the first-observed L1 edge)
         // modelContextLimit undefined → updateContextUsage no-ops.
         const handler = driver(state)
 
         await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a1")] })
-        assert.equal(state.isNewTurnThisStep, false, "first turn (no prior user id) → false")
-
-        await handler({}, { messages: [makeUserMessage("u2"), makeAssistantMessage("a2")] })
         assert.equal(state.isNewTurnThisStep, true, "new user message → true")
 
-        await handler({}, { messages: [makeUserMessage("u2"), makeAssistantMessage("a3")] })
+        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a2")] })
         assert.equal(state.isNewTurnThisStep, false, "same user message → self-resets to false")
+
+        await handler({}, { messages: [makeUserMessage("u2"), makeAssistantMessage("a3")] })
+        assert.equal(state.isNewTurnThisStep, true, "another new user message → true")
+    })
+
+    it("L1: first observed turn of an ACTIVATED restored session is a status turn-start", async () => {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true // restored as activated
+        // lastUserMessageId stays null (NOT restored across compaction); modelContextLimit undefined.
+        const handler = driver(state)
+        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a1")] })
+        assert.equal(
+            state.isNewTurnThisStep,
+            true,
+            "first restored turn flagged as turn-start for status (L1)",
+        )
+    })
+
+    it("L1: first turn of a fresh NON-activated session is NOT a turn-start (no pre-activation status)", async () => {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = false
+        const handler = driver(state)
+        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a1")] })
+        assert.equal(
+            state.isNewTurnThisStep,
+            false,
+            "fresh first turn is not a turn-start until activated",
+        )
     })
 
     it("#2: managementPhaseEntryThisStep is true on the first management step, false after", async () => {
@@ -627,6 +655,10 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         state.contextAwareness.lastTokenCount = 200_000
         state.contextAwareness.lastUsagePct = 20
         state.accumulationAnchor = 200_000
+        // Seed lastUserMessageId = the tokenMessages user id so the transform sees neither a turn
+        // change nor the L1 first-observed-turn edge → isNewTurnThisStep stays false, isolating the
+        // CLI-management status flag (managementStatusDueThisStep) as the injection driver under test.
+        state.lastUserMessageId = "u1"
         return state
     }
 
