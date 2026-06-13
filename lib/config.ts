@@ -1191,7 +1191,8 @@ function mergeContextAwareness(
             cyclicTriggerCount: override.reset?.cyclicTriggerCount ?? base.reset.cyclicTriggerCount,
         },
         sunsetSteps: override.sunsetSteps ?? base.sunsetSteps,
-        stepProtection: override.stepProtection ?? (override as any).turnProtection ?? base.stepProtection,
+        stepProtection:
+            override.stepProtection ?? (override as any).turnProtection ?? base.stepProtection,
         modeAutoThreshold: override.modeAutoThreshold ?? base.modeAutoThreshold,
         modelModes: override.modelModes ?? base.modelModes ?? {},
         agentModes: override.agentModes ?? base.agentModes ?? {},

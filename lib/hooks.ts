@@ -657,6 +657,11 @@ export function createChatMessageTransformHandler(
             state.lastUserMessageId !== null &&
             currentUserMsgId !== state.lastUserMessageId
 
+        // CP-ICM-cache-injection-gating: expose the turn-start signal to the status-injection
+        // event predicate (inject.ts). Set UNCONDITIONALLY each step so it self-resets to false
+        // on non-turn-start steps (a conditional set would latch true). Transient, NOT persisted.
+        state.isNewTurnThisStep = isNewTurn
+
         if (isNewTurn) {
             // Signal for hysteresis if previous turn had successful management
             // Guard: only signal when management phase is active (§3.5.1)
@@ -684,6 +689,15 @@ export function createChatMessageTransformHandler(
             ) ?? false
 
         updateContextUsage(state, config, slog, output.messages, isNewTurn)
+
+        // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry)
+        // for the status-injection event predicate, regardless of entry path. Capacity entry
+        // flips managementPhaseActive inside updateContextUsage (above); init-management / reset
+        // flip it in a prior hook — both are caught here as active-now AND not-active-last-step.
+        // Nothing between updateContextUsage and insertPruneToolContext mutates managementPhaseActive.
+        state.managementPhaseEntryThisStep =
+            state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
+
         syncToolCache(state, config, slog, output.messages)
         buildToolIdList(state, output.messages, slog)
 
@@ -696,6 +710,11 @@ export function createChatMessageTransformHandler(
         prune(state, slog, config, output.messages)
 
         insertPruneToolContext(state, config, slog, output.messages)
+
+        // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
+        // entry detection. Read AFTER inject — inject flips managementPhaseActive=false on the
+        // cooldown/exit step, so the exit step is correctly NOT treated as an entry next step.
+        state.managementPhaseActiveLastStep = state.contextAwareness.managementPhaseActive
 
         // Insert <icm-id> tags into each message (must come after all other injections)
         insertMessageIdContext(state, config, slog, output.messages)

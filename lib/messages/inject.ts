@@ -338,6 +338,44 @@ const buildManageableItemsList = (
     )
 }
 
+/**
+ * E.12 reset-availability firing condition (§13.5.2), side-effect-free. Extracted
+ * (CP-ICM-cache-injection-gating) so the status-injection event predicate and the E.12
+ * injection block share ONE definition — the predicate must keep the status line on the step
+ * E.12 fires, and duplicating this multi-branch condition would risk drift. Mirrors the prior
+ * inline logic exactly: reset.enabled/!resetNoticeShown/!resetActive gate, "auto" resolution,
+ * optimize vs cyclic branch.
+ */
+function isResetNoticeDue(state: SessionState, config: PluginConfig): boolean {
+    if (!config.contextAwareness.reset.enabled || state.resetNoticeShown || state.resetActive) {
+        return false
+    }
+    // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage). If
+    // state.resolvedMode is unresolved, "auto" → optimize/cyclic by model context limit.
+    let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+    if (effectiveMode === "auto") {
+        effectiveMode =
+            (state.modelContextLimit ?? 0) >= config.contextAwareness.modeAutoThreshold
+                ? "optimize"
+                : "cyclic"
+    }
+    if (effectiveMode === "optimize") {
+        // mode-optimize: after first capacity-triggered cycle, at next management-triggering
+        // event (capacity or assessment-checkpoint fire).
+        return (
+            state.capacityManagementOccurred &&
+            (state.contextAwareness.managementPhaseActive ||
+                (state.assessmentCheckpointActive && state.assessmentStepCounter === 1))
+        )
+    }
+    // mode-cyclic: when cycle count reaches threshold, at management phase.
+    return (
+        state.contextAwareness.managementCycleCount >=
+            config.contextAwareness.reset.cyclicTriggerCount &&
+        state.contextAwareness.managementPhaseActive
+    )
+}
+
 export const insertPruneToolContext = (
     state: SessionState,
     config: PluginConfig,
@@ -389,13 +427,52 @@ export const insertPruneToolContext = (
         // None of above = work phase — context status only (fall through)
     }
 
+    // === CP-ICM-cache-injection-gating: event-gated status injection ===
+    // The bare ambient [context: N%] status line is the only per-step injection surface; on
+    // ordinary in-loop steps it poisons OpenCode's tail cache-breakpoints (no durable boundary
+    // forms → zero-read regime → full-context rewrites; S85). Gate it to meaningful events so
+    // silent steps inject NOTHING (cache-clean), while every notice is preserved.
+    //
+    // CRITICAL (must-have #1): the advisory/management-phase/critical notices are emitted BY
+    // buildContextStatus, which sets the *Shown latches as a side-effect. So `crossing` mirrors
+    // its three tier-entry conditions and keeps the status injected on any threshold-crossing
+    // step — the management-phase notice is the PRIMARY cyclic trigger. Over-approximate (safe:
+    // at worst a bare status line on a step that would already show one); NEVER under-approximate
+    // (would suppress a notice). buildContextStatus is called ONLY when injecting — never
+    // call-and-discard (that would consume a one-shot latch without emitting its notice).
+    const ca = state.contextAwareness
+    const crossing =
+        (thresholds.critical > 0 && thresholdPct >= thresholds.critical && !ca.criticalShown) ||
+        (thresholds.managementPhase > 0 &&
+            thresholdPct >= thresholds.managementPhase &&
+            !ca.managementPhaseShown) ||
+        (thresholds.advisory > 0 && thresholdPct >= thresholds.advisory && !ca.advisoryShown)
+
+    const statusInjectThisStep =
+        config.contextAwareness.statusInjection === "every-step" ||
+        state.isNewTurnThisStep || // turn start (cache-free position)
+        state.managementPhaseEntryThisStep || // management phase entry (list + nudge accompany)
+        state.cooldownPending || // phase exit / cooldown (E.4 / E.4b / E.7)
+        (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) || // E.1
+        state.assessmentCompletePending || // E.3
+        state.lastStepHadManagementTool || // post-management-op (writeback estimate)
+        state.cliManagementOccurredLastStep || // CLI management event (e.g. promote)
+        crossing || // threshold notices emitted by buildContextStatus
+        isResetNoticeDue(state, config) // E.12 reset-availability notice
+
     const contentParts: string[] = []
 
-    // Context status always comes first (if available)
-    const contextStatus = buildContextStatus(state, config, thresholdPct)
-    if (contextStatus) {
-        contentParts.push(contextStatus)
-        logger.debug("Context status injected", { status: contextStatus })
+    // Context status leads (when this step qualifies). Build it ONLY inside the gate so the
+    // *Shown latch side-effects never fire on a suppressed step.
+    if (statusInjectThisStep) {
+        const contextStatus = buildContextStatus(state, config, thresholdPct)
+        if (contextStatus) {
+            contentParts.push(contextStatus)
+            logger.debug("Context status injected", {
+                status: contextStatus,
+                statusInjection: config.contextAwareness.statusInjection,
+            })
+        }
     }
 
     // === ASSESSMENT CHECKPOINT NOTICE (E.1) ===
@@ -423,50 +500,22 @@ export const insertPruneToolContext = (
     // Injected once when trigger criteria are met at a management-triggering event.
     // mode-optimize: after capacity-triggered management, at next capacity or assessment trigger.
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
-    if (config.contextAwareness.reset.enabled && !state.resetNoticeShown && !state.resetActive) {
-        // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage).
-        // state.resolvedMode should be set by system prompt handler, but if unresolved,
-        // "auto" === "optimize" is false → silently treats optimize-mode as cyclic-mode.
-        let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
-        if (effectiveMode === "auto") {
-            effectiveMode =
-                (state.modelContextLimit ?? 0) >= config.contextAwareness.modeAutoThreshold
-                    ? "optimize"
-                    : "cyclic"
-        }
-        const isOptimizeMode = effectiveMode === "optimize"
-        let shouldShowNotice = false
-
-        if (isOptimizeMode) {
-            // mode-optimize: after first capacity-triggered cycle completes,
-            // inject at next management-triggering event (capacity or assessment)
-            shouldShowNotice =
-                state.capacityManagementOccurred &&
-                (state.contextAwareness.managementPhaseActive ||
-                    (state.assessmentCheckpointActive && state.assessmentStepCounter === 1))
-        } else {
-            // mode-cyclic: when cycle count reaches threshold, at management phase
-            shouldShowNotice =
-                state.contextAwareness.managementCycleCount >=
-                    config.contextAwareness.reset.cyclicTriggerCount &&
-                state.contextAwareness.managementPhaseActive
-        }
-
-        if (shouldShowNotice) {
-            contentParts.push(
-                `<context-info>\nIN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.\n</context-info>`,
-            )
-            state.resetNoticeShown = true
-            // Own flag-set (CP A1): E.12 is OUTSIDE the cooldown block and reachable on a
-            // non-flushing step (e.g. an assessment-checkpoint step), so the cooldown-block
-            // flag would miss it — leaving DD-3's anti-re-injection guarantee a reachable hole.
-            markPersistPending(state, "reset-notice-shown-e12")
-            logger.info("Reset availability notice injected (E.12)", {
-                mode: config.contextAwareness.mode,
-                capacityManagementOccurred: state.capacityManagementOccurred,
-                managementCycleCount: state.contextAwareness.managementCycleCount,
-            })
-        }
+    // Firing condition is isResetNoticeDue (shared with the status-injection event predicate
+    // above, so the status line always accompanies this notice).
+    if (isResetNoticeDue(state, config)) {
+        contentParts.push(
+            `<context-info>\nIN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.\n</context-info>`,
+        )
+        state.resetNoticeShown = true
+        // Own flag-set (CP A1): E.12 is OUTSIDE the cooldown block and reachable on a
+        // non-flushing step (e.g. an assessment-checkpoint step), so the cooldown-block
+        // flag would miss it — leaving DD-3's anti-re-injection guarantee a reachable hole.
+        markPersistPending(state, "reset-notice-shown-e12")
+        logger.info("Reset availability notice injected (E.12)", {
+            mode: config.contextAwareness.mode,
+            capacityManagementOccurred: state.capacityManagementOccurred,
+            managementCycleCount: state.contextAwareness.managementCycleCount,
+        })
     }
 
     if (anyToolEnabled) {
@@ -607,6 +656,26 @@ export const insertPruneToolContext = (
                 state.managementListInjected = true
             }
         }
+    }
+
+    // CP-ICM-cache-injection-gating invariant (debug): in event-gated mode, every separate
+    // notice should ride a step where the predicate already injected the status line — each
+    // notice condition is a predicate disjunct, so this holds by construction. A notice present
+    // without the status line signals predicate undercoverage; surface it for diagnosis.
+    // (Direct-call unit tests that bypass the hooks.ts flag plumbing can trip this benignly.)
+    if (
+        config.contextAwareness.statusInjection !== "every-step" &&
+        !statusInjectThisStep &&
+        contentParts.length > 0
+    ) {
+        logger.debug(
+            "INVARIANT: notice injected without accompanying status line (event predicate undercoverage)",
+            {
+                cooldownPending: state.cooldownPending,
+                managementPhaseEntryThisStep: state.managementPhaseEntryThisStep,
+                assessmentCheckpointActive: state.assessmentCheckpointActive,
+            },
+        )
     }
 
     if (contentParts.length === 0) {
