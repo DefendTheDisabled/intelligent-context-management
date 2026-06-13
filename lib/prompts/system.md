@@ -75,7 +75,7 @@ interval.
 <context-awareness>
 ## Context Status
 
-The environment reports your context utilization as `[context: N%]` in injected messages. This reflects the previous turn's token count and may not yet reflect current-turn operations.
+The environment reports your context utilization as `[context: N%]`. It appears at meaningful events — turn starts, phase transitions (management entry/exit), assessment checkpoints, threshold crossings, and after management operations — rather than on every step. The figure reflects the previous turn's token count and may not yet reflect current-turn operations.
 
 - Treat as background awareness, not an action trigger
 - At advisory thresholds, management-phase thresholds, and assessment checkpoints, the environment includes situational guidance — use your judgment about what action, if any, best serves task completion
