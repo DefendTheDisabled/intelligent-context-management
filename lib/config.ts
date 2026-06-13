@@ -112,6 +112,10 @@ export interface ContextAwarenessConfig {
      *  ordinary in-loop steps inject nothing and stay cache-clean. "every-step": legacy per-step
      *  injection (rollback escape + CP-OC-ephemeral-cache-breakpoints adversarial test vector). */
     statusInjection: "event-gated" | "every-step"
+    /** Annotate manageable-items list lines (and promote confirmations) with a context-depth
+     *  position hint `(pos ~N%)` (CP-ICM-cache-aware-operations F3). Default true. Informs the
+     *  agent's judgment about re-processing cost (low % = cache-anchor region); never prohibits. */
+    positionHints: boolean
 }
 
 export interface HostAgentPermissions {
@@ -134,6 +138,10 @@ export interface PluginConfig {
         deduplication: Deduplication
         supersedeWrites: SupersedeWrites
         purgeErrors: PurgeErrors
+        /** Apply automatic-strategy NEW marks only at cache-coherent moments — management steps,
+         *  turn boundaries, or post-management-op steps (CP-ICM-cache-aware-operations F4). Default
+         *  true. When false, strategies run every transform step (legacy behavior). */
+        coherentMoments: boolean
     }
     hostPermissions: HostAgentPermissions
 }
@@ -210,7 +218,9 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.agentModes",
     "contextAwareness.disabledAgents",
     "contextAwareness.statusInjection",
+    "contextAwareness.positionHints",
     "strategies",
+    "strategies.coherentMoments",
     // strategies.deduplication
     "strategies.deduplication",
     "strategies.deduplication.enabled",
@@ -554,6 +564,17 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
+        // positionHints boolean (CP-ICM-cache-aware-operations)
+        if (
+            contextAwareness.positionHints !== undefined &&
+            typeof contextAwareness.positionHints !== "boolean"
+        ) {
+            errors.push({
+                key: "contextAwareness.positionHints",
+                expected: "boolean",
+                actual: typeof contextAwareness.positionHints,
+            })
+        }
 
         // === ICM v2.0 config validators ===
         // accumulationInterval
@@ -701,6 +722,17 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
     // Strategies validators
     const strategies = config.strategies
     if (strategies) {
+        // coherentMoments boolean (CP-ICM-cache-aware-operations F4)
+        if (
+            strategies.coherentMoments !== undefined &&
+            typeof strategies.coherentMoments !== "boolean"
+        ) {
+            errors.push({
+                key: "strategies.coherentMoments",
+                expected: "boolean",
+                actual: typeof strategies.coherentMoments,
+            })
+        }
         // deduplication
         if (
             strategies.deduplication?.enabled !== undefined &&
@@ -856,6 +888,7 @@ const defaultConfig: PluginConfig = {
         agentModes: {},
         disabledAgents: [],
         statusInjection: "event-gated",
+        positionHints: true,
     },
     tools: {
         settings: {
@@ -887,6 +920,7 @@ const defaultConfig: PluginConfig = {
             turns: 4,
             protectedTools: [],
         },
+        coherentMoments: true,
     },
     hostPermissions: { agentToolPermissions: new Map() },
 }
@@ -1082,6 +1116,7 @@ function mergeStrategies(
                 ]),
             ],
         },
+        coherentMoments: override.coherentMoments ?? base.coherentMoments,
     }
 }
 
@@ -1198,6 +1233,7 @@ function mergeContextAwareness(
         agentModes: override.agentModes ?? base.agentModes ?? {},
         disabledAgents: override.disabledAgents ?? base.disabledAgents ?? [],
         statusInjection: override.statusInjection ?? base.statusInjection,
+        positionHints: override.positionHints ?? base.positionHints,
     }
 }
 
@@ -1275,6 +1311,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             agentModes: { ...config.contextAwareness.agentModes },
             disabledAgents: [...config.contextAwareness.disabledAgents],
             statusInjection: config.contextAwareness.statusInjection,
+            positionHints: config.contextAwareness.positionHints,
         },
         tools: {
             settings: {
@@ -1300,6 +1337,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
                 ...config.strategies.purgeErrors,
                 protectedTools: [...config.strategies.purgeErrors.protectedTools],
             },
+            coherentMoments: config.strategies.coherentMoments,
         },
         hostPermissions: {
             agentToolPermissions: new Map(config.hostPermissions.agentToolPermissions),

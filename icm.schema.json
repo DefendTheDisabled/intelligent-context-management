@@ -226,6 +226,11 @@
                             "description": "Tool names excluded from error purging"
                         }
                     }
+                },
+                "coherentMoments": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Apply automatic-strategy (dedup/supersede/purge) NEW marks only at cache-coherent moments — management steps, turn boundaries, or post-management-op steps — instead of every step, so a mark's one-time prefix break costs ~0 marginal cache. false = legacy every-step behavior."
                 }
             }
         },
@@ -241,7 +246,15 @@
                 },
                 "mode": {
                     "type": "string",
-                    "enum": ["cyclic", "optimize", "auto", "active", "performance-plus-cache", "max-task-performance", "max-coding-performance"],
+                    "enum": [
+                        "cyclic",
+                        "optimize",
+                        "auto",
+                        "active",
+                        "performance-plus-cache",
+                        "max-task-performance",
+                        "max-coding-performance"
+                    ],
                     "default": "cyclic",
                     "description": "Management mode. 'cyclic' (default): capacity-threshold management cycles. 'optimize': model-driven quality assessment with accumulation checkpoints. 'auto': selects mode based on model context limit. 'active': deprecated, maps to cyclic. Legacy names accepted for backward compatibility."
                 },
@@ -381,6 +394,11 @@
                     "enum": ["event-gated", "every-step"],
                     "default": "event-gated",
                     "description": "Context-status injection cadence. 'event-gated' (default): inject the [context: N%] status line only at meaningful events (turn starts, phase transitions, assessment checkpoints, threshold crossings, after management operations) so ordinary in-loop steps stay cache-clean. 'every-step': legacy per-step injection."
+                },
+                "positionHints": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Annotate manageable-items list lines (and promote confirmations) with a context-depth position hint (pos ~N%). Informs the agent's judgment about cache re-processing cost (low % = cache-anchor region); never prohibits early-region management."
                 }
             }
         }
