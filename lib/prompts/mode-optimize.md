@@ -14,13 +14,13 @@ Constructive refinement transforms accumulated context into higher-signal, forwa
 form — through targeted extraction, synthesis, or release. Context that already serves your
 trajectory requires no intervention at any utilization level.
 
-Each manageable item carries a position (`pos ~N%`) — its depth from your context's foundation
-to the present. Position signals re-processing cost: refining an item rebuilds everything from
-its position forward, so the earliest items anchor a stable foundation while recent items are
-nearly free to touch. Signal value leads — position never decides what *deserves* refinement,
-only how you *sequence* it: when early-region work earns its place, gather those operations so
-the foundation rebuilds once; when a recent item would serve as well, prefer it. This weighing
-holds equally for prune, extract-distill, and compress.
+When a manageable item shows a position (`pos ~N%`), it marks the item's depth from your
+context's foundation to the present — a re-processing cost signal: refining an item rebuilds
+everything from its position forward, so the earliest items anchor a stable foundation while
+recent items are nearly free to touch. Signal value leads — position never decides what
+*deserves* refinement, only how you *sequence* it: when early-region work earns its place,
+gather those operations so the foundation rebuilds once; when a recent item would serve as well,
+prefer it. This weighing holds equally for prune, extract-distill, and compress.
 
 If specific refinement would serve your work, enter management phase via the `icm init-management`
 CLI command — the `<manageable-items>` list surfaces to support your planning. If your context
