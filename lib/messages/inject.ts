@@ -433,20 +433,30 @@ export const insertPruneToolContext = (
     // forms → zero-read regime → full-context rewrites; S85). Gate it to meaningful events so
     // silent steps inject NOTHING (cache-clean), while every notice is preserved.
     //
-    // CRITICAL (must-have #1): the advisory/management-phase/critical notices are emitted BY
-    // buildContextStatus, which sets the *Shown latches as a side-effect. So `crossing` mirrors
-    // its three tier-entry conditions and keeps the status injected on any threshold-crossing
-    // step — the management-phase notice is the PRIMARY cyclic trigger. Over-approximate (safe:
-    // at worst a bare status line on a step that would already show one); NEVER under-approximate
-    // (would suppress a notice). buildContextStatus is called ONLY when injecting — never
-    // call-and-discard (that would consume a one-shot latch without emitting its notice).
+    // CRITICAL (must-have #1, audit H1): the advisory/management-phase/critical notices are
+    // emitted BY buildContextStatus, which is BRANCH-PRIORITIZED (first matching tier returns)
+    // and sets the *Shown latches as a side-effect. `thresholdStatusDue` mirrors that first-match
+    // branch order — NOT a flat disjunction. A flat OR mis-fires on a direct-to-critical jump
+    // while managementPhaseActive=true: the critical branch never sets managementPhaseShown (it
+    // only does so when !managementPhaseActive, ~inject.ts:90), so a `!managementPhaseShown`
+    // disjunct would stay true every step at >=critical and reintroduce per-step injection (the
+    // exact regression H1). Branch-priority yields `!criticalShown` at >=critical → silent once
+    // the critical notice has fired; the management-phase notice still fires later when
+    // utilization settles into [managementPhase, critical) (managementPhaseShown never consumed).
+    // (Below critical this is equivalent to the prior disjunction in all reachable states, since
+    // buildContextStatus sets advisoryShown whenever the mgmt/critical notice fires, so
+    // managementPhaseShown=true ⟹ advisoryShown=true — the only divergent case is unreachable.)
+    // buildContextStatus is called ONLY when injecting — never call-and-discard (which would
+    // consume a one-shot latch without emitting its notice).
     const ca = state.contextAwareness
-    const crossing =
-        (thresholds.critical > 0 && thresholdPct >= thresholds.critical && !ca.criticalShown) ||
-        (thresholds.managementPhase > 0 &&
-            thresholdPct >= thresholds.managementPhase &&
-            !ca.managementPhaseShown) ||
-        (thresholds.advisory > 0 && thresholdPct >= thresholds.advisory && !ca.advisoryShown)
+    const thresholdStatusDue =
+        thresholds.critical > 0 && thresholdPct >= thresholds.critical
+            ? !ca.criticalShown
+            : thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+              ? !ca.managementPhaseShown
+              : thresholds.advisory > 0 && thresholdPct >= thresholds.advisory
+                ? !ca.advisoryShown
+                : false
 
     const statusInjectThisStep =
         config.contextAwareness.statusInjection === "every-step" ||
@@ -457,7 +467,7 @@ export const insertPruneToolContext = (
         state.assessmentCompletePending || // E.3
         state.lastStepHadManagementTool || // post-management-op (writeback estimate)
         state.cliManagementOccurredLastStep || // CLI management event (e.g. promote)
-        crossing || // threshold notices emitted by buildContextStatus
+        thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)
         isResetNoticeDue(state, config) // E.12 reset-availability notice
 
     const contentParts: string[] = []

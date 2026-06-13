@@ -384,6 +384,65 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
 })
 
 // ================================================================
+// H1 (audit) — direct-to-critical capacity entry while managementPhaseActive=true.
+// buildContextStatus's critical branch sets managementPhaseShown ONLY if !managementPhaseActive,
+// so a flat-OR `!managementPhaseShown` disjunct stayed true every step at >=critical →
+// event-gated became every-step injection in the critical regime. The branch-prioritized
+// predicate must yield `!criticalShown` at >=critical.
+// ================================================================
+describe("H1: direct-to-critical entry does not reintroduce per-step injection (audit)", () => {
+    it("step 1 (critical entry) injects the critical notice; managementPhaseShown stays false", () => {
+        const state = makeActivatedState(950_000) // 95% >= critical 94
+        state.contextAwareness.managementPhaseActive = true // capacity entry already flipped it
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(injected, STATUS, "status injected on critical entry")
+        assert.match(injected, /near usable context limit/, "critical notice fires")
+        assert.equal(state.contextAwareness.criticalShown, true, "critical latch set")
+        assert.equal(
+            state.contextAwareness.managementPhaseShown,
+            false,
+            "buildContextStatus critical branch leaves managementPhaseShown false while phase active",
+        )
+    })
+
+    it("step 2 (above critical, notice already shown) is SILENT under event-gated (the H1 regression)", () => {
+        const state = makeActivatedState(950_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.criticalShown = true // critical notice already fired this crossing
+        state.contextAwareness.managementPhaseShown = false // never consumed (the H1 trap)
+        // No event flags. A flat-OR predicate would inject here; branch-priority must not.
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            STATUS,
+            "no per-step injection once the critical notice has shown",
+        )
+    })
+
+    it("step 3 (settles into [managementPhase, critical)) fires the management-phase notice", () => {
+        // Utilization drops below critical; hooks re-arms criticalShown (simulated). managementPhaseShown
+        // was never consumed, so the primary cyclic trigger still surfaces.
+        const state = makeActivatedState(920_000) // 92% in [90, 94)
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.criticalShown = false // re-armed below critical
+        state.contextAwareness.managementPhaseShown = false
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(injected, STATUS, "status injected on settle-down")
+        assert.match(
+            injected,
+            /MANAGEMENT PHASE\. At a natural pause/,
+            "management-phase notice finally fires",
+        )
+        assert.equal(state.contextAwareness.managementPhaseShown, true, "management latch now set")
+    })
+})
+
+// ================================================================
 // (g) management-phase ENTRY step → status accompanies the manageable-items list
 // (must-have #4: status accompanies every separate notice; entry via the dedicated flag)
 // ================================================================
