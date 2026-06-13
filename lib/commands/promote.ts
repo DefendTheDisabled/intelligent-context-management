@@ -92,6 +92,11 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     // not token count, and does not count as a completed management cycle.
     if (successes.length >= 1) {
         state.cliManagementOccurredLastStep = true
+        // CP-ICM-cache-injection-gating (audit M1): make the status line accompany this CLI
+        // management event on the next transform. cliManagementOccurredLastStep cannot do this —
+        // updateContextUsage consumes/clears it before inject runs. Separate flag keeps the
+        // sunset-reset accounting (cliManagementOccurredLastStep) untouched.
+        state.managementStatusDueThisStep = true
     }
 
     logger.info("promote command completed", {

@@ -716,6 +716,10 @@ export function createChatMessageTransformHandler(
         // cooldown/exit step, so the exit step is correctly NOT treated as an entry next step.
         state.managementPhaseActiveLastStep = state.contextAwareness.managementPhaseActive
 
+        // CP-ICM-cache-injection-gating (audit M1/M2): consume the one-shot CLI-management status
+        // signal AFTER inject has read it, so promote/reset surface status for exactly one step.
+        state.managementStatusDueThisStep = false
+
         // Insert <icm-id> tags into each message (must come after all other injections)
         insertMessageIdContext(state, config, slog, output.messages)
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { insertPruneToolContext } from "../lib/messages/inject.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { handleReset } from "../lib/commands/reset.js"
 
 // ================================================================
 // CP-ICM-cache-injection-gating: event-gated context-status injection
@@ -245,9 +246,12 @@ describe("event-gated: post-op step injects status with estimate (d)", () => {
         assert.match(injected, /\[context: ~/, "post-management estimate marked with ~")
     })
 
-    it("CLI management event (promote, cliManagementOccurredLastStep) → status present", () => {
+    it("CLI management event (managementStatusDueThisStep; promote/reset) → status present", () => {
+        // The predicate reads managementStatusDueThisStep, NOT cliManagementOccurredLastStep
+        // (audit M1: the latter is consumed by updateContextUsage before inject). Real-pipeline
+        // ordering for both flags is covered by the transform-integration tests below.
         const state = makeActivatedState(200_000)
-        state.cliManagementOccurredLastStep = true
+        state.managementStatusDueThisStep = true
         const messages = inLoopMessages()
         insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.match(
@@ -559,5 +563,134 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a1")] })
         assert.equal(state.managementPhaseEntryThisStep, false, "work phase → no entry flag")
         assert.equal(state.managementPhaseActiveLastStep, false, "last-step memory stays false")
+    })
+})
+
+// ================================================================
+// CLI management status events in the REAL transform pipeline (audit M1/M2).
+// These drive createChatMessageTransformHandler with model limits + assistant token
+// data so updateContextUsage actually runs — exercising the real ordering that the
+// direct insertPruneToolContext unit tests bypassed.
+// ================================================================
+describe("hooks: CLI management status events in the real transform (audit M1/M2)", () => {
+    function fakeLogger(): any {
+        const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
+        l.forSession = () => l
+        return l
+    }
+    function cfg(): any {
+        const c = makeConfig("event-gated")
+        c.contextAwareness.hardFloor.enabled = false // avoid Tier-1 floor exit at sub-threshold
+        return c
+    }
+    function driver(state: any): any {
+        const sessions = new Map<string, any>([[state.sessionId, state]])
+        return createChatMessageTransformHandler({}, sessions, fakeLogger(), cfg())
+    }
+    // user + assistant carrying token data → updateContextUsage runs; count=200K = 20% (sub-threshold)
+    function tokenMessages(userId: string): any[] {
+        const aId = "a_" + userId
+        return [
+            makeUserMessage(userId),
+            {
+                info: {
+                    id: aId,
+                    sessionID: "ses_test",
+                    role: "assistant",
+                    time: { created: Date.now() },
+                    tokens: { input: 199_900, output: 100, cache: { read: 0, write: 0 } },
+                },
+                parts: [
+                    {
+                        type: "text",
+                        text: "ok",
+                        id: aId + "_p",
+                        messageID: aId,
+                        sessionID: "ses_test",
+                    },
+                ],
+            },
+        ]
+    }
+    // Mid-management-phase state (already entered; list already shown). accumulationAnchor
+    // pre-seeded so updateContextUsage does not mark persistence (no disk write in tests).
+    function midPhaseState(): any {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseActiveLastStep = true // already in phase (NOT entry next step)
+        state.managementListInjected = true // list already injected this phase
+        state.phaseReason = "capacity-threshold"
+        state.contextAwareness.lastTokenCount = 200_000
+        state.contextAwareness.lastUsagePct = 20
+        state.accumulationAnchor = 200_000
+        return state
+    }
+
+    it("M1: promote status survives updateContextUsage clearing cliManagementOccurredLastStep", async () => {
+        const state = midPhaseState()
+        // Simulate the promote command handler having run in the prior hook:
+        state.cliManagementOccurredLastStep = true // sunset-reset (updateContextUsage consumes it)
+        state.managementStatusDueThisStep = true // status (the audit M1 fix)
+        const out = { messages: tokenMessages("u1") }
+        await driver(state)({}, out)
+        assert.match(
+            collectInjectedText(out.messages),
+            STATUS,
+            "status injected for the promote event",
+        )
+        assert.equal(
+            state.cliManagementOccurredLastStep,
+            false,
+            "sunset flag consumed by updateContextUsage (before inject) — why a separate status flag is needed",
+        )
+        assert.equal(state.managementStatusDueThisStep, false, "status flag consumed after inject")
+    })
+
+    it("M1 regression: cliManagementOccurredLastStep ALONE no longer carries status in the real pipeline", async () => {
+        const state = midPhaseState()
+        state.cliManagementOccurredLastStep = true
+        // managementStatusDueThisStep stays false → proves the old single-flag path was silent
+        const out = { messages: tokenMessages("u1") }
+        await driver(state)({}, out)
+        assert.doesNotMatch(
+            collectInjectedText(out.messages),
+            STATUS,
+            "old single-flag path injects no status (flag cleared before inject)",
+        )
+    })
+
+    it("M2: icm reset → next transform injects status AND the reset manageable-items list", async () => {
+        const state = midPhaseState()
+        state.resetNoticeShown = true // reset criteria met (E.12 fired earlier)
+
+        // Run the real reset command handler — it sets managementStatusDueThisStep + phase state.
+        const resetResult = await handleReset({
+            client: {},
+            state,
+            config: cfg(),
+            logger: fakeLogger(),
+            sessionId: "ses_test",
+            messages: [],
+        })
+        assert.equal(resetResult.success, true, "reset accepted")
+        assert.equal(state.managementStatusDueThisStep, true, "reset flagged status due")
+        assert.equal(state.managementListInjected, false, "reset re-armed the list")
+        assert.equal(
+            state.managementPhaseActiveLastStep,
+            true,
+            "phase was already active → entry flag will be false (the M2 condition)",
+        )
+
+        const out = { messages: tokenMessages("u1") }
+        await driver(state)({}, out)
+        const injected = collectInjectedText(out.messages)
+        assert.equal(state.managementPhaseEntryThisStep, false, "confirmed: not an entry step")
+        assert.match(injected, STATUS, "status accompanies the reset list (the M2 fix)")
+        assert.match(injected, /<manageable-items>/, "reset manageable-items list injected")
+        assert.equal(state.managementStatusDueThisStep, false, "status flag consumed after inject")
     })
 })

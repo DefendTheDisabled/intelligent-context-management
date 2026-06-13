@@ -112,6 +112,12 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // Step 5: Capture managementEntryTokenCount (for relative hard floor — suspended during reset)
     state.managementEntryTokenCount = state.contextAwareness.lastTokenCount ?? 0
 
+    // CP-ICM-cache-injection-gating (audit M2): reset typically starts INSIDE an already-active
+    // management phase, so managementPhaseEntryThisStep is false next transform and the status
+    // line would not accompany the reset manageable-items list. Flag the status as due so the
+    // phase-transition + list-refresh event carries status. Independent of the sunset-reset flag.
+    state.managementStatusDueThisStep = true
+
     logger.info("In-session reset initiated", {
         phaseReason: state.phaseReason,
         entryTokens: state.managementEntryTokenCount,

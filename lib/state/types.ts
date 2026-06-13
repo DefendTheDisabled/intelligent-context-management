@@ -190,4 +190,12 @@ export interface SessionState {
      *  used only to derive managementPhaseEntryThisStep (entry = active now AND not active last
      *  step). Per-step transient — NOT persisted. */
     managementPhaseActiveLastStep: boolean
+    /** Set true by the `icm promote` / `icm reset` success paths (which run in the command hook,
+     *  not the transform) to make the status line accompany the CLI management event on the next
+     *  transform. Distinct from cliManagementOccurredLastStep (audit M1): that flag is consumed by
+     *  updateContextUsage's exit evaluation BEFORE inject runs, so it cannot carry status; and
+     *  reset entering an already-active phase leaves managementPhaseEntryThisStep false (audit M2).
+     *  Consumed by the inject event predicate, cleared after inject. Per-step transient — NOT
+     *  persisted. Does NOT touch sunset-reset accounting. */
+    managementStatusDueThisStep: boolean
 }

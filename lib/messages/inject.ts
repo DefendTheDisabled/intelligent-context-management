@@ -466,7 +466,7 @@ export const insertPruneToolContext = (
         (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) || // E.1
         state.assessmentCompletePending || // E.3
         state.lastStepHadManagementTool || // post-management-op (writeback estimate)
-        state.cliManagementOccurredLastStep || // CLI management event (e.g. promote)
+        state.managementStatusDueThisStep || // CLI management event: promote / reset (audit M1/M2)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)
         isResetNoticeDue(state, config) // E.12 reset-availability notice
 
