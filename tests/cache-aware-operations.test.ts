@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { insertPruneToolContext } from "../lib/messages/inject.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import { createChatMessageTransformHandler, strategyMomentEligible } from "../lib/hooks.js"
 
 // ================================================================
 // CP-ICM-cache-aware-operations (CP-A2): historical-byte-mutation cache class.
@@ -234,5 +234,143 @@ describe("D6: promote confirmation includes the position hint", () => {
         })
         assert.equal(result.success, true)
         assert.doesNotMatch(result.message, /\(pos ~/, "no hint when toggled off")
+    })
+})
+
+// ================================================================
+// F4 — coherent-moment gating of the automatic strategies
+// ================================================================
+describe("F4: strategyMomentEligible matrix", () => {
+    function s(over: { mgmt?: boolean; turn?: boolean; op?: boolean }): any {
+        const st = createSessionState()
+        st.contextAwareness.managementPhaseActive = over.mgmt ?? false
+        st.isNewTurnThisStep = over.turn ?? false
+        st.lastStepHadManagementTool = over.op ?? false
+        return st
+    }
+    const on = makeConfig({ coherentMoments: true })
+    const off = makeConfig({ coherentMoments: false })
+
+    it("plain in-loop step (no flags) → NOT eligible", () => {
+        assert.equal(strategyMomentEligible(s({}), on), false)
+    })
+    it("management phase → eligible", () => {
+        assert.equal(strategyMomentEligible(s({ mgmt: true }), on), true)
+    })
+    it("turn boundary → eligible", () => {
+        assert.equal(strategyMomentEligible(s({ turn: true }), on), true)
+    })
+    it("post-management-op → eligible", () => {
+        assert.equal(strategyMomentEligible(s({ op: true }), on), true)
+    })
+    it("coherentMoments=false → always eligible (legacy every-step)", () => {
+        assert.equal(strategyMomentEligible(s({}), off), true)
+    })
+})
+
+describe("F4: strategy gating + prune-ungated in the real transform", () => {
+    function fakeLogger(): any {
+        const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
+        l.forSession = () => l
+        return l
+    }
+    function driver(state: any, config: any): any {
+        const sessions = new Map<string, any>([[state.sessionId, state]])
+        return createChatMessageTransformHandler({}, sessions, fakeLogger(), config)
+    }
+    function cfg(coherentMoments: boolean): any {
+        const c = makeConfig({ coherentMoments })
+        c.contextAwareness.stepProtection = 0 // let the test tools be cached (no recency protection)
+        return c
+    }
+    // user + assistant with two identical bash calls (a dedup pair: older one gets marked)
+    function dupMessages(userId: string): any[] {
+        return [
+            makeUserMessage(userId),
+            {
+                info: {
+                    id: "a_dup_" + userId,
+                    sessionID: "ses_test",
+                    role: "assistant",
+                    time: { created: Date.now() },
+                },
+                parts: [
+                    {
+                        type: "tool",
+                        callID: "toolu_dup1",
+                        tool: "bash",
+                        state: {
+                            status: "completed",
+                            input: { command: "echo same" },
+                            output: "out",
+                        },
+                    },
+                    {
+                        type: "tool",
+                        callID: "toolu_dup2",
+                        tool: "bash",
+                        state: {
+                            status: "completed",
+                            input: { command: "echo same" },
+                            output: "out",
+                        },
+                    },
+                ],
+            },
+        ]
+    }
+    function workPhaseState(): any {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = false
+        state.lastUserMessageId = "u0" // first call's user id → no turn change, not the L1 first-observed edge
+        return state
+    }
+
+    it("dedup SKIPPED on a plain in-loop step, EXECUTED at the next eligible (turn) step — same item", async () => {
+        const state = workPhaseState()
+        const handler = driver(state, cfg(true))
+
+        // Plain in-loop step (user id == lastUserMessageId → not a turn start, not management, not post-op)
+        await handler({}, { messages: dupMessages("u0") })
+        assert.equal(
+            state.prune.toolIds.has("toolu_dup1"),
+            false,
+            "strategies skipped on the plain in-loop step (no mid-loop prefix break)",
+        )
+
+        // Eligible step (new user id → turn boundary)
+        await handler({}, { messages: dupMessages("u1") })
+        assert.equal(
+            state.prune.toolIds.has("toolu_dup1"),
+            true,
+            "the SAME duplicate is marked once the coherent moment arrives",
+        )
+    })
+
+    it("prune() stays UNGATED — a pre-existing prune mark is applied even on a gated plain step", async () => {
+        const state = workPhaseState()
+        state.prune.toolIds.add("toolu_pruneme") // a prior prune decision (a stub to re-apply)
+        const handler = driver(state, cfg(true))
+        const msgs = [makeUserMessage("u0"), makeAssistantTool("a1", "toolu_pruneme", "bash")]
+        await handler({}, { messages: msgs })
+        // Strategies were gated this step (plain), but prune ran and re-applied the stub:
+        assert.match(
+            collectInjectedText(msgs),
+            /\[Output removed — information served its purpose\]/,
+            "prune re-applied the stub despite the strategy guard (696-ungated guarantee)",
+        )
+    })
+
+    it("coherentMoments=false → strategies run every step (legacy): dedup marks on a plain step", async () => {
+        const state = workPhaseState()
+        const handler = driver(state, cfg(false))
+        await handler({}, { messages: dupMessages("u0") }) // plain step, but toggle off
+        assert.equal(
+            state.prune.toolIds.has("toolu_dup1"),
+            true,
+            "legacy behavior: strategies run on every step when coherentMoments is off",
+        )
     })
 })

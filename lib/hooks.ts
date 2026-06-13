@@ -600,6 +600,24 @@ export function createSystemPromptHandler(
     }
 }
 
+/**
+ * CP-ICM-cache-aware-operations (F4): a transform step is "cache-coherent" for applying NEW
+ * automatic-strategy marks (dedup / supersede-writes / purge-errors) when it is already a
+ * management/mutation step or a natural boundary — so the mark's one-time byte-exact prefix break
+ * costs ~0 marginal cache. On ordinary in-loop steps the strategies are skipped; they re-detect
+ * idempotently from toolIdList at the next eligible step (no collect-then-apply queue, D3).
+ * coherentMoments=false → always eligible (legacy every-step behavior). This NEVER gates prune() —
+ * prune re-applies EXISTING stubs deterministically every step (byte-stable) and must always run.
+ */
+export function strategyMomentEligible(state: SessionState, config: PluginConfig): boolean {
+    if (!config.strategies.coherentMoments) return true
+    return (
+        state.contextAwareness.managementPhaseActive ||
+        state.isNewTurnThisStep ||
+        state.lastStepHadManagementTool
+    )
+}
+
 export function createChatMessageTransformHandler(
     client: any,
     sessions: Map<string, SessionState>,
@@ -713,10 +731,17 @@ export function createChatMessageTransformHandler(
 
         syncToolOrigins(state, slog, output.messages)
 
-        deduplicate(state, slog, config, output.messages)
-        supersedeWrites(state, slog, config, output.messages)
-        purgeErrors(state, slog, config, output.messages)
+        // CP-ICM-cache-aware-operations (F4): gate ONLY the automatic-strategy NEW-mark detection
+        // to cache-coherent moments. The guard wraps the three strategy calls regardless of each
+        // strategy's own enabled flag (a disabled strategy no-ops internally either way).
+        if (strategyMomentEligible(state, config)) {
+            deduplicate(state, slog, config, output.messages)
+            supersedeWrites(state, slog, config, output.messages)
+            purgeErrors(state, slog, config, output.messages)
+        }
 
+        // UNGATED (F4): prune re-applies EXISTING stubs deterministically every step (byte-stable),
+        // so it must always run — never inside the strategyMomentEligible guard above.
         prune(state, slog, config, output.messages)
 
         insertPruneToolContext(state, config, slog, output.messages)
