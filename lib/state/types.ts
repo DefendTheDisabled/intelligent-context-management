@@ -177,4 +177,17 @@ export interface SessionState {
      *  compaction in utils.ts); updateContextUsage captures the fresh accumulationAnchor on
      *  the next non-writeback step, then clears this (DD-1/B5). */
     accumulationAnchorNeedsReset: boolean
+    // === CP-ICM-cache-injection-gating transients (NOT persisted) ===
+    /** True on the step a new user message appears (turn start). Set unconditionally each
+     *  transform step from the isNewTurn computation (hooks.ts); consumed by the status-injection
+     *  event predicate (inject.ts). Per-step transient — NOT persisted. */
+    isNewTurnThisStep: boolean
+    /** True on the first transform step of a management phase (managementPhaseActive false→true),
+     *  regardless of entry path (capacity / init-management / reset). Drives the status line to
+     *  accompany the entry-step manageable-items list and nudge. Per-step transient — NOT persisted. */
+    managementPhaseEntryThisStep: boolean
+    /** managementPhaseActive value at the end of the previous transform step. Cross-step memory
+     *  used only to derive managementPhaseEntryThisStep (entry = active now AND not active last
+     *  step). Per-step transient — NOT persisted. */
+    managementPhaseActiveLastStep: boolean
 }

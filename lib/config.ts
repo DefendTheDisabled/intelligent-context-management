@@ -106,6 +106,12 @@ export interface ContextAwarenessConfig {
      *  Primary agent is always managed (not listed here).
      *  Empty array = primary agent only (default, backward compatible). */
     disabledAgents: string[]
+    /** Context-status injection cadence (CP-ICM-cache-injection-gating). "event-gated" (default):
+     *  inject the [context: N%] status line only at meaningful events (turn starts, phase
+     *  transitions, assessment checkpoints, threshold crossings, post-management steps) so
+     *  ordinary in-loop steps inject nothing and stay cache-clean. "every-step": legacy per-step
+     *  injection (rollback escape + CP-OC-ephemeral-cache-breakpoints adversarial test vector). */
+    statusInjection: "event-gated" | "every-step"
 }
 
 export interface HostAgentPermissions {
@@ -203,6 +209,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.modelModes",
     "contextAwareness.agentModes",
     "contextAwareness.disabledAgents",
+    "contextAwareness.statusInjection",
     "strategies",
     // strategies.deduplication
     "strategies.deduplication",
@@ -536,6 +543,17 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
+        // statusInjection enum (CP-ICM-cache-injection-gating)
+        if (contextAwareness.statusInjection !== undefined) {
+            const validValues = ["event-gated", "every-step"]
+            if (!validValues.includes(contextAwareness.statusInjection)) {
+                errors.push({
+                    key: "contextAwareness.statusInjection",
+                    expected: '"event-gated" | "every-step"',
+                    actual: JSON.stringify(contextAwareness.statusInjection),
+                })
+            }
+        }
 
         // === ICM v2.0 config validators ===
         // accumulationInterval
@@ -837,6 +855,7 @@ const defaultConfig: PluginConfig = {
         modelModes: {},
         agentModes: {},
         disabledAgents: [],
+        statusInjection: "event-gated",
     },
     tools: {
         settings: {
@@ -1177,6 +1196,7 @@ function mergeContextAwareness(
         modelModes: override.modelModes ?? base.modelModes ?? {},
         agentModes: override.agentModes ?? base.agentModes ?? {},
         disabledAgents: override.disabledAgents ?? base.disabledAgents ?? [],
+        statusInjection: override.statusInjection ?? base.statusInjection,
     }
 }
 
@@ -1253,6 +1273,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             modelModes: { ...config.contextAwareness.modelModes },
             agentModes: { ...config.contextAwareness.agentModes },
             disabledAgents: [...config.contextAwareness.disabledAgents],
+            statusInjection: config.contextAwareness.statusInjection,
         },
         tools: {
             settings: {

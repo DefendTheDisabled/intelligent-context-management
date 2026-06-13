@@ -111,6 +111,10 @@ export function createSessionState(): SessionState {
         persistPendingReason: undefined,
         accumulationNeedsDerive: false,
         accumulationAnchorNeedsReset: false,
+        // CP-ICM-cache-injection-gating transients (NOT persisted)
+        isNewTurnThisStep: false,
+        managementPhaseEntryThisStep: false,
+        managementPhaseActiveLastStep: false,
     }
 }
 
@@ -187,6 +191,10 @@ export function resetSessionState(state: SessionState): void {
     state.persistPendingReason = undefined
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = false
+    // CP-ICM-cache-injection-gating transients (NOT persisted)
+    state.isNewTurnThisStep = false
+    state.managementPhaseEntryThisStep = false
+    state.managementPhaseActiveLastStep = false
 }
 
 /**

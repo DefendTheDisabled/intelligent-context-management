@@ -375,6 +375,12 @@
                     "items": { "type": "string" },
                     "default": [],
                     "description": "Agent names exempt from ICM context management. All agents are managed by default. List agents that don't benefit (e.g., 'state-manager', 'state-updater')."
+                },
+                "statusInjection": {
+                    "type": "string",
+                    "enum": ["event-gated", "every-step"],
+                    "default": "event-gated",
+                    "description": "Context-status injection cadence. 'event-gated' (default): inject the [context: N%] status line only at meaningful events (turn starts, phase transitions, assessment checkpoints, threshold crossings, after management operations) so ordinary in-loop steps stay cache-clean. 'every-step': legacy per-step injection."
                 }
             }
         }
