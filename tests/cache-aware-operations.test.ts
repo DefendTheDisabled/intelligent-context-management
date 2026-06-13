@@ -4,12 +4,20 @@ import { createSessionState } from "../lib/state/state.js"
 import { insertPruneToolContext } from "../lib/messages/inject.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createChatMessageTransformHandler, strategyMomentEligible } from "../lib/hooks.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 // ================================================================
 // CP-ICM-cache-aware-operations (CP-A2): historical-byte-mutation cache class.
 // F3 — make management-operation cache cost visible (position hints).
 // F4 — schedule the system's OWN auto-strategy marks at cache-coherent moments.
 // Governing frame: inform judgment, NEVER prohibit; early-region management stays available.
+//
+// TEST-HYGIENE FOLLOW-UP (audit LOW-2): most A2 unit tests use the local makeConfig() partial
+// builder. Omitted toggles read as undefined, which means LEGACY here (positionHints off /
+// coherentMoments off) — NOT the production defaults. The "production default config path" suite
+// at the bottom exercises F3a + F4 through deepCloneConfig(defaultConfig) to prove the default-ON
+// path end-to-end. Cross-project follow-up: a shared defaultConfig-derived test-config builder so
+// older test helpers exercise production defaults rather than partial `any` objects.
 // ================================================================
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
@@ -401,6 +409,116 @@ describe("F4: strategy gating + prune-ungated in the real transform", () => {
             state.prune.toolIds.has("toolu_dup1"),
             false,
             "strategies skipped — no historical-byte mutation at a non-coherent restore step",
+        )
+    })
+})
+
+// ================================================================
+// LOW-2 — production default config path (NOT a hand-built partial config).
+// Proves positionHints + coherentMoments are genuinely default-ON through the real config shape
+// (deepCloneConfig(defaultConfig)) and that F3a + F4 work end-to-end under those defaults.
+// ================================================================
+describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))", () => {
+    function realFakeLogger(): any {
+        const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
+        l.forSession = () => l
+        return l
+    }
+    function dupMsgs(userId: string): any[] {
+        const aId = "a_dup_" + userId
+        return [
+            makeUserMessage(userId),
+            {
+                info: {
+                    id: aId,
+                    sessionID: "ses_test",
+                    role: "assistant",
+                    time: { created: Date.now() },
+                },
+                parts: [
+                    {
+                        type: "tool",
+                        callID: "toolu_dup1",
+                        tool: "bash",
+                        state: {
+                            status: "completed",
+                            input: { command: "echo same" },
+                            output: "out",
+                        },
+                    },
+                    {
+                        type: "tool",
+                        callID: "toolu_dup2",
+                        tool: "bash",
+                        state: {
+                            status: "completed",
+                            input: { command: "echo same" },
+                            output: "out",
+                        },
+                    },
+                ],
+            },
+        ]
+    }
+
+    it("default-ON F3a (list hint) + F4 (gated→boundary) work through the real default config", async () => {
+        const cfg = deepCloneConfig(defaultConfig)
+        // The toggles are genuinely ON from production defaults (not undefined-as-legacy):
+        assert.equal(cfg.contextAwareness.positionHints, true, "positionHints default ON")
+        assert.equal(cfg.strategies.coherentMoments, true, "coherentMoments default ON")
+        cfg.contextAwareness.stepProtection = 0 // unrelated knob — let the test tools be cached
+
+        // --- F3a through the real config: position hint renders in the list ---
+        const ls = createSessionState()
+        ls.contextAwareness.activated = true
+        ls.contextAwareness.managementPhaseActive = true
+        ls.managementPhaseEntryThisStep = true
+        ls.phaseReason = "capacity-threshold"
+        ls.managementListInjected = false
+        ls.modelContextLimit = 1_000_000
+        ls.contextAwareness.usableCapacity = 1_000_000
+        ls.contextAwareness.lastTokenCount = 200_000
+        ls.contextAwareness.lastUsagePct = 20
+        ls.toolParameters.set("toolu_aaaaaa", {
+            tool: "bash",
+            parameters: { command: "echo x" },
+            step: 0,
+            tokenCount: 100,
+        })
+        ls.toolIdList = ["toolu_aaaaaa"]
+        ls.messageRefs.byRawId.set("a1", "msg0001")
+        ls.messageRefs.byRef.set("msg0001", "a1")
+        const lmsgs = [makeUserMessage("u0"), makeAssistantTool("a1", "toolu_aaaaaa", "bash")]
+        insertPruneToolContext(ls, cfg, noopLogger, lmsgs)
+        assert.match(
+            collectInjectedText(lmsgs),
+            /\(pos ~/,
+            "F3a position hint present under production defaults",
+        )
+
+        // --- F4 through the real config: gated at a plain step, run at the next turn boundary ---
+        const fs = createSessionState()
+        fs.sessionId = "ses_test"
+        fs.contextAwareness.activated = true
+        fs.contextAwareness.managementPhaseActive = false
+        fs.lastUserMessageId = "u0" // plain step (no turn change, not the L1 restore edge)
+        const handler = createChatMessageTransformHandler(
+            {},
+            new Map<string, any>([["ses_test", fs]]),
+            realFakeLogger(),
+            cfg,
+        )
+        await handler({}, { messages: dupMsgs("u0") }) // plain in-loop step
+        assert.equal(
+            fs.prune.toolIds.has("toolu_dup1"),
+            false,
+            "F4 gated at a plain step under default coherentMoments",
+        )
+        await handler({}, { messages: dupMsgs("u1") }) // turn boundary
+        assert.equal(
+            fs.prune.toolIds.has("toolu_dup1"),
+            true,
+            "F4 runs at the turn boundary under production defaults",
         )
     })
 })

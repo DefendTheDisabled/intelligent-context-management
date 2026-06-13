@@ -853,7 +853,7 @@ function showConfigValidationWarnings(
     }, 7000)
 }
 
-const defaultConfig: PluginConfig = {
+export const defaultConfig: PluginConfig = {
     enabled: true,
     debug: false,
     pruneNotification: "detailed",
@@ -1285,7 +1285,7 @@ export function loadHostPermissions(directory?: string): HostAgentPermissions {
     return result
 }
 
-function deepCloneConfig(config: PluginConfig): PluginConfig {
+export function deepCloneConfig(config: PluginConfig): PluginConfig {
     return {
         ...config,
         commands: {
