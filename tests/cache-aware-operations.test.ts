@@ -244,7 +244,7 @@ describe("F4: strategyMomentEligible matrix", () => {
     function s(over: { mgmt?: boolean; turn?: boolean; op?: boolean }): any {
         const st = createSessionState()
         st.contextAwareness.managementPhaseActive = over.mgmt ?? false
-        st.isNewTurnThisStep = over.turn ?? false
+        st.strategyTurnBoundaryThisStep = over.turn ?? false // strict boundary (audit MED-1)
         st.lastStepHadManagementTool = over.op ?? false
         return st
     }
@@ -257,7 +257,7 @@ describe("F4: strategyMomentEligible matrix", () => {
     it("management phase → eligible", () => {
         assert.equal(strategyMomentEligible(s({ mgmt: true }), on), true)
     })
-    it("turn boundary → eligible", () => {
+    it("turn boundary (strict) → eligible", () => {
         assert.equal(strategyMomentEligible(s({ turn: true }), on), true)
     })
     it("post-management-op → eligible", () => {
@@ -265,6 +265,16 @@ describe("F4: strategyMomentEligible matrix", () => {
     })
     it("coherentMoments=false → always eligible (legacy every-step)", () => {
         assert.equal(strategyMomentEligible(s({}), off), true)
+    })
+    it("MED-1: broadened status flag alone does NOT make F4 eligible", () => {
+        // isNewTurnThisStep true (A1 L1 restore broadening) but strict boundary false → NOT eligible.
+        const st = s({})
+        st.isNewTurnThisStep = true
+        assert.equal(
+            strategyMomentEligible(st, on),
+            false,
+            "F4 reads the strict strategyTurnBoundaryThisStep, not the broadened status flag",
+        )
     })
 })
 
@@ -371,6 +381,26 @@ describe("F4: strategy gating + prune-ungated in the real transform", () => {
             state.prune.toolIds.has("toolu_dup1"),
             true,
             "legacy behavior: strategies run on every step when coherentMoments is off",
+        )
+    })
+
+    it("MED-1: restored-activated first step is NOT a strategy coherent moment (decoupled from A1's broadened status flag)", async () => {
+        const state = workPhaseState()
+        state.lastUserMessageId = null // restored across compaction → A1 L1 broadens the STATUS flag here
+        const handler = driver(state, cfg(true))
+        await handler({}, { messages: dupMessages("u0") })
+        // A1 status behavior preserved: the first observed restored turn IS a status turn-start.
+        assert.equal(state.isNewTurnThisStep, true, "status flag still broadened (A1 L1 intact)")
+        // F4 decoupled: the STRICT turn boundary is false → not a strategy coherent moment.
+        assert.equal(
+            state.strategyTurnBoundaryThisStep,
+            false,
+            "strict boundary false on the first-observed restore step",
+        )
+        assert.equal(
+            state.prune.toolIds.has("toolu_dup1"),
+            false,
+            "strategies skipped — no historical-byte mutation at a non-coherent restore step",
         )
     })
 })

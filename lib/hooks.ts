@@ -608,12 +608,17 @@ export function createSystemPromptHandler(
  * idempotently from toolIdList at the next eligible step (no collect-then-apply queue, D3).
  * coherentMoments=false → always eligible (legacy every-step behavior). This NEVER gates prune() —
  * prune re-applies EXISTING stubs deterministically every step (byte-stable) and must always run.
+ *
+ * Audit MED-1: uses strategyTurnBoundaryThisStep (the STRICT isNewTurn), NOT isNewTurnThisStep —
+ * A1's L1 fix broadened the latter to fire on the first-observed step of a restored session, which
+ * is NOT a real cache-coherent boundary. Running history-mutating strategies there could break a
+ * hot prefix cache on resume — exactly what F4 avoids.
  */
 export function strategyMomentEligible(state: SessionState, config: PluginConfig): boolean {
     if (!config.strategies.coherentMoments) return true
     return (
         state.contextAwareness.managementPhaseActive ||
-        state.isNewTurnThisStep ||
+        state.strategyTurnBoundaryThisStep ||
         state.lastStepHadManagementTool
     )
 }
@@ -684,11 +689,18 @@ export function createChatMessageTransformHandler(
         // This broadens ONLY the cosmetic status flag — isNewTurn (which drives Tier-2 turn-end
         // closure) keeps its lastUserMessageId !== null guard untouched. The `activated` gate
         // prevents spurious pre-activation status on a fresh session's first turn.
+        // Audit MED-1: this broadened flag is consumed SOLELY by the inject status predicate. F4
+        // (strategyMomentEligible) must NOT use it — the first-observed restore step is not a real
+        // cache-coherent boundary and F4 mutates history bytes. F4 reads strategyTurnBoundaryThisStep
+        // (the STRICT isNewTurn) instead, set below.
         state.isNewTurnThisStep =
             isNewTurn ||
             (currentUserMsgId !== null &&
                 state.lastUserMessageId === null &&
                 state.contextAwareness.activated)
+        // CP-ICM-cache-aware-operations (audit MED-1): strict turn boundary for F4 strategy
+        // eligibility — the genuine previous-turn-ended signal, WITHOUT A1's L1 broadening.
+        state.strategyTurnBoundaryThisStep = isNewTurn
 
         if (isNewTurn) {
             // Signal for hysteresis if previous turn had successful management
