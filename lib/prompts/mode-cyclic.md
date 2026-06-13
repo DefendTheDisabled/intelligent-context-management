@@ -20,6 +20,14 @@ Context management decisions are irreversible — apply rigor proportional to si
 Batch operations for efficiency but assess each operation. Perform thorough management and
 prioritize achieving excellence with high-quality outputs.
 
+Each manageable item carries a position (`pos ~N%`) — its depth from your context's foundation
+to the present. Position signals re-processing cost: refining an item rebuilds everything from
+its position forward, so the earliest items anchor a stable foundation while recent items are
+nearly free to touch. Signal value leads — position never decides what *deserves* refinement,
+only how you *sequence* it: when early-region work earns its place, gather those operations so
+the foundation rebuilds once; when a recent item would serve as well, prefer it. This weighing
+holds equally for prune, extract-distill, and compress.
+
 When multiple related items have been individually managed, consider whether a consolidated
 synthesis would serve better than scattered individual distillations.
 

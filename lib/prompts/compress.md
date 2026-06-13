@@ -29,7 +29,7 @@ Two questions then help evaluate readiness:
 - **Conservation hierarchy** — if individual outputs in the range would benefit from precision retention, extract-distill them; compress is for consolidation, not a substitute for precision management
 - **Uncertain territory** — uncertainty means separation is incomplete; wait
 
-Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. If a single compression would drop utilization far below your target, the scope is too broad — find the trajectory-complete subset.
+Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. If a single compression would drop utilization far below your target, the scope is too broad — find the trajectory-complete subset. A range that begins early in context re-processes everything after it when compressed; when value is comparable, a more recent range rebuilds less.
 
 Compression is **irreversible**. The summary permanently replaces the original.
 
