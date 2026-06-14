@@ -5,11 +5,6 @@ import { parse } from "jsonc-parser"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { ManagementMode } from "./state/types"
 
-export interface Deduplication {
-    enabled: boolean
-    protectedTools: string[]
-}
-
 export interface PruneTool {
     permission: "ask" | "allow" | "deny"
 }
@@ -38,16 +33,6 @@ export interface Tools {
 
 export interface Commands {
     enabled: boolean
-    protectedTools: string[]
-}
-
-export interface SupersedeWrites {
-    enabled: boolean
-}
-
-export interface PurgeErrors {
-    enabled: boolean
-    turns: number
     protectedTools: string[]
 }
 
@@ -134,15 +119,6 @@ export interface PluginConfig {
     protectedUserMessages: boolean
     tools: Tools
     contextAwareness: ContextAwarenessConfig
-    strategies: {
-        deduplication: Deduplication
-        supersedeWrites: SupersedeWrites
-        purgeErrors: PurgeErrors
-        /** Apply automatic-strategy NEW marks only at cache-coherent moments — management steps,
-         *  turn boundaries, or post-management-op steps (CP-ICM-cache-aware-operations F4). Default
-         *  true. When false, strategies run every transform step (legacy behavior). */
-        coherentMoments: boolean
-    }
     hostPermissions: HostAgentPermissions
 }
 
@@ -219,20 +195,6 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.disabledAgents",
     "contextAwareness.statusInjection",
     "contextAwareness.positionHints",
-    "strategies",
-    "strategies.coherentMoments",
-    // strategies.deduplication
-    "strategies.deduplication",
-    "strategies.deduplication.enabled",
-    "strategies.deduplication.protectedTools",
-    // strategies.supersedeWrites
-    "strategies.supersedeWrites",
-    "strategies.supersedeWrites.enabled",
-    // strategies.purgeErrors
-    "strategies.purgeErrors",
-    "strategies.purgeErrors.enabled",
-    "strategies.purgeErrors.turns",
-    "strategies.purgeErrors.protectedTools",
 ])
 
 // Extract all key paths from a config object for validation
@@ -719,91 +681,6 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
         }
     }
 
-    // Strategies validators
-    const strategies = config.strategies
-    if (strategies) {
-        // coherentMoments boolean (CP-ICM-cache-aware-operations F4)
-        if (
-            strategies.coherentMoments !== undefined &&
-            typeof strategies.coherentMoments !== "boolean"
-        ) {
-            errors.push({
-                key: "strategies.coherentMoments",
-                expected: "boolean",
-                actual: typeof strategies.coherentMoments,
-            })
-        }
-        // deduplication
-        if (
-            strategies.deduplication?.enabled !== undefined &&
-            typeof strategies.deduplication.enabled !== "boolean"
-        ) {
-            errors.push({
-                key: "strategies.deduplication.enabled",
-                expected: "boolean",
-                actual: typeof strategies.deduplication.enabled,
-            })
-        }
-        if (
-            strategies.deduplication?.protectedTools !== undefined &&
-            !Array.isArray(strategies.deduplication.protectedTools)
-        ) {
-            errors.push({
-                key: "strategies.deduplication.protectedTools",
-                expected: "string[]",
-                actual: typeof strategies.deduplication.protectedTools,
-            })
-        }
-
-        // supersedeWrites
-        if (strategies.supersedeWrites) {
-            if (
-                strategies.supersedeWrites.enabled !== undefined &&
-                typeof strategies.supersedeWrites.enabled !== "boolean"
-            ) {
-                errors.push({
-                    key: "strategies.supersedeWrites.enabled",
-                    expected: "boolean",
-                    actual: typeof strategies.supersedeWrites.enabled,
-                })
-            }
-        }
-
-        // purgeErrors
-        if (strategies.purgeErrors) {
-            if (
-                strategies.purgeErrors.enabled !== undefined &&
-                typeof strategies.purgeErrors.enabled !== "boolean"
-            ) {
-                errors.push({
-                    key: "strategies.purgeErrors.enabled",
-                    expected: "boolean",
-                    actual: typeof strategies.purgeErrors.enabled,
-                })
-            }
-            if (
-                strategies.purgeErrors.turns !== undefined &&
-                typeof strategies.purgeErrors.turns !== "number"
-            ) {
-                errors.push({
-                    key: "strategies.purgeErrors.turns",
-                    expected: "number",
-                    actual: typeof strategies.purgeErrors.turns,
-                })
-            }
-            if (
-                strategies.purgeErrors.protectedTools !== undefined &&
-                !Array.isArray(strategies.purgeErrors.protectedTools)
-            ) {
-                errors.push({
-                    key: "strategies.purgeErrors.protectedTools",
-                    expected: "string[]",
-                    actual: typeof strategies.purgeErrors.protectedTools,
-                })
-            }
-        }
-    }
-
     return errors
 }
 
@@ -906,21 +783,6 @@ export const defaultConfig: PluginConfig = {
         prune: {
             permission: "allow",
         },
-    },
-    strategies: {
-        deduplication: {
-            enabled: true,
-            protectedTools: [],
-        },
-        supersedeWrites: {
-            enabled: false,
-        },
-        purgeErrors: {
-            enabled: true,
-            turns: 4,
-            protectedTools: [],
-        },
-        coherentMoments: true,
     },
     hostPermissions: { agentToolPermissions: new Map() },
 }
@@ -1084,39 +946,6 @@ function loadConfigFile(configPath: string): ConfigLoadResult {
         return { data: parsed }
     } catch (error: any) {
         return { data: null, parseError: error.message || "Failed to parse config" }
-    }
-}
-
-function mergeStrategies(
-    base: PluginConfig["strategies"],
-    override?: Partial<PluginConfig["strategies"]>,
-): PluginConfig["strategies"] {
-    if (!override) return base
-
-    return {
-        deduplication: {
-            enabled: override.deduplication?.enabled ?? base.deduplication.enabled,
-            protectedTools: [
-                ...new Set([
-                    ...base.deduplication.protectedTools,
-                    ...(override.deduplication?.protectedTools ?? []),
-                ]),
-            ],
-        },
-        supersedeWrites: {
-            enabled: override.supersedeWrites?.enabled ?? base.supersedeWrites.enabled,
-        },
-        purgeErrors: {
-            enabled: override.purgeErrors?.enabled ?? base.purgeErrors.enabled,
-            turns: override.purgeErrors?.turns ?? base.purgeErrors.turns,
-            protectedTools: [
-                ...new Set([
-                    ...base.purgeErrors.protectedTools,
-                    ...(override.purgeErrors?.protectedTools ?? []),
-                ]),
-            ],
-        },
-        coherentMoments: override.coherentMoments ?? base.coherentMoments,
     }
 }
 
@@ -1325,20 +1154,6 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
             },
             prune: { ...config.tools.prune },
         },
-        strategies: {
-            deduplication: {
-                ...config.strategies.deduplication,
-                protectedTools: [...config.strategies.deduplication.protectedTools],
-            },
-            supersedeWrites: {
-                ...config.strategies.supersedeWrites,
-            },
-            purgeErrors: {
-                ...config.strategies.purgeErrors,
-                protectedTools: [...config.strategies.purgeErrors.protectedTools],
-            },
-            coherentMoments: config.strategies.coherentMoments,
-        },
         hostPermissions: {
             agentToolPermissions: new Map(config.hostPermissions.agentToolPermissions),
         },
@@ -1393,7 +1208,6 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     config.contextAwareness,
                     result.data.contextAwareness as any,
                 ),
-                strategies: mergeStrategies(config.strategies, result.data.strategies as any),
                 hostPermissions: config.hostPermissions,
             }
         }
@@ -1446,7 +1260,6 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     config.contextAwareness,
                     result.data.contextAwareness as any,
                 ),
-                strategies: mergeStrategies(config.strategies, result.data.strategies as any),
                 hostPermissions: config.hostPermissions,
             }
         }
@@ -1496,7 +1309,6 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                     config.contextAwareness,
                     result.data.contextAwareness as any,
                 ),
-                strategies: mergeStrategies(config.strategies, result.data.strategies as any),
                 hostPermissions: config.hostPermissions,
             }
         }
@@ -1507,7 +1319,6 @@ export function getConfig(ctx: PluginInput): PluginConfig {
 
     // Clamp numeric config values to safe minimums (prevents division-by-zero / infinite loops)
     config.stepProtection.steps = Math.max(1, config.stepProtection.steps)
-    config.strategies.purgeErrors.turns = Math.max(1, config.strategies.purgeErrors.turns)
 
     return config
 }

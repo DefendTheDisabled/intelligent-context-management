@@ -116,7 +116,6 @@ export function createSessionState(): SessionState {
         managementPhaseEntryThisStep: false,
         managementPhaseActiveLastStep: false,
         managementStatusDueThisStep: false,
-        strategyTurnBoundaryThisStep: false,
     }
 }
 
@@ -198,7 +197,6 @@ export function resetSessionState(state: SessionState): void {
     state.managementPhaseEntryThisStep = false
     state.managementPhaseActiveLastStep = false
     state.managementStatusDueThisStep = false
-    state.strategyTurnBoundaryThisStep = false
 }
 
 /**

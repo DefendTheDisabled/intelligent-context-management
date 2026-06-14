@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { insertPruneToolContext } from "../lib/messages/inject.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createChatMessageTransformHandler, strategyMomentEligible } from "../lib/hooks.js"
+import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 // ================================================================
@@ -22,7 +22,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
-function makeConfig(opts?: { positionHints?: boolean; coherentMoments?: boolean }): any {
+function makeConfig(opts?: { positionHints?: boolean }): any {
     return {
         contextAwareness: {
             enabled: true,
@@ -57,12 +57,6 @@ function makeConfig(opts?: { positionHints?: boolean; coherentMoments?: boolean 
             distill: { permission: "allow", showDistillation: false },
             compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
             prune: { permission: "allow" },
-        },
-        strategies: {
-            deduplication: { enabled: true, protectedTools: [] },
-            supersedeWrites: { enabled: false },
-            purgeErrors: { enabled: true, turns: 4, protectedTools: [] },
-            coherentMoments: opts?.coherentMoments ?? true,
         },
         protectedFilePatterns: [],
         protectedUserMessages: true,
@@ -246,47 +240,14 @@ describe("D6: promote confirmation includes the position hint", () => {
 })
 
 // ================================================================
-// F4 — coherent-moment gating of the automatic strategies
+// Post-excision (CP-ICM-remove-automatic-strategies): the three DCP-inherited
+// automatic strategies (deduplication / supersede-writes / purge-errors) were
+// removed. This section locks in the two surviving guarantees: (1) prune() still
+// re-applies EXISTING marks every step (byte-stable history); (2) duplicate /
+// errored tool calls are no longer auto-pruned — they route to the agent via the
+// manageable-items list for deliberate, in-phase assessment.
 // ================================================================
-describe("F4: strategyMomentEligible matrix", () => {
-    function s(over: { mgmt?: boolean; turn?: boolean; op?: boolean }): any {
-        const st = createSessionState()
-        st.contextAwareness.managementPhaseActive = over.mgmt ?? false
-        st.strategyTurnBoundaryThisStep = over.turn ?? false // strict boundary (audit MED-1)
-        st.lastStepHadManagementTool = over.op ?? false
-        return st
-    }
-    const on = makeConfig({ coherentMoments: true })
-    const off = makeConfig({ coherentMoments: false })
-
-    it("plain in-loop step (no flags) → NOT eligible", () => {
-        assert.equal(strategyMomentEligible(s({}), on), false)
-    })
-    it("management phase → eligible", () => {
-        assert.equal(strategyMomentEligible(s({ mgmt: true }), on), true)
-    })
-    it("turn boundary (strict) → eligible", () => {
-        assert.equal(strategyMomentEligible(s({ turn: true }), on), true)
-    })
-    it("post-management-op → eligible", () => {
-        assert.equal(strategyMomentEligible(s({ op: true }), on), true)
-    })
-    it("coherentMoments=false → always eligible (legacy every-step)", () => {
-        assert.equal(strategyMomentEligible(s({}), off), true)
-    })
-    it("MED-1: broadened status flag alone does NOT make F4 eligible", () => {
-        // isNewTurnThisStep true (A1 L1 restore broadening) but strict boundary false → NOT eligible.
-        const st = s({})
-        st.isNewTurnThisStep = true
-        assert.equal(
-            strategyMomentEligible(st, on),
-            false,
-            "F4 reads the strict strategyTurnBoundaryThisStep, not the broadened status flag",
-        )
-    })
-})
-
-describe("F4: strategy gating + prune-ungated in the real transform", () => {
+describe("post-excision: prune() unconditional; duplicates/errors route to manageable_items", () => {
     function fakeLogger(): any {
         const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
         l.forSession = () => l
@@ -296,12 +257,15 @@ describe("F4: strategy gating + prune-ungated in the real transform", () => {
         const sessions = new Map<string, any>([[state.sessionId, state]])
         return createChatMessageTransformHandler({}, sessions, fakeLogger(), config)
     }
-    function cfg(coherentMoments: boolean): any {
-        const c = makeConfig({ coherentMoments })
-        c.contextAwareness.stepProtection = 0 // let the test tools be cached (no recency protection)
-        return c
+    function workPhaseState(): any {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = false
+        state.lastUserMessageId = "u0" // plain in-loop step (no turn change)
+        return state
     }
-    // user + assistant with two identical bash calls (a dedup pair: older one gets marked)
+    // Two identical bash calls — the former dedup pair (older one used to get marked).
     function dupMessages(userId: string): any[] {
         return [
             makeUserMessage(userId),
@@ -317,120 +281,94 @@ describe("F4: strategy gating + prune-ungated in the real transform", () => {
                         type: "tool",
                         callID: "toolu_dup1",
                         tool: "bash",
-                        state: {
-                            status: "completed",
-                            input: { command: "echo same" },
-                            output: "out",
-                        },
+                        state: { status: "completed", input: { command: "echo same" }, output: "out" },
                     },
                     {
                         type: "tool",
                         callID: "toolu_dup2",
                         tool: "bash",
-                        state: {
-                            status: "completed",
-                            input: { command: "echo same" },
-                            output: "out",
-                        },
+                        state: { status: "completed", input: { command: "echo same" }, output: "out" },
                     },
                 ],
             },
         ]
     }
-    function workPhaseState(): any {
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        state.contextAwareness.activated = true
-        state.contextAwareness.managementPhaseActive = false
-        state.lastUserMessageId = "u0" // first call's user id → no turn change, not the L1 first-observed edge
-        return state
-    }
 
-    it("dedup SKIPPED on a plain in-loop step, EXECUTED at the next eligible (turn) step — same item", async () => {
+    it("prune() re-applies an EXISTING prune mark every step (unconditional, byte-stable)", async () => {
         const state = workPhaseState()
-        const handler = driver(state, cfg(true))
-
-        // Plain in-loop step (user id == lastUserMessageId → not a turn start, not management, not post-op)
-        await handler({}, { messages: dupMessages("u0") })
-        assert.equal(
-            state.prune.toolIds.has("toolu_dup1"),
-            false,
-            "strategies skipped on the plain in-loop step (no mid-loop prefix break)",
-        )
-
-        // Eligible step (new user id → turn boundary)
-        await handler({}, { messages: dupMessages("u1") })
-        assert.equal(
-            state.prune.toolIds.has("toolu_dup1"),
-            true,
-            "the SAME duplicate is marked once the coherent moment arrives",
-        )
-    })
-
-    it("prune() stays UNGATED — a pre-existing prune mark is applied even on a gated plain step", async () => {
-        const state = workPhaseState()
-        state.prune.toolIds.add("toolu_pruneme") // a prior prune decision (a stub to re-apply)
-        const handler = driver(state, cfg(true))
+        state.prune.toolIds.add("toolu_pruneme") // a prior manual prune decision (a stub to re-apply)
+        const handler = driver(state, makeConfig())
         const msgs = [makeUserMessage("u0"), makeAssistantTool("a1", "toolu_pruneme", "bash")]
         await handler({}, { messages: msgs })
-        // Strategies were gated this step (plain), but prune ran and re-applied the stub:
         assert.match(
             collectInjectedText(msgs),
             /\[Output removed — information served its purpose\]/,
-            "prune re-applied the stub despite the strategy guard (696-ungated guarantee)",
+            "prune re-applied the stub every step (no strategy guard remains)",
         )
     })
 
-    it("coherentMoments=false → strategies run every step (legacy): dedup marks on a plain step", async () => {
+    it("a duplicate tool call is NOT auto-deduped at a coherent moment (strategies removed)", async () => {
         const state = workPhaseState()
-        const handler = driver(state, cfg(false))
-        await handler({}, { messages: dupMessages("u0") }) // plain step, but toggle off
-        assert.equal(
-            state.prune.toolIds.has("toolu_dup1"),
-            true,
-            "legacy behavior: strategies run on every step when coherentMoments is off",
-        )
-    })
-
-    it("MED-1: restored-activated first step is NOT a strategy coherent moment (decoupled from A1's broadened status flag)", async () => {
-        const state = workPhaseState()
-        state.lastUserMessageId = null // restored across compaction → A1 L1 broadens the STATUS flag here
-        const handler = driver(state, cfg(true))
-        await handler({}, { messages: dupMessages("u0") })
-        // A1 status behavior preserved: the first observed restored turn IS a status turn-start.
-        assert.equal(state.isNewTurnThisStep, true, "status flag still broadened (A1 L1 intact)")
-        // F4 decoupled: the STRICT turn boundary is false → not a strategy coherent moment.
-        assert.equal(
-            state.strategyTurnBoundaryThisStep,
-            false,
-            "strict boundary false on the first-observed restore step",
-        )
+        const config = makeConfig()
+        config.contextAwareness.stepProtection = 0 // let the test tools be cached (no recency protection)
+        const handler = driver(state, config)
+        await handler({}, { messages: dupMessages("u0") }) // plain step
+        await handler({}, { messages: dupMessages("u1") }) // turn boundary — the former dedup coherent moment
         assert.equal(
             state.prune.toolIds.has("toolu_dup1"),
             false,
-            "strategies skipped — no historical-byte mutation at a non-coherent restore step",
+            "older duplicate is NOT auto-pruned — duplicates now route to agent assessment",
         )
     })
-})
 
-// ================================================================
-// LOW-2 — production default config path (NOT a hand-built partial config).
-// Proves positionHints + coherentMoments are genuinely default-ON through the real config shape
-// (deepCloneConfig(defaultConfig)) and that F3a + F4 work end-to-end under those defaults.
-// ================================================================
-describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))", () => {
-    function realFakeLogger(): any {
-        const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
-        l.forSession = () => l
-        return l
-    }
-    function dupMsgs(userId: string): any[] {
-        const aId = "a_dup_" + userId
-        return [
-            makeUserMessage(userId),
+    it("a duplicate read and an aged errored read surface in manageable_items during management", () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseEntryThisStep = true
+        state.phaseReason = "optimization-checkpoint"
+        state.managementListInjected = false
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 200_000
+        state.contextAwareness.lastUsagePct = 20
+
+        const read1 = "toolu_rd1111"
+        const read2 = "toolu_rd2222" // identical params to read1 → former dedup target
+        const errRead = "toolu_er3333" // errored read → former purgeErrors target
+        state.toolParameters.set(read1, {
+            tool: "read",
+            parameters: { filePath: "/f.md" },
+            step: 0,
+            tokenCount: 100,
+        })
+        state.toolParameters.set(read2, {
+            tool: "read",
+            parameters: { filePath: "/f.md" },
+            step: 0,
+            tokenCount: 100,
+        })
+        state.toolParameters.set(errRead, {
+            tool: "read",
+            parameters: { filePath: "/missing.md" },
+            status: "error",
+            step: 0,
+            tokenCount: 50,
+        })
+        state.toolIdList = [read1, read2, errRead]
+        state.messageRefs.byRawId.set("a1", "msg0001")
+        state.messageRefs.byRef.set("msg0001", "a1")
+        state.messageRefs.byRawId.set("a2", "msg0002")
+        state.messageRefs.byRef.set("msg0002", "a2")
+        state.messageRefs.byRawId.set("a3", "msg0003")
+        state.messageRefs.byRef.set("msg0003", "a3")
+        const messages = [
+            makeUserMessage("u0"),
+            makeAssistantTool("a1", read1, "read"),
+            makeAssistantTool("a2", read2, "read"),
             {
                 info: {
-                    id: aId,
+                    id: "a3",
                     sessionID: "ses_test",
                     role: "assistant",
                     time: { created: Date.now() },
@@ -438,34 +376,37 @@ describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))
                 parts: [
                     {
                         type: "tool",
-                        callID: "toolu_dup1",
-                        tool: "bash",
+                        callID: errRead,
+                        tool: "read",
                         state: {
-                            status: "completed",
-                            input: { command: "echo same" },
-                            output: "out",
-                        },
-                    },
-                    {
-                        type: "tool",
-                        callID: "toolu_dup2",
-                        tool: "bash",
-                        state: {
-                            status: "completed",
-                            input: { command: "echo same" },
-                            output: "out",
+                            status: "error",
+                            input: { filePath: "/missing.md" },
+                            error: "File not found",
                         },
                     },
                 ],
             },
         ]
-    }
+        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(injected, /msg0002-/, "duplicate read surfaces (not auto-deduped)")
+        assert.match(injected, /msg0003-/, "errored read surfaces (not auto-purged)")
+        assert.equal(state.prune.toolIds.has(read1), false, "no auto-dedup mark")
+        assert.equal(state.prune.toolIds.has(errRead), false, "no auto-purge mark")
+    })
+})
 
-    it("default-ON F3a (list hint) + F4 (gated→boundary) work through the real default config", async () => {
+
+// ================================================================
+// LOW-2 — production default config path (NOT a hand-built partial config).
+// Proves positionHints is genuinely default-ON through the real config shape
+// (deepCloneConfig(defaultConfig)) and that F3a works end-to-end under those defaults.
+// ================================================================
+describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))", () => {
+    it("default-ON F3a (list hint) works through the real default config", async () => {
         const cfg = deepCloneConfig(defaultConfig)
-        // The toggles are genuinely ON from production defaults (not undefined-as-legacy):
+        // The toggle is genuinely ON from production defaults (not undefined-as-legacy):
         assert.equal(cfg.contextAwareness.positionHints, true, "positionHints default ON")
-        assert.equal(cfg.strategies.coherentMoments, true, "coherentMoments default ON")
         cfg.contextAwareness.stepProtection = 0 // unrelated knob — let the test tools be cached
 
         // --- F3a through the real config: position hint renders in the list ---
@@ -495,166 +436,7 @@ describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))
             /\(pos ~/,
             "F3a position hint present under production defaults",
         )
-
-        // --- F4 through the real config: gated at a plain step, run at the next turn boundary ---
-        const fs = createSessionState()
-        fs.sessionId = "ses_test"
-        fs.contextAwareness.activated = true
-        fs.contextAwareness.managementPhaseActive = false
-        fs.lastUserMessageId = "u0" // plain step (no turn change, not the L1 restore edge)
-        const handler = createChatMessageTransformHandler(
-            {},
-            new Map<string, any>([["ses_test", fs]]),
-            realFakeLogger(),
-            cfg,
-        )
-        await handler({}, { messages: dupMsgs("u0") }) // plain in-loop step
-        assert.equal(
-            fs.prune.toolIds.has("toolu_dup1"),
-            false,
-            "F4 gated at a plain step under default coherentMoments",
-        )
-        await handler({}, { messages: dupMsgs("u1") }) // turn boundary
-        assert.equal(
-            fs.prune.toolIds.has("toolu_dup1"),
-            true,
-            "F4 runs at the turn boundary under production defaults",
-        )
     })
 })
 
-// ================================================================
-// CP-ICM-strategy-logging — observability for the F4 strategy-moment gate.
-// Verifies the "Strategy moment" debug line records the gate decision on BOTH the
-// eligible and the skipped paths (so the DEFERRED half of F4 is observable), with
-// the correct reason + per-strategy NEW-mark counts, and that it is fully gated on
-// the debug flag (zero emission in production) while the F4 gate behavior stays
-// byte-identical regardless of debug.
-// ================================================================
-describe("CP-ICM-strategy-logging: strategy-moment observability", () => {
-    function capturingLogger(enabled: boolean): any {
-        const calls: Array<{ message: string; data?: any }> = []
-        const l: any = {
-            enabled,
-            info() {},
-            warn() {},
-            error() {},
-            async saveContext() {},
-            debug(message: string, data?: any) {
-                calls.push({ message, data })
-            },
-        }
-        l.forSession = () => l
-        l.moments = () => calls.filter((c) => c.message === "Strategy moment")
-        return l
-    }
-    function cfg(coherentMoments: boolean): any {
-        const c = makeConfig({ coherentMoments })
-        c.contextAwareness.stepProtection = 0 // let the test tools be cached (no recency protection)
-        return c
-    }
-    function dupMessages(userId: string): any[] {
-        return [
-            makeUserMessage(userId),
-            {
-                info: {
-                    id: "a_dup_" + userId,
-                    sessionID: "ses_test",
-                    role: "assistant",
-                    time: { created: Date.now() },
-                },
-                parts: [
-                    {
-                        type: "tool",
-                        callID: "toolu_dup1",
-                        tool: "bash",
-                        state: { status: "completed", input: { command: "echo same" }, output: "out" },
-                    },
-                    {
-                        type: "tool",
-                        callID: "toolu_dup2",
-                        tool: "bash",
-                        state: { status: "completed", input: { command: "echo same" }, output: "out" },
-                    },
-                ],
-            },
-        ]
-    }
-    function workPhaseState(): any {
-        const state = createSessionState()
-        state.sessionId = "ses_test"
-        state.contextAwareness.activated = true
-        state.contextAwareness.managementPhaseActive = false
-        state.lastUserMessageId = "u0" // no turn change on the first step (plain in-loop step)
-        return state
-    }
 
-    it("logs eligible=false on the skipped in-loop step, then eligible=true with reason + per-strategy counts at the coherent moment", async () => {
-        const state = workPhaseState()
-        const logger = capturingLogger(true)
-        const sessions = new Map<string, any>([[state.sessionId, state]])
-        const handler = createChatMessageTransformHandler({}, sessions, logger, cfg(true))
-
-        // Plain in-loop step (user id == lastUserMessageId → not a turn start, not mgmt, not post-op)
-        await handler({}, { messages: dupMessages("u0") })
-        const skipped = logger.moments().at(-1)
-        assert.equal(skipped.data.eligible, false, "skipped step logs eligible=false (deferred half visible)")
-        assert.equal(typeof skipped.data.step, "number", "skipped line carries the step number")
-        assert.equal(
-            state.prune.toolIds.has("toolu_dup1"),
-            false,
-            "gate behavior unchanged: no mark on the skipped step",
-        )
-
-        // Eligible step (new user id → strict turn boundary)
-        await handler({}, { messages: dupMessages("u1") })
-        const eligible = logger.moments().at(-1)
-        assert.equal(eligible.data.eligible, true, "coherent step logs eligible=true")
-        assert.equal(
-            eligible.data.reason,
-            "strategyTurnBoundaryThisStep",
-            "reason names the EXACT strict-boundary guard flag (audit MED-1, not isNewTurnThisStep)",
-        )
-        assert.equal(eligible.data.dedup, 1, "per-strategy dedup count = 1")
-        assert.equal(eligible.data.supersede, 0, "supersede disabled → 0")
-        assert.equal(eligible.data.purgeErrors, 0, "no errors → 0")
-        assert.equal(eligible.data.applied, 1, "applied total == sum of per-strategy counts")
-        assert.equal(typeof eligible.data.step, "number", "step is the currentStep counter")
-        assert.equal(
-            state.prune.toolIds.has("toolu_dup1"),
-            true,
-            "gate behavior unchanged: the SAME duplicate is marked at the coherent moment",
-        )
-    })
-
-    it("reason=managementPhaseActive takes precedence on a management-phase step", async () => {
-        const state = workPhaseState()
-        state.contextAwareness.managementPhaseActive = true
-        const logger = capturingLogger(true)
-        const sessions = new Map<string, any>([[state.sessionId, state]])
-        const handler = createChatMessageTransformHandler({}, sessions, logger, cfg(true))
-        await handler({}, { messages: dupMessages("u0") })
-        const moment = logger.moments().at(-1)
-        assert.equal(moment.data.eligible, true)
-        assert.equal(
-            moment.data.reason,
-            "managementPhaseActive",
-            "management phase wins reason precedence (mirrors the guard's || order)",
-        )
-    })
-
-    it("debug OFF → zero Strategy moment lines, but the F4 gate still marks at the coherent moment", async () => {
-        const state = workPhaseState()
-        const logger = capturingLogger(false) // production: debug disabled
-        const sessions = new Map<string, any>([[state.sessionId, state]])
-        const handler = createChatMessageTransformHandler({}, sessions, logger, cfg(true))
-        await handler({}, { messages: dupMessages("u0") }) // skipped step
-        await handler({}, { messages: dupMessages("u1") }) // coherent moment
-        assert.equal(logger.moments().length, 0, "zero emission when debug is off (no production cost)")
-        assert.equal(
-            state.prune.toolIds.has("toolu_dup1"),
-            true,
-            "gate behavior identical with debug off — observability is non-intrusive",
-        )
-    })
-})

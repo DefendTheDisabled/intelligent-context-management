@@ -2,7 +2,6 @@ import type { SessionState, WithParts } from "./state"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import { syncToolCache } from "./state/tool-cache"
-import { deduplicate, supersedeWrites, purgeErrors } from "./strategies"
 import { prune, insertPruneToolContext } from "./messages"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
@@ -600,45 +599,6 @@ export function createSystemPromptHandler(
     }
 }
 
-/**
- * CP-ICM-cache-aware-operations (F4): a transform step is "cache-coherent" for applying NEW
- * automatic-strategy marks (dedup / supersede-writes / purge-errors) when it is already a
- * management/mutation step or a natural boundary — so the mark's one-time byte-exact prefix break
- * costs ~0 marginal cache. On ordinary in-loop steps the strategies are skipped; they re-detect
- * idempotently from toolIdList at the next eligible step (no collect-then-apply queue, D3).
- * coherentMoments=false → always eligible (legacy every-step behavior). This NEVER gates prune() —
- * prune re-applies EXISTING stubs deterministically every step (byte-stable) and must always run.
- *
- * Audit MED-1: uses strategyTurnBoundaryThisStep (the STRICT isNewTurn), NOT isNewTurnThisStep —
- * A1's L1 fix broadened the latter to fire on the first-observed step of a restored session, which
- * is NOT a real cache-coherent boundary. Running history-mutating strategies there could break a
- * hot prefix cache on resume — exactly what F4 avoids.
- */
-export function strategyMomentEligible(state: SessionState, config: PluginConfig): boolean {
-    if (!config.strategies.coherentMoments) return true
-    return (
-        state.contextAwareness.managementPhaseActive ||
-        state.strategyTurnBoundaryThisStep ||
-        state.lastStepHadManagementTool
-    )
-}
-
-/**
- * CP-ICM-strategy-logging (observability-only): the dominant reason a step is strategy-eligible,
- * mirroring strategyMomentEligible's `||` precedence (managementPhase → strict turn boundary →
- * post-management-tool). Reason values are the EXACT guard flags so a log reader maps reason →
- * source flag with zero ambiguity — note the STRICT `strategyTurnBoundaryThisStep` per audit MED-1,
- * NOT the broadened `isNewTurnThisStep`. Only called on eligible steps under `debug`; `"none"` is
- * defensive (unreachable when coherentMoments is on and the step is eligible).
- */
-export function strategyMomentReason(state: SessionState, config: PluginConfig): string {
-    if (!config.strategies.coherentMoments) return "coherentMomentsOff"
-    if (state.contextAwareness.managementPhaseActive) return "managementPhaseActive"
-    if (state.strategyTurnBoundaryThisStep) return "strategyTurnBoundaryThisStep"
-    if (state.lastStepHadManagementTool) return "lastStepHadManagementTool"
-    return "none"
-}
-
 export function createChatMessageTransformHandler(
     client: any,
     sessions: Map<string, SessionState>,
@@ -705,18 +665,11 @@ export function createChatMessageTransformHandler(
         // This broadens ONLY the cosmetic status flag — isNewTurn (which drives Tier-2 turn-end
         // closure) keeps its lastUserMessageId !== null guard untouched. The `activated` gate
         // prevents spurious pre-activation status on a fresh session's first turn.
-        // Audit MED-1: this broadened flag is consumed SOLELY by the inject status predicate. F4
-        // (strategyMomentEligible) must NOT use it — the first-observed restore step is not a real
-        // cache-coherent boundary and F4 mutates history bytes. F4 reads strategyTurnBoundaryThisStep
-        // (the STRICT isNewTurn) instead, set below.
         state.isNewTurnThisStep =
             isNewTurn ||
             (currentUserMsgId !== null &&
                 state.lastUserMessageId === null &&
                 state.contextAwareness.activated)
-        // CP-ICM-cache-aware-operations (audit MED-1): strict turn boundary for F4 strategy
-        // eligibility — the genuine previous-turn-ended signal, WITHOUT A1's L1 broadening.
-        state.strategyTurnBoundaryThisStep = isNewTurn
 
         if (isNewTurn) {
             // Signal for hysteresis if previous turn had successful management
@@ -759,45 +712,11 @@ export function createChatMessageTransformHandler(
 
         syncToolOrigins(state, slog, output.messages)
 
-        // CP-ICM-cache-aware-operations (F4): gate ONLY the automatic-strategy NEW-mark detection
-        // to cache-coherent moments. The guard wraps the three strategy calls regardless of each
-        // strategy's own enabled flag (a disabled strategy no-ops internally either way).
-        //
-        // CP-ICM-strategy-logging (observability-only): emit one greppable "Strategy moment" line
-        // per step recording the gate DECISION — on BOTH the eligible and the skipped paths, so the
-        // deferred (skipped) half of F4 is visible (the existing per-strategy "Marked N" lines are
-        // firing-only and carry no gate decision/reason/step). Per-strategy NEW-mark counts derive
-        // from state.prune.toolIds.size snapshots taken around each call — the three strategies only
-        // ADD callIDs to that Set (deduplication.ts:89, supersede-writes.ts:106, purge-errors.ts:83),
-        // so each delta is the exact marks that strategy added this step. ALL snapshotting + emission
-        // is gated on slog.enabled (the `debug` flag) → ZERO production cost; the F4 gate logic and
-        // the strategy calls are byte-for-byte unchanged (behavior is identical with or without debug).
-        if (strategyMomentEligible(state, config)) {
-            const dbg = slog.enabled
-            const beforeMarks = dbg ? state.prune.toolIds.size : 0
-            deduplicate(state, slog, config, output.messages)
-            const afterDedup = dbg ? state.prune.toolIds.size : 0
-            supersedeWrites(state, slog, config, output.messages)
-            const afterSupersede = dbg ? state.prune.toolIds.size : 0
-            purgeErrors(state, slog, config, output.messages)
-            if (dbg) {
-                const afterPurge = state.prune.toolIds.size
-                slog.debug("Strategy moment", {
-                    eligible: true,
-                    reason: strategyMomentReason(state, config),
-                    applied: afterPurge - beforeMarks,
-                    dedup: afterDedup - beforeMarks,
-                    supersede: afterSupersede - afterDedup,
-                    purgeErrors: afterPurge - afterSupersede,
-                    step: state.currentStep,
-                })
-            }
-        } else if (slog.enabled) {
-            slog.debug("Strategy moment", { eligible: false, step: state.currentStep })
-        }
-
-        // UNGATED (F4): prune re-applies EXISTING stubs deterministically every step (byte-stable),
-        // so it must always run — never inside the strategyMomentEligible guard above.
+        // prune() re-applies EXISTING prune-mark stubs deterministically every step so history
+        // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
+        // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
+        // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress are now
+        // the only sources of prune marks, so there is no work-phase history mutation to gate.
         prune(state, slog, config, output.messages)
 
         insertPruneToolContext(state, config, slog, output.messages)

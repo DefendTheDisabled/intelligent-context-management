@@ -19,12 +19,13 @@ import type { Logger } from "../logger"
  * STORE-vs-DERIVED note (audit F6): `prune.*` holds two classes of mutation.
  *   - Agent-directed tool ops (tools/prune-shared, tools/distill, tools/compress, commands/sweep)
  *     are durable DECISIONS — persisted; each tool handler calls saveSessionState.
- *   - The automatic strategies (strategies/deduplication, strategies/supersede-writes,
- *     strategies/purge-errors) and origin reconciliation (messages/sync) are DERIVED: they
- *     recompute their prune.* mutations from the CURRENT message set on every transform (the hook
- *     runs them each step before prune), so they re-derive on resume and are intentionally NOT
- *     flagged with markPersistPending. They were never persisted incrementally pre-CP either; the
- *     save-cadence covers durable maturity/decision state, not these idempotent recomputations.
+ *   - Origin reconciliation (messages/sync) is DERIVED: it recomputes its prune.* mutations from
+ *     the CURRENT message set on every transform (the hook runs it each step before prune), so it
+ *     re-derives on resume and is intentionally NOT flagged with markPersistPending. It was never
+ *     persisted incrementally pre-CP either; the save-cadence covers durable maturity/decision
+ *     state, not these idempotent recomputations.
+ *   (The DCP-inherited automatic strategies were a third DERIVED writer here until removed by
+ *    CP-ICM-remove-automatic-strategies.)
  */
 export interface PersistedPrune {
     toolIds: string[]

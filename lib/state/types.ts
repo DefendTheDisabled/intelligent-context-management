@@ -46,9 +46,6 @@ export type PruneOriginSource =
     | "prune"
     | "extract-distill"
     | "sweep"
-    | "deduplication"
-    | "supersedeWrites"
-    | "purgeErrors"
 
 export interface PruneOrigin {
     source: PruneOriginSource
@@ -198,11 +195,4 @@ export interface SessionState {
      *  Consumed by the inject event predicate, cleared after inject. Per-step transient — NOT
      *  persisted. Does NOT touch sunset-reset accounting. */
     managementStatusDueThisStep: boolean
-    /** STRICT turn-boundary signal (= the local `isNewTurn`, with the lastUserMessageId !== null
-     *  guard) for F4 strategy-eligibility (CP-ICM-cache-aware-operations, audit MED-1). Distinct
-     *  from isNewTurnThisStep, which A1's L1 fix BROADENED to also fire on the first observed step
-     *  of a restored/activated session (lastUserMessageId === null) — a status-recovery convenience,
-     *  NOT a real cache-coherent boundary. F4 mutates history bytes, so it must use the strict
-     *  signal. Per-step transient — NOT persisted. */
-    strategyTurnBoundaryThisStep: boolean
 }

@@ -5,7 +5,7 @@ import { getConfig } from "./lib/config"
 import { Logger } from "./lib/logger"
 import { createSessionState, isSubAgentSession, restoreFromPersistence } from "./lib/state"
 import type { SessionState } from "./lib/state"
-import { createPruneTool, createDistillTool, createCompressTool } from "./lib/strategies"
+import { createPruneTool, createDistillTool, createCompressTool } from "./lib/tools"
 import {
     createChatMessageTransformHandler,
     createCommandExecuteHandler,
@@ -77,7 +77,6 @@ const plugin: Plugin = (async (ctx) => {
     })
 
     logger.info("ICM initialized", {
-        strategies: config.strategies,
         disabledAgents,
         ipcUrl: ipcServer.url,
     })
