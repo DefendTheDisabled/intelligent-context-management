@@ -522,3 +522,139 @@ describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))
         )
     })
 })
+
+// ================================================================
+// CP-ICM-strategy-logging — observability for the F4 strategy-moment gate.
+// Verifies the "Strategy moment" debug line records the gate decision on BOTH the
+// eligible and the skipped paths (so the DEFERRED half of F4 is observable), with
+// the correct reason + per-strategy NEW-mark counts, and that it is fully gated on
+// the debug flag (zero emission in production) while the F4 gate behavior stays
+// byte-identical regardless of debug.
+// ================================================================
+describe("CP-ICM-strategy-logging: strategy-moment observability", () => {
+    function capturingLogger(enabled: boolean): any {
+        const calls: Array<{ message: string; data?: any }> = []
+        const l: any = {
+            enabled,
+            info() {},
+            warn() {},
+            error() {},
+            async saveContext() {},
+            debug(message: string, data?: any) {
+                calls.push({ message, data })
+            },
+        }
+        l.forSession = () => l
+        l.moments = () => calls.filter((c) => c.message === "Strategy moment")
+        return l
+    }
+    function cfg(coherentMoments: boolean): any {
+        const c = makeConfig({ coherentMoments })
+        c.contextAwareness.stepProtection = 0 // let the test tools be cached (no recency protection)
+        return c
+    }
+    function dupMessages(userId: string): any[] {
+        return [
+            makeUserMessage(userId),
+            {
+                info: {
+                    id: "a_dup_" + userId,
+                    sessionID: "ses_test",
+                    role: "assistant",
+                    time: { created: Date.now() },
+                },
+                parts: [
+                    {
+                        type: "tool",
+                        callID: "toolu_dup1",
+                        tool: "bash",
+                        state: { status: "completed", input: { command: "echo same" }, output: "out" },
+                    },
+                    {
+                        type: "tool",
+                        callID: "toolu_dup2",
+                        tool: "bash",
+                        state: { status: "completed", input: { command: "echo same" }, output: "out" },
+                    },
+                ],
+            },
+        ]
+    }
+    function workPhaseState(): any {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = false
+        state.lastUserMessageId = "u0" // no turn change on the first step (plain in-loop step)
+        return state
+    }
+
+    it("logs eligible=false on the skipped in-loop step, then eligible=true with reason + per-strategy counts at the coherent moment", async () => {
+        const state = workPhaseState()
+        const logger = capturingLogger(true)
+        const sessions = new Map<string, any>([[state.sessionId, state]])
+        const handler = createChatMessageTransformHandler({}, sessions, logger, cfg(true))
+
+        // Plain in-loop step (user id == lastUserMessageId → not a turn start, not mgmt, not post-op)
+        await handler({}, { messages: dupMessages("u0") })
+        const skipped = logger.moments().at(-1)
+        assert.equal(skipped.data.eligible, false, "skipped step logs eligible=false (deferred half visible)")
+        assert.equal(typeof skipped.data.step, "number", "skipped line carries the step number")
+        assert.equal(
+            state.prune.toolIds.has("toolu_dup1"),
+            false,
+            "gate behavior unchanged: no mark on the skipped step",
+        )
+
+        // Eligible step (new user id → strict turn boundary)
+        await handler({}, { messages: dupMessages("u1") })
+        const eligible = logger.moments().at(-1)
+        assert.equal(eligible.data.eligible, true, "coherent step logs eligible=true")
+        assert.equal(
+            eligible.data.reason,
+            "strategyTurnBoundaryThisStep",
+            "reason names the EXACT strict-boundary guard flag (audit MED-1, not isNewTurnThisStep)",
+        )
+        assert.equal(eligible.data.dedup, 1, "per-strategy dedup count = 1")
+        assert.equal(eligible.data.supersede, 0, "supersede disabled → 0")
+        assert.equal(eligible.data.purgeErrors, 0, "no errors → 0")
+        assert.equal(eligible.data.applied, 1, "applied total == sum of per-strategy counts")
+        assert.equal(typeof eligible.data.step, "number", "step is the currentStep counter")
+        assert.equal(
+            state.prune.toolIds.has("toolu_dup1"),
+            true,
+            "gate behavior unchanged: the SAME duplicate is marked at the coherent moment",
+        )
+    })
+
+    it("reason=managementPhaseActive takes precedence on a management-phase step", async () => {
+        const state = workPhaseState()
+        state.contextAwareness.managementPhaseActive = true
+        const logger = capturingLogger(true)
+        const sessions = new Map<string, any>([[state.sessionId, state]])
+        const handler = createChatMessageTransformHandler({}, sessions, logger, cfg(true))
+        await handler({}, { messages: dupMessages("u0") })
+        const moment = logger.moments().at(-1)
+        assert.equal(moment.data.eligible, true)
+        assert.equal(
+            moment.data.reason,
+            "managementPhaseActive",
+            "management phase wins reason precedence (mirrors the guard's || order)",
+        )
+    })
+
+    it("debug OFF → zero Strategy moment lines, but the F4 gate still marks at the coherent moment", async () => {
+        const state = workPhaseState()
+        const logger = capturingLogger(false) // production: debug disabled
+        const sessions = new Map<string, any>([[state.sessionId, state]])
+        const handler = createChatMessageTransformHandler({}, sessions, logger, cfg(true))
+        await handler({}, { messages: dupMessages("u0") }) // skipped step
+        await handler({}, { messages: dupMessages("u1") }) // coherent moment
+        assert.equal(logger.moments().length, 0, "zero emission when debug is off (no production cost)")
+        assert.equal(
+            state.prune.toolIds.has("toolu_dup1"),
+            true,
+            "gate behavior identical with debug off — observability is non-intrusive",
+        )
+    })
+})
