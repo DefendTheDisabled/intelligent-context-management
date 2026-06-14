@@ -102,7 +102,7 @@
                                 "type": "string"
                             },
                             "default": [],
-                            "description": "Tool names that should be protected from automatic pruning"
+                            "description": "Tool names that should be protected from ICM management operations (prune / extract-distill / compress)"
                         }
                     }
                 },

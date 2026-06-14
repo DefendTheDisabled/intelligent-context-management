@@ -12,7 +12,7 @@ The model's context window is its working mind. What it holds — and how it int
 
 ## How ICM Differs from DCP
 
-ICM shares DCP's tools and automatic strategies but redesigns when and why management occurs.
+ICM shares DCP's tools but replaces its automatic strategies with deliberate, in-phase management — redesigning when and why management occurs.
 
 | Aspect | DCP | ICM |
 |--------|-----|-----|
@@ -175,17 +175,11 @@ Collapse a conversation range into the model's synthesis. Replaces the raw messa
 
 **Permissions**: Each tool can be set to `"allow"` (auto-approve), `"ask"` (prompt user), or `"deny"` (tool not registered). Defaults: prune=allow, distill=allow, compress=ask.
 
-## Automatic Strategies
+## No Automatic Strategies
 
-Rule-based strategies that run automatically on every request with zero LLM cost:
+ICM does not run automatic pruning strategies. All context management is deliberate and occurs in management phases: ICM surfaces eligible tool outputs in the manageable-items list, and the agent manages them with the manual tools (extract-distill, compress, prune). Duplicate reads and errored tool calls are not auto-pruned — they appear in the list for the agent to assess.
 
-| Strategy | Default | Description |
-|----------|---------|-------------|
-| **Deduplication** | Enabled | Identifies repeated tool calls (same tool, same arguments) and keeps only the most recent output |
-| **Supersede Writes** | Disabled | Removes write tool calls for files that have subsequently been read |
-| **Purge Errors** | Enabled | Prunes tool inputs for tools that returned errors after a configurable number of turns (default: 4). Error messages are preserved |
-
-Session history is never modified — strategies replace content with placeholders before sending requests to the LLM.
+> DCP's inherited `deduplication`, `supersedeWrites`, and `purgeErrors` strategies were removed in ICM (CP-ICM-remove-automatic-strategies): they adjudicated agent content outside management phases, and deduplication was content-blind. The manual `prune` tool retains the errored-input-stripping capability.
 
 ## Commands
 
@@ -205,7 +199,7 @@ ICM operates through three OpenCode plugin hooks:
 
 1. **System Prompt Transform** (`experimental.chat.system.transform`): Injects the ICM system prompt into `output.system[]`. Present from turn 1 — no activation gate on the prompt itself. Part of the static cached prefix. Conditional sections render based on mode (cyclic vs. active) and enabled tools.
 
-2. **Message Transform** (`experimental.chat.messages.transform`): Runs on every turn. Updates context usage tracking, syncs the tool cache, runs automatic strategies (deduplication, supersede-writes, purge-errors), processes prune/distill results, and gates operational injection.
+2. **Message Transform** (`experimental.chat.messages.transform`): Runs on every turn. Updates context usage tracking, syncs the tool cache, re-applies existing prune/distill results to the outgoing messages, and gates operational injection.
 
 3. **Command Execute** (`command.execute.before`): Handles `/icm` slash commands.
 
@@ -331,28 +325,6 @@ Restart OpenCode after making config changes.
 >             // Permission mode: "allow" (no prompt), "ask" (prompt), "deny" (tool not registered)
 >             "permission": "allow"
 >         }
->     },
->
->     // Automatic pruning strategies (rule-based, zero LLM cost)
->     "strategies": {
->         // Remove duplicate tool calls (same tool with same arguments)
->         "deduplication": {
->             "enabled": true,
->             // Additional tools to protect from deduplication
->             "protectedTools": []
->         },
->         // Prune write tool inputs when the file has been subsequently read
->         "supersedeWrites": {
->             "enabled": false
->         },
->         // Prune tool inputs for errored tools after X turns
->         "purgeErrors": {
->             "enabled": true,
->             // Number of turns before errored tool inputs are pruned
->             "turns": 4,
->             // Additional tools to protect from error purging
->             "protectedTools": []
->         }
 >     }
 > }
 > ```
@@ -413,7 +385,7 @@ The `protectedFilePatterns` array accepts glob patterns matched against tool par
 
 ## Heritage and Status
 
-ICM is forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning) by [tarquinen](https://github.com/Tarquinen). DCP's tools, automatic strategies, command system, configuration infrastructure, and plugin architecture form the foundation that ICM builds on. The redesign introduces the conservation-first philosophy, threshold-activated management, modes of management, and cache-aware design — a different project with a different philosophy built on an excellent foundation.
+ICM is forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning) by [tarquinen](https://github.com/Tarquinen). DCP's tools, command system, configuration infrastructure, and plugin architecture form the foundation that ICM builds on. The redesign introduces the conservation-first philosophy, threshold-activated management, modes of management, cache-aware design, and the removal of DCP's automatic pruning strategies in favor of deliberate in-phase management — a different project with a different philosophy built on an excellent foundation.
 
 ICM is currently in active development. A partnership/merge with DCP upstream will be proposed once ICM has been validated in real-world use.
 

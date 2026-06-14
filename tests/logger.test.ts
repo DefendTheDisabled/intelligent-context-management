@@ -290,11 +290,6 @@ function makeC3Config(): any {
             compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
             prune: { permission: "allow" },
         },
-        strategies: {
-            deduplication: { enabled: true, protectedTools: [] },
-            supersedeWrites: { enabled: false },
-            purgeErrors: { enabled: true, turns: 4, protectedTools: [] },
-        },
         protectedFilePatterns: [],
         protectedUserMessages: true,
         hostPermissions: { agentToolPermissions: new Map() },

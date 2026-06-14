@@ -7,17 +7,16 @@ import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 // ================================================================
-// CP-ICM-cache-aware-operations (CP-A2): historical-byte-mutation cache class.
-// F3 — make management-operation cache cost visible (position hints).
-// F4 — schedule the system's OWN auto-strategy marks at cache-coherent moments.
-// Governing frame: inform judgment, NEVER prohibit; early-region management stays available.
+// CP-ICM-cache-aware-operations (CP-A2) F3 + post-excision regression.
+// F3 — make management-operation cache cost visible (position hints):
+//   F3a manageable-items list position annotation; D6 promote-confirmation hint.
+// Post-excision (CP-ICM-remove-automatic-strategies): prune() stays unconditional;
+//   duplicate/errored tool calls route to manageable_items (no automatic strategies).
 //
-// TEST-HYGIENE FOLLOW-UP (audit LOW-2): most A2 unit tests use the local makeConfig() partial
-// builder. Omitted toggles read as undefined, which means LEGACY here (positionHints off /
-// coherentMoments off) — NOT the production defaults. The "production default config path" suite
-// at the bottom exercises F3a + F4 through deepCloneConfig(defaultConfig) to prove the default-ON
-// path end-to-end. Cross-project follow-up: a shared defaultConfig-derived test-config builder so
-// older test helpers exercise production defaults rather than partial `any` objects.
+// TEST-HYGIENE NOTE: the local makeConfig() partial builder omits toggles that then read as
+// undefined (e.g. positionHints), which is LEGACY here — NOT the production defaults. The
+// "production default config path" suite at the bottom exercises F3a through
+// deepCloneConfig(defaultConfig) to prove the default-ON position-hint path end-to-end.
 // ================================================================
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
