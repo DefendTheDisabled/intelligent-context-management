@@ -233,6 +233,7 @@ describe("(g) Path B is rate-limited to <=1 per surfaceInterval", () => {
         state.capacitySurfaceCounter = 6 // == max(stepProtection 4, sunsetSteps 6)
         insertPruneToolContext(state, makeConfig(), noopLogger, messages)
         assert.match(injectedText(messages), DELTA, "Path B surfaces the new item at the interval")
+        assert.match(injectedText(messages), STATUS, "Path-B-only emission co-injects the status line (Opus F3)")
         assert.equal(state.capacitySurfaceCounter, 0, "counter reset on emit")
 
         // Next step: another new item, but counter has not refilled and no status event.
@@ -320,14 +321,26 @@ describe("(k) capped-out overflow surfaces later (surfaced = displayed)", () => 
     })
 })
 
-// (l) CRITICAL: capacityListRefresh:false reverts to the current freeze.
+// (l) CRITICAL: capacityListRefresh:false fully reverts to the freeze — uncapped AND no growth/delta
+// (MF-C: the cap must NOT apply when disabled, else capped-but-stranded).
 describe("(l) capacityListRefresh:false reverts to freeze", () => {
-    it("no growth and no delta when disabled", () => {
+    it("disabled at entry → entry list UNCAPPED (no cap, no pagination)", () => {
         const { state, messages } = setup({
-            toolIndices: [1, 2],
-            mapEntries: [1],
-            surfaced: [1],
+            listInjected: false,
+            toolIndices: [1, 2, 3, 4, 5],
+            tokenById: { 1: 500, 2: 400, 3: 300, 4: 200, 5: 100 },
         })
+        state.managementPhaseEntryThisStep = true
+        const cfg = makeConfig({ capacityListRefresh: false, manageableListCap: 3 })
+        insertPruneToolContext(state, cfg, noopLogger, messages)
+        const t = injectedText(messages)
+        for (const i of [1, 2, 3, 4, 5]) {
+            assert.match(t, new RegExp(refOf(i)), `item ${i} shown (uncapped)`)
+        }
+        assert.doesNotMatch(t, /more eligible/, "no cap truncation when disabled")
+    })
+    it("disabled post-entry → no growth, no delta", () => {
+        const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
         state.isNewTurnThisStep = true
         const before = state.manageableIdMap.size
         insertPruneToolContext(state, makeConfig({ capacityListRefresh: false }), noopLogger, messages)
@@ -347,5 +360,147 @@ describe("exitManagementPhase clears capacity-refresh fields", () => {
         assert.equal(state.manageableListSurfacedRefs.size, 0, "surfaced refs cleared")
         assert.equal(state.capacitySurfaceCounter, 0, "counter cleared")
         assert.equal(state.capacityRearmCount, 0, "rearm count cleared")
+    })
+})
+
+// ================================================================
+// AUDIT FIXES (post-03f0366): MF-A drift, MF-B recency-priority, F4 freeze
+// equivalence, cap boundaries.
+// ================================================================
+
+// (MF-A) CRITICAL: a ref in map + unsurfaced + toolIdList but EVICTED from toolParameters
+// (FIFO >1000) must NOT produce a phantom hasNew — that self-sustained per-step status
+// injection (counter never reset because the delta rendered empty).
+describe("(MF-A) FIFO-evicted ref does not phantom-fire", () => {
+    it("evicted ref → no hasNew, no self-sustaining status injection", () => {
+        const { state } = setup({ toolIndices: [] }) // empty toolParameters
+        state.manageableIdMap.set(refOf(9), cidOf(9)) // in map + toolIdList...
+        state.toolIdList.push(cidOf(9))
+        // ...but NO toolParameters entry (evicted)
+        state.capacitySurfaceCounter = 6 // would fire IF hasNew were true
+        state.capacityRearmCount = 2 // == maxRearms → re-arm off, isolates the phantom
+        const messages = messagesFor([9]) // tool part exists; toolParameters does not
+        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        const t = injectedText(messages)
+        assert.doesNotMatch(t, DELTA, "no phantom delta for an evicted ref")
+        assert.doesNotMatch(t, STATUS, "no self-sustaining status injection (M1 regression)")
+    })
+})
+
+// (MF-B) CRITICAL: in a flood mixing OLD entry-overflow (earlier message, large tokens) and NEW
+// post-entry items (later message, small tokens) beyond the cap, the NEW items must win slots.
+describe("(MF-B) new post-entry content wins cap slots over older overflow", () => {
+    it("delta shows newer-message items even when older items are larger", () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 920_000
+        state.contextAwareness.lastUsagePct = 92
+        state.resolvedMode = "cyclic"
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.managementPhaseShown = true
+        state.phaseReason = "capacity-threshold"
+        state.managementListInjected = true
+        state.manageableIdMapFrozen = true
+        state.nudgePrimedThisPhase = true
+        state.capacitySurfaceCounter = 6
+        // a_old → msg0001 (index 1), a_new → msg0002 (index 2)
+        state.messageRefs.byRawId.set("a_old", "msg0001")
+        state.messageRefs.byRef.set("msg0001", "a_old")
+        state.messageRefs.byRawId.set("a_new", "msg0002")
+        state.messageRefs.byRef.set("msg0002", "a_new")
+        const reg = (cid: string, tok: number) =>
+            state.toolParameters.set(cid, {
+                tool: "read",
+                parameters: { filePath: "/f/" + cid },
+                step: 0,
+                tokenCount: tok,
+            })
+        const old = [
+            ["toolu_old001", 900],
+            ["toolu_old002", 800],
+            ["toolu_old003", 700],
+        ] as const
+        for (const [cid, tok] of old) {
+            reg(cid, tok)
+            state.toolIdList.push(cid)
+            state.manageableIdMap.set("msg0001-" + cid.slice(6), cid)
+        }
+        const fresh = [
+            ["toolu_new001", 100],
+            ["toolu_new002", 50],
+        ] as const
+        for (const [cid, tok] of fresh) {
+            reg(cid, tok)
+            state.toolIdList.push(cid)
+            state.manageableIdMap.set("msg0002-" + cid.slice(6), cid)
+        }
+        const tp = (cid: string) => ({
+            type: "tool",
+            callID: cid,
+            tool: "read",
+            state: { status: "completed", output: "x" },
+        })
+        const messages = [
+            makeUserMessage("u_cap"),
+            makeAssistantMessage("a_old", old.map(([cid]) => tp(cid))),
+            makeAssistantMessage("a_new", fresh.map(([cid]) => tp(cid))),
+        ]
+        insertPruneToolContext(state, makeConfig({ manageableListCap: 2 }), noopLogger, messages)
+        const t = injectedText(messages)
+        assert.match(t, DELTA, "delta fired")
+        assert.match(t, /msg0002-new001/, "newer item shown (not starved by larger older overflow)")
+        assert.match(t, /msg0002-new002/, "second newer item shown")
+        assert.doesNotMatch(t, /msg0001-old001/, "older large overflow deferred (token-desc would have shown it)")
+        assert.match(t, /\+3 more eligible/, "older overflow paginated")
+    })
+})
+
+// (F4) optimize/reset entry list is uncapped (freeze equivalence — the cap is capacity-scoped).
+describe("(F4) optimize/reset entry list uncapped (freeze equivalence)", () => {
+    for (const phaseReason of ["optimization-checkpoint", "in-session-reset"]) {
+        it(`${phaseReason}: a >cap entry list shows all items, no cap signal`, () => {
+            const { state, messages } = setup({
+                phaseReason,
+                listInjected: false,
+                toolIndices: [1, 2, 3, 4, 5],
+                tokenById: { 1: 500, 2: 400, 3: 300, 4: 200, 5: 100 },
+            })
+            state.managementPhaseEntryThisStep = true
+            insertPruneToolContext(state, makeConfig({ manageableListCap: 3 }), noopLogger, messages)
+            const t = injectedText(messages)
+            for (const i of [1, 2, 3, 4, 5]) {
+                assert.match(t, new RegExp(refOf(i)), `item ${i} shown (uncapped freeze)`)
+            }
+            assert.doesNotMatch(t, /more eligible/, "no cap applied in non-capacity phase")
+        })
+    }
+})
+
+// Cap boundary: cap-1 / cap / cap+1 at a capacity entry.
+describe("(cap boundary) cap-1 / cap / cap+1", () => {
+    function entryText(n: number, cap: number): string {
+        const idx = Array.from({ length: n }, (_, i) => i + 1)
+        const tokenById: Record<number, number> = {}
+        for (const i of idx) tokenById[i] = 1000 - i
+        const { state, messages } = setup({ listInjected: false, toolIndices: idx, tokenById })
+        state.managementPhaseEntryThisStep = true
+        insertPruneToolContext(state, makeConfig({ manageableListCap: cap }), noopLogger, messages)
+        return injectedText(messages)
+    }
+    it("cap-1 (2 items, cap 3) → all shown, no truncation", () => {
+        const t = entryText(2, 3)
+        assert.doesNotMatch(t, /more eligible/)
+        assert.match(t, new RegExp(refOf(2)))
+    })
+    it("cap (3 items, cap 3) → all shown, no truncation", () => {
+        const t = entryText(3, 3)
+        assert.doesNotMatch(t, /more eligible/)
+        assert.match(t, new RegExp(refOf(3)))
+    })
+    it("cap+1 (4 items, cap 3) → 3 shown + '+1 more'", () => {
+        const t = entryText(4, 3)
+        assert.match(t, /\+1 more eligible/)
     })
 })

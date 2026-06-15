@@ -348,27 +348,53 @@ interface ManageableDisplayCandidate {
     tool: string
     parameters: any
     tokenCount: number | undefined
+    messageIdx: number
 }
 
-// Collect renderable candidates (unmanaged + in toolIdList) for the given refs, preserving the
-// given ref order.
+// CP-ICM-capacity-list-refresh (MF-A): the SINGLE render-eligibility gate. capacityHasNew (the
+// fire decision) and the delta renderer MUST agree on what is renderable. A ref that is in the map
+// + unsurfaced but whose toolParameters entry was FIFO-evicted (>1000 tool outputs) would otherwise
+// keep hasNew=true while the delta renders empty → capacityEmitted never fires → the surface
+// counter never resets → capacitySurfaceDueThisStep self-sustains → per-step injection (M1).
+// Returns the callID iff renderable (in map, not pruned, in toolIdList, AND present in
+// toolParameters), else null.
+function renderableCallID(state: SessionState, ref: string): string | null {
+    const callID = state.manageableIdMap.get(ref)
+    if (!callID) return null
+    if (state.prune.toolIds.has(callID)) return null
+    if (!state.toolIdList.includes(callID)) return null
+    if (!state.toolParameters.has(callID)) return null
+    return callID
+}
+
+// Message index of a ref's containing message — recency signal for display ordering (MF-B).
+// -1 when unresolved.
+function messageIndexOf(state: SessionState, ref: string, messages: WithParts[]): number {
+    const parsed = parseCompoundRef(ref)
+    if (!parsed) return -1
+    const rawId = state.messageRefs.byRef.get(parsed.messageRef)
+    if (rawId === undefined) return -1
+    return messages.findIndex((m) => m.info.id === rawId)
+}
+
+// Collect renderable candidates for the given refs (via the shared renderableCallID gate),
+// preserving the given ref order.
 function collectDisplayCandidates(
     state: SessionState,
     refs: Iterable<string>,
+    messages: WithParts[],
 ): ManageableDisplayCandidate[] {
     const out: ManageableDisplayCandidate[] = []
     for (const ref of refs) {
-        const callID = state.manageableIdMap.get(ref)
+        const callID = renderableCallID(state, ref)
         if (!callID) continue
-        if (state.prune.toolIds.has(callID)) continue
-        if (!state.toolIdList.includes(callID)) continue
-        const entry = state.toolParameters.get(callID)
-        if (!entry) continue
+        const entry = state.toolParameters.get(callID)!
         out.push({
             ref,
             tool: entry.tool,
             parameters: entry.parameters,
             tokenCount: entry.tokenCount,
+            messageIdx: messageIndexOf(state, ref, messages),
         })
     }
     return out
@@ -390,21 +416,19 @@ function renderManageableLine(
     return `${c.ref}: ${description}${tokenSuffix}${hintSuffix}${posSuffix}`
 }
 
-// CP-ICM-capacity-list-refresh (D7): display-only cap. The eligibility MAP is never capped — only
-// the rendered lines. Selection is structural: unsurfaced/new items are PINNED (the capacity-
-// refresh purpose — a cap must never re-hide the items it exists to surface), then token size
-// descending (largest = highest-yield targets). cap <= 0 (or below the threshold) ⇒ uncapped,
-// original order preserved.
+// CP-ICM-capacity-list-refresh (D7 + MF-B): display-only cap. The eligibility MAP is never capped —
+// only the rendered lines. Selection is structural: PRIMARY = message recency (later message =
+// newer). Post-entry items (appended by growManageableIdMap) live in strictly later messages than
+// the entry-frozen set, so recency-DESC GUARANTEES newly-arrived content wins cap slots before
+// older entry-overflow — the content this CP exists to surface is never starved. Token size DESC is
+// the secondary tiebreaker. cap <= 0 (or candidates <= cap) ⇒ uncapped, original order preserved.
 function applyDisplayCap(
     candidates: ManageableDisplayCandidate[],
-    state: SessionState,
     cap: number,
 ): { shown: ManageableDisplayCandidate[]; hidden: number } {
     if (cap <= 0 || candidates.length <= cap) return { shown: candidates, hidden: 0 }
     const ordered = [...candidates].sort((a, b) => {
-        const aNew = state.manageableListSurfacedRefs.has(a.ref) ? 0 : 1
-        const bNew = state.manageableListSurfacedRefs.has(b.ref) ? 0 : 1
-        if (aNew !== bNew) return bNew - aNew
+        if (a.messageIdx !== b.messageIdx) return b.messageIdx - a.messageIdx
         return (b.tokenCount ?? 0) - (a.tokenCount ?? 0)
     })
     return { shown: ordered.slice(0, cap), hidden: candidates.length - cap }
@@ -419,10 +443,10 @@ function buildCapacityDeltaNotice(
     messages: WithParts[],
     unsurfacedRefs: string[],
 ): string | null {
-    const candidates = collectDisplayCandidates(state, unsurfacedRefs)
+    const candidates = collectDisplayCandidates(state, unsurfacedRefs, messages)
     if (candidates.length === 0) return null
     const cap = config.contextAwareness.manageableListCap ?? 40
-    const { shown, hidden } = applyDisplayCap(candidates, state, cap)
+    const { shown, hidden } = applyDisplayCap(candidates, cap)
     const lines = shown.map((c) => renderManageableLine(c, state, messages, config))
     for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
     const n = shown.length
@@ -466,7 +490,7 @@ const buildManageableItemsList = (
 
     // Generate display list from the map (§13.4 display list filtering — managed/step-out items
     // excluded by collectDisplayCandidates).
-    const candidates = collectDisplayCandidates(state, state.manageableIdMap.keys())
+    const candidates = collectDisplayCandidates(state, state.manageableIdMap.keys(), messages)
 
     if (candidates.length === 0) {
         // H1/E.5: Starvation guard — feedback when list is empty during management
@@ -479,18 +503,22 @@ const buildManageableItemsList = (
         return ""
     }
 
-    // CP-ICM-capacity-list-refresh (D7): display cap is CAPACITY-SCOPED — it pairs with Path-B
-    // surfacing (which paginates the capped-out overflow into view as the agent manages the top-N
-    // away). optimize/reset phases have no Path B, so they stay UNCAPPED (cap = 0) and the entry
-    // list is byte-identical to the pre-CP freeze.
-    const isCapacity = state.phaseReason === "capacity-threshold"
-    const cap = isCapacity ? (config.contextAwareness.manageableListCap ?? 40) : 0
-    const { shown, hidden } = applyDisplayCap(candidates, state, cap)
+    // CP-ICM-capacity-list-refresh (D7 + MF-C): the display cap is CAPACITY-SCOPED and pairs with
+    // Path-B surfacing (which paginates the capped-out overflow into view as the agent manages the
+    // top-N away). It applies ONLY when capacityListRefresh is on — so capacityListRefresh:false =
+    // uncapped + no growth + no delta = exactly the pre-CP freeze (never capped-but-stranded).
+    // optimize/reset phases (no Path B) also stay UNCAPPED, leaving their entry list byte-identical
+    // to the freeze.
+    const capScoped =
+        state.phaseReason === "capacity-threshold" &&
+        config.contextAwareness.capacityListRefresh !== false
+    const cap = capScoped ? (config.contextAwareness.manageableListCap ?? 40) : 0
+    const { shown, hidden } = applyDisplayCap(candidates, cap)
     const lines = shown.map((c) => renderManageableLine(c, state, messages, config))
 
     // MF2: seed surfaced-refs with the DISPLAYED refs (capacity only) so the delta surfaces only
     // genuinely-new (or capped-out) items, never re-lists the entry set.
-    if (isCapacity) {
+    if (capScoped) {
         for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
     }
 
@@ -613,12 +641,14 @@ export const insertPruneToolContext = (
         growManageableIdMap(state, config, logger, messages)
     }
     // Unsurfaced = in the map, eligible, not yet DISPLAYED (MF2 — includes capped-out overflow).
+    // MF-A: filter through the SAME renderableCallID gate the delta renderer uses (incl. the
+    // toolParameters-presence check) so capacityHasNew cannot drift from what actually renders — a
+    // FIFO-evicted entry no longer produces a phantom hasNew (which would self-sustain injection).
     const capacityUnsurfaced: string[] = []
     if (capacityActive && state.managementListInjected) {
-        for (const [ref, callID] of state.manageableIdMap) {
+        for (const ref of state.manageableIdMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
-            if (state.prune.toolIds.has(callID)) continue
-            if (!state.toolIdList.includes(callID)) continue
+            if (!renderableCallID(state, ref)) continue
             capacityUnsurfaced.push(ref)
         }
     }
