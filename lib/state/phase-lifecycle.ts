@@ -40,4 +40,8 @@ export function exitManagementPhase(state: SessionState): void {
     state.phaseHadManagementTool = false
     state.managementListInjected = false
     state.cliManagementOccurredLastStep = false
+    // CP-ICM-capacity-list-refresh: phase-local surfacing state (must-fix 9)
+    state.manageableListSurfacedRefs.clear()
+    state.capacitySurfaceCounter = 0
+    state.capacityRearmCount = 0
 }

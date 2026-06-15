@@ -330,6 +330,23 @@
                     "type": "boolean",
                     "default": true,
                     "description": "Annotate manageable-items list lines (and promote confirmations) with a context-depth position hint (pos ~N%). Informs the agent's judgment about cache re-processing cost (low % = cache-anchor region); never prohibits early-region management."
+                },
+                "capacityListRefresh": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Capacity-scoped manageable-list growth (CP-ICM-capacity-list-refresh). When true, a capacity-threshold management phase grows the manageable map append-only as post-entry content cools and surfaces new items via a cache-safe delta notice; optimization-checkpoint and in-session-reset phases keep the once-at-entry freeze."
+                },
+                "manageableListCap": {
+                    "type": "number",
+                    "default": 40,
+                    "minimum": 0,
+                    "description": "Max manageable-items lines DISPLAYED (entry list + delta); 0 = uncapped. The eligibility map is never capped — capped-out items remain valid prune/extract-distill targets (a '+N more eligible' line signals truncation)."
+                },
+                "maxRearms": {
+                    "type": "number",
+                    "default": 2,
+                    "minimum": 0,
+                    "description": "Max content-less re-arm notices per capacity phase (anti-nag). New-content delta surfacing is rate-limited separately by surfaceInterval = max(stepProtection, sunsetSteps)."
                 }
             }
         }

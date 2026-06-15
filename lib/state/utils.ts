@@ -92,6 +92,10 @@ export function resetOnCompaction(state: SessionState): void {
     state.phaseHadManagementTool = false
     state.managementListInjected = false
     state.cliManagementOccurredLastStep = false
+    // CP-ICM-capacity-list-refresh: phase-local surfacing state (must-fix 9)
+    state.manageableListSurfacedRefs = new Set<string>()
+    state.capacitySurfaceCounter = 0
+    state.capacityRearmCount = 0
     // Persistence transients (CP-ICM-state-persistence): compaction zeroed
     // accumulationCounter above (before `count` is in scope this step) — flag a
     // one-step-deferred re-anchor (DD-1/B5). Clear the other transients.

@@ -160,6 +160,20 @@ export interface SessionState {
      *  reset the within-turn sunset counter without touching token-accounting flags (§3.5, C1).
      *  Per-step, not persisted. */
     cliManagementOccurredLastStep: boolean
+    // === CP-ICM-capacity-list-refresh transients (phase-local — NOT persisted) ===
+    /** Compound refs actually DISPLAYED in the manageable-items list (after the display cap),
+     *  not merely eligible. Seeded with displayed refs at entry; the capped-out overflow stays
+     *  UNsurfaced so it can surface later via the delta as the agent manages the top-N away
+     *  (must-fix 2). Capacity phase only; cleared on phase exit / compaction. */
+    manageableListSurfacedRefs: Set<string>
+    /** Path-B rate-limit counter: increments each capacity-above-threshold step; resets to 0 on
+     *  any surfacing emission or a management op. Drives the <=1/surfaceInterval standalone delta /
+     *  re-arm. NOT stepsSinceManagement — PATH A pins that to 0 above threshold (must-fix 3).
+     *  Phase-local. */
+    capacitySurfaceCounter: number
+    /** Content-less re-arm notices emitted this capacity phase, bounded by config.maxRearms
+     *  (anti-nag). New-content delta surfacing is bounded separately by surfaceInterval. Phase-local. */
+    capacityRearmCount: number
     // === Persistence transients (CP-ICM-state-persistence — NOT persisted) ===
     /** Set at every persisted-field set-site (via markPersistPending); drives the coalesced
      *  end-of-step flush (A1). Reset false on compaction. */

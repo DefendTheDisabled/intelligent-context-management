@@ -106,6 +106,10 @@ export function createSessionState(): SessionState {
         phaseHadManagementTool: false,
         managementListInjected: false,
         cliManagementOccurredLastStep: false,
+        // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
+        manageableListSurfacedRefs: new Set<string>(),
+        capacitySurfaceCounter: 0,
+        capacityRearmCount: 0,
         // Persistence transients (NOT persisted)
         persistPending: false,
         persistPendingReason: undefined,
@@ -187,6 +191,10 @@ export function resetSessionState(state: SessionState): void {
     state.phaseHadManagementTool = false
     state.managementListInjected = false
     state.cliManagementOccurredLastStep = false
+    // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
+    state.manageableListSurfacedRefs = new Set<string>()
+    state.capacitySurfaceCounter = 0
+    state.capacityRearmCount = 0
     // Persistence transients (NOT persisted)
     state.persistPending = false
     state.persistPendingReason = undefined

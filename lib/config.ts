@@ -101,6 +101,17 @@ export interface ContextAwarenessConfig {
      *  position hint `(pos ~N%)` (CP-ICM-cache-aware-operations F3). Default true. Informs the
      *  agent's judgment about re-processing cost (low % = cache-anchor region); never prohibits. */
     positionHints: boolean
+    /** Capacity-scoped manageable-list growth (CP-ICM-capacity-list-refresh). When true (default),
+     *  a capacity-threshold management phase grows the manageable map append-only as post-entry
+     *  content cools, and surfaces new items via a cache-safe delta notice. optimize/reset phases
+     *  keep the once-at-entry freeze. */
+    capacityListRefresh: boolean
+    /** Max manageable-items lines DISPLAYED (entry list + delta); 0 = uncapped. The eligibility
+     *  map is never capped — capped-out items remain valid prune/extract-distill targets. Default 40. */
+    manageableListCap: number
+    /** Max content-less re-arm notices per capacity phase (CP-ICM-capacity-list-refresh, anti-nag).
+     *  New-content delta surfacing is bounded separately by the surfaceInterval rate limit. Default 2. */
+    maxRearms: number
 }
 
 export interface HostAgentPermissions {
@@ -195,6 +206,9 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.disabledAgents",
     "contextAwareness.statusInjection",
     "contextAwareness.positionHints",
+    "contextAwareness.capacityListRefresh",
+    "contextAwareness.manageableListCap",
+    "contextAwareness.maxRearms",
 ])
 
 // Extract all key paths from a config object for validation
@@ -537,6 +551,41 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 actual: typeof contextAwareness.positionHints,
             })
         }
+        // capacityListRefresh / manageableListCap / maxRearms (CP-ICM-capacity-list-refresh).
+        // NOTE: the Path-B surfaceInterval (re-arm/new-ref rate limit) is DERIVED at runtime as
+        // max(stepProtection, sunsetSteps) — intentionally NOT a config key — so Path B can never
+        // fire faster than content cools into eligibility (the cache-regression floor, must-fix 1).
+        if (
+            contextAwareness.capacityListRefresh !== undefined &&
+            typeof contextAwareness.capacityListRefresh !== "boolean"
+        ) {
+            errors.push({
+                key: "contextAwareness.capacityListRefresh",
+                expected: "boolean",
+                actual: typeof contextAwareness.capacityListRefresh,
+            })
+        }
+        if (
+            contextAwareness.manageableListCap !== undefined &&
+            (typeof contextAwareness.manageableListCap !== "number" ||
+                contextAwareness.manageableListCap < 0)
+        ) {
+            errors.push({
+                key: "contextAwareness.manageableListCap",
+                expected: "number >= 0",
+                actual: String(contextAwareness.manageableListCap),
+            })
+        }
+        if (
+            contextAwareness.maxRearms !== undefined &&
+            (typeof contextAwareness.maxRearms !== "number" || contextAwareness.maxRearms < 0)
+        ) {
+            errors.push({
+                key: "contextAwareness.maxRearms",
+                expected: "number >= 0",
+                actual: String(contextAwareness.maxRearms),
+            })
+        }
 
         // === ICM v2.0 config validators ===
         // accumulationInterval
@@ -766,6 +815,9 @@ export const defaultConfig: PluginConfig = {
         disabledAgents: [],
         statusInjection: "event-gated",
         positionHints: true,
+        capacityListRefresh: true,
+        manageableListCap: 40,
+        maxRearms: 2,
     },
     tools: {
         settings: {
@@ -1063,6 +1115,9 @@ function mergeContextAwareness(
         disabledAgents: override.disabledAgents ?? base.disabledAgents ?? [],
         statusInjection: override.statusInjection ?? base.statusInjection,
         positionHints: override.positionHints ?? base.positionHints,
+        capacityListRefresh: override.capacityListRefresh ?? base.capacityListRefresh,
+        manageableListCap: override.manageableListCap ?? base.manageableListCap,
+        maxRearms: override.maxRearms ?? base.maxRearms,
     }
 }
 
@@ -1141,6 +1196,9 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
             disabledAgents: [...config.contextAwareness.disabledAgents],
             statusInjection: config.contextAwareness.statusInjection,
             positionHints: config.contextAwareness.positionHints,
+            capacityListRefresh: config.contextAwareness.capacityListRefresh,
+            manageableListCap: config.contextAwareness.manageableListCap,
+            maxRearms: config.contextAwareness.maxRearms,
         },
         tools: {
             settings: {

@@ -10,6 +10,10 @@ management phase then remains in effect until utilization drops and the work pha
 context status reappears at meaningful moments — after each management operation and at phase
 exit — rather than on every step.
 
+When the management phase was reached under capacity pressure, content that arrives after it
+began becomes manageable as it settles into context. Such newly-manageable items are surfaced to
+you as they appear, so you can keep refining toward the work ahead until utilization eases.
+
 When that content appears, take a moment to assess what's in context, and with care and
 circumspection *thoughtfully* plan out what to manage in context, then refine for the work
 ahead. Plan and execute your management within a single turn — the management phase closes

@@ -6,6 +6,7 @@ import { renderNudge } from "../prompts"
 import {
     extractParameterKey,
     extractFragment,
+    parseCompoundRef,
     createSyntheticTextPart,
     createSyntheticToolPart,
     isIgnoredUserMessage,
@@ -213,63 +214,15 @@ function buildManageableIdMap(
     const fragmentsByMessage = new Map<string, Map<string, string>>()
 
     state.toolParameters.forEach((entry, callID) => {
-        // Skip pruned
-        if (state.prune.toolIds.has(callID)) return
-
-        // Skip protected tools — honor promotedCallIds and allPromoted (C1 fix)
-        if (
-            !state.allPromoted &&
-            config.tools.settings.protectedTools.includes(entry.tool) &&
-            !state.promotedCallIds.has(callID)
-        )
-            return
-
-        // Skip protected file paths
-        const filePaths = getFilePathsFromParameters(entry.tool, entry.parameters)
-        if (isProtected(filePaths, config.protectedFilePatterns)) return
-
-        // Skip if not in current toolIdList (step protection already applied)
-        if (!state.toolIdList.includes(callID)) {
-            logger.warn(`Tool in cache but not in toolIdList - possible stale entry`, {
-                toolCallId: callID,
-                tool: entry.tool,
-            })
-            return
-        }
-
-        // M5 fix: skip user-message tool outputs at list construction, not just execution
-        if (config.protectedUserMessages) {
-            const containingMessage = messages.find((msg) =>
-                (Array.isArray(msg.parts) ? msg.parts : []).some(
-                    (part: any) => part.type === "tool" && part.callID === callID,
-                ),
+        // CP-ICM-capacity-list-refresh (MF5): shared eligibility predicate + ref minter, so the
+        // entry build here and growManageableIdMap (capacity append) cannot drift.
+        if (!isManageableEligible(state, config, callID, entry, messages)) return
+        const compoundRef = addManageableEntry(state, callID, messages, fragmentsByMessage)
+        if (compoundRef) {
+            logger.debug(
+                `Manageable item mapped — Ref: ${compoundRef}, Tool: ${entry.tool}, Call ID: ${callID}`,
             )
-            if (containingMessage && containingMessage.info.role === "user") return
         }
-
-        // Find which message this callID belongs to (for compound ref)
-        const messageRef = findMessageRefForCallID(state, callID, messages)
-        if (!messageRef) return
-
-        // Build fragment from callID
-        let fragment = extractFragment(callID)
-
-        // Collision detection within same message — extend to 8 chars if needed
-        if (!fragmentsByMessage.has(messageRef)) {
-            fragmentsByMessage.set(messageRef, new Map())
-        }
-        const messageFragments = fragmentsByMessage.get(messageRef)!
-        if (messageFragments.has(fragment)) {
-            fragment = extractFragment(callID, 8)
-        }
-        messageFragments.set(fragment, callID)
-
-        const compoundRef = `${messageRef}-${fragment}`
-        state.manageableIdMap.set(compoundRef, callID)
-
-        logger.debug(
-            `Manageable item mapped — Ref: ${compoundRef}, Tool: ${entry.tool}, Call ID: ${callID}`,
-        )
     })
 
     // C3: authoritative summary + membership snapshot for log-based verification.
@@ -285,44 +238,237 @@ function buildManageableIdMap(
     logger.debug(`Manageable map refs | [${[...state.manageableIdMap.keys()].join(", ")}]`)
 }
 
+// CP-ICM-capacity-list-refresh (MF5): shared per-item eligibility predicate — the SINGLE gate used
+// by both buildManageableIdMap (entry build) and growManageableIdMap (capacity append), so they
+// cannot drift. Mirrors the original inline checks. (The prior debug warn for an in-cache /
+// not-in-toolIdList entry is dropped — it is benign and fires normally after pruning/compaction.)
+function isManageableEligible(
+    state: SessionState,
+    config: PluginConfig,
+    callID: string,
+    entry: { tool: string; parameters: any },
+    messages: WithParts[],
+): boolean {
+    if (state.prune.toolIds.has(callID)) return false
+    // Protected tools — honor promotedCallIds and allPromoted (C1 fix)
+    if (
+        !state.allPromoted &&
+        config.tools.settings.protectedTools.includes(entry.tool) &&
+        !state.promotedCallIds.has(callID)
+    )
+        return false
+    // Protected file paths
+    const filePaths = getFilePathsFromParameters(entry.tool, entry.parameters)
+    if (isProtected(filePaths, config.protectedFilePatterns)) return false
+    // Not in current toolIdList (step protection already applied)
+    if (!state.toolIdList.includes(callID)) return false
+    // M5 fix: skip user-message tool outputs at list construction, not just execution
+    if (config.protectedUserMessages) {
+        const containingMessage = messages.find((msg) =>
+            (Array.isArray(msg.parts) ? msg.parts : []).some(
+                (part: any) => part.type === "tool" && part.callID === callID,
+            ),
+        )
+        if (containingMessage && containingMessage.info.role === "user") return false
+    }
+    return true
+}
+
+// CP-ICM-capacity-list-refresh (MF5): mint a collision-free compound ref for callID and add it to
+// the map. Replicates the 6→8-char collision logic INCLUDING the messageFragments.set record.
+// Returns the ref, or null if no message ref resolves.
+function addManageableEntry(
+    state: SessionState,
+    callID: string,
+    messages: WithParts[],
+    fragmentsByMessage: Map<string, Map<string, string>>,
+): string | null {
+    const messageRef = findMessageRefForCallID(state, callID, messages)
+    if (!messageRef) return null
+    let fragment = extractFragment(callID)
+    if (!fragmentsByMessage.has(messageRef)) {
+        fragmentsByMessage.set(messageRef, new Map())
+    }
+    const messageFragments = fragmentsByMessage.get(messageRef)!
+    if (messageFragments.has(fragment)) {
+        fragment = extractFragment(callID, 8)
+    }
+    messageFragments.set(fragment, callID)
+    const compoundRef = `${messageRef}-${fragment}`
+    state.manageableIdMap.set(compoundRef, callID)
+    return compoundRef
+}
+
+// Seed per-message fragment occupancy from existing map entries so capacity-append refs cannot
+// collide with already-issued refs (MF5).
+function seedFragmentOccupancy(state: SessionState): Map<string, Map<string, string>> {
+    const fragmentsByMessage = new Map<string, Map<string, string>>()
+    for (const [compoundRef, callID] of state.manageableIdMap) {
+        const parsed = parseCompoundRef(compoundRef)
+        if (!parsed) continue
+        if (!fragmentsByMessage.has(parsed.messageRef)) {
+            fragmentsByMessage.set(parsed.messageRef, new Map())
+        }
+        fragmentsByMessage.get(parsed.messageRef)!.set(parsed.fragment, callID)
+    }
+    return fragmentsByMessage
+}
+
+// CP-ICM-capacity-list-refresh (MF5): append-only growth of the manageable map for capacity phases.
+// Cache-NEUTRAL — mutates only state.manageableIdMap (no message bytes), so it is safe every step.
+// Runs in insertPruneToolContext (toolParameters/toolIdList are fresh there — buildToolIdList runs
+// before it in hooks.ts; NOT in updateContextUsage, where they are a step stale). Existing entries
+// are never rewritten (stable refs preserve in-flight tool targets + the cache prefix).
+function growManageableIdMap(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+): void {
+    const existingCallIDs = new Set(state.manageableIdMap.values())
+    const fragmentsByMessage = seedFragmentOccupancy(state)
+    let appended = 0
+    state.toolParameters.forEach((entry, callID) => {
+        if (existingCallIDs.has(callID)) return
+        if (!isManageableEligible(state, config, callID, entry, messages)) return
+        const ref = addManageableEntry(state, callID, messages, fragmentsByMessage)
+        if (ref) appended++
+    })
+    if (appended > 0) {
+        logger.debug("Manageable map appended (capacity refresh)", {
+            appended,
+            size: state.manageableIdMap.size,
+        })
+    }
+}
+
+// Display candidate (decoupled from ToolParameterEntry to avoid a type import).
+interface ManageableDisplayCandidate {
+    ref: string
+    tool: string
+    parameters: any
+    tokenCount: number | undefined
+}
+
+// Collect renderable candidates (unmanaged + in toolIdList) for the given refs, preserving the
+// given ref order.
+function collectDisplayCandidates(
+    state: SessionState,
+    refs: Iterable<string>,
+): ManageableDisplayCandidate[] {
+    const out: ManageableDisplayCandidate[] = []
+    for (const ref of refs) {
+        const callID = state.manageableIdMap.get(ref)
+        if (!callID) continue
+        if (state.prune.toolIds.has(callID)) continue
+        if (!state.toolIdList.includes(callID)) continue
+        const entry = state.toolParameters.get(callID)
+        if (!entry) continue
+        out.push({
+            ref,
+            tool: entry.tool,
+            parameters: entry.parameters,
+            tokenCount: entry.tokenCount,
+        })
+    }
+    return out
+}
+
+function renderManageableLine(
+    c: ManageableDisplayCandidate,
+    state: SessionState,
+    messages: WithParts[],
+    config: PluginConfig,
+): string {
+    const paramKey = extractParameterKey(c.tool, c.parameters)
+    const description = paramKey ? `${c.tool}, ${paramKey}` : c.tool
+    const tokenSuffix = c.tokenCount !== undefined ? ` (~${c.tokenCount} tokens)` : ""
+    const hint = getItemHint(c.tool, c.tokenCount)
+    const hintSuffix = hint ? ` [${hint}]` : ""
+    // F3a (CP-ICM-cache-aware-operations): continuous context-depth cost signal, appended.
+    const posSuffix = formatPositionHint(c.ref, state, messages, config)
+    return `${c.ref}: ${description}${tokenSuffix}${hintSuffix}${posSuffix}`
+}
+
+// CP-ICM-capacity-list-refresh (D7): display-only cap. The eligibility MAP is never capped — only
+// the rendered lines. Selection is structural: unsurfaced/new items are PINNED (the capacity-
+// refresh purpose — a cap must never re-hide the items it exists to surface), then token size
+// descending (largest = highest-yield targets). cap <= 0 (or below the threshold) ⇒ uncapped,
+// original order preserved.
+function applyDisplayCap(
+    candidates: ManageableDisplayCandidate[],
+    state: SessionState,
+    cap: number,
+): { shown: ManageableDisplayCandidate[]; hidden: number } {
+    if (cap <= 0 || candidates.length <= cap) return { shown: candidates, hidden: 0 }
+    const ordered = [...candidates].sort((a, b) => {
+        const aNew = state.manageableListSurfacedRefs.has(a.ref) ? 0 : 1
+        const bNew = state.manageableListSurfacedRefs.has(b.ref) ? 0 : 1
+        if (aNew !== bNew) return bNew - aNew
+        return (b.tokenCount ?? 0) - (a.tokenCount ?? 0)
+    })
+    return { shown: ordered.slice(0, cap), hidden: candidates.length - cap }
+}
+
+// CP-ICM-capacity-list-refresh: content-bearing delta — items that cooled into eligibility AFTER
+// phase entry. Applies the display cap, records DISPLAYED refs as surfaced (MF2: the capped-out
+// overflow stays unsurfaced → surfaces in a later window), position hints per line.
+function buildCapacityDeltaNotice(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+    unsurfacedRefs: string[],
+): string | null {
+    const candidates = collectDisplayCandidates(state, unsurfacedRefs)
+    if (candidates.length === 0) return null
+    const cap = config.contextAwareness.manageableListCap ?? 40
+    const { shown, hidden } = applyDisplayCap(candidates, state, cap)
+    const lines = shown.map((c) => renderManageableLine(c, state, messages, config))
+    for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
+    const n = shown.length
+    const verb = n === 1 ? "item has" : "items have"
+    let body =
+        `${n} ${verb} become manageable since this phase began:\n` +
+        `${lines.join("\n")}\n` +
+        `Eligible for extract-distill / prune now.`
+    if (hidden > 0) {
+        body += ` +${hidden} more eligible — eligibility map remains complete.`
+    }
+    return `<context-info>\n${body}\n</context-info>`
+}
+
+// CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
+// capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
+// above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
+function buildCapacityRearmNotice(): string {
+    return (
+        `<context-info>\n` +
+        `Context remains above the capacity threshold. The items in your manageable list — and any ` +
+        `protected content via \`icm promote <ref>\` — can be refined with extract-distill / prune to ` +
+        `bring context down, or continue if the current context serves the work ahead.\n` +
+        `</context-info>`
+    )
+}
+
 const buildManageableItemsList = (
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
 ): string => {
-    // §13.4: Freeze map at management phase entry. Build once per phase;
-    // only promotions (icm promote) modify the map afterward.
+    // §13.4: Freeze map at management phase entry. Build once per phase; promotions (icm promote)
+    // and — in capacity phases — append-only growth (growManageableIdMap) modify the map afterward.
     // Uses explicit flag to distinguish "not yet built" from "built and legitimately empty."
     if (!state.manageableIdMapFrozen) {
         buildManageableIdMap(state, config, logger, messages)
         state.manageableIdMapFrozen = true
     }
 
-    // Generate display list from frozen map (§13.4 display list filtering)
-    // Filter out items managed during this phase (added to prune.toolIds)
-    const lines: string[] = []
-    for (const [compoundRef, callID] of state.manageableIdMap) {
-        // Skip items managed during this phase
-        if (state.prune.toolIds.has(callID)) continue
+    // Generate display list from the map (§13.4 display list filtering — managed/step-out items
+    // excluded by collectDisplayCandidates).
+    const candidates = collectDisplayCandidates(state, state.manageableIdMap.keys())
 
-        // Skip items no longer in toolIdList (safety — unlikely but defensive)
-        if (!state.toolIdList.includes(callID)) continue
-
-        const entry = state.toolParameters.get(callID)
-        if (!entry) continue
-
-        const paramKey = extractParameterKey(entry.tool, entry.parameters)
-        const description = paramKey ? `${entry.tool}, ${paramKey}` : entry.tool
-        const tokenSuffix = entry.tokenCount !== undefined ? ` (~${entry.tokenCount} tokens)` : ""
-        const hint = getItemHint(entry.tool, entry.tokenCount)
-        const hintSuffix = hint ? ` [${hint}]` : ""
-        // F3a (CP-ICM-cache-aware-operations): continuous context-depth cost signal, appended.
-        const posSuffix = formatPositionHint(compoundRef, state, messages, config)
-        lines.push(`${compoundRef}: ${description}${tokenSuffix}${hintSuffix}${posSuffix}`)
-    }
-
-    if (lines.length === 0) {
+    if (candidates.length === 0) {
         // H1/E.5: Starvation guard — feedback when list is empty during management
         if (state.contextAwareness.managementPhaseActive) {
             const promotionHint = config.contextAwareness.promotion.enabled
@@ -333,8 +479,28 @@ const buildManageableItemsList = (
         return ""
     }
 
+    // CP-ICM-capacity-list-refresh (D7): display cap is CAPACITY-SCOPED — it pairs with Path-B
+    // surfacing (which paginates the capped-out overflow into view as the agent manages the top-N
+    // away). optimize/reset phases have no Path B, so they stay UNCAPPED (cap = 0) and the entry
+    // list is byte-identical to the pre-CP freeze.
+    const isCapacity = state.phaseReason === "capacity-threshold"
+    const cap = isCapacity ? (config.contextAwareness.manageableListCap ?? 40) : 0
+    const { shown, hidden } = applyDisplayCap(candidates, state, cap)
+    const lines = shown.map((c) => renderManageableLine(c, state, messages, config))
+
+    // MF2: seed surfaced-refs with the DISPLAYED refs (capacity only) so the delta surfaces only
+    // genuinely-new (or capped-out) items, never re-lists the entry set.
+    if (isCapacity) {
+        for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
+    }
+
+    let body = lines.join("\n")
+    if (hidden > 0) {
+        body += `\n+${hidden} more eligible — eligibility map remains complete (target any by ref; compress handles ranges).`
+    }
+
     return wrapManageableItems(
-        lines.join("\n"),
+        body,
         state.contextAwareness.managementPhaseActive,
         state.phaseReason,
         state.resolvedMode ?? config.contextAwareness.mode,
@@ -430,6 +596,46 @@ export const insertPruneToolContext = (
         // None of above = work phase — context status only (fall through)
     }
 
+    // === CP-ICM-capacity-list-refresh: capacity-scoped map growth + surfacing decision ===
+    // capacityActive: a capacity-threshold phase that is active and NOT exiting (MF7 — never on the
+    // cooldown step). Default-on (undefined ⇒ enabled). Map growth is cache-neutral and runs once
+    // the entry list exists (managementListInjected); SURFACING additionally requires being above
+    // threshold (below it, the phase is exiting — nothing to surface for).
+    const capacityRefreshEnabled = config.contextAwareness.capacityListRefresh !== false
+    const capacityActive =
+        capacityRefreshEnabled &&
+        state.phaseReason === "capacity-threshold" &&
+        state.contextAwareness.managementPhaseActive &&
+        !state.cooldownPending
+    const capAboveThreshold =
+        thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+    if (capacityActive && state.managementListInjected && (pruneEnabled || distillEnabled)) {
+        growManageableIdMap(state, config, logger, messages)
+    }
+    // Unsurfaced = in the map, eligible, not yet DISPLAYED (MF2 — includes capped-out overflow).
+    const capacityUnsurfaced: string[] = []
+    if (capacityActive && state.managementListInjected) {
+        for (const [ref, callID] of state.manageableIdMap) {
+            if (state.manageableListSurfacedRefs.has(ref)) continue
+            if (state.prune.toolIds.has(callID)) continue
+            if (!state.toolIdList.includes(callID)) continue
+            capacityUnsurfaced.push(ref)
+        }
+    }
+    const capacityHasNew = capacityUnsurfaced.length > 0
+    // MF1 floor: Path B never fires faster than content cools into eligibility.
+    const surfaceInterval = Math.max(
+        config.contextAwareness.stepProtection ?? 0,
+        config.contextAwareness.sunsetSteps ?? 0,
+    )
+    const maxRearms = config.contextAwareness.maxRearms ?? 2
+    const capacitySurfaceDueThisStep =
+        capacityActive &&
+        capAboveThreshold &&
+        state.managementListInjected &&
+        state.capacitySurfaceCounter >= surfaceInterval &&
+        (capacityHasNew || state.capacityRearmCount < maxRearms)
+
     // === CP-ICM-cache-injection-gating: event-gated status injection ===
     // The bare ambient [context: N%] status line is the only per-step injection surface; on
     // ordinary in-loop steps it poisons OpenCode's tail cache-breakpoints (no durable boundary
@@ -471,6 +677,7 @@ export const insertPruneToolContext = (
         state.lastStepHadManagementTool || // post-management-op (writeback estimate)
         state.managementStatusDueThisStep || // CLI management event: promote / reset (audit M1/M2)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)
+        capacitySurfaceDueThisStep || // CP-ICM-capacity-list-refresh: rate-limited delta / re-arm (Path B)
         isResetNoticeDue(state, config) // E.12 reset-availability notice
 
     const contentParts: string[] = []
@@ -669,6 +876,36 @@ export const insertPruneToolContext = (
                 state.managementListInjected = true
             }
         }
+    }
+
+    // === CP-ICM-capacity-list-refresh: emit delta / re-arm (MF7/MF8) ===
+    // capacitySurfaceDueThisStep ⊂ statusInjectThisStep, so any emission below rides a step where
+    // the status line is already pushed (CP-A1 notice-implies-status invariant holds). Path A:
+    // status injecting for ANOTHER reason + new content → the delta rides it free. Path B: the
+    // rate-limited standalone (new content, or the bounded content-less re-arm). Guarded
+    // capacityActive (⇒ !cooldownPending) so it never fires on exit / in optimize-reset phases.
+    let capacityEmitted = false
+    if (capacityActive && capAboveThreshold && state.managementListInjected) {
+        if (capacityHasNew && statusInjectThisStep) {
+            const deltaNotice = buildCapacityDeltaNotice(state, config, messages, capacityUnsurfaced)
+            if (deltaNotice) {
+                contentParts.push(deltaNotice)
+                capacityEmitted = true
+                state.capacityRearmCount = 0 // new content surfaced → not stuck
+            }
+        } else if (capacitySurfaceDueThisStep && state.capacityRearmCount < maxRearms) {
+            contentParts.push(buildCapacityRearmNotice())
+            state.capacityRearmCount++
+            capacityEmitted = true
+        }
+    }
+    // Counter bookkeeping (MF3): reset on emit or management-op, else increment each
+    // capacity-above-threshold step. Phase-local; never persisted (MF4 — no markPersistPending).
+    if (capacityActive && capAboveThreshold) {
+        state.capacitySurfaceCounter =
+            capacityEmitted || state.lastStepHadManagementTool
+                ? 0
+                : state.capacitySurfaceCounter + 1
     }
 
     // CP-ICM-cache-injection-gating invariant (debug): in event-gated mode, every separate
