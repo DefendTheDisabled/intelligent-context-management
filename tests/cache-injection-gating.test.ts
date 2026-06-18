@@ -237,6 +237,18 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies E.12")
         assert.match(injected, /IN-SESSION RESET AVAILABLE/, "E.12 notice present")
+        // M-2 (Stage B audit-remediation): the E.12 directive no longer self-contradicts its
+        // <system-reminder>/`ICM ·` vehicle label — the old "not a directive" sentence is gone.
+        assert.match(
+            injected,
+            /Resetting is optional — your assessment decides whether to invoke it\./,
+            "E.12 reset wording is directive-consistent",
+        )
+        assert.doesNotMatch(
+            injected,
+            /not a directive/,
+            "E.12 no longer disclaims the directive vehicle it rides",
+        )
         assert.equal(state.resetNoticeShown, true, "E.12 one-shot latch set")
     })
 })
@@ -961,7 +973,7 @@ describe("Pass 2b: management-entry directive", () => {
         const injected = collectInjectedText(messages)
         assert.match(
             injected,
-            /ICM · MANAGEMENT PHASE — cycle 1\. Management tools are licensed/,
+            /ICM · MANAGEMENT PHASE · cycle 1\. Management tools are licensed/,
             "agent-initiated entry directive fires",
         )
         assert.doesNotMatch(injected, /— capacity/, "no — capacity label for agent-initiated entry")
@@ -977,7 +989,7 @@ describe("Pass 2b: management-entry directive", () => {
         const injected = collectInjectedText(messages)
         assert.match(
             injected,
-            /ICM · MANAGEMENT PHASE — cycle 1 — capacity\. Management tools are licensed/,
+            /ICM · MANAGEMENT PHASE · cycle 1 — capacity\. Management tools are licensed/,
             "capacity entry directive fires with the — capacity label",
         )
         assert.match(injected, STATUS, "plain status bracket present")

@@ -79,15 +79,15 @@ Operational context status is visible in the TUI; refrain from duplicating it. A
 If previous management attempts failed or were delayed, or exceeding context capacity limits is imminent, this does not change what good management looks like. Thoughtful curation, not rapid clearing, is always the goal.
 
 Use `icm init-management` to enter management phase when your assessment concludes that
-context optimization would serve your work, or at user direction. One use per accumulation
-interval.
+context optimization would serve your work, or at user direction. One use per management
+opportunity.
 
 ## Phase Discipline
 
 Your work has a phase, shown by the phase indicator: `WORK PHASE` or `MANAGEMENT PHASE`. When a notice says **respect phase boundaries**, it invokes this protocol: give the active phase the attention it calls for, and keep each act in its proper phase — work in work phase, assess at checkpoints, and enter management before managing.
 
 - **Work phase** — your default, and the great majority of your time. Direct full attention to the task; context accumulation here is intentional, the working material from which insight emerges.
-- **Assessment checkpoint** — a brief, bounded assessment *within* work phase, not a separate phase. When a checkpoint is open, assess your context (your mode's **Assessment-Checkpoint Protocol** says how), then return to the work — or, if you decide to, into management. Your phase indicator still reads `WORK PHASE` while a checkpoint is open: assessment is a gate within the work, not a phase you leave.
+- **Assessment checkpoint** — in modes that use assessment checkpoints (e.g., optimize), a brief, bounded assessment *within* work phase, not a separate phase. When a checkpoint is open, assess your context (your mode's **Assessment-Checkpoint Protocol** says how), then return to the work — or, if you decide to, into management. Your phase indicator still reads `WORK PHASE` while a checkpoint is open: assessment is a gate within the work, not a phase you leave.
 - **Management phase** — entered by your decision (`icm init-management`) or by capacity pressure. Plan and curate deliberately under the conservation hierarchy, complete the curation, and return to work.
 
 The management tools — extract-distill, compress, prune — are licensed only during a management phase, when the environment surfaces management targets. `icm init-management` is the explicit transition into that phase; `icm promote` operates within it. Phase-appropriate focus is the discipline; tool-gating enforces its floor.

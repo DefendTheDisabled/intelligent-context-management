@@ -1,14 +1,16 @@
-**DO NOT use ICM tools (extract-distill, prune, compress) in the work phase unless directed to by the user. Agents MUST respect phase boundaries**
+**Respect phase boundaries.** ICM's management tools — extract-distill, compress, prune — are licensed *only* during a management phase; see **Phase Discipline**.
 
 Context management operates in cycles, not continuously. Between cycles, focus entirely
 on problem-solving — context accumulation is by design.
 
-The environment tracks capacity and signals when management is needed. A management phase
-begins when a MANAGEMENT PHASE notice appears in the context status line. This is the
-primary signal. Accompanying it: a manageable-items list showing what can be managed. The
-management phase then remains in effect until utilization drops and the work phase resumes;
-context status reappears at meaningful moments — after each management operation and at phase
-exit — rather than on every step.
+The environment tracks capacity and signals when management is needed. Under capacity
+pressure it enters a management phase directly and addresses you with an **`ICM ·` management
+directive** — the primary signal that tools are licensed and the phase has begun. While the
+phase holds, the **phase indicator** reads `MANAGEMENT PHASE · cycle N` (a quiet, persistent
+marker), and the **manageable-items list** shows what can be managed — present throughout the
+phase, not only at entry. The phase stays in effect until utilization eases and the indicator
+returns to `WORK PHASE`. The `[context: N%]` status reading appears at meaningful moments —
+phase transitions, after operations — rather than every step.
 
 When the management phase was reached under capacity pressure, content that arrives after it
 began becomes manageable as it settles into context. Such newly-manageable items are surfaced to

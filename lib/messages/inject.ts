@@ -151,8 +151,8 @@ export const wrapManageableItems = (
 // CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
 // convention with the `ICM ·` attribution prefix. The agent honors `ICM ·` directives per the
 // Stage-A "Directive authority" protocol in system.md (## How ICM Communicates). Used for the
-// IMPERATIVE notices only (assessment checkpoint, concluding, reset, nudge) — never for the
-// status line or the informational capacity re-arm (B4b).
+// IMPERATIVE notices only (assessment checkpoint, concluding, reset, management-entry) — never
+// for the status line or the informational capacity re-arm (B4b).
 export const wrapDirective = (text: string): string => {
     return `<system-reminder>\nICM · ${text}\n</system-reminder>`
 }
@@ -748,7 +748,7 @@ export const insertPruneToolContext = (
     const statusInjectThisStep =
         config.contextAwareness.statusInjection === "every-step" ||
         state.isNewTurnThisStep || // turn start (cache-free position)
-        state.managementPhaseEntryThisStep || // management phase entry (list + nudge accompany)
+        state.managementPhaseEntryThisStep || // management phase entry (list + entry directive accompany)
         state.cooldownPending || // phase exit / cooldown (E.4 / E.4b / E.7)
         (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) || // E.1
         state.assessmentCompletePending || // E.3
@@ -817,7 +817,7 @@ export const insertPruneToolContext = (
         // A7/B3: E.12 content unchanged (per scope), rendered as a <system-reminder> directive.
         contentParts.push(
             wrapDirective(
-                `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.`,
+                `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nResetting is optional — your assessment decides whether to invoke it.`,
             ),
         )
         state.resetNoticeShown = true
@@ -932,7 +932,7 @@ export const insertPruneToolContext = (
             // Both cooldown sub-branches (reset-completion and normal) mutate persisted
             // fields (resetCount / managementCycleCount / capacityManagementOccurred / gates).
             // Flag once here — the final statement INSIDE the cooldownPending true-branch.
-            // NEVER in the `else` below: it runs every management-phase step (per-step nudge /
+            // NEVER in the `else` below: it runs every management-phase step (entry directive +
             // manageable-list injection), so a flag-set there would fire a write every step,
             // violating §3.9.
             markPersistPending(state, "phase-exit-cooldown")
@@ -949,7 +949,7 @@ export const insertPruneToolContext = (
                     state.phaseReason === "capacity-threshold" ? " — capacity" : ""
                 contentParts.push(
                     wrapDirective(
-                        `MANAGEMENT PHASE — cycle ${entryCycleN}${capacityLabel}. Management tools are licensed. Orient to purpose, Plan, then apply Context Optimization: choose by reach and manage in conservation order. When the next operation would degrade your context rather than improve it, the phase is complete.`,
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed. Orient to purpose, Plan, then apply Context Optimization: choose by reach and manage in conservation order. When the next operation would degrade your context rather than improve it, the phase is complete.`,
                     ),
                 )
             }

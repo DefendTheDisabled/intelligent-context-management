@@ -103,8 +103,10 @@ export interface ContextAwarenessConfig {
     positionHints: boolean
     /** Capacity-scoped manageable-list growth (CP-ICM-capacity-list-refresh). When true (default),
      *  a capacity-threshold management phase grows the manageable map append-only as post-entry
-     *  content cools, and surfaces new items via a cache-safe delta notice. optimize/reset phases
-     *  keep the once-at-entry freeze. */
+     *  content cools, and surfaces new items via a cache-safe delta notice. In optimize/reset
+     *  phases the eligibility MAP stays frozen at entry (no append-only growth); the
+     *  manageable-items base list is still DISPLAYED byte-stably every management step (B6) in all
+     *  phases — the freeze is of the map, not of display availability. */
     capacityListRefresh: boolean
     /** Max manageable-items lines DISPLAYED (entry list + delta); 0 = uncapped. The eligibility
      *  map is never capped — capped-out items remain valid prune/extract-distill targets. Default 40. */

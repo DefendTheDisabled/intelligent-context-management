@@ -334,7 +334,7 @@
                 "capacityListRefresh": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Capacity-scoped manageable-list growth (CP-ICM-capacity-list-refresh). When true, a capacity-threshold management phase grows the manageable map append-only as post-entry content cools and surfaces new items via a cache-safe delta notice; optimization-checkpoint and in-session-reset phases keep the once-at-entry freeze."
+                    "description": "Capacity-scoped manageable-list growth (CP-ICM-capacity-list-refresh). When true, a capacity-threshold management phase grows the manageable map append-only as post-entry content cools and surfaces new items via a cache-safe delta notice. In optimization-checkpoint and in-session-reset phases the eligibility map stays frozen at entry (no append-only growth); the manageable-items base list is still displayed byte-stably every management step in all phases — the freeze is of the map, not of display availability."
                 },
                 "manageableListCap": {
                     "type": "number",

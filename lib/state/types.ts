@@ -132,7 +132,10 @@ export interface SessionState {
     accumulationAnchor: number | undefined
     /** Protected items promoted during current management phase — cleared on phase exit */
     promotedCallIds: Set<string>
-    /** True after nudge co-injection in capacity path; reset on phase exit */
+    /** VESTIGIAL (Stage B Pass 2b): the cyclic nudge was folded into the management-entry
+     *  directive, so this flag is no longer set true or read by the injection path — only reset
+     *  to false by the lifecycle. Field retained pending post-archival hygiene (deferred deletion).
+     *  Was: true after nudge co-injection in capacity path; reset on phase exit. */
     nudgePrimedThisPhase: boolean
     /** Tracks how management phase was entered */
     phaseReason: PhaseReason
