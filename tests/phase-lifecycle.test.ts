@@ -18,7 +18,9 @@ function read16(state: any) {
         manageableIdMapFrozen: state.manageableIdMapFrozen,
         lastExitTier: state.lastExitTier,
         phaseHadManagementTool: state.phaseHadManagementTool,
-        managementListInjected: state.managementListInjected,
+        managementListInitialized: state.managementListInitialized,
+        entryListLinesLen: state.entryListLines.length,
+        entryListOverflow: state.entryListOverflow,
         cliManagementOccurredLastStep: state.cliManagementOccurredLastStep,
         manageableListSurfacedRefsSize: state.manageableListSurfacedRefs.size,
         capacitySurfaceCounter: state.capacitySurfaceCounter,
@@ -38,7 +40,9 @@ const CANONICAL = {
     manageableIdMapFrozen: false,
     lastExitTier: null,
     phaseHadManagementTool: false,
-    managementListInjected: false,
+    managementListInitialized: false,
+    entryListLinesLen: 0,
+    entryListOverflow: "",
     cliManagementOccurredLastStep: false,
     manageableListSurfacedRefsSize: 0,
     capacitySurfaceCounter: 0,
@@ -59,7 +63,9 @@ function dirtyState(): any {
     state.manageableIdMapFrozen = true
     state.lastExitTier = 3
     state.phaseHadManagementTool = true
-    state.managementListInjected = true
+    state.managementListInitialized = true
+    state.entryListLines = [{ ref: "msg0001-aaaaaa", line: "msg0001-aaaaaa: read, /x (~100 tokens)" }]
+    state.entryListOverflow = "+1 more eligible — eligibility map remains complete (target any by ref; compress handles ranges)."
     state.cliManagementOccurredLastStep = true
     state.manageableListSurfacedRefs.add("msg0001-aaaaaa")
     state.capacitySurfaceCounter = 7
@@ -68,7 +74,7 @@ function dirtyState(): any {
 }
 
 describe("exitManagementPhase (D2 shared cleanup)", () => {
-    it("canonicalizes all 16 phase-exit fields", () => {
+    it("canonicalizes all phase-exit fields (incl. B6 entryListLines/entryListOverflow)", () => {
         const state = dirtyState()
         exitManagementPhase(state)
         assert.deepEqual(read16(state), CANONICAL)

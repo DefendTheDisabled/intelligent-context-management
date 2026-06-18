@@ -142,12 +142,14 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
         )
     })
 
-    it("sub-threshold management NON-OP step (D2 — the S85 burn shape) → no injection", () => {
-        // mode-optimize init-management-entered phase at sub-threshold; not the entry step,
-        // list already injected, no op this step. This was exactly the per-step burn in S85.
+    it("sub-threshold management non-op step (S85 burn shape) → no VOLATILE injection; durable base persists (B6)", () => {
+        // mode-optimize init-management-entered phase at sub-threshold; not the entry step, no op
+        // this step. S85's per-step burn was VOLATILE status injection — that must stay suppressed.
+        // B6 additionally re-emits the BYTE-STABLE durable base every step (cache-safe), which does
+        // NOT reintroduce the burn.
         const state = makeActivatedState(200_000)
         state.contextAwareness.managementPhaseActive = true
-        state.managementListInjected = true
+        state.managementListInitialized = true
         state.managementPhaseEntryThisStep = false
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
@@ -155,12 +157,14 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
         assert.doesNotMatch(
             collectInjectedText(messages),
             STATUS,
-            "status suppressed on management non-op step",
+            "no VOLATILE status on a management non-op step (cache-clean)",
         )
-        assert.doesNotMatch(
+        // B6: the durable base IS re-emitted every management step — here the starvation guard,
+        // since entryListLines is empty in this fixture.
+        assert.match(
             collectInjectedText(messages),
             /<manageable-items>/,
-            "list not re-injected (B4)",
+            "durable base persists every management step (B6)",
         )
     })
 })
@@ -380,7 +384,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         const state = makeActivatedState(920_000) // 92%
         state.contextAwareness.managementPhaseActive = true
         state.contextAwareness.managementPhaseShown = true // already shown this crossing
-        state.managementListInjected = true
+        state.managementListInitialized = true
         // not entry, no op, no cooldown → crossing false (already shown) → suppressed
         const messages = inLoopMessages()
         insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
@@ -460,7 +464,7 @@ describe("management entry: status accompanies the manageable-items list (g)", (
         const state = makeActivatedState(200_000) // sub-threshold optimize entry (init-management)
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseEntryThisStep = true
-        state.managementListInjected = false
+        state.managementListInitialized = false
         state.phaseReason = "optimization-checkpoint"
         const callID = "toolu_read1"
         const rawId = "raw_a1"
@@ -655,7 +659,7 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         state.contextAwareness.usableCapacity = 1_000_000
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseActiveLastStep = true // already in phase (NOT entry next step)
-        state.managementListInjected = true // list already injected this phase
+        state.managementListInitialized = true // list already injected this phase
         state.phaseReason = "capacity-threshold"
         state.contextAwareness.lastTokenCount = 200_000
         state.contextAwareness.lastUsagePct = 20
@@ -715,7 +719,7 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         })
         assert.equal(resetResult.success, true, "reset accepted")
         assert.equal(state.managementStatusDueThisStep, true, "reset flagged status due")
-        assert.equal(state.managementListInjected, false, "reset re-armed the list")
+        assert.equal(state.managementListInitialized, false, "reset re-armed the list")
         assert.equal(
             state.managementPhaseActiveLastStep,
             true,
@@ -912,5 +916,26 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
         assert.match(injected, STATUS, "status present at turn start")
         assert.doesNotMatch(injected, SYSREMINDER, "status is not a <system-reminder>")
         assert.doesNotMatch(injected, ICM_PREFIX, "status has no ICM · prefix")
+    })
+})
+
+// ================================================================
+// B6 boundary: durable refs live in MANAGEMENT only — NEVER a list at the
+// assessment checkpoint (§6.4 merit-blinded assessment preserved).
+// ================================================================
+describe("B6 boundary: no manageable-items at the assessment checkpoint", () => {
+    it("assessment checkpoint (within work phase) shows NO manageable-items list", () => {
+        const state = makeActivatedState(200_000)
+        state.assessmentCheckpointActive = true
+        state.assessmentStepCounter = 1
+        state.checkpointEpoch = 1
+        // NOT managementPhaseActive — an assessment checkpoint is a gate WITHIN work phase.
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            /<manageable-items>/,
+            "no manageable-items list at the assessment checkpoint (merit-blinded, §6.4)",
+        )
     })
 })

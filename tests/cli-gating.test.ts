@@ -210,7 +210,7 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         state.phaseHadManagementTool = true
         state.nudgePrimedThisPhase = true
         state.turnHadSuccessfulManagement = true
-        state.managementListInjected = true
+        state.managementListInitialized = true
         state.cliManagementOccurredLastStep = true
         await handleReset(cmdCtx(state, makeConfig()))
         assert.equal(state.stepsSinceManagement, 0)
@@ -219,7 +219,7 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         assert.equal(state.phaseHadManagementTool, false)
         assert.equal(state.nudgePrimedThisPhase, false)
         assert.equal(state.turnHadSuccessfulManagement, false)
-        assert.equal(state.managementListInjected, false)
+        assert.equal(state.managementListInitialized, false)
         assert.equal(state.cliManagementOccurredLastStep, false)
     })
 
@@ -408,15 +408,15 @@ describe("no-tool management exit notice (C2)", () => {
 })
 
 // ================================================================
-// B4: manageable-items list injected once per phase
+// B6: manageable-items base is DURABLE during management (every step)
 // ================================================================
-describe("manageable-items list injected once (B4)", () => {
+describe("manageable-items base durable during management (B6)", () => {
     function listState(): any {
         const state = createSessionState()
         state.contextAwareness.activated = true
         state.contextAwareness.managementPhaseActive = true
         state.phaseReason = "optimization-checkpoint"
-        state.managementListInjected = false
+        state.managementListInitialized = false
         state.modelContextLimit = 1_000_000
         state.contextAwareness.usableCapacity = 1_000_000
         state.contextAwareness.lastTokenCount = 500_000
@@ -450,20 +450,43 @@ describe("manageable-items list injected once (B4)", () => {
         ]
     }
 
-    it("list injected on first management step, NOT on subsequent steps", () => {
+    it("base injected at entry AND re-rendered byte-identically on subsequent steps (B6)", () => {
         const { state, callID, rawId } = listState()
 
         const m1 = baseMessages(rawId, callID)
         insertPruneToolContext(state, makeConfig(), noopLogger, m1)
-        assert.match(collectInjectedText(m1), /<manageable-items>/, "list injected at entry")
-        assert.equal(state.managementListInjected, true, "flag set after first injection")
+        const base1 = collectInjectedText(m1)
+        assert.match(base1, /<manageable-items>/, "base injected at entry")
+        assert.match(base1, /msg0001-/, "entry ref present in the base")
+        assert.equal(state.managementListInitialized, true, "initialized after first render")
 
+        // B6: the subsequent management step RE-RENDERS the durable base (not once-at-entry), and
+        // the <manageable-items> block is BYTE-IDENTICAL to entry (entry-frozen lines).
         const m2 = baseMessages(rawId, callID)
         insertPruneToolContext(state, makeConfig(), noopLogger, m2)
-        assert.doesNotMatch(
+        const base2 = collectInjectedText(m2)
+        assert.match(base2, /<manageable-items>/, "base durably re-rendered on the next step")
+        const block1 = base1.match(/<manageable-items>[\s\S]*<\/manageable-items>/)?.[0]
+        const block2 = base2.match(/<manageable-items>[\s\S]*<\/manageable-items>/)?.[0]
+        assert.ok(block1 && block2, "both steps render a manageable-items block")
+        assert.equal(block2, block1, "durable base is byte-identical across steps (B6)")
+    })
+
+    it("a managed item drops off the durable base on the next step (B6)", () => {
+        const { state, callID, rawId } = listState()
+
+        const m1 = baseMessages(rawId, callID)
+        insertPruneToolContext(state, makeConfig(), noopLogger, m1)
+        assert.match(collectInjectedText(m1), /msg0001-/, "entry item present in the base")
+
+        // The agent manages (prunes) the only entry item → renderableCallID drops it next step.
+        state.prune.toolIds.add(callID)
+        const m2 = baseMessages(rawId, callID)
+        insertPruneToolContext(state, makeConfig(), noopLogger, m2)
+        assert.match(
             collectInjectedText(m2),
-            /<manageable-items>/,
-            "list NOT re-injected on subsequent step",
+            /No unprotected items currently eligible/,
+            "managed item drops off; base falls to the starvation guard",
         )
     })
 
@@ -473,15 +496,15 @@ describe("manageable-items list injected once (B4)", () => {
         // First phase — inject once.
         const m1 = baseMessages(rawId, callID)
         insertPruneToolContext(state, makeConfig(), noopLogger, m1)
-        assert.equal(state.managementListInjected, true)
+        assert.equal(state.managementListInitialized, true)
 
-        // Simulate phase exit cooldown (normal branch clears managementListInjected).
+        // Simulate phase exit cooldown (normal branch clears managementListInitialized).
         state.cooldownPending = true
         state.phaseHadManagementTool = true
         state.lastExitTier = 2
         const mExit = [makeUserMessage("raw_exit")]
         insertPruneToolContext(state, makeConfig(), noopLogger, mExit)
-        assert.equal(state.managementListInjected, false, "re-armed on phase exit")
+        assert.equal(state.managementListInitialized, false, "re-armed on phase exit")
         assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
 })
@@ -502,7 +525,7 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         manageableIdMapFrozen: s.manageableIdMapFrozen,
         lastExitTier: s.lastExitTier,
         phaseHadManagementTool: s.phaseHadManagementTool,
-        managementListInjected: s.managementListInjected,
+        managementListInitialized: s.managementListInitialized,
         cliManagementOccurredLastStep: s.cliManagementOccurredLastStep,
     })
     const CANONICAL = {
@@ -517,7 +540,7 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         manageableIdMapFrozen: false,
         lastExitTier: null,
         phaseHadManagementTool: false,
-        managementListInjected: false,
+        managementListInitialized: false,
         cliManagementOccurredLastStep: false,
     }
 
@@ -530,7 +553,7 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         s.cooldownPending = true
         s.phaseHadManagementTool = true
         s.lastExitTier = 2
-        s.managementListInjected = true
+        s.managementListInitialized = true
         s.promotedCallIds.add("toolu_z")
         s.manageableIdMap.set("msg0001-aaaaaa", "toolu_z")
         s.manageableIdMapFrozen = true

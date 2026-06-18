@@ -104,7 +104,9 @@ export function createSessionState(): SessionState {
         resolvedMode: undefined,
         lastExitTier: null,
         phaseHadManagementTool: false,
-        managementListInjected: false,
+        managementListInitialized: false,
+        entryListLines: [],
+        entryListOverflow: "",
         cliManagementOccurredLastStep: false,
         // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
         manageableListSurfacedRefs: new Set<string>(),
@@ -189,7 +191,9 @@ export function resetSessionState(state: SessionState): void {
     state.resolvedMode = undefined
     state.lastExitTier = null
     state.phaseHadManagementTool = false
-    state.managementListInjected = false
+    state.managementListInitialized = false
+    state.entryListLines = []
+    state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
     // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
     state.manageableListSurfacedRefs = new Set<string>()

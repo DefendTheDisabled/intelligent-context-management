@@ -311,7 +311,7 @@ describe("C3 — authoritative manageable-map summary line", () => {
         state.phaseReason = "capacity-threshold"
         state.resolvedMode = "optimize"
         state.manageableIdMapFrozen = false
-        state.managementListInjected = false
+        state.managementListInitialized = false
         for (const id of callIds) {
             state.toolParameters.set(id, {
                 tool: "bash",

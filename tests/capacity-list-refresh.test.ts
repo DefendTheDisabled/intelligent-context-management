@@ -123,7 +123,7 @@ function setup(opts: {
     state.contextAwareness.managementPhaseActive = true
     state.contextAwareness.managementPhaseShown = true
     state.phaseReason = opts.phaseReason ?? "capacity-threshold"
-    state.managementListInjected = opts.listInjected ?? true
+    state.managementListInitialized = opts.listInjected ?? true
     state.manageableIdMapFrozen = opts.listInjected ?? true
     // Post-entry steps have the capacity nudge already primed (§E.6 co-injects it once at entry);
     // entry-step tests (listInjected:false) leave it false so the nudge fires realistically.
@@ -401,7 +401,7 @@ describe("(MF-B) new post-entry content wins cap slots over older overflow", () 
         state.contextAwareness.managementPhaseActive = true
         state.contextAwareness.managementPhaseShown = true
         state.phaseReason = "capacity-threshold"
-        state.managementListInjected = true
+        state.managementListInitialized = true
         state.manageableIdMapFrozen = true
         state.nudgePrimedThisPhase = true
         state.capacitySurfaceCounter = 6
@@ -532,5 +532,42 @@ describe("B4b: capacity delta/re-arm framing (not directives)", () => {
         assert.match(injected, REARM, "re-arm content present")
         assert.doesNotMatch(injected, /<system-reminder>/, "re-arm is NOT a directive")
         assert.doesNotMatch(injected, /ICM ·/, "re-arm has no ICM · prefix")
+    })
+})
+
+// ================================================================
+// B6 × capacity-list-refresh compose: the entry-frozen durable base (B6)
+// coexists with landed growth deltas — cooled refs surface via the delta path,
+// NOT the durable base. Base persists; delta still fires (NOT superseded).
+// ================================================================
+describe("B6 compose: durable base + landed growth delta", () => {
+    it("entry base persists durably while a cooled ref surfaces via the delta", () => {
+        // Entry: item 1 only → captured into the durable base (entryListLines).
+        const { state, messages } = setup({
+            toolIndices: [1],
+            mapEntries: [1],
+            surfaced: [],
+            listInjected: false,
+        })
+        state.managementPhaseEntryThisStep = true
+        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        assert.match(injectedText(messages), new RegExp(refOf(1)), "entry base item present")
+        assert.ok(state.managementListInitialized, "initialized after entry capture")
+
+        // Next step: item 2 cools into eligibility. The durable base (item 1) persists in U1; the
+        // landed delta surfaces item 2 in U2 — compose intact (base NOT superseded by growth).
+        state.toolParameters.set(cidOf(2), {
+            tool: "read",
+            parameters: { filePath: "/f/2" },
+            step: 0,
+            tokenCount: 100,
+        })
+        state.toolIdList.push(cidOf(2))
+        state.capacitySurfaceCounter = 6
+        const m2 = messagesFor([1, 2])
+        insertPruneToolContext(state, makeConfig(), noopLogger, m2)
+        const t2 = injectedText(m2)
+        assert.match(t2, new RegExp(refOf(1)), "durable base item 1 still present (B6)")
+        assert.match(t2, DELTA, "growth delta still fires for the cooled item (compose intact)")
     })
 })

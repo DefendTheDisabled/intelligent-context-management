@@ -153,9 +153,21 @@ export interface SessionState {
     lastExitTier: number | null
     /** True if at least one management tool succeeded during current management phase. Used for §3.6 cycle count. */
     phaseHadManagementTool: boolean
-    /** True once the manageable-items list has been injected for the current management phase.
-     *  Gates the list to inject ONCE at entry (§3.7/§13.4, B4) — phase-local, not persisted. */
-    managementListInjected: boolean
+    /** True once the entry build + entryListLines capture has completed for the current
+     *  management phase (B6). The capacity-list-refresh machinery uses this as the prerequisite
+     *  that the entry list exists before it appends/deltas. The base list itself now emits EVERY
+     *  management step (driven by managementPhaseActive + renderable candidates), not off this
+     *  flag. Phase-local, not persisted. (Renamed from managementListInjected.) */
+    managementListInitialized: boolean
+    /** B6: the entry-frozen manageable-items base — one rendered line per ref, captured at the
+     *  first base-list render (with the as-of-entry position hint frozen in). Re-rendered
+     *  byte-stably every management step (filtered through renderableCallID so managed/pruned/
+     *  evicted items drop off). Phase-local, not persisted. */
+    entryListLines: { ref: string; line: string }[]
+    /** B6: the entry-frozen capacity-phase overflow suffix ("+N more eligible …"), or "" when
+     *  there was no overflow at entry. Frozen for byte-stability (stale-but-stable, like the
+     *  position hint). Phase-local, not persisted. */
+    entryListOverflow: string
     /** True for one step after a successful `icm promote`. Consumed by the exit evaluation to
      *  reset the within-turn sunset counter without touching token-accounting flags (§3.5, C1).
      *  Per-step, not persisted. */

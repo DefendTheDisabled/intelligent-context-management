@@ -486,20 +486,62 @@ const buildManageableItemsList = (
     logger: Logger,
     messages: WithParts[],
 ): string => {
-    // §13.4: Freeze map at management phase entry. Build once per phase; promotions (icm promote)
-    // and — in capacity phases — append-only growth (growManageableIdMap) modify the map afterward.
-    // Uses explicit flag to distinguish "not yet built" from "built and legitimately empty."
-    if (!state.manageableIdMapFrozen) {
-        buildManageableIdMap(state, config, logger, messages)
-        state.manageableIdMapFrozen = true
+    // B6: capture the entry-frozen base ONCE per phase, then re-render it byte-stably every
+    // management step. The map is frozen by buildManageableIdMap; the rendered lines (with the
+    // as-of-entry position hint baked in) are snapshotted into entryListLines so the base is
+    // byte-identical across non-management steps. managementListInitialized marks capture-complete
+    // and is the capacity-list-refresh prerequisite.
+    if (!state.managementListInitialized) {
+        // §13.4: Freeze the map at entry. Promotions (icm promote) and — in capacity phases —
+        // append-only growth (growManageableIdMap) modify the MAP afterward; the entry-frozen
+        // BASE (entryListLines) is unaffected — growth surfaces via the landed delta path.
+        if (!state.manageableIdMapFrozen) {
+            buildManageableIdMap(state, config, logger, messages)
+            state.manageableIdMapFrozen = true
+        }
+        const candidates = collectDisplayCandidates(state, state.manageableIdMap.keys(), messages)
+
+        // CP-ICM-capacity-list-refresh (D7 + MF-C): the display cap is CAPACITY-SCOPED and pairs
+        // with Path-B surfacing (which paginates the capped-out overflow into view as the agent
+        // manages the top-N away). It applies ONLY when capacityListRefresh is on. optimize/reset
+        // phases stay UNCAPPED, so their entry list is byte-identical to the freeze.
+        const capScoped =
+            state.phaseReason === "capacity-threshold" &&
+            config.contextAwareness.capacityListRefresh !== false
+        const cap = capScoped ? (config.contextAwareness.manageableListCap ?? 40) : 0
+        const { shown, hidden } = applyDisplayCap(candidates, cap)
+
+        // Snapshot the rendered base — per ref, with the position hint frozen at entry (the line
+        // is captured verbatim, so formatPositionHint's per-step drift cannot churn it). In a
+        // capacity phase the entry set is the capped `shown` subset; capped-out overflow is
+        // surfaced by the landed delta/pagination path, not the durable base.
+        state.entryListLines = shown.map((c) => ({
+            ref: c.ref,
+            line: renderManageableLine(c, state, messages, config),
+        }))
+        state.entryListOverflow =
+            hidden > 0
+                ? `+${hidden} more eligible — eligibility map remains complete (target any by ref; compress handles ranges).`
+                : ""
+
+        // MF2: seed surfaced-refs with the DISPLAYED refs (capacity only) so the delta surfaces
+        // only genuinely-new (or capped-out) items, never re-lists the entry set.
+        if (capScoped) {
+            for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
+        }
+        state.managementListInitialized = true
     }
 
-    // Generate display list from the map (§13.4 display list filtering — managed/step-out items
-    // excluded by collectDisplayCandidates).
-    const candidates = collectDisplayCandidates(state, state.manageableIdMap.keys(), messages)
+    // B6: re-render the entry-frozen base, emitting only still-renderable refs (a managed/pruned/
+    // FIFO-evicted item drops off — that drop rides the management op's own cache invalidation).
+    // Surviving lines are byte-identical to entry → cache-safe across non-management steps.
+    const survivingLines: string[] = []
+    for (const { ref, line } of state.entryListLines) {
+        if (renderableCallID(state, ref)) survivingLines.push(line)
+    }
 
-    if (candidates.length === 0) {
-        // H1/E.5: Starvation guard — feedback when list is empty during management
+    if (survivingLines.length === 0) {
+        // H1/E.5: Starvation guard — every-step feedback when nothing remains eligible.
         if (state.contextAwareness.managementPhaseActive) {
             const promotionHint = config.contextAwareness.promotion.enabled
                 ? " Use the `icm promote <ref>` CLI command to make protected items eligible, or use compress for message-range management."
@@ -509,28 +551,9 @@ const buildManageableItemsList = (
         return ""
     }
 
-    // CP-ICM-capacity-list-refresh (D7 + MF-C): the display cap is CAPACITY-SCOPED and pairs with
-    // Path-B surfacing (which paginates the capped-out overflow into view as the agent manages the
-    // top-N away). It applies ONLY when capacityListRefresh is on — so capacityListRefresh:false =
-    // uncapped + no growth + no delta = exactly the pre-CP freeze (never capped-but-stranded).
-    // optimize/reset phases (no Path B) also stay UNCAPPED, leaving their entry list byte-identical
-    // to the freeze.
-    const capScoped =
-        state.phaseReason === "capacity-threshold" &&
-        config.contextAwareness.capacityListRefresh !== false
-    const cap = capScoped ? (config.contextAwareness.manageableListCap ?? 40) : 0
-    const { shown, hidden } = applyDisplayCap(candidates, cap)
-    const lines = shown.map((c) => renderManageableLine(c, state, messages, config))
-
-    // MF2: seed surfaced-refs with the DISPLAYED refs (capacity only) so the delta surfaces only
-    // genuinely-new (or capped-out) items, never re-lists the entry set.
-    if (capScoped) {
-        for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
-    }
-
-    let body = lines.join("\n")
-    if (hidden > 0) {
-        body += `\n+${hidden} more eligible — eligibility map remains complete (target any by ref; compress handles ranges).`
+    let body = survivingLines.join("\n")
+    if (state.entryListOverflow) {
+        body += `\n${state.entryListOverflow}`
     }
 
     return wrapManageableItems(
@@ -653,7 +676,7 @@ export const insertPruneToolContext = (
     // === CP-ICM-capacity-list-refresh: capacity-scoped map growth + surfacing decision ===
     // capacityActive: a capacity-threshold phase that is active and NOT exiting (MF7 — never on the
     // cooldown step). Default-on (undefined ⇒ enabled). Map growth is cache-neutral and runs once
-    // the entry list exists (managementListInjected); SURFACING additionally requires being above
+    // the entry list exists (managementListInitialized); SURFACING additionally requires being above
     // threshold (below it, the phase is exiting — nothing to surface for).
     const capacityRefreshEnabled = config.contextAwareness.capacityListRefresh !== false
     const capacityActive =
@@ -663,7 +686,7 @@ export const insertPruneToolContext = (
         !state.cooldownPending
     const capAboveThreshold =
         thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
-    if (capacityActive && state.managementListInjected && (pruneEnabled || distillEnabled)) {
+    if (capacityActive && state.managementListInitialized && (pruneEnabled || distillEnabled)) {
         growManageableIdMap(state, config, logger, messages)
     }
     // Unsurfaced = in the map, eligible, not yet DISPLAYED (MF2 — includes capped-out overflow).
@@ -671,7 +694,7 @@ export const insertPruneToolContext = (
     // toolParameters-presence check) so capacityHasNew cannot drift from what actually renders — a
     // FIFO-evicted entry no longer produces a phantom hasNew (which would self-sustain injection).
     const capacityUnsurfaced: string[] = []
-    if (capacityActive && state.managementListInjected) {
+    if (capacityActive && state.managementListInitialized) {
         for (const ref of state.manageableIdMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
             if (!renderableCallID(state, ref)) continue
@@ -688,7 +711,7 @@ export const insertPruneToolContext = (
     const capacitySurfaceDueThisStep =
         capacityActive &&
         capAboveThreshold &&
-        state.managementListInjected &&
+        state.managementListInitialized &&
         state.capacitySurfaceCounter >= surfaceInterval &&
         (capacityHasNew || state.capacityRearmCount < maxRearms)
 
@@ -936,16 +959,12 @@ export const insertPruneToolContext = (
 
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
 
-            // §3.7/§13.4 (B4): Manageable-items list injected ONCE at management phase entry,
-            // not re-injected each step. The frozen map supports compound-ref resolution for the
-            // whole phase; `icm promote` confirmations supplement the list when items are added.
-            // The starvation guard (E.5) likewise fires once at entry — it lives inside
-            // buildManageableItemsList, so gating the whole call+push covers it.
-            if (
-                pruneOrDistillEnabled &&
-                state.contextAwareness.managementPhaseActive &&
-                !state.managementListInjected
-            ) {
+            // §3.7/§13.4 (B6): the manageable-items base is DURABLE during management — emitted
+            // EVERY management step (not once at entry). buildManageableItemsList captures the
+            // entry-frozen set on its first call (setting managementListInitialized) and re-renders
+            // it byte-stably thereafter; the starvation guard (E.5) rides the same every-step
+            // emission. `icm promote` confirmations and the landed capacity delta supplement it.
+            if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
                 const manageableItemsList = buildManageableItemsList(
                     state,
                     config,
@@ -953,10 +972,9 @@ export const insertPruneToolContext = (
                     messages,
                 )
                 if (manageableItemsList) {
-                    // Route the list to U1 (byte-stable bucket), not the volatile U2 bucket.
+                    // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
                     u1ListContent = manageableItemsList
                 }
-                state.managementListInjected = true
             }
         }
     }
@@ -968,7 +986,7 @@ export const insertPruneToolContext = (
     // rate-limited standalone (new content, or the bounded content-less re-arm). Guarded
     // capacityActive (⇒ !cooldownPending) so it never fires on exit / in optimize-reset phases.
     let capacityEmitted = false
-    if (capacityActive && capAboveThreshold && state.managementListInjected) {
+    if (capacityActive && capAboveThreshold && state.managementListInitialized) {
         if (capacityHasNew && statusInjectThisStep) {
             const deltaNotice = buildCapacityDeltaNotice(state, config, messages, capacityUnsurfaced)
             if (deltaNotice) {

@@ -116,7 +116,7 @@ describe("F3a: manageable-items list position hints", () => {
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseEntryThisStep = true // entry step (status accompanies list, production-realistic)
         state.phaseReason = "optimization-checkpoint"
-        state.managementListInjected = false
+        state.managementListInitialized = false
         state.modelContextLimit = 1_000_000
         state.contextAwareness.usableCapacity = 1_000_000
         state.contextAwareness.lastTokenCount = 200_000
@@ -326,7 +326,7 @@ describe("post-excision: prune() unconditional; duplicates/errors route to manag
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseEntryThisStep = true
         state.phaseReason = "optimization-checkpoint"
-        state.managementListInjected = false
+        state.managementListInitialized = false
         state.modelContextLimit = 1_000_000
         state.contextAwareness.usableCapacity = 1_000_000
         state.contextAwareness.lastTokenCount = 200_000
@@ -414,7 +414,7 @@ describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))
         ls.contextAwareness.managementPhaseActive = true
         ls.managementPhaseEntryThisStep = true
         ls.phaseReason = "capacity-threshold"
-        ls.managementListInjected = false
+        ls.managementListInitialized = false
         ls.modelContextLimit = 1_000_000
         ls.contextAwareness.usableCapacity = 1_000_000
         ls.contextAwareness.lastTokenCount = 200_000

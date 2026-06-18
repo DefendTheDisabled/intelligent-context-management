@@ -94,7 +94,9 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.phaseHadManagementTool = false
     state.nudgePrimedThisPhase = false
     state.turnHadSuccessfulManagement = false
-    state.managementListInjected = false
+    state.managementListInitialized = false
+    state.entryListLines = []
+    state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
 
     // Step 3: Close assessment if active
