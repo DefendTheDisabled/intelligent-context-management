@@ -4,6 +4,8 @@ import { createSessionState } from "../lib/state/state.js"
 import { insertPruneToolContext } from "../lib/messages/inject.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { handleReset } from "../lib/commands/reset.js"
+import { isIgnoredUserMessage } from "../lib/messages/utils.js"
+import { getLastUserMessage } from "../lib/shared-utils.js"
 
 // ================================================================
 // CP-ICM-cache-injection-gating: event-gated context-status injection
@@ -128,7 +130,11 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
             STATUS,
             "no status on plain in-loop step",
         )
-        // No synthetic part appended at all (early return on empty contentParts).
+        // CP-ICM-injection-redesign (B5/§8.6): nothing is appended to the ASSISTANT message
+        // (the Session-30 "tool_use without tool_result" crash class). Post-activation the
+        // byte-stable phase indicator U1 now rides a separate trailing USER message (validated
+        // in the "Option-2 vehicle" suite below); there is no longer an empty-contentParts early
+        // return, but the assistant tail stays untouched.
         assert.equal(
             messages[1].parts.length,
             0,
@@ -719,5 +725,125 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         assert.match(injected, STATUS, "status accompanies the reset list (the M2 fix)")
         assert.match(injected, /<manageable-items>/, "reset manageable-items list injected")
         assert.equal(state.managementStatusDueThisStep, false, "status flag consumed after inject")
+    })
+})
+
+// ================================================================
+// Option-2 vehicle (CP-ICM-injection-redesign B1/B2/B4/B5/§8.6):
+// notices ride TWO trailing synthetic USER messages — U1 (byte-stable
+// phase indicator [+ list]) INNERMOST, U2 (event-gated volatile: status +
+// notices) AFTER. No `context_info` tool part; nothing on the assistant tail.
+// ================================================================
+describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
+    const allParts = (messages: any[]): any[] => messages.flatMap((m) => m.parts || [])
+
+    it("emits NO context_info tool part and NO <context-info> wrapper (B5)", () => {
+        const state = makeActivatedState(200_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseEntryThisStep = true
+        state.phaseReason = "optimization-checkpoint"
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.equal(
+            allParts(messages).some((p) => p.type === "tool" && p.tool === "context_info"),
+            false,
+            "no context_info tool part anywhere",
+        )
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            /<context-info>/,
+            "no <context-info> wrapper anywhere",
+        )
+        assert.equal(messages[1].parts.length, 0, "assistant tail untouched (B5)")
+    })
+
+    it("silent post-activation step: one byte-stable U1 (phase indicator), no volatile content", () => {
+        const run = () => {
+            const state = makeActivatedState(200_000)
+            const messages = inLoopMessages()
+            insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+            return messages
+        }
+        const a = run()
+        const b = run()
+        assert.equal(a.length, 3, "exactly one trailing message (U1) appended on a silent step")
+        const u1a = a[a.length - 1]
+        const u1b = b[b.length - 1]
+        assert.equal(u1a.info.role, "user", "U1 is a trailing USER message")
+        assert.match(collectInjectedText([u1a]), /WORK PHASE/, "U1 carries the phase indicator")
+        assert.doesNotMatch(collectInjectedText([u1a]), STATUS, "U1 carries no volatile status")
+        // Byte-stable: identical inputs → identical content AND ids (content-derived seed, M-2).
+        assert.equal(
+            collectInjectedText([u1a]),
+            collectInjectedText([u1b]),
+            "U1 text is byte-identical across identical steps",
+        )
+        assert.equal(u1a.info.id, u1b.info.id, "U1 message id is stable for stable content")
+        assert.equal(u1a.parts[0].id, u1b.parts[0].id, "U1 part id is stable for stable content")
+        assert.equal((u1a.parts[0] as any).synthetic, true, "U1 part is flagged synthetic")
+    })
+
+    it("event step: U1 (phase) INNERMOST, U2 (status + notice) AFTER; distinct ids (M-2)", () => {
+        const state = makeActivatedState(200_000)
+        state.assessmentCheckpointActive = true
+        state.assessmentStepCounter = 1
+        state.checkpointEpoch = 1
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.equal(messages.length, 4, "U1 + U2 appended ([user, assistant, U1, U2])")
+        const u1 = messages[2]
+        const u2 = messages[3]
+        assert.equal(u1.info.role, "user", "U1 is a user message")
+        assert.equal(u2.info.role, "user", "U2 is a user message")
+        // U1 = byte-stable phase indicator (with the · ASSESSMENT OPEN sub-state), no status.
+        assert.match(collectInjectedText([u1]), /ASSESSMENT OPEN/, "U1 = phase indicator sub-state")
+        assert.doesNotMatch(collectInjectedText([u1]), STATUS, "U1 carries no status")
+        assert.doesNotMatch(
+            collectInjectedText([u1]),
+            /ASSESSMENT CHECKPOINT/,
+            "the directive notice is NOT in U1",
+        )
+        // U2 = volatile: status line + the assessment-checkpoint directive notice.
+        assert.match(collectInjectedText([u2]), STATUS, "U2 carries the status line")
+        assert.match(collectInjectedText([u2]), /ASSESSMENT CHECKPOINT/, "U2 carries the notice")
+        // M-2: distinct message + part ids (distinct icm-u1:/icm-u2: seed namespaces).
+        assert.notEqual(u1.info.id, u2.info.id, "U1/U2 have distinct message ids")
+        assert.notEqual(u1.parts[0].id, u2.parts[0].id, "U1/U2 have distinct part ids")
+    })
+
+    it("M-3: ICM never re-selects its own injected messages; base = real user message", () => {
+        const state = makeActivatedState(200_000)
+        state.isNewTurnThisStep = true // event step → both U1 and U2
+        const messages = inLoopMessages()
+        const realUser = messages[0]
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        for (let i = 2; i < messages.length; i++) {
+            assert.equal(
+                isIgnoredUserMessage(messages[i]),
+                true,
+                "an all-synthetic injected message is ignored by ICM selectors",
+            )
+        }
+        assert.equal(
+            getLastUserMessage(messages)?.info.id,
+            realUser.info.id,
+            "getLastUserMessage resolves the real user message, never an ICM injection",
+        )
+    })
+
+    it("management entry: list rides U1 (with phase indicator); status rides U2", () => {
+        const state = makeActivatedState(200_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseEntryThisStep = true
+        state.phaseReason = "optimization-checkpoint"
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.equal(messages.length, 4, "U1 + U2 appended")
+        const u1Text = collectInjectedText([messages[2]])
+        assert.match(u1Text, /MANAGEMENT PHASE/, "U1 carries the phase indicator")
+        assert.match(u1Text, /<manageable-items>/, "U1 carries the manageable-items list surface")
+        const u2Text = collectInjectedText([messages[3]])
+        assert.match(u2Text, STATUS, "U2 carries the status line")
+        assert.doesNotMatch(u2Text, /<manageable-items>/, "the list is NOT in U2")
     })
 })

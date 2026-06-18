@@ -15,11 +15,6 @@ const generateStableId = (prefix: string, seed: string): string => {
     return `${prefix}_${hash}`
 }
 
-const isGeminiModel = (modelID: string): boolean => {
-    const lowerModelID = modelID.toLowerCase()
-    return lowerModelID.includes("gemini")
-}
-
 export const rejectsTextParts = (modelID: string): boolean => {
     const lowerModelID = modelID.toLowerCase()
     return lowerModelID.includes("claude")
@@ -54,6 +49,11 @@ export const createSyntheticUserMessage = (
                 messageID: messageId,
                 type: "text" as const,
                 text: content,
+                // M-3 (CP-ICM-injection-redesign): flag ICM-built user messages synthetic so
+                // ICM selectors skip them (isIgnoredUserMessage) and core excludes them from
+                // its "first real user message" logic. Synthetic text parts still serialize to
+                // the model (core's own reminders use the same flag).
+                synthetic: true,
             },
         ],
     }
@@ -74,45 +74,6 @@ export const createSyntheticTextPart = (
         messageID: userInfo.id,
         type: "text" as const,
         text: content,
-    }
-}
-
-export const createSyntheticToolPart = (
-    baseMessage: WithParts,
-    content: string,
-    modelID: string,
-    stableSeed?: string,
-) => {
-    const userInfo = baseMessage.info as UserMessage
-    const now = Date.now()
-
-    const seed = stableSeed?.trim() || userInfo.id
-    const partId = generateStableId("prt_icm_tool", seed)
-    const callId = generateStableId("call_icm_tool", seed)
-
-    // Gemini requires thoughtSignature bypass to accept synthetic tool parts
-    const toolPartMetadata: Record<string, unknown> = isGeminiModel(modelID)
-        ? {
-              google: { thoughtSignature: "skip_thought_signature_validator" },
-              vertex: { thoughtSignature: "skip_thought_signature_validator" },
-          }
-        : {}
-
-    return {
-        id: partId,
-        sessionID: userInfo.sessionID,
-        messageID: userInfo.id,
-        type: "tool" as const,
-        callID: callId,
-        tool: "context_info",
-        state: {
-            status: "completed" as const,
-            input: {},
-            output: content,
-            title: "Context Info",
-            metadata: toolPartMetadata,
-            time: { start: now, end: now },
-        },
     }
 }
 
@@ -279,13 +240,20 @@ export const isIgnoredUserMessage = (message: WithParts): boolean => {
         return true
     }
 
+    // A message is "ignored" by ICM's selectors when every part is flagged `.ignored`, OR
+    // (M-3, CP-ICM-injection-redesign) every part is `.synthetic`. ICM's own injected messages
+    // (U1/U2) and compress summaries are all-synthetic, so this guarantees ICM selectors
+    // (getLastUserMessage / base capture) never re-select ICM's own injected messages. This is
+    // function-level only: it does not set `.ignored` and does not affect serialization
+    // (synthetic parts still reach the model).
+    let allIgnored = true
+    let allSynthetic = true
     for (const part of parts) {
-        if (!(part as any).ignored) {
-            return false
-        }
+        if (!(part as any).ignored) allIgnored = false
+        if (!(part as any).synthetic) allSynthetic = false
     }
 
-    return true
+    return allIgnored || allSynthetic
 }
 
 export const findMessageIndex = (messages: WithParts[], messageId: string): number => {

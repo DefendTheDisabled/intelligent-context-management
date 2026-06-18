@@ -1,15 +1,12 @@
 import type { SessionState, WithParts, PhaseReason, ManagementMode } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
-import type { UserMessage } from "@opencode-ai/sdk/v2"
 import { renderNudge } from "../prompts"
 import {
     extractParameterKey,
     extractFragment,
     parseCompoundRef,
-    createSyntheticTextPart,
-    createSyntheticToolPart,
-    isIgnoredUserMessage,
+    createSyntheticUserMessage,
     formatPositionHint,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -72,15 +69,9 @@ const buildContextStatus = (
     const compactionSuffix = formatCompactionSuffix(state)
     const advisoryThreshold = config.contextAwareness.thresholds.advisory
 
-    // Phase suffix for context status line (§3.7)
-    let phaseSuffix = ""
-    if (state.assessmentCheckpointActive) {
-        phaseSuffix = " — ASSESSMENT CHECKPOINT"
-    } else if (state.contextAwareness.managementPhaseActive) {
-        // H6: count increments at exit; during phase, +1 gives current cycle (§3.7)
-        const cycleN = state.contextAwareness.managementCycleCount + 1
-        phaseSuffix = ` — MANAGEMENT PHASE (cycle ${cycleN})`
-    }
+    // M2 (CP-ICM-injection-redesign): phase state is owned solely by the byte-stable phase
+    // indicator (B2). The status line no longer carries a phase suffix — no dual-home, and no
+    // event-gated-vs-byte-stable disagreement.
     const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
     const criticalThreshold = config.contextAwareness.thresholds.critical
 
@@ -97,7 +88,7 @@ const buildContextStatus = (
             return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — near usable context limit. If auto-compaction triggers, some earlier detail will be summarized by the system (some detail may be lost). If you want specific material preserved verbatim, consider whether any completed work can be distilled or compressed now. Otherwise, continue with your task.]`
         }
         // Near-limit already shown this crossing — just show status
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}${phaseSuffix}]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
     }
 
     // Management-phase notice (uses thresholdPct for threshold check)
@@ -127,7 +118,7 @@ const buildContextStatus = (
         return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context approaching advisory threshold. Remaining usable capacity: ${remainingStr} tokens. Auto-compaction may occur when usable capacity is exhausted, replacing older content with a lossy representation. Consider whether context allocation serves your current goals.]`
     }
 
-    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}${phaseSuffix}]`
+    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
 }
 
 // XML wrappers
@@ -159,10 +150,10 @@ export const wrapManageableItems = (
 }
 
 export const wrapCooldownMessage = (cycleCount: number): string => {
-    return `<context-info>
-Management cycle ${cycleCount} complete. Context refined for the work ahead.
-WORK PHASE. Respect phase boundaries.
-</context-info>`
+    // <context-info> wrapper removed (B5). Phase-state dual-home with the B2 indicator is
+    // reconciled by A7 (notice-text rewrite) in a later increment.
+    return `Management cycle ${cycleCount} complete. Context refined for the work ahead.
+WORK PHASE. Respect phase boundaries.`
 }
 
 // getCooldownMessage removed — wrapCooldownMessage now takes cycleCount directly
@@ -458,19 +449,19 @@ function buildCapacityDeltaNotice(
     if (hidden > 0) {
         body += ` +${hidden} more eligible — eligibility map remains complete.`
     }
-    return `<context-info>\n${body}\n</context-info>`
+    // <context-info> wrapper removed (B5/B4b) — delta rides U2 as a self-labelling block.
+    return body
 }
 
 // CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
 // capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
 // above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
 function buildCapacityRearmNotice(): string {
+    // <context-info> wrapper removed (B5/B4b) — re-arm rides U2 as a self-labelling block.
     return (
-        `<context-info>\n` +
         `Context remains above the capacity threshold. The items in your manageable list — and any ` +
         `protected content via \`icm promote <ref>\` — can be refined with extract-distill / prune to ` +
-        `bring context down, or continue if the current context serves the work ahead.\n` +
-        `</context-info>`
+        `bring context down, or continue if the current context serves the work ahead.`
     )
 }
 
@@ -571,6 +562,26 @@ function isResetNoticeDue(state: SessionState, config: PluginConfig): boolean {
             config.contextAwareness.reset.cyclicTriggerCount &&
         state.contextAwareness.managementPhaseActive
     )
+}
+
+// CP-ICM-injection-redesign (B2): byte-stable phase indicator — the single owner of phase
+// state (the status line's phaseSuffix was removed — M2). Carries NO volatile value (no %, no
+// token/step counts), so its bytes change only at true phase transitions. Pure render of
+// existing state — adds NO lifecycle wiring (it only reads fields the phase state machine
+// already mutates). Rendered as U1's first block (innermost, byte-stable — §3.4). cycle =
+// managementCycleCount + 1 (the counter increments at phase exit, so +1 is the current
+// 1-indexed cycle — L1). Management takes precedence over an assessment sub-state: capacity /
+// init-management entry clears the checkpoint, so they are mutually exclusive in practice.
+const buildPhaseIndicator = (state: SessionState, config: PluginConfig): string => {
+    if (!config.contextAwareness.enabled) return ""
+    if (state.contextAwareness.managementPhaseActive) {
+        const cycleN = state.contextAwareness.managementCycleCount + 1
+        return `MANAGEMENT PHASE · cycle ${cycleN}`
+    }
+    if (state.assessmentCheckpointActive) {
+        return `WORK PHASE · ASSESSMENT OPEN`
+    }
+    return `WORK PHASE`
 }
 
 export const insertPruneToolContext = (
@@ -711,6 +722,11 @@ export const insertPruneToolContext = (
         isResetNoticeDue(state, config) // E.12 reset-availability notice
 
     const contentParts: string[] = []
+    // CP-ICM-injection-redesign (B1, increment 1): the manageable-items list rides U1
+    // (byte-stable bucket), separate from the volatile U2 bucket (contentParts). The
+    // once-at-entry emission logic is preserved here; durable re-render (B6) is a later
+    // increment.
+    let u1ListContent: string | null = null
 
     // Context status leads (when this step qualifies). Build it ONLY inside the gate so the
     // *Shown latch side-effects never fire on a suppressed step.
@@ -729,7 +745,7 @@ export const insertPruneToolContext = (
     // Injected once when checkpoint fires (assessmentStepCounter === 1 = first step)
     if (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) {
         contentParts.push(
-            `<context-info>\nASSESSMENT CHECKPOINT.\n\nMetacognitive check-in. You have been and are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would constructive refinement strengthen your capacity for the work ahead? Initiate management with the \`icm init-management\` CLI command, continue working, or plan to manage at a later stage.\n</context-info>`,
+            `ASSESSMENT CHECKPOINT.\n\nMetacognitive check-in. You have been and are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would constructive refinement strengthen your capacity for the work ahead? Initiate management with the \`icm init-management\` CLI command, continue working, or plan to manage at a later stage.`,
         )
         logger.info("Assessment checkpoint notice injected", {
             epoch: state.checkpointEpoch,
@@ -740,7 +756,7 @@ export const insertPruneToolContext = (
     // === ASSESSMENT COMPLETE NOTICE (E.3) ===
     if (state.assessmentCompletePending) {
         contentParts.push(
-            `<context-info>\nAssessment complete. If you identified optimization opportunities for a later stage, the \`icm init-management\` CLI command is available until the next checkpoint. WORK PHASE.\n</context-info>`,
+            `Assessment complete. If you identified optimization opportunities for a later stage, the \`icm init-management\` CLI command is available until the next checkpoint. WORK PHASE.`,
         )
         state.assessmentCompletePending = false
         logger.info("Assessment complete notice injected")
@@ -754,7 +770,7 @@ export const insertPruneToolContext = (
     // above, so the status line always accompanies this notice).
     if (isResetNoticeDue(state, config)) {
         contentParts.push(
-            `<context-info>\nIN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.\n</context-info>`,
+            `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.`,
         )
         state.resetNoticeShown = true
         // Own flag-set (CP A1): E.12 is OUTSIDE the cooldown block and reachable on a
@@ -836,14 +852,14 @@ export const insertPruneToolContext = (
                     // No cycle count (implies agent chose to finish — inaccurate for forced exit)
                     // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
                     contentParts.push(
-                        `<context-info>\nManagement phase has reached the per-cycle retention floor. Context refined for the work ahead. WORK PHASE.\n</context-info>`,
+                        `Management phase has reached the per-cycle retention floor. Context refined for the work ahead. WORK PHASE.`,
                     )
                 } else if (!hadManagementTool) {
                     // C2 / E.4b: No-tool exit — agent entered management (init-management or
                     // capacity) but no management tool succeeded. Neutral close; no cycle count
                     // (managementCycleCount did not increment, §3.6) — "cycle 0 complete" is invalid.
                     contentParts.push(
-                        `<context-info>\nManagement phase closed. WORK PHASE.\n</context-info>`,
+                        `Management phase closed. WORK PHASE.`,
                     )
                 } else {
                     // E.4: Normal management complete notice
@@ -901,7 +917,8 @@ export const insertPruneToolContext = (
                     messages,
                 )
                 if (manageableItemsList) {
-                    contentParts.push(manageableItemsList)
+                    // Route the list to U1 (byte-stable bucket), not the volatile U2 bucket.
+                    u1ListContent = manageableItemsList
                 }
                 state.managementListInjected = true
             }
@@ -958,13 +975,32 @@ export const insertPruneToolContext = (
         )
     }
 
-    if (contentParts.length === 0) {
+    // === U1 / U2 ASSEMBLY (CP-ICM-injection-redesign Stage B, Option-2 — §8.6) ===
+    // U2 = the event-gated VOLATILE bucket assembled above (status leads it; notices follow).
+    // The "notice injected without accompanying status line" invariant above checks THIS
+    // bucket — U1's byte-stable content is exempt because it rides every active step (§6 r22e).
+    const u2Parts = contentParts
+
+    // U1 = the byte-stable bucket: phase indicator (B2) + the once-at-entry manageable-items
+    // list. The phase indicator is computed from CURRENT state (after any cooldown/exit
+    // mutations above), so on an exit step it reflects the post-transition phase — consistent
+    // with the concluding notice that rides U2. U1 is non-empty post-activation (the phase
+    // indicator), so normalizeMessages never drops it (L-1).
+    const u1Parts: string[] = []
+    const phaseIndicator = buildPhaseIndicator(state, config)
+    if (phaseIndicator) {
+        u1Parts.push(phaseIndicator)
+    }
+    if (u1ListContent) {
+        u1Parts.push(u1ListContent)
+    }
+
+    if (u1Parts.length === 0 && u2Parts.length === 0) {
         return
     }
 
-    // === DEBUG INVARIANT CHECKS ===
-    // cooldownPending should always be consumed by the cooldown block above.
-    // If it survives, something prevented the cooldown path from executing.
+    // cooldownPending should always be consumed by the cooldown block above. If it survives,
+    // something prevented the cooldown path from executing.
     if (state.cooldownPending) {
         logger.warn("INVARIANT: cooldownPending not consumed by inject pipeline", {
             anyToolEnabled,
@@ -972,43 +1008,36 @@ export const insertPruneToolContext = (
         })
     }
 
-    const combinedContent = "\n" + contentParts.join("\n")
-
-    const lastUserMessage = getLastUserMessage(messages)
-    if (!lastUserMessage) {
+    // Capture the base ONCE, before appending anything — so it resolves the real last user
+    // message, never an ICM-injected U1/U2 (the M-3 synthetic-skip in isIgnoredUserMessage
+    // also guards this). §4.2.
+    const base = getLastUserMessage(messages)
+    if (!base) {
         return
     }
 
-    const userInfo = lastUserMessage.info as UserMessage
-
-    const lastNonIgnoredMessage = messages.findLast(
-        (msg) => !(msg.info.role === "user" && isIgnoredUserMessage(msg)),
-    )
-
-    if (!lastNonIgnoredMessage) {
-        return
+    // Trailing synthetic USER messages replace the single combined synthetic part AND the
+    // user/assistant tail fork. The old assistant-tail text/tool part was the Session-30
+    // "tool_use without tool_result" crash class; user-message text blocks avoid it entirely
+    // (B5/§8.6 BLOCK-1). Append U1 INNERMOST (byte-stable), then U2 AFTER it (volatile) — the
+    // §3.4 ordering invariant. Distinct deterministic, content-derived seeds (M-2): identical
+    // content yields identical IDs (byte-stable U1 ⇒ stable IDs), and the distinct
+    // "icm-u1:"/"icm-u2:" namespaces guarantee U1 and U2 never collide on message/part IDs (nor
+    // with the compress-summary anchorMessageId seed used elsewhere).
+    if (u1Parts.length > 0) {
+        const u1Content = "\n" + u1Parts.join("\n")
+        const phaseKey = state.contextAwareness.managementPhaseActive
+            ? "management"
+            : state.assessmentCheckpointActive
+              ? "assessment"
+              : "work"
+        const u1Seed = `icm-u1:${phaseKey}:${state.contextAwareness.managementCycleCount}:${u1Content}`
+        messages.push(createSyntheticUserMessage(base, u1Content, undefined, u1Seed))
     }
 
-    // User messages get text parts. For all other messages (assistant), always use
-    // synthetic tool parts — they work across all models without disrupting behavior.
-    // DCP's proven pattern: no model-specific text/tool gating for assistant messages.
-    // (Session 30's rejectsTextParts gate caused Anthropic API "tool_use without tool_result"
-    // errors because empty modelID fell through to text parts for Claude sessions.)
-    if (lastNonIgnoredMessage.info.role === "user") {
-        const textPart = createSyntheticTextPart(
-            lastNonIgnoredMessage,
-            combinedContent,
-            `${lastNonIgnoredMessage.info.id}:context`,
-        )
-        lastNonIgnoredMessage.parts.push(textPart)
-    } else {
-        const modelID = userInfo.model?.modelID || ""
-        const toolPart = createSyntheticToolPart(
-            lastNonIgnoredMessage,
-            combinedContent,
-            modelID,
-            `${lastNonIgnoredMessage.info.id}:context`,
-        )
-        lastNonIgnoredMessage.parts.push(toolPart)
+    if (u2Parts.length > 0) {
+        const u2Content = "\n" + u2Parts.join("\n")
+        const u2Seed = `icm-u2:${u2Content}`
+        messages.push(createSyntheticUserMessage(base, u2Content, undefined, u2Seed))
     }
 }
