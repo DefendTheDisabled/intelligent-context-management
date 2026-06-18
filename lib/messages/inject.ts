@@ -1,7 +1,6 @@
 import type { SessionState, WithParts, PhaseReason, ManagementMode } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
-import { renderNudge } from "../prompts"
 import {
     extractParameterKey,
     extractFragment,
@@ -100,7 +99,11 @@ const buildContextStatus = (
         state.contextAwareness.managementPhaseShown = true
         state.contextAwareness.advisoryShown = true // suppress advisory if management-phase fires
 
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — MANAGEMENT PHASE. At a natural pause in your current work, review the manageable-items list and refine your context for the work ahead — immediate task, expected follow-on, session/project goals.\n\nIf you cannot state the work ahead, defer management. If you're mid-task, continue — management is most productive at breakpoints.\n\n- Prune what dilutes signal (build outputs, confirmations, file listings)\n- Distill what informs your decisions into coherent synthesis\n- Compress trajectory-complete ranges into forward-serving synthesis\n- Preserve what you will need\n\nIf everything already serves the work ahead, no management needed.]`
+        // M2/B4 (Pass 2b): the management-entry imperative moved to the standalone
+        // management-entry directive (fires on managementPhaseEntryThisStep). The status stays a
+        // PLAIN bracket; the latch set above still gates the status-injection event
+        // (thresholdStatusDue reads managementPhaseShown) and preserves re-fire-on-settle (H1).
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -126,23 +129,19 @@ export const wrapManageableItems = (
     content: string,
     inManagementCycle: boolean,
     phaseReason?: PhaseReason,
-    mode?: ManagementMode | string,
+    _mode?: ManagementMode | string,
 ): string => {
+    // Pass 2b: the header sits above the DURABLE base every management step (B6), so it is a
+    // minimal, byte-stable LABEL only. The entry imperative (orient to purpose, plan, apply
+    // Context Optimization) now lives in the standalone management-entry directive (A7) — not
+    // here, so it is not duplicated and does not churn per step. Phase STATE lives in the U1
+    // phase indicator (M2); the reset note is list-scope info (what is eligible), not phase state.
     let header: string
     if (inManagementCycle) {
-        if (phaseReason === "in-session-reset") {
-            // E.12b: In-session reset management phase header
-            header = `MANAGEMENT PHASE (in-session reset). All context eligible. Hard floor suspended.`
-        } else if (phaseReason === "optimization-checkpoint") {
-            // E.2: Optimization-checkpoint entry
-            header = `MANAGEMENT PHASE. Orient to your trajectory — what you are working on, what follows, and what the session serves. With care and circumspection, *thoughtfully* plan your context refinement for the work ahead.`
-        } else if (phaseReason === "capacity-threshold" && mode === "optimize") {
-            // E.2: Capacity-threshold entry in mode-optimize
-            header = `MANAGEMENT PHASE — capacity threshold reached. Orient to your trajectory — what you are working on, what follows, and what the session serves. With care and circumspection, *thoughtfully* plan your context refinement for the work ahead.`
-        } else {
-            // Existing mode-cyclic header (or null phaseReason for v1 compat)
-            header = `MANAGEMENT PHASE. Review remaining items against the work ahead. Orient to purpose before managing.`
-        }
+        header =
+            phaseReason === "in-session-reset"
+                ? `Manageable items — in-session reset: all context eligible, hard floor suspended.`
+                : `Manageable items — extract-distill or prune by ref; compress handles ranges.`
     } else {
         header = `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
     }
@@ -938,23 +937,21 @@ export const insertPruneToolContext = (
             // violating §3.9.
             markPersistPending(state, "phase-exit-cooldown")
         } else {
-            // §E.6 Nudge co-injection: when advisory = 0 and capacity threshold
-            // triggered management, inject nudge as preliminary priming before
-            // the manageable-items list.
-            if (
-                config.contextAwareness.thresholds.advisory === 0 &&
-                state.contextAwareness.managementPhaseActive &&
-                state.phaseReason === "capacity-threshold" &&
-                !state.nudgePrimedThisPhase
-            ) {
-                const nudgeFlags = {
-                    prune: pruneEnabled,
-                    distill: distillEnabled,
-                    compress: compressEnabled,
-                }
-                // A7/B3: nudge language unchanged (per scope), moved onto the directive vehicle.
-                contentParts.push(wrapDirective(renderNudge(nudgeFlags)))
-                state.nudgePrimedThisPhase = true
+            // A7/B3 (Pass 2b): the standalone "Entering management" directive — the SINGLE entry
+            // imperative (folds in the former cyclic nudge so they never stack). Fires ONCE at
+            // management-phase entry (managementPhaseEntryThisStep); thereafter the durable list
+            // (B6) + the U1 phase indicator (B2) carry the standing state, so it does not repeat
+            // per step. The `— capacity` label distinguishes capacity-pressure entry from
+            // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
+            if (state.managementPhaseEntryThisStep) {
+                const entryCycleN = state.contextAwareness.managementCycleCount + 1
+                const capacityLabel =
+                    state.phaseReason === "capacity-threshold" ? " — capacity" : ""
+                contentParts.push(
+                    wrapDirective(
+                        `MANAGEMENT PHASE — cycle ${entryCycleN}${capacityLabel}. Management tools are licensed. Orient to purpose, Plan, then apply Context Optimization: choose by reach and manage in conservation order. When the next operation would degrade your context rather than improve it, the phase is complete.`,
+                    ),
+                )
             }
 
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled

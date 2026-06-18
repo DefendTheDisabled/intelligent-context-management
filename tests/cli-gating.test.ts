@@ -458,6 +458,14 @@ describe("manageable-items base durable during management (B6)", () => {
         const base1 = collectInjectedText(m1)
         assert.match(base1, /<manageable-items>/, "base injected at entry")
         assert.match(base1, /msg0001-/, "entry ref present in the base")
+        // Pass 2b: the list header is a minimal byte-stable LABEL — no entry guidance (that lives
+        // in the management-entry directive now).
+        assert.match(base1, /Manageable items —/, "minimal list header label")
+        assert.doesNotMatch(
+            base1,
+            /Orient to your trajectory|Review remaining items/,
+            "no entry guidance duplicated in the header (moved to the directive)",
+        )
         assert.equal(state.managementListInitialized, true, "initialized after first render")
 
         // B6: the subsequent management step RE-RENDERS the durable base (not once-at-entry), and

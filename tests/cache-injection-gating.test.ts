@@ -323,10 +323,13 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on the crossing step")
-        assert.match(
+        // Pass 2b: the management-entry imperative moved to the standalone directive; the
+        // management-tier STATUS is now a plain bracket. The latch (asserted below) is the
+        // evidence the management-tier branch fired on the crossing.
+        assert.doesNotMatch(
             injected,
-            /MANAGEMENT PHASE\. At a natural pause/,
-            "management-phase notice fires (PRIMARY trigger)",
+            /At a natural pause/,
+            "no embedded entry imperative in the status (moved to the directive)",
         )
         assert.equal(
             state.contextAwareness.managementPhaseShown,
@@ -373,10 +376,13 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         state.contextAwareness.lastUsagePct = 92
         const m2 = inLoopMessages()
         insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, m2)
-        assert.match(
-            collectInjectedText(m2),
-            /MANAGEMENT PHASE\. At a natural pause/,
-            "notice still fires after a suppressed step",
+        // Pass 2b: the management-tier branch still fires (latch flips) after a suppressed step;
+        // the status is a plain bracket (the entry imperative is in the directive).
+        assert.match(collectInjectedText(m2), STATUS, "status injected after the suppressed step")
+        assert.equal(
+            state.contextAwareness.managementPhaseShown,
+            true,
+            "management-tier latch consumed on the crossing step (the branch fired)",
         )
     })
 
@@ -446,11 +452,9 @@ describe("H1: direct-to-critical entry does not reintroduce per-step injection (
         insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on settle-down")
-        assert.match(
-            injected,
-            /MANAGEMENT PHASE\. At a natural pause/,
-            "management-phase notice finally fires",
-        )
+        // Pass 2b: the management-tier branch fires (latch flips) on settle-down; status is a
+        // plain bracket (imperative → directive).
+        assert.doesNotMatch(injected, /At a natural pause/, "no embedded entry imperative in status")
         assert.equal(state.contextAwareness.managementPhaseShown, true, "management latch now set")
     })
 })
@@ -936,6 +940,81 @@ describe("B6 boundary: no manageable-items at the assessment checkpoint", () => 
             collectInjectedText(messages),
             /<manageable-items>/,
             "no manageable-items list at the assessment checkpoint (merit-blinded, §6.4)",
+        )
+    })
+})
+
+// ================================================================
+// Pass 2b: standalone "Entering management" directive (A7) — the SINGLE entry
+// imperative. Status is a plain bracket; the former cyclic nudge is folded in.
+// ================================================================
+describe("Pass 2b: management-entry directive", () => {
+    const SYSREMINDER = /<system-reminder>/
+
+    it("fires once at entry (agent-initiated) with no — capacity label", () => {
+        const state = makeActivatedState(200_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseEntryThisStep = true
+        state.phaseReason = "optimization-checkpoint"
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(
+            injected,
+            /ICM · MANAGEMENT PHASE — cycle 1\. Management tools are licensed/,
+            "agent-initiated entry directive fires",
+        )
+        assert.doesNotMatch(injected, /— capacity/, "no — capacity label for agent-initiated entry")
+    })
+
+    it("fires once at entry (capacity) with the — capacity label; status is a plain bracket", () => {
+        const state = makeActivatedState(920_000) // capacity
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseEntryThisStep = true
+        state.phaseReason = "capacity-threshold"
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(
+            injected,
+            /ICM · MANAGEMENT PHASE — cycle 1 — capacity\. Management tools are licensed/,
+            "capacity entry directive fires with the — capacity label",
+        )
+        assert.match(injected, STATUS, "plain status bracket present")
+        assert.doesNotMatch(injected, /At a natural pause/, "no embedded entry imperative in status")
+    })
+
+    it("does NOT fire on a subsequent management step", () => {
+        const state = makeActivatedState(200_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseEntryThisStep = false // subsequent step
+        state.managementListInitialized = true
+        state.phaseReason = "optimization-checkpoint"
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            /Management tools are licensed/,
+            "entry directive does not repeat on a non-entry management step",
+        )
+    })
+
+    it("cyclic capacity entry: a SINGLE entry directive (the folded-in nudge does not stack)", () => {
+        const state = makeActivatedState(920_000)
+        state.resolvedMode = "cyclic"
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseEntryThisStep = true
+        state.phaseReason = "capacity-threshold"
+        // makeConfig default advisory=0 — the OLD cyclic-nudge condition. Post-2b: no separate nudge.
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        const directiveCount = (injected.match(new RegExp(SYSREMINDER, "g")) ?? []).length
+        assert.equal(directiveCount, 1, "exactly one directive at entry (no nudge stack)")
+        assert.match(
+            injected,
+            /Management tools are licensed/,
+            "the single directive is the entry directive",
         )
     })
 })
