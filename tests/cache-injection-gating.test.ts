@@ -201,7 +201,11 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies E.3")
-        assert.match(injected, /Assessment complete/, "E.3 notice present")
+        assert.match(
+            injected,
+            /ASSESSMENT CHECKPOINT CLOSED/,
+            "E.3 → concluding variant (b) present",
+        )
     })
 
     it("cooldown / phase exit (E.4) → status + cooldown notice", () => {
@@ -215,7 +219,7 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies cooldown")
-        assert.match(injected, /Management cycle 1 complete/, "E.4 cooldown notice present")
+        assert.match(injected, /Management complete/, "E.4 → concluding variant (a) present")
     })
 
     it("E.12 reset-notice due → status + E.12 notice", () => {
@@ -845,5 +849,68 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         const u2Text = collectInjectedText([messages[3]])
         assert.match(u2Text, STATUS, "U2 carries the status line")
         assert.doesNotMatch(u2Text, /<manageable-items>/, "the list is NOT in U2")
+    })
+})
+
+// ================================================================
+// Directive framing (CP-ICM-injection-redesign A7/B3): imperative notices
+// render as <system-reminder> blocks prefixed `ICM ·` within U2. The status
+// line and the informational capacity re-arm are NOT directives.
+// ================================================================
+describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
+    const SYSREMINDER = /<system-reminder>/
+    const ICM_PREFIX = /ICM ·/
+
+    it("E.1 assessment checkpoint is a <system-reminder> directive prefixed ICM ·", () => {
+        const state = makeActivatedState(200_000)
+        state.assessmentCheckpointActive = true
+        state.assessmentStepCounter = 1
+        state.checkpointEpoch = 1
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(injected, SYSREMINDER, "E.1 wrapped in <system-reminder>")
+        assert.match(
+            injected,
+            /ICM · ASSESSMENT CHECKPOINT\. Stop and assess/,
+            "E.1 is an ICM · function-call directive",
+        )
+    })
+
+    it("E.3 concluding variant (b) is an ICM · directive", () => {
+        const state = makeActivatedState(200_000)
+        state.assessmentCompletePending = true
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.match(
+            collectInjectedText(messages),
+            /ICM · ASSESSMENT CHECKPOINT CLOSED\. No management this interval/,
+            "E.3 → variant (b) directive",
+        )
+    })
+
+    it("E.4 concluding variant (a) is an ICM · directive with no cycle count", () => {
+        const state = makeActivatedState(200_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.cooldownPending = true
+        state.phaseHadManagementTool = true
+        state.lastExitTier = 2
+        state.phaseReason = "optimization-checkpoint"
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(injected, /ICM · WORK PHASE\. Management complete/, "E.4 → variant (a) directive")
+        assert.doesNotMatch(injected, /Management cycle \d+ complete/, "no cycle count in variant (a)")
+    })
+
+    it("the status line is NOT a directive (turn-start, status only)", () => {
+        const state = makeActivatedState(200_000)
+        state.isNewTurnThisStep = true
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(injected, STATUS, "status present at turn start")
+        assert.doesNotMatch(injected, SYSREMINDER, "status is not a <system-reminder>")
+        assert.doesNotMatch(injected, ICM_PREFIX, "status has no ICM · prefix")
     })
 })

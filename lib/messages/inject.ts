@@ -149,11 +149,23 @@ export const wrapManageableItems = (
     return `<manageable-items>\n${header}\n${content}\n</manageable-items>`
 }
 
-export const wrapCooldownMessage = (cycleCount: number): string => {
-    // <context-info> wrapper removed (B5). Phase-state dual-home with the B2 indicator is
-    // reconciled by A7 (notice-text rewrite) in a later increment.
-    return `Management cycle ${cycleCount} complete. Context refined for the work ahead.
-WORK PHASE. Respect phase boundaries.`
+// CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
+// convention with the `ICM ·` attribution prefix. The agent honors `ICM ·` directives per the
+// Stage-A "Directive authority" protocol in system.md (## How ICM Communicates). Used for the
+// IMPERATIVE notices only (assessment checkpoint, concluding, reset, nudge) — never for the
+// status line or the informational capacity re-arm (B4b).
+export const wrapDirective = (text: string): string => {
+    return `<system-reminder>\nICM · ${text}\n</system-reminder>`
+}
+
+export const wrapCooldownMessage = (_cycleCount: number): string => {
+    // A7 concluding variant (a): management occurred (a real MANAGEMENT→WORK transition).
+    // Phase state/cycle is owned by U1's byte-stable indicator (M2) — the notice no longer
+    // restates a cycle count. Rendered as a <system-reminder> directive (B3). The cycleCount
+    // arg is retained for caller logging parity.
+    return wrapDirective(
+        "WORK PHASE. Management complete. Return your full attention to the work — respect phase boundaries.",
+    )
 }
 
 // getCooldownMessage removed — wrapCooldownMessage now takes cycleCount directly
@@ -449,15 +461,18 @@ function buildCapacityDeltaNotice(
     if (hidden > 0) {
         body += ` +${hidden} more eligible — eligibility map remains complete.`
     }
-    // <context-info> wrapper removed (B5/B4b) — delta rides U2 as a self-labelling block.
-    return body
+    // B4b: the capacity delta carries NEW actionable refs → render under <manageable-items>
+    // growth framing (self-labelling list content, consistent with the B6 base) — NOT a directive.
+    return `<manageable-items>\n${body}\n</manageable-items>`
 }
 
 // CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
 // capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
 // above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
 function buildCapacityRearmNotice(): string {
-    // <context-info> wrapper removed (B5/B4b) — re-arm rides U2 as a self-labelling block.
+    // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
+    // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
+    // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
     return (
         `Context remains above the capacity threshold. The items in your manageable list — and any ` +
         `protected content via \`icm promote <ref>\` — can be refined with extract-distill / prune to ` +
@@ -744,8 +759,13 @@ export const insertPruneToolContext = (
     // === ASSESSMENT CHECKPOINT NOTICE (E.1) ===
     // Injected once when checkpoint fires (assessmentStepCounter === 1 = first step)
     if (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) {
+        // A7/B3: terse function-call invoking the Assessment-Checkpoint Protocol (mode-optimize.md)
+        // + Context Optimization (system.md), rendered as a <system-reminder> directive (Mode B:
+        // fires once; durability carried by U1's `· ASSESSMENT OPEN` sub-state).
         contentParts.push(
-            `ASSESSMENT CHECKPOINT.\n\nMetacognitive check-in. You have been and are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would constructive refinement strengthen your capacity for the work ahead? Initiate management with the \`icm init-management\` CLI command, continue working, or plan to manage at a later stage.`,
+            wrapDirective(
+                "ASSESSMENT CHECKPOINT. Stop and assess the context you hold: rebuild your working-model from what is actually present, and apply Context Optimization's diagnostics. Then decide — continue, manage now, or manage later.",
+            ),
         )
         logger.info("Assessment checkpoint notice injected", {
             epoch: state.checkpointEpoch,
@@ -755,8 +775,11 @@ export const insertPruneToolContext = (
 
     // === ASSESSMENT COMPLETE NOTICE (E.3) ===
     if (state.assessmentCompletePending) {
+        // A7/B3 concluding variant (b): assessment closed, nothing managed (no phase was left).
         contentParts.push(
-            `Assessment complete. If you identified optimization opportunities for a later stage, the \`icm init-management\` CLI command is available until the next checkpoint. WORK PHASE.`,
+            wrapDirective(
+                "ASSESSMENT CHECKPOINT CLOSED. No management this interval. Return your full attention to the work — respect phase boundaries.",
+            ),
         )
         state.assessmentCompletePending = false
         logger.info("Assessment complete notice injected")
@@ -769,8 +792,11 @@ export const insertPruneToolContext = (
     // Firing condition is isResetNoticeDue (shared with the status-injection event predicate
     // above, so the status line always accompanies this notice).
     if (isResetNoticeDue(state, config)) {
+        // A7/B3: E.12 content unchanged (per scope), rendered as a <system-reminder> directive.
         contentParts.push(
-            `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.`,
+            wrapDirective(
+                `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nThis is an option for your assessment, not a directive.`,
+            ),
         )
         state.resetNoticeShown = true
         // Own flag-set (CP A1): E.12 is OUTSIDE the cooldown block and reachable on a
@@ -852,14 +878,23 @@ export const insertPruneToolContext = (
                     // No cycle count (implies agent chose to finish — inaccurate for forced exit)
                     // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
                     contentParts.push(
-                        `Management phase has reached the per-cycle retention floor. Context refined for the work ahead. WORK PHASE.`,
+                        // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
+                        // (system-forced, not the agent's choice — reads as a rebuke otherwise).
+                        wrapDirective(
+                            "WORK PHASE. Management phase reached its per-cycle retention floor.",
+                        ),
                     )
                 } else if (!hadManagementTool) {
                     // C2 / E.4b: No-tool exit — agent entered management (init-management or
                     // capacity) but no management tool succeeded. Neutral close; no cycle count
                     // (managementCycleCount did not increment, §3.6) — "cycle 0 complete" is invalid.
                     contentParts.push(
-                        `Management phase closed. WORK PHASE.`,
+                        // A7/B3 (E.4b): management phase entered but no tool ran. Phase-truthful —
+                        // NOT variant (a) "Management complete" (nothing managed), NOT variant (b)
+                        // "ASSESSMENT CHECKPOINT CLOSED" (a management phase was entered and left).
+                        wrapDirective(
+                            "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                        ),
                     )
                 } else {
                     // E.4: Normal management complete notice
@@ -894,7 +929,8 @@ export const insertPruneToolContext = (
                     distill: distillEnabled,
                     compress: compressEnabled,
                 }
-                contentParts.push(renderNudge(nudgeFlags))
+                // A7/B3: nudge language unchanged (per scope), moved onto the directive vehicle.
+                contentParts.push(wrapDirective(renderNudge(nudgeFlags)))
                 state.nudgePrimedThisPhase = true
             }
 

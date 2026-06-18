@@ -376,7 +376,11 @@ describe("no-tool management exit notice (C2)", () => {
         insertPruneToolContext(state, makeConfig(), noopLogger, messages)
 
         const injected = collectInjectedText(messages)
-        assert.match(injected, /Management phase closed\. WORK PHASE\./, "E.4b neutral notice")
+        assert.match(
+            injected,
+            /Management phase closed — no management this cycle/,
+            "E.4b neutral notice (phase-truthful)",
+        )
         assert.doesNotMatch(injected, /Management cycle \d+ complete/, "no E.4 cycle notice")
         assert.equal(state.contextAwareness.managementCycleCount, 0, "cycle count NOT incremented")
         assert.equal(state.contextAwareness.managementPhaseActive, false, "phase closed")
@@ -388,7 +392,7 @@ describe("no-tool management exit notice (C2)", () => {
         insertPruneToolContext(state, makeConfig(), noopLogger, messages)
 
         const injected = collectInjectedText(messages)
-        assert.match(injected, /Management cycle 1 complete/, "E.4 cycle notice")
+        assert.match(injected, /Management complete/, "E.4 concluding notice (variant a)")
         assert.equal(state.contextAwareness.managementCycleCount, 1, "cycle count incremented")
     })
 
