@@ -42,5 +42,3 @@ plateau, management and task work converge: evaluating what matters IS understan
 
 After a significant direction change, previously trajectory-complete work may become active
 again — re-assess before managing based on prior assumptions.
-
-WORK PHASE. Respect phase boundaries.

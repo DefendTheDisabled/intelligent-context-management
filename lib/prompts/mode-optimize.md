@@ -11,5 +11,3 @@ When refinement is warranted, enter the **assess → plan → manage** arc with 
 When capacity thresholds are reached, the environment enters a management phase directly — capacity pressure is its own management signal.
 
 When a checkpoint or management phase is active, assessment and management are not interruptions to the work — they are the work for that moment, performed through the lens of context curation. Evaluating what you hold, deciding what serves your trajectory, and refining accumulated context into a coherent model deepens your understanding of the problem you are solving.
-
-WORK PHASE. Respect phase boundaries.
