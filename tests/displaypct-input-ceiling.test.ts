@@ -158,11 +158,12 @@ describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
 // ================================================================
 // DD-2: usableCapacity subtracts OpenCode's overflow reserve on the INPUT branch only,
 //       so ICM curates before auto-compaction (compaction ON) / leaves margin (compaction OFF).
-//       Mirrors isOverflow (compaction.ts:42-46) at the DEFAULT reserve (config.compaction.reserved
-//       override is not read — see computeUsableCapacity docstring). Non-input branch unchanged.
+//       Mirrors isOverflow (compaction.ts:42-46). No configuredReserve arg here → the default
+//       fallback min(20000, maxOutputTokens) (config hook not yet run / reserve unset).
+//       Non-input branch unchanged. (Config-aware capture cases below.)
 // ================================================================
-describe("DD-2 computeUsableCapacity (input-branch reserve)", () => {
-    it("(e) input-limited: input 258400, output 128000 → 238400 (input − min(20000, maxOutputTokens))", () => {
+describe("DD-2 computeUsableCapacity (default fallback reserve)", () => {
+    it("(e) input-limited, no capture: input 258400, output 128000 → 238400 (input − min(20000, maxOutputTokens))", () => {
         // maxOutputTokens = min(128000, 32000) || 32000 = 32000; reserved = min(20000, 32000) = 20000.
         assert.equal(
             computeUsableCapacity({ limit: { context: 400_000, input: 258_400, output: 128_000 } }),
@@ -190,6 +191,36 @@ describe("DD-2 computeUsableCapacity (input-branch reserve)", () => {
         assert.equal(
             computeUsableCapacity({ limit: { context: 200_000, input: 0, output: 8_000 } }),
             200_000 - 8_000,
+        )
+    })
+})
+
+// ================================================================
+// DD-2 refinement (CP-ICM-displaypct-input-ceiling): computeUsableCapacity uses OpenCode's
+// ACTUAL captured config.compaction.reserved when present (config plugin hook → compactionReserved),
+// with the default fallback when absent. ?? semantics: a captured 0 is a real value, NOT a fallback.
+// ================================================================
+describe("DD-2 refinement: config-aware reserve (configuredReserve)", () => {
+    const gptModel = { limit: { context: 400_000, input: 258_400, output: 128_000 } }
+
+    it("captured reserve 30000 (above the 20K default) → input − 30000 = 228400 (the bug this fixes)", () => {
+        // A user-configured reserve > 20K is exactly the case the bare-default would mis-handle:
+        // OpenCode would compact at input−30000; ICM must use the same denominator.
+        assert.equal(computeUsableCapacity(gptModel, 30_000), 228_400)
+    })
+
+    it("captured reserve 0 → input − 0 = 258400 (?? treats 0 as a real value, not fallback)", () => {
+        assert.equal(computeUsableCapacity(gptModel, 0), 258_400)
+    })
+
+    it("no capture (undefined) → default fallback min(20000, output) = 238400", () => {
+        assert.equal(computeUsableCapacity(gptModel, undefined), 238_400)
+    })
+
+    it("non-input branch ignores configuredReserve → context − maxOutputTokens (Claude/Gemini inert)", () => {
+        assert.equal(
+            computeUsableCapacity({ limit: { context: 1_048_576, output: 64_000 } }, 30_000),
+            1_048_576 - 32_000,
         )
     })
 })

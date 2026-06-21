@@ -217,6 +217,15 @@ const plugin: Plugin = (async (ctx) => {
         },
 
         config: async (opencodeConfig: any) => {
+            // Capture OpenCode's resolved compaction reserve so computeUsableCapacity mirrors
+            // isOverflow's ACTUAL reserve (CP-ICM-displaypct-input-ceiling DD-2 refinement).
+            // Schema: config.compaction.reserved — number|undefined (config/config.ts:1189,
+            // consumed compaction.ts:42). typeof guard at the `any` boundary; undefined stays
+            // undefined so computeUsableCapacity falls back to min(COMPACTION_BUFFER, output),
+            // and a configured 0 (zero reserve) is preserved via downstream `??`.
+            const reserved = opencodeConfig?.compaction?.reserved
+            config.compactionReserved = typeof reserved === "number" ? reserved : undefined
+
             if (config.commands.enabled) {
                 opencodeConfig.command ??= {}
                 opencodeConfig.command["icm"] = {

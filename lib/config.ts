@@ -133,6 +133,12 @@ export interface PluginConfig {
     tools: Tools
     contextAwareness: ContextAwarenessConfig
     hostPermissions: HostAgentPermissions
+    /** Runtime capture (NOT a user ICM config key): OpenCode's resolved
+     *  `config.compaction.reserved`, populated by the `config` plugin hook at bootstrap
+     *  (Plugin.init, before the first system.transform). undefined when unset; a captured 0 is a
+     *  real value (zero reserve). Consumed by computeUsableCapacity so ICM mirrors isOverflow's
+     *  ACTUAL reserve, not a presumed default (CP-ICM-displaypct-input-ceiling DD-2 refinement). */
+    compactionReserved?: number
 }
 
 const DEFAULT_PROTECTED_TOOLS = [

@@ -445,21 +445,27 @@ const COMPACTION_BUFFER = 20_000
  * OpenCode uses to auto-compact, so ICM curates BEFORE compaction (compaction ON) and
  * leaves adequate margin before the hard context_length error (compaction OFF).
  *
- * DD-2 scope (CP-ICM-displaypct-input-ceiling): the input branch subtracts the DEFAULT
- * reserve only. OpenCode's `config.compaction.reserved` override is NOT read — it lives in
- * OpenCode's global config (not ICM's) and is not cleanly reachable from the system-prompt
- * handler. Exact when reserved is unset (the default); if a user raises it above this,
- * OpenCode could compact before ICM. The non-input branch (Anthropic/Google) is unchanged —
- * already an exact match for isOverflow.
+ * Reserve (CP-ICM-displaypct-input-ceiling DD-2 + refinement): the input branch subtracts
+ * OpenCode's ACTUAL configured reserve when captured. `configuredReserve` is the value the
+ * `config` plugin hook captured from OpenCode's resolved `config.compaction.reserved`
+ * (index.ts → PluginConfig.compactionReserved). It is passed here via `??` exactly like isOverflow:
+ * a captured 0 means zero reserve (kept); undefined (unset, or hook not yet run) falls back to
+ * `min(COMPACTION_BUFFER, output)` — today's exact-for-default value, which also neutralizes any
+ * hook-ordering risk (never worse than the default). The non-input branch (Anthropic/Google) is
+ * unchanged — already an exact match for isOverflow, so `configuredReserve` is ignored there.
  */
-export function computeUsableCapacity(model: {
-    limit: { context: number; output: number; input?: number }
-}): number {
+export function computeUsableCapacity(
+    model: {
+        limit: { context: number; output: number; input?: number }
+    },
+    configuredReserve?: number,
+): number {
     const context = model.limit.context
     const output = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
     if (model.limit.input) {
         // Input-limited (codex/GPT-5.x): mirror isOverflow's input branch (input - reserved).
-        const reserved = Math.min(COMPACTION_BUFFER, output)
+        // ?? (not ||): a configured 0 is a real value (zero reserve), matching isOverflow.
+        const reserved = configuredReserve ?? Math.min(COMPACTION_BUFFER, output)
         return model.limit.input - reserved
     }
     // Non-input branch unchanged: context - maxOutputTokens.
@@ -535,8 +541,10 @@ export function createSystemPromptHandler(
             // Anthropic/Google. Consumed by getDisplayCeiling (CP-ICM-displaypct-input-ceiling).
             state.modelInputLimit = input.model.limit.input
 
-            // Compute usableCapacity from model limits — matches OpenCode core isOverflow()
-            const usable = computeUsableCapacity(input.model)
+            // Compute usableCapacity from model limits — matches OpenCode core isOverflow().
+            // config.compactionReserved is OpenCode's actual configured reserve captured by the
+            // `config` plugin hook (undefined → default fallback inside computeUsableCapacity).
+            const usable = computeUsableCapacity(input.model, config.compactionReserved)
             state.contextAwareness.usableCapacity = usable
             slog.debug("Cached model limits", {
                 contextLimit: state.modelContextLimit,
