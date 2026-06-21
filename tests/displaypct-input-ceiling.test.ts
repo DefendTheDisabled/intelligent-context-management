@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
-import { updateContextUsage } from "../lib/hooks.js"
+import { updateContextUsage, computeUsableCapacity } from "../lib/hooks.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatTokenCount } from "../lib/messages/inject.js"
 
@@ -151,6 +151,45 @@ describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
             s.contextAwareness.lastUsagePct,
             writebackPct,
             "clean recompute matches the writeback — single denominator, no flip",
+        )
+    })
+})
+
+// ================================================================
+// DD-2: usableCapacity subtracts OpenCode's overflow reserve on the INPUT branch only,
+//       so ICM curates before auto-compaction (compaction ON) / leaves margin (compaction OFF).
+//       Mirrors isOverflow (compaction.ts:42-46) at the DEFAULT reserve (config.compaction.reserved
+//       override is not read — see computeUsableCapacity docstring). Non-input branch unchanged.
+// ================================================================
+describe("DD-2 computeUsableCapacity (input-branch reserve)", () => {
+    it("(e) input-limited: input 258400, output 128000 → 238400 (input − min(20000, maxOutputTokens))", () => {
+        // maxOutputTokens = min(128000, 32000) || 32000 = 32000; reserved = min(20000, 32000) = 20000.
+        assert.equal(
+            computeUsableCapacity({ limit: { context: 400_000, input: 258_400, output: 128_000 } }),
+            238_400,
+        )
+    })
+
+    it("input-limited with a small output cap: reserved = min(20000, output)", () => {
+        // output = min(8000, 32000) || 32000 = 8000; reserved = min(20000, 8000) = 8000.
+        assert.equal(
+            computeUsableCapacity({ limit: { context: 300_000, input: 272_000, output: 8_000 } }),
+            272_000 - 8_000,
+        )
+    })
+
+    it("no-input model (Claude/Gemini): non-input branch unchanged → context − maxOutputTokens", () => {
+        // output = min(64000, 32000) || 32000 = 32000.
+        assert.equal(
+            computeUsableCapacity({ limit: { context: 1_048_576, output: 64_000 } }),
+            1_048_576 - 32_000,
+        )
+    })
+
+    it("zero input (schema-legal) falls through to the non-input branch (no negative/over-subtract)", () => {
+        assert.equal(
+            computeUsableCapacity({ limit: { context: 200_000, input: 0, output: 8_000 } }),
+            200_000 - 8_000,
         )
     })
 })

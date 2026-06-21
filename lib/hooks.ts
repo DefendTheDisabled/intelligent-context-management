@@ -428,22 +428,42 @@ const INTERNAL_AGENT_SIGNATURES = [
 // This is the cap on output token reservation used by isOverflow() to compute usable input capacity.
 const OUTPUT_TOKEN_MAX = 32_000
 
+// Match OpenCode core's SessionCompaction.COMPACTION_BUFFER (session/compaction.ts:30) — the
+// default token reserve isOverflow() subtracts below the input ceiling before auto-compaction.
+const COMPACTION_BUFFER = 20_000
+
 /**
- * Compute usableCapacity matching OpenCode core's isOverflow() logic exactly.
+ * Compute usableCapacity matching OpenCode core's isOverflow() logic.
  *
- * From opencode/src/session/compaction.ts:
- *   const output = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
- *   const usable = model.limit.input || context - output
+ * From opencode/src/session/compaction.ts (isOverflow):
+ *   const output   = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
+ *   const reserved = config.compaction?.reserved ?? Math.min(COMPACTION_BUFFER, maxOutputTokens)
+ *   const usable   = model.limit.input ? model.limit.input - reserved : context - output
+ * (maxOutputTokens === this function's `output`.)
  *
  * This ensures ICM's threshold percentages are computed against the same denominator
- * OpenCode uses to determine when to auto-compact, so the two systems stay aligned.
+ * OpenCode uses to auto-compact, so ICM curates BEFORE compaction (compaction ON) and
+ * leaves adequate margin before the hard context_length error (compaction OFF).
+ *
+ * DD-2 scope (CP-ICM-displaypct-input-ceiling): the input branch subtracts the DEFAULT
+ * reserve only. OpenCode's `config.compaction.reserved` override is NOT read — it lives in
+ * OpenCode's global config (not ICM's) and is not cleanly reachable from the system-prompt
+ * handler. Exact when reserved is unset (the default); if a user raises it above this,
+ * OpenCode could compact before ICM. The non-input branch (Anthropic/Google) is unchanged —
+ * already an exact match for isOverflow.
  */
-function computeUsableCapacity(model: {
+export function computeUsableCapacity(model: {
     limit: { context: number; output: number; input?: number }
 }): number {
     const context = model.limit.context
     const output = Math.min(model.limit.output, OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX
-    return model.limit.input || context - output
+    if (model.limit.input) {
+        // Input-limited (codex/GPT-5.x): mirror isOverflow's input branch (input - reserved).
+        const reserved = Math.min(COMPACTION_BUFFER, output)
+        return model.limit.input - reserved
+    }
+    // Non-input branch unchanged: context - maxOutputTokens.
+    return context - output
 }
 
 export function createSystemPromptHandler(
