@@ -1,0 +1,156 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { getDisplayCeiling } from "../lib/shared-utils.js"
+import { updateContextUsage } from "../lib/hooks.js"
+import { createSessionState } from "../lib/state/state.js"
+import { formatTokenCount } from "../lib/messages/inject.js"
+
+// ================================================================
+// CP-ICM-displaypct-input-ceiling
+// DD-1: displayPct / status label divide by the input ceiling (limit.input || limit.context)
+//       so the agent-facing % matches the OpenCode TUI for input-limited models (codex/GPT-5.x)
+//       and stays byte-identical for Anthropic/Google (no limit.input).
+// ================================================================
+
+const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+
+// Minimal optimize-mode config. managementPhase=0 / critical=0 disables the capacity
+// path so the display-denominator math is exercised in isolation. accumulation interval
+// is large enough that the counter never fires a checkpoint in these single-step tests.
+const cfg = (managementPhase = 0): any => ({
+    contextAwareness: {
+        enabled: true,
+        mode: "optimize",
+        thresholds: { advisory: 0, managementPhase, critical: 0 },
+        accumulationInterval: { cyclic: 0, optimize: 150_000 },
+        assessmentStepLimit: 6,
+        hardFloor: { enabled: false, retentionPct: 0.5 },
+        sunsetSteps: 6,
+        modeAutoThreshold: 300_000,
+    },
+})
+
+// count = input + cache.read + cache.write + output === total
+const msgs = (total: number): any[] => [
+    {
+        info: {
+            role: "assistant",
+            tokens: { input: total - 100, output: 100, cache: { read: 0, write: 0 }, reasoning: 0 },
+        },
+        parts: [],
+    },
+]
+
+// GPT-5.5-shaped input-limited state (codex plugin: context 400K bundles the 128K output
+// budget; the real overflow window is the 258.4K input ceiling).
+function gptState(): any {
+    const s = createSessionState()
+    s.modelContextLimit = 400_000
+    s.modelInputLimit = 258_400
+    s.contextAwareness.usableCapacity = 238_400 // input - 20K reserve (DD-2); irrelevant to displayPct
+    s.resolvedMode = "optimize"
+    return s
+}
+
+// Claude/Gemini-shaped state (no input ceiling reported).
+function noInputState(ctx = 1_048_576): any {
+    const s = createSessionState()
+    s.modelContextLimit = ctx
+    s.modelInputLimit = undefined
+    s.contextAwareness.usableCapacity = ctx - 32_000
+    s.resolvedMode = "optimize"
+    return s
+}
+
+describe("getDisplayCeiling (CP-ICM-displaypct-input-ceiling)", () => {
+    it("returns the input ceiling when present (input-limited model)", () => {
+        assert.equal(getDisplayCeiling(gptState()), 258_400)
+    })
+
+    it("falls through to contextLimit when modelInputLimit is absent (Claude/Gemini)", () => {
+        assert.equal(getDisplayCeiling(noInputState(1_048_576)), 1_048_576)
+    })
+
+    it("falls through to contextLimit when modelInputLimit is 0 (schema-legal; NO divide-by-zero)", () => {
+        const s = gptState()
+        s.modelInputLimit = 0
+        assert.equal(getDisplayCeiling(s), 400_000, "zero limit.input must NOT be used as denominator")
+    })
+
+    it("uses the input ceiling even when input > context (defensive truthy guard; matches TUI ||)", () => {
+        const s = createSessionState()
+        s.modelContextLimit = 200_000
+        s.modelInputLimit = 258_400
+        assert.equal(getDisplayCeiling(s), 258_400)
+    })
+})
+
+describe("DD-1 displayPct denominator (updateContextUsage)", () => {
+    it("(a) input-limited model: 84221 used / 258400 input → displayPct 33 (TUI parity, not 400K-based 21)", () => {
+        const s = gptState()
+        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), false)
+        assert.equal(s.contextAwareness.lastUsagePct, 33)
+        // Pre-fix value (84221/400000) rounded to 21 — guard against regression to the total window.
+        assert.notEqual(s.contextAwareness.lastUsagePct, 21)
+    })
+
+    it("(b) no-input regression: ctx 1048576, no input → unchanged (count / contextLimit)", () => {
+        const s = noInputState(1_048_576)
+        updateContextUsage(s, cfg(0), noopLogger, msgs(400_000), false)
+        assert.equal(
+            s.contextAwareness.lastUsagePct,
+            Math.round((400_000 / 1_048_576) * 100), // 38 — identical to pre-fix behavior
+        )
+    })
+})
+
+describe("DD-1 status label coherence (inject.ts site 5)", () => {
+    it("input-limited: limit label uses the display ceiling → used/limit reads 84K/258K (not 84K/400K)", () => {
+        const s = gptState()
+        assert.equal(formatTokenCount(getDisplayCeiling(s)), "258K")
+        assert.equal(formatTokenCount(84_221), "84K")
+    })
+
+    it("no-input: limit label unchanged → contextLimit", () => {
+        const s = noInputState(1_048_576)
+        assert.equal(formatTokenCount(getDisplayCeiling(s)), formatTokenCount(1_048_576))
+    })
+})
+
+describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
+    // The CP's core risk: if hooks.ts:86 and the three tool writebacks divide by different
+    // ceilings, GPT's % flips between a clean step and a post-management step. The three tools
+    // (prune-shared.ts:218, compress.ts:383, distill.ts:489) all run the identical
+    // `round(approxNewTokens / getDisplayCeiling(state) * 100)` formula simulated below.
+    it("post-management writeback and the next clean recompute land on the SAME input ceiling", () => {
+        const s = gptState()
+
+        // Clean step establishes the canonical displayPct for this model.
+        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), false)
+        assert.equal(s.contextAwareness.lastUsagePct, 33)
+
+        // Tool writeback (identical formula to all three management tools).
+        const approxNewTokens = 60_000
+        const writebackPct = Math.round((approxNewTokens / getDisplayCeiling(s)) * 100) // 23
+        s.contextAwareness.lastTokenCount = approxNewTokens
+        s.contextAwareness.lastUsagePct = writebackPct
+        s.lastStepHadManagementTool = true
+
+        // Guarded step: stale pre-management API tokens arrive; the writeback estimate is reused.
+        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), false)
+        assert.equal(
+            s.contextAwareness.lastUsagePct,
+            writebackPct,
+            "guarded step keeps the writeback % (no recompute against the 400K total)",
+        )
+
+        // Next clean step at the post-management count recomputes — same ceiling → same number.
+        s.lastStepHadManagementTool = false
+        updateContextUsage(s, cfg(0), noopLogger, msgs(approxNewTokens), false)
+        assert.equal(
+            s.contextAwareness.lastUsagePct,
+            writebackPct,
+            "clean recompute matches the writeback — single denominator, no flip",
+        )
+    })
+})

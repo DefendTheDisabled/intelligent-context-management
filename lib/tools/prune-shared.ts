@@ -6,7 +6,7 @@ import { syncToolCache } from "../state/tool-cache"
 import { PruneReason, sendUnifiedNotification } from "../ui/notification"
 import { formatPruningResultForTool } from "../ui/utils"
 import { ensureSessionInitialized } from "../state"
-import { getLastUserMessage } from "../shared-utils"
+import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { saveSessionState } from "../state/persistence"
 import { calculateTokensSaved, getCurrentParams } from "../strategies/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -215,7 +215,9 @@ export async function executePruneOperation(
     const contextLimit = state.modelContextLimit
     if (lastTokens !== null && contextLimit && contextLimit > 0) {
         const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
-        const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
+        // Display ceiling (limit.input || contextLimit) — must match updateContextUsage so the
+        // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
+        const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
         const prevPct = state.contextAwareness.lastUsagePct ?? 0
         // Estimate remaining before compaction after this operation
         const usable = state.contextAwareness.usableCapacity ?? contextLimit

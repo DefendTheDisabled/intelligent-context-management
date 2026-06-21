@@ -16,7 +16,7 @@ import { createSessionState, restoreFromPersistence } from "./state/state"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
-import { getLastUserMessage } from "./shared-utils"
+import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
 import { getCurrentParams } from "./strategies/utils"
 
@@ -24,7 +24,7 @@ import { getCurrentParams } from "./strategies/utils"
  * Extract token usage from the last assistant message and update context awareness state.
  *
  * Dual-denominator system:
- *   - displayPct: count / contextLimit (matches TUI, shown to model)
+ *   - displayPct: count / display ceiling (limit.input || contextLimit; matches TUI, shown to model)
  *   - thresholdPct: count / usableCapacity (internal, for all threshold comparisons)
  *
  * Counts all tokens the model processes:
@@ -80,10 +80,11 @@ export function updateContextUsage(
             const previousTokenCount = state.contextAwareness.lastTokenCount
 
             // Dual-denominator system:
-            // displayPct uses contextLimit (matches TUI, shown to model)
+            // displayPct uses the display ceiling (limit.input || contextLimit; matches TUI,
+            //   shown to model) — input-limited models (codex/GPT-5.x) divide by the input window
             // thresholdPct uses usableCapacity (internal, for threshold comparisons)
             const contextLimit = state.modelContextLimit
-            let displayPct = Math.round((count / contextLimit) * 100)
+            let displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
             const usable = state.contextAwareness.usableCapacity ?? contextLimit
             let thresholdPct = Math.round((count / usable) * 100)
 
@@ -510,6 +511,9 @@ export function createSystemPromptHandler(
         // Cache model limits on the session-specific state
         if (input.model?.limit?.context) {
             state.modelContextLimit = input.model.limit.context
+            // Display ceiling for input-limited models (codex/GPT-5.x): undefined for
+            // Anthropic/Google. Consumed by getDisplayCeiling (CP-ICM-displaypct-input-ceiling).
+            state.modelInputLimit = input.model.limit.input
 
             // Compute usableCapacity from model limits — matches OpenCode core isOverflow()
             const usable = computeUsableCapacity(input.model)

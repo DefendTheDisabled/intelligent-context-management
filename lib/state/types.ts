@@ -109,6 +109,11 @@ export interface SessionState {
     currentStep: number
     variant: string | undefined
     modelContextLimit: number | undefined
+    /** Cached model input ceiling (`model.limit.input`) when the provider reports one
+     *  (codex/GPT-5.x: the real overflow window, < context). undefined for models with no
+     *  input cap (Anthropic/Google today). Display denominator via getDisplayCeiling()
+     *  (CP-ICM-displaypct-input-ceiling) — matches the TUI's `limit.input || limit.context`. */
+    modelInputLimit: number | undefined
     contextAwareness: ContextAwareness
     // === ICM v2.0 State Fields ===
     /** True during assessment checkpoint (mutually exclusive with managementPhaseActive) */

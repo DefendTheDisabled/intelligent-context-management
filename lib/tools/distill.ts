@@ -6,7 +6,7 @@ import { syncToolCache } from "../state/tool-cache"
 import { saveSessionState } from "../state/persistence"
 import { countTokens } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
-import { getLastUserMessage } from "../shared-utils"
+import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { loadPrompt } from "../prompts"
 
@@ -486,7 +486,9 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
             const contextLimit = state.modelContextLimit
             if (lastTokens !== null && contextLimit && contextLimit > 0 && successes.length > 0) {
                 const approxNewTokens = Math.max(0, lastTokens - totalTokensSaved)
-                const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
+                // Display ceiling (limit.input || contextLimit) — must match updateContextUsage so the
+                // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
+                const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
                 const usable = state.contextAwareness.usableCapacity ?? contextLimit
                 const approxRemaining = Math.max(0, usable - approxNewTokens)

@@ -9,7 +9,7 @@ import {
     formatPositionHint,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
-import { getLastUserMessage } from "../shared-utils"
+import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { exitManagementPhase } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
 
@@ -20,7 +20,8 @@ export const formatTokenCount = (tokens: number): string => {
 }
 
 // Compute thresholdPct (against usableCapacity) for internal gating decisions.
-// This is separate from displayPct (against contextLimit) which is what the model sees.
+// This is separate from displayPct (against the display ceiling: limit.input || contextLimit)
+// which is what the model sees.
 const getThresholdPct = (state: SessionState): number => {
     if (state.contextAwareness.lastTokenCount === null) return 0
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return 0
@@ -45,8 +46,8 @@ const formatCompactionSuffix = (state: SessionState): string => {
     return ` | ~${formatTokenCount(remaining)} before compaction${estimateNote}`
 }
 
-// Build context status string. Uses displayPct (contextLimit) for model-facing text,
-// but thresholdPct (usableCapacity) for threshold comparisons.
+// Build context status string. Uses displayPct (display ceiling: limit.input || contextLimit)
+// for model-facing text, but thresholdPct (usableCapacity) for threshold comparisons.
 const buildContextStatus = (
     state: SessionState,
     config: PluginConfig,
@@ -64,7 +65,9 @@ const buildContextStatus = (
     const approx = isPostManagement ? "~" : ""
     const displayPct = state.contextAwareness.lastUsagePct
     const used = `${approx}${formatTokenCount(state.contextAwareness.lastTokenCount)}`
-    const limit = formatTokenCount(state.modelContextLimit)
+    // Display ceiling (limit.input || contextLimit) so used/limit/% is coherent for input-limited
+    // models (e.g. 84K/258K (33%), not 84K/400K (33%)) — CP-ICM-displaypct-input-ceiling.
+    const limit = formatTokenCount(getDisplayCeiling(state))
     const compactionSuffix = formatCompactionSuffix(state)
     const advisoryThreshold = config.contextAwareness.thresholds.advisory
 

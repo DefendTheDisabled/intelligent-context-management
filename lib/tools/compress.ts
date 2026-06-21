@@ -7,6 +7,7 @@ import { saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, getCurrentParams } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
+import { getDisplayCeiling } from "../shared-utils"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import {
@@ -380,7 +381,9 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                     0,
                     lastTokens - estimatedCompressedTokens + summaryTokens,
                 )
-                const approxNewPct = Math.round((approxNewTokens / contextLimit) * 100)
+                // Display ceiling (limit.input || contextLimit) — must match updateContextUsage so the
+                // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
+                const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
                 // Estimate remaining before compaction after this operation
                 const usable = state.contextAwareness.usableCapacity ?? contextLimit
