@@ -8,6 +8,7 @@ import { formatPruningResultForTool } from "../ui/utils"
 import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { saveSessionState } from "../state/persistence"
+import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { calculateTokensSaved, getCurrentParams } from "../strategies/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount, getRemainingBeforeCompaction } from "../messages/inject"
@@ -201,10 +202,6 @@ export async function executePruneOperation(
     state.stats.pruneTokenCounter = 0
     state.contextAwareness.lastManagementTimestamp = Date.now()
 
-    saveSessionState(state, logger).catch((err) =>
-        logger.error("Failed to persist state", { error: err.message }),
-    )
-
     let result = formatPruningResultForTool(pruneToolIds, toolMetadata, workingDirectory)
     if (skippedIds.length > 0) {
         result += `\n\nNote: ${skippedIds.length} IDs were skipped (invalid, protected, or missing metadata): ${skippedIds.join(", ")}`
@@ -224,12 +221,20 @@ export async function executePruneOperation(
         const approxRemaining = Math.max(0, usable - approxNewTokens)
         result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
 
-        // Write estimate back to state so next injection and threshold logic use
-        // compensated values instead of stale pre-management data. Authoritative
-        // API-reported tokens will overwrite on the next step via updateContextUsage().
-        state.contextAwareness.lastTokenCount = approxNewTokens
-        state.contextAwareness.lastUsagePct = approxNewPct
+        // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
+        // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate —
+        // the 2026-02-15 turn-lag compensation) AND records the management-step assistant
+        // as the provenance anchor so a stale post-abort scan cannot resurface the
+        // pre-prune count across the turn boundary.
+        armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
     }
+
+    // Persist AFTER arming (HIGH-1 atomicity, §2.6): the single direct save snapshots both
+    // the prune decision and the baseline, so a restart after the tool returns but before
+    // the next transform flush cannot lose the baseline and reproduce the stale-scan bug.
+    saveSessionState(state, logger).catch((err) =>
+        logger.error("Failed to persist state", { error: err.message }),
+    )
 
     return result
 }

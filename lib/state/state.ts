@@ -84,6 +84,7 @@ export function createSessionState(): SessionState {
             usableCapacity: null,
             managementCycleCount: 0,
             lastManagementTimestamp: null,
+            postManagementBaseline: null,
         },
         // === ICM v2.0 State Fields ===
         assessmentCheckpointActive: false,
@@ -117,6 +118,7 @@ export function createSessionState(): SessionState {
         persistPendingReason: undefined,
         accumulationNeedsDerive: false,
         accumulationAnchorNeedsReset: false,
+        postManagementBaselineNeedsValidation: false,
         // CP-ICM-cache-injection-gating transients (NOT persisted)
         isNewTurnThisStep: false,
         managementPhaseEntryThisStep: false,
@@ -171,6 +173,7 @@ export function resetSessionState(state: SessionState): void {
         usableCapacity: null,
         managementCycleCount: 0,
         lastManagementTimestamp: null,
+        postManagementBaseline: null,
     }
     // === ICM v2.0 State Fields ===
     state.assessmentCheckpointActive = false
@@ -204,6 +207,7 @@ export function resetSessionState(state: SessionState): void {
     state.persistPendingReason = undefined
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = false
+    state.postManagementBaselineNeedsValidation = false
     // CP-ICM-cache-injection-gating transients (NOT persisted)
     state.isNewTurnThisStep = false
     state.managementPhaseEntryThisStep = false
@@ -302,6 +306,26 @@ export async function restoreFromPersistence(
     if (persisted.contextAwareness?.lastManagementTimestamp != null) {
         state.contextAwareness.lastManagementTimestamp =
             persisted.contextAwareness.lastManagementTimestamp
+    }
+    // CP-ICM-sticky-baseline-accounting: rehydrate the post-management baseline (presence-
+    // guarded, mirroring accumulationAnchor DD-1). A resume landing mid-hold would otherwise
+    // re-scan the stale pre-prune message and reproduce the bug. Provisionally seed
+    // lastTokenCount/lastUsagePct so the first transform doesn't momentarily expose the stale
+    // scan before the discriminator runs. managementPhaseActive is NOT restored from it (§2.6 —
+    // accounting continuity, not phase license). Anchor presence is validated on the first
+    // transform (MED-2 flag) since restore has no message array here.
+    if (persisted.contextAwareness?.postManagementBaseline?.active) {
+        const pb = persisted.contextAwareness.postManagementBaseline
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: pb.baselineCount,
+            baselineUsagePct: pb.baselineUsagePct,
+            anchorMessageId: pb.anchorMessageId,
+            anchorCreatedAt: pb.anchorCreatedAt,
+        }
+        state.contextAwareness.lastTokenCount = pb.baselineCount
+        state.contextAwareness.lastUsagePct = pb.baselineUsagePct
+        state.postManagementBaselineNeedsValidation = true
     }
     // messageRefs is NOT restored (DD-5/B6) — assignMessageRefs rebuilds it
     // deterministically from the current messages each transform; nothing persisted

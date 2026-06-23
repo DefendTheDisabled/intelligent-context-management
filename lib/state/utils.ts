@@ -55,6 +55,10 @@ export function resetOnCompaction(state: SessionState): void {
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.lastManagementSucceeded = false
     state.lastStepHadManagementTool = false
+    // CP-ICM-sticky-baseline-accounting: compaction renumbers messages → the anchor id/createdAt
+    // are invalid. Clear the baseline + its (now-moot) deferred-validation flag.
+    state.contextAwareness.postManagementBaseline = null
+    state.postManagementBaselineNeedsValidation = false
     state.stepsSinceManagement = 0
     state.cooldownPending = false
     state.lastUserMessageId = null

@@ -1030,3 +1030,43 @@ describe("Pass 2b: management-entry directive", () => {
         )
     })
 })
+
+// ================================================================
+// (e) T13 — held-estimate labeling (CP-ICM-sticky-baseline-accounting)
+// During a multi-step hold the one-shot lastStepHadManagementTool has cleared, but the held
+// estimate persists; the status label must track postManagementBaseline.active — WITHOUT
+// adding baseline.active to the injection trigger (cache-safety §2.8/Surface 19).
+// ================================================================
+describe("(e) post-management held-estimate labeling (T13)", () => {
+    function heldState(): any {
+        const state = makeActivatedState(200_000)
+        state.lastStepHadManagementTool = false // mid-hold: the one-shot flag has already cleared
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 200_000,
+            baselineUsagePct: 20,
+            anchorMessageId: "A2",
+            anchorCreatedAt: 1_000,
+        }
+        return state
+    }
+
+    it("baseline.active keeps the ~ estimate + caveat on an injecting step (turn-start)", () => {
+        const state = heldState()
+        state.isNewTurnThisStep = true // a legitimate injecting event
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.match(injected, STATUS, "status injected on the turn-start event")
+        assert.match(injected, /\[context: ~/, "held estimate marked approximate (~) across the hold")
+        assert.match(injected, /post-management estimate/, "estimate caveat present across the hold")
+    })
+
+    it("baseline.active alone does NOT force injection on a plain in-loop step (Surface 19)", () => {
+        const state = heldState() // 20% — below all thresholds, no isNewTurnThisStep, no flag
+        const messages = inLoopMessages()
+        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        const injected = collectInjectedText(messages)
+        assert.doesNotMatch(injected, STATUS, "baseline.active is NOT in the injection trigger (cache-safe)")
+    })
+})

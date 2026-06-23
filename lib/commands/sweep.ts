@@ -15,7 +15,8 @@ import { formatPrunedItemsList } from "../ui/utils"
 import { getCurrentParams, calculateTokensSaved } from "../strategies/utils"
 import { buildToolIdList, isIgnoredUserMessage } from "../messages/utils"
 import { saveSessionState } from "../state/persistence"
-import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
+import { armPostManagementBaseline } from "../state/post-management-baseline"
+import { isMessageCompacted, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 
 export interface SweepCommandContext {
@@ -233,6 +234,20 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         if (entry) {
             toolMetadata.set(id, entry)
         }
+    }
+
+    // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting). Sweep is a
+    // separate handler that writes no post-op estimate today, so it self-arms via the same
+    // helper (the shared tool path does NOT cover it). The existing save below already sits
+    // after this block → atomic (§2.5/§2.6). Display ceiling (limit.input || contextLimit)
+    // matches updateContextUsage and the three tool sites — NOT raw contextLimit — so the
+    // post-management % cannot flip denominators vs a clean step.
+    const lastTokens = state.contextAwareness.lastTokenCount
+    const ctxLimit = state.modelContextLimit
+    if (lastTokens !== null && ctxLimit && ctxLimit > 0) {
+        const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
+        const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
+        armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
     }
 
     // Persist state

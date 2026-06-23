@@ -15,6 +15,12 @@ import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
 import { evaluateExitCondition } from "./state/phase-transitions"
+import {
+    estimatePostAnchorGrowth,
+    maxRealMessageCreatedAt,
+    resolvePostManagementUsage,
+    validateRestoredBaseline,
+} from "./state/post-management-baseline"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
@@ -87,28 +93,85 @@ export function updateContextUsage(
             let displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
             const usable = state.contextAwareness.usableCapacity ?? contextLimit
             let thresholdPct = Math.round((count / usable) * 100)
+            // Surface 7 (tripwire): the RAW scan thresholdPct, captured before the baseline branch
+            // may overwrite thresholdPct with the effective value. Observability only.
+            const rawThresholdPct = thresholdPct
 
-            // Post-management writeback guard: don't overwrite estimates with stale API tokens.
-            // When the previous step had a management tool, the API tokens from that step
-            // reflect pre-management state. The tool's writeback estimate is more accurate.
-            // Self-corrects on next step when fresh API data arrives.
-            if (state.lastStepHadManagementTool && state.contextAwareness.lastTokenCount !== null) {
-                count = state.contextAwareness.lastTokenCount
-                displayPct = state.contextAwareness.lastUsagePct ?? displayPct
+            // === POST-MANAGEMENT STICKY BASELINE RESOLUTION (CP-ICM-sticky-baseline-accounting) ===
+            // Replaces the one-shot lastStepHadManagementTool writeback guard. While a baseline
+            // is active, a backward-scan reading sourced from the anchor message or older is
+            // provably stale → HOLD the post-op estimate; a strictly-post-anchor reading is
+            // genuine → RELEASE and adopt it (higher OR lower — R1). Here `count` is the raw scan
+            // total (the candidate rawReading) and `msg` is the selected scan message.
+            // (lastStepHadManagementTool is RETAINED for the sunset/inject — only its count-
+            // substitution role is superseded here.)
+            const baseline = state.contextAwareness.postManagementBaseline
+            let ranCleanTotal = false
+            if (baseline && baseline.active) {
+                const growth = estimatePostAnchorGrowth(state, messages, baseline)
+                const resolved = resolvePostManagementUsage({
+                    baseline,
+                    scanMsgId: msg.info.id,
+                    scanMsgCreatedAt: msg.info.time.created,
+                    rawReading: count,
+                    growth,
+                    isNewTurn,
+                    maxRealMessageCreatedAt: maxRealMessageCreatedAt(messages),
+                })
+                count = resolved.effectiveCount
+                // Recompute both pcts from the effective count using the SAME denominators as the
+                // clean-step path (displayPct ÷ getDisplayCeiling, thresholdPct ÷ usable) so a
+                // held/reconciled step can never flip denominators.
+                displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
                 thresholdPct = Math.round((count / usable) * 100)
-                logger.debug("Post-management: using writeback estimates", {
+                state.contextAwareness.lastTokenCount = count // EFFECTIVE — never the stale raw
+                state.contextAwareness.lastUsagePct = displayPct
+                state.contextAwareness.postManagementBaseline = resolved.newBaseline
+                if (resolved.reconciled && resolved.newBaseline) {
+                    // R2: refresh the paired display % on the rolled-forward baseline (the pure
+                    // resolve cannot compute getDisplayCeiling) and persist the new anchor/count.
+                    resolved.newBaseline.baselineUsagePct = displayPct
+                    markPersistPending(state, "baseline-turn-end-reconcile")
+                } else if (resolved.released) {
+                    // Baseline cleared — flush the clear so a resume does not rehydrate a stale one.
+                    markPersistPending(state, "baseline-released")
+                }
+                if (resolved.released) {
+                    // Adopted a genuine post-anchor API total → treat as a clean total below.
+                    ranCleanTotal = true
+                }
+                logger.debug("Post-management baseline", {
+                    held: resolved.held,
+                    released: resolved.released,
+                    reconciled: resolved.reconciled,
+                    growth,
                     count,
-                    thresholdPct,
                     displayPct,
+                    thresholdPct,
                 })
             } else {
+                // No active baseline — normal clean path (identical to the prior else branch).
                 state.contextAwareness.lastTokenCount = count
                 state.contextAwareness.lastUsagePct = displayPct // What the model sees
+                ranCleanTotal = true
+            }
 
-                // === ACCUMULATION ANCHOR / RESUME DERIVE (CP-ICM-state-persistence DD-1/B5) ===
-                // Runs only on a NON-writeback step so `count` is the clean API total
-                // (§8: the anchor must capture the fresh, non-writeback count). Precedence:
-                // resume-derive > deferred re-anchor (reset/compaction) > session-start seed.
+            // === ACCUMULATION ANCHOR / RESUME DERIVE (CP-ICM-state-persistence DD-1/B5) ===
+            // Runs ONLY on a clean-total step (RELEASE or no-baseline) so `count` is the fresh
+            // API total (§8 / HIGH-2). On HELD/RECONCILED steps `count` is the estimate, so this
+            // is SKIPPED and accumulationNeedsDerive / accumulationAnchorNeedsReset stay pending
+            // until the first clean step (protects mode-optimize checkpoint accounting across a
+            // resume-mid-hold). Precedence: resume-derive > deferred re-anchor > session-start seed.
+            //
+            // Captured BEFORE the derive branch clears the flag: when the resume-derive runs it
+            // reconstructs the FULL `count - accumulationAnchor`, so the positive-delta block below
+            // must be skipped this step — otherwise a resume-mid-hold RELEASE whose genuine reading
+            // is HIGHER than the held estimate double-counts: (count - anchor) + (count - estimate).
+            // Scoped to the resume-derive case only (true iff accumulationNeedsDerive was set); the
+            // anchor-reset and session-start branches do not reconstruct the counter, so they keep
+            // the normal delta behavior.
+            const derivedThisStep = state.accumulationNeedsDerive
+            if (ranCleanTotal) {
                 if (state.accumulationNeedsDerive) {
                     // First post-resume step: reconstruct the counter from the anchor.
                     // restoreFromPersistence only sets this flag when the anchor was present,
@@ -134,7 +197,7 @@ export function updateContextUsage(
             // === ACCUMULATION COUNTER (§3.6) ===
             // Track token deltas for assessment checkpoint trigger.
             // Only positive deltas count — management-induced reductions don't reduce counter.
-            if (previousTokenCount !== null) {
+            if (previousTokenCount !== null && !derivedThisStep) {
                 const delta = count - previousTokenCount
                 if (delta > 0) {
                     state.accumulationCounter += delta
@@ -300,6 +363,20 @@ export function updateContextUsage(
                 // post-management token writeback guard, hooks.ts:94) or managementCycleCount.
                 const cliManaged = state.cliManagementOccurredLastStep
                 state.cliManagementOccurredLastStep = false
+                // Surface 7 (observability-only): the sticky baseline suppressed a stale-high
+                // reading that WOULD have hit PATH A (the no-exit pin) on the raw scan. No behavior
+                // change — purely a tripwire to confirm the fix is doing work in the wild.
+                if (
+                    managementPhaseThreshold > 0 &&
+                    rawThresholdPct >= managementPhaseThreshold &&
+                    thresholdPct < managementPhaseThreshold
+                ) {
+                    logger.debug("Sticky baseline averted a PATH-A stale pin", {
+                        rawThresholdPct,
+                        effectiveThresholdPct: thresholdPct,
+                        managementPhaseThreshold,
+                    })
+                }
                 const exitResult = evaluateExitCondition({
                     thresholdPct,
                     managementPhaseThreshold,
@@ -669,6 +746,22 @@ export function createChatMessageTransformHandler(
         }
 
         await checkSession(state, slog, output.messages)
+
+        // MED-2 (CP-ICM-sticky-baseline-accounting): a restore rehydrated a baseline without a
+        // message array, so the anchor-presence check is deferred to here — the first transform
+        // with output.messages. If the anchor is gone AND only OLDER survivors remain, the
+        // discriminator's normal auto-release cannot fire (it only releases on a post-anchor
+        // scan), so clear the stale baseline explicitly. One-shot: the flag clears after this
+        // check regardless. (If resetOnCompaction already ran via checkSession, it cleared both
+        // the baseline and this flag, so this is a no-op then.)
+        if (state.postManagementBaselineNeedsValidation) {
+            const anchorId = state.contextAwareness.postManagementBaseline?.anchorMessageId
+            if (validateRestoredBaseline(state, output.messages)) {
+                slog.debug("Post-management baseline cleared on resume — anchor absent from array", {
+                    anchorMessageId: anchorId,
+                })
+            }
+        }
 
         // Strip hallucinated ICM tags from prior assistant output before any processing.
         // Models sometimes echo <icm-id> tags; stripping early prevents reinforcement.

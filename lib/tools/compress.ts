@@ -4,6 +4,7 @@ import type { PruneToolContext } from "./types"
 import type { WithParts } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
+import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, getCurrentParams } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
@@ -358,10 +359,6 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 lastUserMessageId: state.lastUserMessageId,
             })
 
-            saveSessionState(state, logger).catch((err) =>
-                logger.error("Failed to persist state", { error: err.message }),
-            )
-
             // 19. Return result
             const messagesCompressed = endReference.rawIndex - startReference.rawIndex + 1
             let compressResult = `Compressed ${messagesCompressed} messages (${manageableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
@@ -390,12 +387,18 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 const approxRemaining = Math.max(0, usable - approxNewTokens)
                 compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
 
-                // Write estimate back to state so next injection and threshold logic use
-                // compensated values instead of stale pre-management data. Authoritative
-                // API-reported tokens will overwrite on the next step via updateContextUsage().
-                state.contextAwareness.lastTokenCount = approxNewTokens
-                state.contextAwareness.lastUsagePct = approxNewPct
+                // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
+                // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate)
+                // AND records the management-step assistant as the provenance anchor. Uses
+                // rawMessages (the fetched live array in this scope), NOT the transform param.
+                armPostManagementBaseline(state, rawMessages, approxNewTokens, approxNewPct)
             }
+
+            // Persist AFTER arming (HIGH-1 atomicity, §2.6): one direct save snapshots both
+            // the compress decision and the baseline.
+            saveSessionState(state, logger).catch((err) =>
+                logger.error("Failed to persist state", { error: err.message }),
+            )
 
             return compressResult
         },

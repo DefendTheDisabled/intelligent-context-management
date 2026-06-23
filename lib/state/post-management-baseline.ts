@@ -1,0 +1,306 @@
+import type { SessionState, WithParts, PostManagementBaseline } from "./types"
+import { markPersistPending } from "./persistence"
+import { isMessageCompacted } from "../shared-utils"
+import { isIgnoredUserMessage, findMessageIndex } from "../messages/utils"
+import { estimateTokensBatch, extractToolContent } from "../strategies/utils"
+
+/**
+ * Sticky post-management baseline accounting (CP-ICM-sticky-baseline-accounting).
+ *
+ * After a management op (prune / compress / extract-distill / sweep) writes its post-op
+ * token estimate, that estimate is authoritative for only one step before
+ * updateContextUsage() reverts to the backward `output > 0` scan. If the post-op step is
+ * aborted (zero-token), the scan skips it and resurfaces the PRE-management assistant
+ * message's stale-high count → ICM mis-reads itself as near-full, fails to close the
+ * management phase (PATH A), pollutes the accumulation counter, and over-manages.
+ *
+ * The fix is PROVENANCE-based, not value-based: arming records the management-step
+ * assistant message as an ANCHOR (id + time.created — NEVER its tokens). A scan reading
+ * sourced from the anchor message or anything older is provably stale → HOLD the estimate;
+ * a reading strictly after the anchor is genuine → RELEASE and adopt it (higher OR lower —
+ * R1). While holding, the reported count is `baselineCount + post-anchor growth`; at a
+ * turn boundary a still-active hold is reconciled by folding that growth into the baseline
+ * (R2) so the held number is always current.
+ *
+ * This module mirrors phase-transitions.ts: the decision core (resolvePostManagementUsage)
+ * is a PURE function over scalars — no state mutation, no message/getDisplayCeiling access —
+ * so updateContextUsage owns the denominator invariant (displayPct ÷ getDisplayCeiling,
+ * thresholdPct ÷ usableCapacity) exactly as it does on a clean step.
+ */
+
+/** Per-counted-message structural overhead (role marker + content-block framing the
+ *  Anthropic API adds around each message). Deliberately lightweight: growth is a
+ *  REPORT-ONLY term, bounded by R2 turn-end reconciliation, and is dominated by message
+ *  content — the envelope overhead is second-order. */
+const PER_MESSAGE_OVERHEAD = 4
+
+/**
+ * Find the most recent assistant message regardless of token state. Unlike the
+ * updateContextUsage backward scan (which requires `tokens.output > 0`), arming MUST select
+ * the management-step assistant even though its tokens are still the zero placeholder at
+ * tool-execution time (finish-step has not fired). Returns null when there is no assistant
+ * message (pathological — degradation rung 4).
+ */
+export function findLastAssistantMessage(messages: WithParts[]): WithParts | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].info.role === "assistant") {
+            return messages[i]
+        }
+    }
+    return null
+}
+
+/**
+ * Max time.created among real (live) messages — excludes ICM synthetic / ignored user
+ * messages (whose created is ~Date.now() and would wrongly advance the anchor past real
+ * content). Used by R2 reconciliation to advance anchorCreatedAt to "now" so all current
+ * real content stays rejected by the discriminator after a roll-forward.
+ */
+export function maxRealMessageCreatedAt(messages: WithParts[]): number {
+    let max = 0
+    for (const msg of messages) {
+        if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
+        if (msg.info.time.created > max) max = msg.info.time.created
+    }
+    return max
+}
+
+/**
+ * MED-2 consume (CP §2.6): validate a restored baseline against the live message array on the
+ * first transform after a resume. restoreFromPersistence rehydrates the baseline without a
+ * message array, so the anchor-presence check is deferred to here. If the anchor message is
+ * absent (only OLDER survivors remain — the discriminator's normal post-anchor auto-release
+ * cannot fire), the stale baseline is cleared. Always clears the one-shot validation flag.
+ * Returns true iff a baseline was cleared (for the caller's debug log).
+ */
+export function validateRestoredBaseline(state: SessionState, messages: WithParts[]): boolean {
+    const pmb = state.contextAwareness.postManagementBaseline
+    let cleared = false
+    if (pmb && pmb.active && findMessageIndex(messages, pmb.anchorMessageId) === -1) {
+        state.contextAwareness.postManagementBaseline = null
+        cleared = true
+    }
+    state.postManagementBaselineNeedsValidation = false
+    return cleared
+}
+
+/**
+ * Arm the post-management baseline (§2.1). Called by each management op at its post-op
+ * writeback site (prune / compress / extract-distill / sweep) where `messages` is in scope.
+ *
+ * Always writes the immediate post-op estimate to lastTokenCount/lastUsagePct — preserving
+ * the 2026-02-15 turn-lag compensation (the first post-op step surfaces the corrected
+ * count). Then captures the anchor from the LATEST assistant message — its id +
+ * time.created ONLY, NEVER its tokens (which are the pre-reduction count / zero placeholder).
+ *
+ * Degradation rung 4 (§2.9): if there is no latest assistant message, the baseline is NOT
+ * created, but the estimate writeback still stands so the no-anchor path keeps the one-shot
+ * compensation (the lastStepHadManagementTool one-shot guard then covers the first step).
+ */
+export function armPostManagementBaseline(
+    state: SessionState,
+    messages: WithParts[],
+    approxNewTokens: number,
+    approxNewPct: number,
+): void {
+    // Preserve the immediate post-op estimate (turn-lag compensation) regardless of anchor.
+    state.contextAwareness.lastTokenCount = approxNewTokens
+    state.contextAwareness.lastUsagePct = approxNewPct
+
+    const anchor = findLastAssistantMessage(messages)
+    if (anchor === null) {
+        // Rung 4: no anchor to discriminate against — do not create a new baseline. But clear any
+        // PRE-EXISTING one: its anchor/count predate this management op, so leaving it active would
+        // let a stale prior baseline survive the new op. (Near-unreachable — tool ops run inside an
+        // assistant message — but makes §2.9 rung-4 unambiguously correct.)
+        state.contextAwareness.postManagementBaseline = null
+        return
+    }
+
+    state.contextAwareness.postManagementBaseline = {
+        active: true,
+        baselineCount: approxNewTokens,
+        baselineUsagePct: approxNewPct,
+        anchorMessageId: anchor.info.id,
+        anchorCreatedAt: anchor.info.time.created,
+    }
+    markPersistPending(state, "post-management-baseline")
+}
+
+/**
+ * Sum the estimated content tokens of messages created STRICTLY AFTER the anchor (§2.3).
+ * Post-anchor content is un-pruned by construction (any prune re-arms the baseline with a
+ * fresh anchor), so summing it raw is correct even though updateContextUsage runs before
+ * prune() in the transform. Excludes ICM synthetic / ignored user messages and compacted
+ * messages. MUST NOT call getCurrentTokenUsage() (the same fragile `output > 0` scan).
+ */
+export function estimatePostAnchorGrowth(
+    state: SessionState,
+    messages: WithParts[],
+    baseline: PostManagementBaseline,
+): number {
+    const contents: string[] = []
+    let messageCount = 0
+    for (const msg of messages) {
+        // strictly after the anchor
+        if (msg.info.time.created <= baseline.anchorCreatedAt) {
+            continue
+        }
+        // compacted (pre-compaction boundary or already pruned) — not live content
+        if (isMessageCompacted(state, msg)) {
+            continue
+        }
+        // ICM's own injected user messages (status / directives / compress summaries) are
+        // all-synthetic — never count them as growth (byte-unstable ephemeral overhead).
+        if (msg.info.role === "user" && isIgnoredUserMessage(msg)) {
+            continue
+        }
+        messageCount++
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        for (const part of parts) {
+            const p = part as any
+            if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
+                contents.push(p.text)
+            } else if (p.type === "tool") {
+                contents.push(...extractToolContent(p))
+            }
+        }
+    }
+    return estimateTokensBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD
+}
+
+/** Input to the pure post-management decision (§2.2–§2.4). All scalars — no message
+ *  objects, no state, no getDisplayCeiling. */
+export interface ResolvePostManagementInput {
+    /** The active baseline (caller guarantees postManagementBaseline.active === true). */
+    baseline: PostManagementBaseline
+    /** id of the backward-scan-selected assistant message, or null if the scan found no
+     *  `output > 0` message at all (also treated as HOLD — nothing genuine to adopt). */
+    scanMsgId: string | null
+    /** time.created of the scan-selected message (null iff scanMsgId is null). */
+    scanMsgCreatedAt: number | null
+    /** The raw count summed from the scan-selected message (null iff scanMsgId is null). */
+    rawReading: number | null
+    /** estimatePostAnchorGrowth result — post-anchor content tokens (report-only term). */
+    growth: number
+    /** Turn-end boundary signal (hooks isNewTurn) — drives R2 reconciliation. */
+    isNewTurn: boolean
+    /** Max time.created among real (live) messages — the advanced anchorCreatedAt on an R2
+     *  roll-forward (so everything up to now stays rejected). */
+    maxRealMessageCreatedAt: number
+}
+
+/** Result of the pure decision. The caller stores `newBaseline` into
+ *  state.contextAwareness.postManagementBaseline and derives displayPct/thresholdPct from
+ *  `effectiveCount` (honoring the clean-step denominator invariant). */
+export interface ResolvePostManagementResult {
+    /** The count the caller writes to lastTokenCount: rawReading on release, else
+     *  baselineCount + growth. */
+    effectiveCount: number
+    /** true → adopt rawReading unconditionally (R1) and clear the baseline. */
+    released: boolean
+    /** true → R2 turn-end roll-forward happened; still holding from the reconciled baseline. */
+    reconciled: boolean
+    /** true → provenance HOLD (stale reading suppressed). */
+    held: boolean
+    /** The baseline to store: null on release, the rolled-forward baseline on reconcile, the
+     *  unchanged baseline while simply holding. */
+    newBaseline: PostManagementBaseline | null
+}
+
+/**
+ * Is the scan-selected message at-or-before the anchor (provably stale)?
+ * createdAt-primary hybrid (§2.2 / DD-1): time.created is the PRIMARY recency comparison;
+ * the message id is only a same-millisecond tie-breaker (Identifier.ascending is
+ * process-local and the prompt API accepts caller-supplied ids, so id order alone is not a
+ * safe recency proxy). A null scan (no genuine reading) counts as stale → HOLD.
+ */
+function isAtOrBeforeAnchor(
+    scanMsgId: string | null,
+    scanMsgCreatedAt: number | null,
+    anchorMessageId: string,
+    anchorCreatedAt: number,
+): boolean {
+    if (scanMsgId === null || scanMsgCreatedAt === null) {
+        return true
+    }
+    if (scanMsgId === anchorMessageId) {
+        return true
+    }
+    if (scanMsgCreatedAt < anchorCreatedAt) {
+        return true
+    }
+    if (scanMsgCreatedAt === anchorCreatedAt && scanMsgId <= anchorMessageId) {
+        return true
+    }
+    return false
+}
+
+/**
+ * Pure post-management usage decision (§2.2 HOLD/RELEASE + §2.3 effective count + §2.4 R2).
+ * No state mutation, no message/getDisplayCeiling access — the caller applies the result.
+ *
+ * Precondition: input.baseline.active === true (caller guards).
+ *
+ * Caller contract: on RELEASE, adopt effectiveCount (= rawReading) as a clean count and run
+ * the accumulation-anchor block; on HOLD/RECONCILE, store newBaseline and SKIP that block
+ * (effectiveCount is an estimate, not a clean API total — §2.3). On RECONCILE the caller
+ * should also refresh newBaseline.baselineUsagePct from the displayPct it recomputes from
+ * effectiveCount (the pure function cannot access getDisplayCeiling).
+ */
+export function resolvePostManagementUsage(
+    input: ResolvePostManagementInput,
+): ResolvePostManagementResult {
+    const { baseline, scanMsgId, scanMsgCreatedAt, rawReading, growth, isNewTurn } = input
+
+    const stale = isAtOrBeforeAnchor(
+        scanMsgId,
+        scanMsgCreatedAt,
+        baseline.anchorMessageId,
+        baseline.anchorCreatedAt,
+    )
+
+    // RELEASE (R1): a genuine strictly-post-anchor reading is adopted unconditionally —
+    // higher OR lower than the baseline — so a weak / failed / under-performing op is never
+    // masked behind a rosy estimate. (rawReading is non-null whenever !stale, since a
+    // non-null scanMsgId is paired with its count; the extra guard is defensive.)
+    if (!stale && rawReading !== null) {
+        return {
+            effectiveCount: rawReading,
+            released: true,
+            reconciled: false,
+            held: false,
+            newBaseline: null,
+        }
+    }
+
+    // HOLD: report baselineCount + post-anchor growth; never overwrite upward with stale.
+    const effectiveCount = baseline.baselineCount + growth
+
+    if (isNewTurn) {
+        // R2: still holding at a turn boundary with no fresh reading → fold the computed
+        // growth into the baseline and advance the anchor so the held number stays current
+        // (never raw-released to a possibly-stale scan). anchorMessageId is retained so the
+        // still-resurfacing management message keeps being id-rejected.
+        const newBaseline: PostManagementBaseline = {
+            ...baseline,
+            baselineCount: effectiveCount,
+            anchorCreatedAt: input.maxRealMessageCreatedAt,
+        }
+        return {
+            effectiveCount,
+            released: false,
+            reconciled: true,
+            held: true,
+            newBaseline,
+        }
+    }
+
+    return {
+        effectiveCount,
+        released: false,
+        reconciled: false,
+        held: true,
+        newBaseline: baseline,
+    }
+}

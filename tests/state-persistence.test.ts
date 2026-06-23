@@ -651,6 +651,201 @@ describe("flush-flag race (F1)", () => {
 })
 
 // ================================================================
+// CP-ICM-sticky-baseline-accounting — post-management baseline persistence (T7 partial)
+// ================================================================
+describe("post-management baseline persistence (CP-ICM-sticky-baseline-accounting)", () => {
+    it("round-trips an active baseline; seeds last%; flags MED-2; does NOT restore managementPhaseActive", async () => {
+        const s = createSessionState()
+        s.sessionId = "pmb-roundtrip"
+        s.contextAwareness.activated = true
+        s.contextAwareness.managementPhaseActive = true // must NOT be restored from the baseline
+        s.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 771_000,
+            baselineUsagePct: 77,
+            anchorMessageId: "A2",
+            anchorCreatedAt: 12_345,
+        }
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "pmb-roundtrip", noopLogger)
+        const b = r.contextAwareness.postManagementBaseline
+        assert.ok(b, "baseline rehydrated")
+        assert.equal(b.active, true)
+        assert.equal(b.baselineCount, 771_000)
+        assert.equal(b.baselineUsagePct, 77)
+        assert.equal(b.anchorMessageId, "A2")
+        assert.equal(b.anchorCreatedAt, 12_345)
+        // provisional seed so a resume mid-hold doesn't momentarily expose a stale scan
+        assert.equal(r.contextAwareness.lastTokenCount, 771_000)
+        assert.equal(r.contextAwareness.lastUsagePct, 77)
+        // MED-2: anchor-presence validation deferred to the first transform
+        assert.equal(r.postManagementBaselineNeedsValidation, true)
+        // §2.6: managementPhaseActive is NOT restored (accounting continuity, not phase license)
+        assert.equal(r.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("absent baseline → restores to null, no validation flag (presence-guarded)", async () => {
+        const s = createSessionState()
+        s.sessionId = "pmb-absent"
+        s.contextAwareness.activated = true
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "pmb-absent", noopLogger)
+        assert.equal(r.contextAwareness.postManagementBaseline, null)
+        assert.equal(r.postManagementBaselineNeedsValidation, false)
+    })
+})
+
+// ================================================================
+// CP-ICM-sticky-baseline-accounting — atomicity (HIGH-1) + resume-mid-hold (HIGH-2)
+// ================================================================
+describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)", () => {
+    // T14 — the relocated direct save captures the management decision AND the baseline together.
+    it("T14 atomicity: the direct save snapshots BOTH the prune decision and the baseline", async () => {
+        const s = createSessionState()
+        s.sessionId = "pmb-atomic"
+        s.contextAwareness.activated = true
+        // A management op: the prune decision...
+        s.prune.toolIds.add("call-pruned")
+        // ...and the baseline armed in the SAME state, before the next transform's coalesced flush.
+        s.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 771_000,
+            baselineUsagePct: 77,
+            anchorMessageId: "A2",
+            anchorCreatedAt: 5_000,
+        }
+        // The tool's relocated direct save (now AFTER arming) — one snapshot of both.
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "pmb-atomic", noopLogger)
+        assert.equal(r.prune.toolIds.has("call-pruned"), true, "prune decision restored")
+        assert.ok(r.contextAwareness.postManagementBaseline?.active, "baseline restored (atomic with it)")
+        assert.equal(r.contextAwareness.postManagementBaseline!.anchorMessageId, "A2")
+        // First post-restart transform will validate/reject the stale anchor (MED-2 flag set).
+        assert.equal(r.postManagementBaselineNeedsValidation, true)
+    })
+
+    // T15 — accumulationNeedsDerive stays pending through held steps; derives on the first clean step.
+    it("T15 resume-mid-hold: derive defers through held steps, then derives from the CLEAN count", () => {
+        const mkAsst = (id: string, created: number, total: number): any[] => [
+            {
+                info: {
+                    id,
+                    role: "assistant",
+                    time: { created },
+                    tokens: {
+                        input: total - 100,
+                        output: 100,
+                        cache: { read: 0, write: 0 },
+                        reasoning: 0,
+                    },
+                },
+                parts: [],
+            },
+        ]
+        const userPost: any = {
+            info: { id: "U1", role: "user", time: { created: 2_000 } },
+            parts: [{ type: "text", text: "post-anchor content accrued during the blind window" }],
+        }
+
+        const state = createSessionState()
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.resolvedMode = "optimize"
+        // Resume conditions: anchor restored, derive flagged; baseline rehydrated + held; lastTokenCount seeded.
+        state.accumulationAnchor = 100_000
+        state.accumulationNeedsDerive = true
+        state.contextAwareness.lastTokenCount = 770_000
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 770_000,
+            baselineUsagePct: 77,
+            anchorMessageId: "A2",
+            anchorCreatedAt: 1_000,
+        }
+
+        // Held step 1 (scan resurfaces the stale anchor; post-anchor growth accrues) → derive DEFERS
+        // (count is the held estimate, not a clean API total).
+        updateContextUsage(state, cfg(0), noopLogger, [...mkAsst("A2", 1_000, 925_000), userPost], false)
+        assert.equal(state.accumulationNeedsDerive, true, "derive deferred through a held step")
+        // Held step 2 → still pending.
+        updateContextUsage(state, cfg(0), noopLogger, [...mkAsst("A2", 1_000, 925_000), userPost], false)
+        assert.equal(state.accumulationNeedsDerive, true, "still pending across held steps")
+
+        // First CLEAN step (a genuine post-anchor reading releases) → derive runs on the CLEAN count,
+        // superseding any held-step deltas.
+        updateContextUsage(state, cfg(0), noopLogger, [...mkAsst("B1", 3_000, 200_000), userPost], false)
+        assert.equal(state.accumulationNeedsDerive, false, "derive consumed on the first clean step")
+        // Derived from the CLEAN count (200K - 100K anchor = 100K), NOT the held estimate (~770K,
+        // which would have crossed the 150K interval → checkpoint → 0) and NOT the held-step delta
+        // (~12). Sub-interval on purpose so the derive is observable (no checkpoint reset).
+        assert.equal(
+            state.accumulationCounter,
+            100_000,
+            "derived from the CLEAN count: 200K - 100K anchor (held estimates superseded)",
+        )
+    })
+
+    // Fix 1 — resume-mid-hold RELEASE where the genuine reading is HIGHER than the held estimate.
+    // The restore-seed of lastTokenCount makes previousTokenCount non-null on the derive step, so
+    // the positive-delta block would re-add (count - heldEstimate) ON TOP of the derive's
+    // (count - anchor) → double-count. The derivedThisStep guard must skip the delta this step.
+    // (T15 only covered a LOWER release, where the negative delta was skipped anyway — masking this.)
+    it("resume-mid-hold HIGHER release: derive only, no derive+delta double-count (Fix 1)", () => {
+        const mkAsst = (id: string, created: number, total: number): any[] => [
+            {
+                info: {
+                    id,
+                    role: "assistant",
+                    time: { created },
+                    tokens: {
+                        input: total - 100,
+                        output: 100,
+                        cache: { read: 0, write: 0 },
+                        reasoning: 0,
+                    },
+                },
+                parts: [],
+            },
+        ]
+
+        const state = createSessionState()
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.resolvedMode = "optimize"
+        state.accumulationAnchor = 50_000
+        state.accumulationNeedsDerive = true
+        state.contextAwareness.lastTokenCount = 60_000 // seeded by baseline restore (the seed at issue)
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 60_000,
+            baselineUsagePct: 6,
+            anchorMessageId: "A2",
+            anchorCreatedAt: 1_000,
+        }
+
+        // Held step: scan resurfaces the stale anchor → hold at the 60K estimate (derive deferred).
+        updateContextUsage(state, cfg(0), noopLogger, mkAsst("A2", 1_000, 925_000), false)
+        assert.equal(state.accumulationNeedsDerive, true, "derive deferred through the held step")
+
+        // Clean step: a genuine post-anchor reading of 90K (HIGHER than the 60K held estimate)
+        // releases. derive = 90K - 50K anchor = 40K; the delta block must be SKIPPED this step.
+        updateContextUsage(state, cfg(0), noopLogger, mkAsst("B1", 2_000, 90_000), false)
+        assert.equal(state.accumulationNeedsDerive, false, "derive consumed on the clean step")
+        assert.equal(
+            state.accumulationCounter,
+            40_000,
+            "counter === count - anchor (no double-count; without the fix it would be 70K)",
+        )
+    })
+})
+
+// ================================================================
 // F3 (audit S2) — deferred re-anchor (accumulationAnchorNeedsReset → next-step capture)
 // ================================================================
 describe("deferred re-anchor (DD-1/B5)", () => {
@@ -678,31 +873,54 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         assert.equal(state.accumulationCounter, 30_000, "delta 90000-60000 from the new baseline")
     })
 
-    it("defers the capture on a writeback step, captures on the next non-writeback step (§8 clean count)", () => {
+    it("defers the capture on a HELD baseline step, captures on the next clean step (§8 clean count)", () => {
         const state = createSessionState()
         state.modelContextLimit = 1_000_000
         state.contextAwareness.usableCapacity = 1_000_000
         state.resolvedMode = "optimize"
         state.accumulationAnchorNeedsReset = true
-        // Writeback step: the writeback branch runs (NOT the non-writeback else), so the capture
-        // must defer rather than anchor on a writeback estimate.
-        state.lastStepHadManagementTool = true
+        // Held baseline step: the scan resurfaces the anchor → HOLD (ranCleanTotal false), so
+        // `count` is the estimate (NOT a clean API total). The capture must DEFER rather than
+        // anchor on the estimate (HIGH-2). Replaces the retired lastStepHadManagementTool guard.
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 90_000,
+            baselineUsagePct: 9,
+            anchorMessageId: "A2",
+            anchorCreatedAt: 5_000,
+        }
         state.contextAwareness.lastTokenCount = 90_000
-        updateContextUsage(state, cfg(0), noopLogger, msgs(500_000), false)
+        const heldMsgs: any[] = [
+            {
+                info: {
+                    id: "A2",
+                    role: "assistant",
+                    time: { created: 5_000 },
+                    tokens: {
+                        input: 499_900,
+                        output: 100,
+                        cache: { read: 0, write: 0 },
+                        reasoning: 0,
+                    },
+                },
+                parts: [],
+            },
+        ]
+        updateContextUsage(state, cfg(0), noopLogger, heldMsgs, false)
         assert.equal(
             state.accumulationAnchorNeedsReset,
             true,
-            "capture deferred on a writeback step",
+            "capture deferred on a held baseline step",
         )
-        assert.equal(state.accumulationAnchor, undefined, "no anchor from a writeback estimate")
+        assert.equal(state.accumulationAnchor, undefined, "no anchor from a held estimate")
 
-        // Next non-writeback step captures the clean count.
-        state.lastStepHadManagementTool = false
+        // Next clean step (baseline cleared) captures the clean count.
+        state.contextAwareness.postManagementBaseline = null
         updateContextUsage(state, cfg(0), noopLogger, msgs(200_000), false)
         assert.equal(
             state.accumulationAnchorNeedsReset,
             false,
-            "flag cleared on a non-writeback step",
+            "flag cleared on a clean step",
         )
         assert.equal(state.accumulationAnchor, 200_000, "anchor captured = clean count")
     })

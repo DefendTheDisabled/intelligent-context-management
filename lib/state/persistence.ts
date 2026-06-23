@@ -33,6 +33,14 @@ export interface PersistedPrune {
     origins?: Record<string, { source: string; originMessageId: string }>
 }
 
+export interface PersistedPostManagementBaseline {
+    active: boolean
+    baselineCount: number
+    baselineUsagePct: number
+    anchorMessageId: string
+    anchorCreatedAt: number
+}
+
 export interface PersistedContextAwareness {
     usableCapacity: number | null
     activated: boolean
@@ -40,6 +48,9 @@ export interface PersistedContextAwareness {
     managementPhaseActive: boolean
     managementCycleCount?: number
     lastManagementTimestamp?: number | null
+    /** CP-ICM-sticky-baseline-accounting: persisted only when an active baseline exists
+     *  (presence-guarded, like accumulationAnchor). staleRefDebug is telemetry — not persisted. */
+    postManagementBaseline?: PersistedPostManagementBaseline
 }
 
 export interface PersistedSessionState {
@@ -202,6 +213,26 @@ export async function saveSessionState(
                 managementPhaseActive: sessionState.contextAwareness.managementPhaseActive, // Written but NOT restored — see state.ts for rationale
                 managementCycleCount: sessionState.contextAwareness.managementCycleCount,
                 lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
+                // CP-ICM-sticky-baseline-accounting: presence-guarded — absent ⇒ no spurious
+                // persistedVersion bump (mirrors accumulationAnchor DD-1). staleRefDebug omitted.
+                ...(sessionState.contextAwareness.postManagementBaseline?.active
+                    ? {
+                          postManagementBaseline: {
+                              active: true,
+                              baselineCount:
+                                  sessionState.contextAwareness.postManagementBaseline.baselineCount,
+                              baselineUsagePct:
+                                  sessionState.contextAwareness.postManagementBaseline
+                                      .baselineUsagePct,
+                              anchorMessageId:
+                                  sessionState.contextAwareness.postManagementBaseline
+                                      .anchorMessageId,
+                              anchorCreatedAt:
+                                  sessionState.contextAwareness.postManagementBaseline
+                                      .anchorCreatedAt,
+                          },
+                      }
+                    : {}),
             },
             // messageRefs NOT persisted (DD-5/B6) — re-derived by assignMessageRefs.
             // ICM v2.0 persisted fields

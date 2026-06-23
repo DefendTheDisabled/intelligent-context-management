@@ -4,6 +4,7 @@ import type { WithParts, PruneOriginSource } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { syncToolCache } from "../state/tool-cache"
 import { saveSessionState } from "../state/persistence"
+import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { countTokens } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
@@ -449,13 +450,6 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
             state.stats.pruneTokenCounter = 0
             state.contextAwareness.lastManagementTimestamp = Date.now()
 
-            // Persist state
-            saveSessionState(state, logger).catch((err) =>
-                logger.error("Failed to persist state", {
-                    error: err.message,
-                }),
-            )
-
             // Build result string
             let result: string
             if (failures.length === 0) {
@@ -494,13 +488,17 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                 const approxRemaining = Math.max(0, usable - approxNewTokens)
                 result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
 
-                // Write estimate back to state so next injection and threshold
-                // logic use compensated values instead of stale pre-management
-                // data. Authoritative API-reported tokens will overwrite on the
-                // next step via updateContextUsage().
-                state.contextAwareness.lastTokenCount = approxNewTokens
-                state.contextAwareness.lastUsagePct = approxNewPct
+                // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
+                // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate)
+                // AND records the management-step assistant as the provenance anchor.
+                armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
             }
+
+            // Persist AFTER arming (HIGH-1 atomicity, §2.6): one direct save snapshots both
+            // the extract-distill decision and the baseline.
+            saveSessionState(state, logger).catch((err) =>
+                logger.error("Failed to persist state", { error: err.message }),
+            )
 
             return result
         },

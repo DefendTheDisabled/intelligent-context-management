@@ -58,6 +58,29 @@ export interface Prune {
     origins: Map<string, PruneOrigin>
 }
 
+/**
+ * Sticky post-management baseline for honest cross-turn context accounting
+ * (CP-ICM-sticky-baseline-accounting). Armed when a management op writes its post-op
+ * estimate; records the management-step assistant message as a provenance ANCHOR (id +
+ * time.created only — NEVER its tokens, which are the pre-reduction count). The
+ * discriminator HOLDs the estimate while the backward token scan resurfaces the anchor
+ * message or anything older (provably stale), and RELEASEs — adopting the raw reading,
+ * higher OR lower (R1) — once a strictly-post-anchor reading appears.
+ */
+export interface PostManagementBaseline {
+    active: boolean
+    /** The tool's post-op estimate (corrected count, e.g. 771,257). NOT a scanned value. */
+    baselineCount: number
+    /** Display % paired with baselineCount (getDisplayCeiling convention). */
+    baselineUsagePct: number
+    /** id of the management-step assistant (Identifier.ascending — monotonic). */
+    anchorMessageId: string
+    /** Its time.created — primary recency discriminator (§2.2) + growth filter (§2.3). */
+    anchorCreatedAt: number
+    /** OPTIONAL telemetry: raw mgmt-step tokens seen while holding; never a discriminator. */
+    staleRefDebug?: number
+}
+
 export interface ContextAwareness {
     lastTokenCount: number | null
     lastUsagePct: number | null
@@ -70,6 +93,9 @@ export interface ContextAwareness {
     usableCapacity: number | null
     managementCycleCount: number
     lastManagementTimestamp: number | null
+    /** Sticky post-management baseline (CP-ICM-sticky-baseline-accounting). null when no
+     *  management op is currently being tracked across the turn boundary. */
+    postManagementBaseline: PostManagementBaseline | null
 }
 
 export interface SessionState {
@@ -203,6 +229,11 @@ export interface SessionState {
      *  compaction in utils.ts); updateContextUsage captures the fresh accumulationAnchor on
      *  the next non-writeback step, then clears this (DD-1/B5). */
     accumulationAnchorNeedsReset: boolean
+    /** MED-2 (CP-ICM-sticky-baseline-accounting): set true by restoreFromPersistence when an
+     *  active postManagementBaseline was rehydrated (restore has no message array to validate the
+     *  anchor). Consumed ONCE in the transform head where output.messages exists — if the anchor
+     *  is absent, the stale baseline is cleared. Per-resume transient — NOT persisted. */
+    postManagementBaselineNeedsValidation: boolean
     // === CP-ICM-cache-injection-gating transients (NOT persisted) ===
     /** True on the step a new user message appears (turn start). Set unconditionally each
      *  transform step from the isNewTurn computation (hooks.ts); consumed by the status-injection

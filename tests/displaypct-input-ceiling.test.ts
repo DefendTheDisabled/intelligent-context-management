@@ -122,35 +122,59 @@ describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
     // ceilings, GPT's % flips between a clean step and a post-management step. The three tools
     // (prune-shared.ts:218, compress.ts:383, distill.ts:489) all run the identical
     // `round(approxNewTokens / getDisplayCeiling(state) * 100)` formula simulated below.
-    it("post-management writeback and the next clean recompute land on the SAME input ceiling", () => {
+    it("post-management held step and the next clean recompute land on the SAME input ceiling", () => {
         const s = gptState()
 
         // Clean step establishes the canonical displayPct for this model.
         updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), false)
         assert.equal(s.contextAwareness.lastUsagePct, 33)
 
-        // Tool writeback (identical formula to all three management tools).
+        // Arm a sticky post-management baseline (the mechanism that replaces the one-shot
+        // writeback guard). baselineUsagePct uses the identical tool-writeback formula.
         const approxNewTokens = 60_000
         const writebackPct = Math.round((approxNewTokens / getDisplayCeiling(s)) * 100) // 23
+        s.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: approxNewTokens,
+            baselineUsagePct: writebackPct,
+            anchorMessageId: "A2",
+            anchorCreatedAt: 5_000,
+        }
         s.contextAwareness.lastTokenCount = approxNewTokens
-        s.contextAwareness.lastUsagePct = writebackPct
-        s.lastStepHadManagementTool = true
 
-        // Guarded step: stale pre-management API tokens arrive; the writeback estimate is reused.
-        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), false)
+        // Held step: stale pre-management API tokens (84,221) resurface ON THE ANCHOR message →
+        // HOLD → displayPct recomputed from the EFFECTIVE count (60K) on the SAME ceiling
+        // (getDisplayCeiling), never the 400K nominal total.
+        const anchored: any[] = [
+            {
+                info: {
+                    id: "A2",
+                    role: "assistant",
+                    time: { created: 5_000 },
+                    tokens: {
+                        input: 84_121,
+                        output: 100,
+                        cache: { read: 0, write: 0 },
+                        reasoning: 0,
+                    },
+                },
+                parts: [],
+            },
+        ]
+        updateContextUsage(s, cfg(0), noopLogger, anchored, false)
         assert.equal(
             s.contextAwareness.lastUsagePct,
             writebackPct,
-            "guarded step keeps the writeback % (no recompute against the 400K total)",
+            "held step recomputes on the input ceiling (effective 60K), not the 400K total",
         )
 
         // Next clean step at the post-management count recomputes — same ceiling → same number.
-        s.lastStepHadManagementTool = false
+        s.contextAwareness.postManagementBaseline = null
         updateContextUsage(s, cfg(0), noopLogger, msgs(approxNewTokens), false)
         assert.equal(
             s.contextAwareness.lastUsagePct,
             writebackPct,
-            "clean recompute matches the writeback — single denominator, no flip",
+            "clean recompute matches the held % — single denominator, no flip",
         )
     })
 })

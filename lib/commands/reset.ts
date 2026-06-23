@@ -98,6 +98,12 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
 
+    // CP-ICM-sticky-baseline-accounting (MED-3): clear any PRE-EXISTING baseline at reset
+    // INITIATION (a stale hold from prior management must not survive into the reset). NOT
+    // cleared at reset completion — that would erase the reset op's own fresh post-op baseline.
+    state.contextAwareness.postManagementBaseline = null
+    state.postManagementBaselineNeedsValidation = false // uniform with resetOnCompaction (clears both)
+
     // Step 3: Close assessment if active
     if (state.assessmentCheckpointActive) {
         state.assessmentCheckpointActive = false

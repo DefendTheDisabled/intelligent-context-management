@@ -42,7 +42,12 @@ export const getRemainingBeforeCompaction = (state: SessionState): number | null
 const formatCompactionSuffix = (state: SessionState): string => {
     const remaining = getRemainingBeforeCompaction(state)
     if (remaining === null) return ""
-    const estimateNote = state.lastStepHadManagementTool ? ", post-management estimate" : ""
+    // Track the multi-step hold (CP-ICM-sticky-baseline-accounting): the one-shot flag clears
+    // after step 1, but the held estimate persists across the hold — keep the caveat while held.
+    const isEstimate =
+        state.lastStepHadManagementTool ||
+        (state.contextAwareness.postManagementBaseline?.active ?? false)
+    const estimateNote = isEstimate ? ", post-management estimate" : ""
     return ` | ~${formatTokenCount(remaining)} before compaction${estimateNote}`
 }
 
@@ -61,7 +66,10 @@ const buildContextStatus = (
         return ""
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return ""
 
-    const isPostManagement = state.lastStepHadManagementTool
+    // Held estimate stays approximate (~) across a multi-step hold, not just the one-shot step.
+    const isPostManagement =
+        state.lastStepHadManagementTool ||
+        (state.contextAwareness.postManagementBaseline?.active ?? false)
     const approx = isPostManagement ? "~" : ""
     const displayPct = state.contextAwareness.lastUsagePct
     const used = `${approx}${formatTokenCount(state.contextAwareness.lastTokenCount)}`
