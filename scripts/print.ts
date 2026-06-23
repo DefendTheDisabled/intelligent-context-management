@@ -1,6 +1,6 @@
 #!/usr/bin/env npx tsx
 
-import { renderSystemPrompt, renderNudge, type ToolFlags } from "../lib/prompts/index.js"
+import { renderSystemPrompt, type ToolFlags } from "../lib/prompts/index.js"
 import {
     wrapManageableItems,
     wrapCooldownMessage,
@@ -22,25 +22,23 @@ if (!flags.prune && !flags.distill && !flags.compress) {
 }
 
 const showSystem = args.includes("--system")
-const showNudge = args.includes("--nudge")
 const showPruneList = args.includes("--prune-list")
 const showCooldown = args.includes("--cooldown")
 const showHelp = args.includes("--help") || args.includes("-h")
 
 if (
     showHelp ||
-    (!showSystem && !showNudge && !showPruneList && !showCooldown)
+    (!showSystem && !showPruneList && !showCooldown)
 ) {
     console.log(`
 Usage: bun run icm [TYPE] [-d] [-c] [-p]
 
 Types:
   --system            System prompt
-  --nudge             Nudge prompt
   --prune-list        Example manageable items list
   --cooldown          Cooldown message after pruning
 
-Tool flags (for --system and --nudge):
+Tool flags (for --system):
   -d, --distill       Enable distill tool
   -c, --compress      Enable compress tool
   -p, --prune         Enable prune tool
@@ -50,7 +48,6 @@ If no tool flags specified, all are enabled.
 Examples:
    bun run icm --system -d -c -p   # System prompt with all tools
   bun run icm --system -p         # System prompt with prune only
-  bun run icm --nudge -d -c       # Nudge with distill and compress
   bun run icm --prune-list        # Example manageable items list
 `)
     process.exit(0)
@@ -73,18 +70,6 @@ if (showSystem) {
         .join(", ")
     header(`SYSTEM PROMPT (tools: ${enabled})`)
     console.log(renderSystemPrompt(flags))
-}
-
-if (showNudge) {
-    const enabled = [
-        flags.distill && "distill",
-        flags.compress && "compress",
-        flags.prune && "prune",
-    ]
-        .filter(Boolean)
-        .join(", ")
-    header(`NUDGE (tools: ${enabled})`)
-    console.log(renderNudge(flags))
 }
 
 if (showPruneList) {

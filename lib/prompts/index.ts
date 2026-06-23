@@ -2,7 +2,6 @@
 import { SYSTEM as SYSTEM_PROMPT } from "./_codegen/system.generated"
 import { MODE_CYCLIC } from "./_codegen/mode-cyclic.generated"
 import { MODE_OPTIMIZE } from "./_codegen/mode-optimize.generated"
-import { NUDGE } from "./_codegen/nudge.generated"
 import { RESET } from "./_codegen/reset.generated"
 import { PRUNE as PRUNE_TOOL_SPEC } from "./_codegen/prune.generated"
 import { EXTRACT_DISTILL as EXTRACT_DISTILL_TOOL_SPEC } from "./_codegen/extract-distill.generated"
@@ -43,10 +42,6 @@ export function renderSystemPrompt(flags: ToolFlags): string {
     const modePrompt = flags.modeOptimize ? MODE_OPTIMIZE : MODE_CYCLIC
     const systemBase = processConditionals(SYSTEM_PROMPT, flags)
     return systemBase + "\n\n" + modePrompt.trim()
-}
-
-export function renderNudge(flags: ToolFlags): string {
-    return processConditionals(NUDGE, flags)
 }
 
 const PROMPTS: Record<string, string> = {

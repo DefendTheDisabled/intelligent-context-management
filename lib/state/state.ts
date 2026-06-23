@@ -95,7 +95,6 @@ export function createSessionState(): SessionState {
         accumulationCounter: 0,
         accumulationAnchor: undefined,
         promotedCallIds: new Set<string>(),
-        nudgePrimedThisPhase: false,
         phaseReason: null,
         allPromoted: false,
         resetActive: false,
@@ -183,7 +182,6 @@ export function resetSessionState(state: SessionState): void {
     state.accumulationCounter = 0
     state.accumulationAnchor = undefined
     state.promotedCallIds = new Set<string>()
-    state.nudgePrimedThisPhase = false
     state.phaseReason = null
     state.allPromoted = false
     state.resetActive = false

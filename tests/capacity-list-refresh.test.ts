@@ -125,9 +125,6 @@ function setup(opts: {
     state.phaseReason = opts.phaseReason ?? "capacity-threshold"
     state.managementListInitialized = opts.listInjected ?? true
     state.manageableIdMapFrozen = opts.listInjected ?? true
-    // Post-entry steps have the capacity nudge already primed (§E.6 co-injects it once at entry);
-    // entry-step tests (listInjected:false) leave it false so the nudge fires realistically.
-    state.nudgePrimedThisPhase = opts.listInjected ?? true
     state.messageRefs.byRawId.set(RAW, "msg0001")
     state.messageRefs.byRef.set("msg0001", RAW)
     for (const i of opts.toolIndices) {
@@ -403,7 +400,6 @@ describe("(MF-B) new post-entry content wins cap slots over older overflow", () 
         state.phaseReason = "capacity-threshold"
         state.managementListInitialized = true
         state.manageableIdMapFrozen = true
-        state.nudgePrimedThisPhase = true
         state.capacitySurfaceCounter = 6
         // a_old → msg0001 (index 1), a_new → msg0002 (index 2)
         state.messageRefs.byRawId.set("a_old", "msg0001")
@@ -508,12 +504,11 @@ describe("(cap boundary) cap-1 / cap / cap+1", () => {
 // ================================================================
 // B4b (CP-ICM-injection-redesign): capacity delta = <manageable-items> growth
 // framing; capacity re-arm = plain informational annotation. Neither is a
-// <system-reminder> directive. (Nudge suppressed to isolate the surfaces.)
+// <system-reminder> directive.
 // ================================================================
 describe("B4b: capacity delta/re-arm framing (not directives)", () => {
     it("capacity delta rides <manageable-items> growth framing, not a directive", () => {
         const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
-        state.nudgePrimedThisPhase = true // isolate the delta from the cyclic nudge
         state.capacitySurfaceCounter = 6
         insertPruneToolContext(state, makeConfig(), noopLogger, messages)
         const injected = injectedText(messages)
@@ -524,7 +519,6 @@ describe("B4b: capacity delta/re-arm framing (not directives)", () => {
 
     it("capacity re-arm is a plain informational annotation, not a directive", () => {
         const { state } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        state.nudgePrimedThisPhase = true // isolate the re-arm from the cyclic nudge
         state.capacitySurfaceCounter = 6
         const m = messagesFor([1])
         insertPruneToolContext(state, makeConfig({ maxRearms: 2 }), noopLogger, m)

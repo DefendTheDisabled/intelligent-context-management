@@ -13,7 +13,6 @@ bun run dcp [TYPE] [-p] [-d] [-c]
 | Flag                 | Description                 |
 | -------------------- | --------------------------- |
 | `--system`           | System prompt               |
-| `--nudge`            | Nudge prompt                |
 | `--prune-list`       | Example manageable items list |
 | `--compress-context` | Example compress context    |
 
@@ -32,7 +31,6 @@ If no tool flags specified, all are enabled.
 ```bash
 bun run dcp --system -p -d -c   # System prompt with all tools
 bun run dcp --system -p         # System prompt with prune only
-bun run dcp --nudge -d -c       # Nudge with distill and compress
 bun run dcp --prune-list        # Example manageable items list
 ```
 

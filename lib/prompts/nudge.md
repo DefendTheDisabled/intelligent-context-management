@@ -1,1 +1,0 @@
-Metacognitive check-in. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — refine what you hold to strengthen your capacity for the work ahead.

@@ -32,7 +32,6 @@ export function exitManagementPhase(state: SessionState): void {
     state.contextAwareness.managementPhaseShown = false
     state.stepsSinceManagement = 0
     state.promotedCallIds.clear()
-    state.nudgePrimedThisPhase = false
     state.phaseReason = null
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false

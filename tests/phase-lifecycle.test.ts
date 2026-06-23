@@ -12,7 +12,6 @@ function read16(state: any) {
         managementPhaseShown: state.contextAwareness.managementPhaseShown,
         stepsSinceManagement: state.stepsSinceManagement,
         promotedCallIdsSize: state.promotedCallIds.size,
-        nudgePrimedThisPhase: state.nudgePrimedThisPhase,
         phaseReason: state.phaseReason,
         manageableIdMapSize: state.manageableIdMap.size,
         manageableIdMapFrozen: state.manageableIdMapFrozen,
@@ -34,7 +33,6 @@ const CANONICAL = {
     managementPhaseShown: false,
     stepsSinceManagement: 0,
     promotedCallIdsSize: 0,
-    nudgePrimedThisPhase: false,
     phaseReason: null,
     manageableIdMapSize: 0,
     manageableIdMapFrozen: false,
@@ -57,7 +55,6 @@ function dirtyState(): any {
     state.contextAwareness.managementPhaseShown = true
     state.stepsSinceManagement = 5
     state.promotedCallIds.add("toolu_x")
-    state.nudgePrimedThisPhase = true
     state.phaseReason = "capacity-threshold"
     state.manageableIdMap.set("msg0001-aaaaaa", "toolu_x")
     state.manageableIdMapFrozen = true

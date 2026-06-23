@@ -92,7 +92,6 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.turnBoundaryExit = false
     state.lastExitTier = null
     state.phaseHadManagementTool = false
-    state.nudgePrimedThisPhase = false
     state.turnHadSuccessfulManagement = false
     state.managementListInitialized = false
     state.entryListLines = []

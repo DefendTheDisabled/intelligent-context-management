@@ -208,7 +208,6 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         state.turnBoundaryExit = true
         state.lastExitTier = 3
         state.phaseHadManagementTool = true
-        state.nudgePrimedThisPhase = true
         state.turnHadSuccessfulManagement = true
         state.managementListInitialized = true
         state.cliManagementOccurredLastStep = true
@@ -217,7 +216,6 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         assert.equal(state.turnBoundaryExit, false)
         assert.equal(state.lastExitTier, null)
         assert.equal(state.phaseHadManagementTool, false)
-        assert.equal(state.nudgePrimedThisPhase, false)
         assert.equal(state.turnHadSuccessfulManagement, false)
         assert.equal(state.managementListInitialized, false)
         assert.equal(state.cliManagementOccurredLastStep, false)
@@ -527,7 +525,6 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         managementPhaseShown: s.contextAwareness.managementPhaseShown,
         stepsSinceManagement: s.stepsSinceManagement,
         promotedCallIdsSize: s.promotedCallIds.size,
-        nudgePrimedThisPhase: s.nudgePrimedThisPhase,
         phaseReason: s.phaseReason,
         manageableIdMapSize: s.manageableIdMap.size,
         manageableIdMapFrozen: s.manageableIdMapFrozen,
@@ -542,7 +539,6 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         managementPhaseShown: false,
         stepsSinceManagement: 0,
         promotedCallIdsSize: 0,
-        nudgePrimedThisPhase: false,
         phaseReason: null,
         manageableIdMapSize: 0,
         manageableIdMapFrozen: false,
@@ -565,7 +561,6 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         s.promotedCallIds.add("toolu_z")
         s.manageableIdMap.set("msg0001-aaaaaa", "toolu_z")
         s.manageableIdMapFrozen = true
-        s.nudgePrimedThisPhase = true
         s.stepsSinceManagement = 4
         s.cliManagementOccurredLastStep = true
         s.modelContextLimit = 1_000_000

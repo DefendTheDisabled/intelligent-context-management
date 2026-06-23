@@ -82,7 +82,6 @@ export function resetOnCompaction(state: SessionState): void {
     state.assessmentCompletePending = false
     state.accumulationCounter = 0
     state.promotedCallIds = new Set<string>()
-    state.nudgePrimedThisPhase = false
     state.phaseReason = null
     state.allPromoted = false
     state.resetActive = false
