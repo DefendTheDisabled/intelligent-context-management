@@ -789,7 +789,7 @@ export const insertPruneToolContext = (
         // fires once; durability carried by U1's `· ASSESSMENT OPEN` sub-state).
         contentParts.push(
             wrapDirective(
-                "ASSESSMENT CHECKPOINT. Stop and assess the context you hold: rebuild your working-model from what is actually present, and apply Context Optimization's diagnostics. Then decide — continue, manage now, or manage later.",
+                "ASSESSMENT CHECKPOINT. Metacognitive check-in. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would refining what you hold strengthen your capacity for the work ahead? Continue working, manage now, or manage later.",
             ),
         )
         logger.info("Assessment checkpoint notice injected", {
@@ -952,7 +952,7 @@ export const insertPruneToolContext = (
                     state.phaseReason === "capacity-threshold" ? " — capacity" : ""
                 contentParts.push(
                     wrapDirective(
-                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed. Orient to purpose, Plan, then apply Context Optimization: choose by reach and manage in conservation order. When the next operation would degrade your context rather than improve it, the phase is complete.`,
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. When the next operation would degrade your context rather than improve it, the phase is complete.`,
                     ),
                 )
             }

@@ -892,7 +892,7 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
         assert.match(injected, SYSREMINDER, "E.1 wrapped in <system-reminder>")
         assert.match(
             injected,
-            /ICM · ASSESSMENT CHECKPOINT\. Stop and assess/,
+            /ICM · ASSESSMENT CHECKPOINT\. Metacognitive check-in/,
             "E.1 is an ICM · function-call directive",
         )
     })
