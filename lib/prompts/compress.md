@@ -14,6 +14,8 @@ summary. Extract-distill preserves specific content verbatim from individual too
 compress synthesizes everything in the range. Use extract-distill when you need precision
 retention; use compress when you need consolidation.
 
+**Protected anchors pass through — compress consolidates the process around them.** A trajectory-complete delegation-heavy or anchor-rich range consolidates cleanly: the protected task returns (and any outputs you name with `preserve`) stay in place as anchors while the eligible surrounding process — your own reasoning, your assistant text, and the non-protected tool outputs that carried the work — consolidates into your summary. The value is coherence around the preserved product. Ask "what process can I consolidate around these anchors?"
+
 Before considering compress, verify:
 - **Have individual tool outputs been managed first?** Extract-distill and prune operate on individual items with surgical precision. Compress replaces everything in the range — including any extract-distill outputs you've already created. If the range contains tool outputs that could be individually managed via extract-distill, do that first.
 
@@ -29,7 +31,7 @@ Two questions then help evaluate readiness:
 - **Conservation hierarchy** — if individual outputs in the range would benefit from precision retention, extract-distill them; compress is for consolidation, not a substitute for precision management
 - **Uncertain territory** — uncertainty means separation is incomplete; wait
 
-Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. If a single compression would drop utilization far below your target, the scope is too broad — find the trajectory-complete subset. A range that begins early in context re-processes everything after it when compressed; when value is comparable, a more recent range rebuilds less.
+Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. A range that begins early in context re-processes everything after it when compressed; when value is comparable, a more recent range rebuilds less.
 
 Compression is **irreversible**. The summary permanently replaces the original.
 
@@ -38,8 +40,7 @@ Compression is **irreversible**. The summary permanently replaces the original.
 `startId` and `endId` identify the range using message IDs (`msg0000`) or block IDs (`b1`, `b2`). Every message has an `<icm-id>` tag — these are your boundary references. Previously compressed blocks also have IDs (`b1`, `b2`, etc.) that you can use as boundaries.
 
 Single-message ranges are valid — `startId` and `endId` can reference the same message.
-Task returns within any compress range are preserved by default (`compress.protectedTools`);
-to include them in the synthesis, promote them first via `icm promote`.
+Task returns within any compress range are preserved by default (`compress.protectedTools`) — they pass through in place as anchors while the eligible surrounding messages consolidate into your summary. This is why a trajectory-complete delegation-heavy range can be compressed without promoting anything. Promote a return with `icm promote` when you want to manage the return itself — to fold it into the synthesis, or to extract-distill a verbose return down to its load-bearing part.
 
 ### How IDs Work
 
@@ -59,7 +60,7 @@ Example: If compressing a range that contains block `b3`, include `(b3)` in your
 - **"ID not found"**: The message or block doesn't exist in the current conversation. Verify the ID from the `<icm-id>` tags.
 - **"Missing block placeholders"**: Your summary doesn't reference compressed blocks within the range. Add `(bN)` references for each block.
 
-`startId` must reference a message **before** `endId`. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
+`startId` must reference a message **at or before** `endId`. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
 
 ## Writing Good Summaries
 
@@ -83,7 +84,7 @@ THE FORMAT OF COMPRESS
   `summary`: Your complete summary replacing all content in the range. Include `(bN)` placeholders for any compressed blocks within the range.
   `preserve`: Optional array of compound refs (e.g., `["msg0005-01NFqK"]`). Tool outputs
   matching these refs survive alongside the summary in their containing messages. Adds to
-  automatic protection — task returns are always preserved regardless. Use when a range is
+  automatic protection — task returns always pass through as anchors regardless. Use when a range is
   trajectory-complete but contains specific outputs worth retaining.
 
 To preserve specific tool outputs within a range, include their compound refs in the
