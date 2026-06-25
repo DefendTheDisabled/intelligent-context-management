@@ -1,14 +1,15 @@
 import { tool } from "@opencode-ai/plugin"
 import type { PruneToolContext } from "./types"
-import type { WithParts, PruneOriginSource } from "../state"
+import type { WithParts, PruneOriginSource, ToolParameterEntry } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { syncToolCache } from "../state/tool-cache"
 import { saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
-import { countTokens } from "../strategies/utils"
+import { countTokens, getCurrentParams } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
+import { sendDistillNotification } from "../ui/notification"
 import { loadPrompt } from "../prompts"
 
 const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
@@ -446,6 +447,31 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
 
             // Update stats
             state.stats.pruneTokenCounter += totalTokensSaved
+
+            // Toolbox output (§1.3.8): extract-distill emitted NO notification before, so its use
+            // was invisible in the TUI. Surface the (already-accurate, §1.3.7) token delta here —
+            // parity with prune/compress — while pruneTokenCounter still holds THIS op's saving,
+            // before the fold below. Reuses the shared notification config (no new key).
+            if (successes.length > 0) {
+                const distillToolMetadata = new Map<string, ToolParameterEntry>()
+                for (const s of successes) {
+                    const md = state.toolParameters.get(s.callID)
+                    if (md) distillToolMetadata.set(s.callID, md)
+                }
+                const distillParams = getCurrentParams(state, messages, logger)
+                await sendDistillNotification(
+                    client,
+                    logger,
+                    config,
+                    state,
+                    sessionId,
+                    successes,
+                    distillToolMetadata,
+                    workingDirectory,
+                    distillParams,
+                )
+            }
+
             state.stats.totalPruneTokens += state.stats.pruneTokenCounter
             state.stats.pruneTokenCounter = 0
             state.contextAwareness.lastManagementTimestamp = Date.now()

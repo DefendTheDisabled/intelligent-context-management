@@ -115,6 +115,33 @@ export function formatPrunedItemsList(
     return lines
 }
 
+/**
+ * Per-target item lines for the extract-distill toolbox output (§1.3.8). Mirrors
+ * formatPrunedItemsList: renders tool + file/param key (via metadata) plus the target's
+ * description and token saving. Falls back to the compound ref when metadata is unavailable.
+ */
+export function formatDistilledItemsList(
+    successes: { ref: string; callID: string; description: string; tokensSaved: number }[],
+    toolMetadata: Map<string, ToolParameterEntry>,
+    workingDirectory?: string,
+): string[] {
+    const lines: string[] = []
+    for (const s of successes) {
+        const savedStr = `~${formatTokenCount(s.tokensSaved)}`
+        const metadata = toolMetadata.get(s.callID)
+        if (metadata) {
+            const paramKey = extractParameterKey(metadata.tool, metadata.parameters)
+            const label = paramKey
+                ? `${metadata.tool}: ${truncate(shortenPath(paramKey, workingDirectory), 60)}`
+                : metadata.tool
+            lines.push(`→ ${label} (${s.description}) → ${savedStr}`)
+        } else {
+            lines.push(`→ ${s.ref} (${s.description}) → ${savedStr}`)
+        }
+    }
+    return lines
+}
+
 export function formatPruningResultForTool(
     prunedIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,

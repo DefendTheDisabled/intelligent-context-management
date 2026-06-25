@@ -2,6 +2,7 @@ import type { Logger } from "../logger"
 import type { SessionState } from "../state"
 import {
     countDistillationTokens,
+    formatDistilledItemsList,
     formatExtracted,
     formatPrunedItemsList,
     formatStatsHeader,
@@ -219,6 +220,53 @@ export async function sendCompressNotification(
         await client.tui.showToast({
             body: {
                 title: "ICM: Compress Notification",
+                message: toastMessage,
+                variant: "info",
+                duration: 5000,
+            },
+        })
+        return true
+    }
+
+    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    return true
+}
+
+export async function sendDistillNotification(
+    client: any,
+    logger: Logger,
+    config: PluginConfig,
+    state: SessionState,
+    sessionId: string,
+    successes: { ref: string; callID: string; description: string; tokensSaved: number }[],
+    toolMetadata: Map<string, ToolParameterEntry>,
+    workingDirectory: string,
+    params: any,
+): Promise<boolean> {
+    if (config.pruneNotification === "off") {
+        return false
+    }
+    if (successes.length === 0) {
+        return false
+    }
+
+    // Parity with sendCompressNotification: header reads pruneTokenCounter as THIS op's delta
+    // (the caller fires this before folding it into totalPruneTokens).
+    let message = formatStatsHeader(state.stats.totalPruneTokens, state.stats.pruneTokenCounter)
+
+    if (config.pruneNotification !== "minimal") {
+        const distilledStr = `~${formatTokenCount(state.stats.pruneTokenCounter)}`
+        message += `\n\n▣ Extract-distilling (${distilledStr})`
+        const itemLines = formatDistilledItemsList(successes, toolMetadata, workingDirectory)
+        message += "\n" + itemLines.join("\n")
+    }
+
+    if (config.pruneNotificationType === "toast") {
+        const toastMessage =
+            config.pruneNotification === "minimal" ? message : truncateToastBody(message)
+        await client.tui.showToast({
+            body: {
+                title: "ICM: Extract-Distill Notification",
                 message: toastMessage,
                 variant: "info",
                 duration: 5000,

@@ -7,10 +7,12 @@ import { createSyntheticUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 
 // M4 fix: updated placeholder per SPEC §6.5
-const PRUNED_TOOL_OUTPUT_REPLACEMENT =
+// Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
+// prune delta as (output − stub) / (input − stub) instead of crediting the surviving input+wrapper.
+export const PRUNED_TOOL_OUTPUT_REPLACEMENT =
     "[Output removed — information served its purpose]"
-const PRUNED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
-const PRUNED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
+export const PRUNED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
+export const PRUNED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
 
 export const prune = (
     state: SessionState,

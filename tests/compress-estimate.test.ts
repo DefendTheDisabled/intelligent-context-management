@@ -1,0 +1,375 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import {
+    computeLiveRemoved,
+    sumRemovedMessages,
+    computeApproxNewTokens,
+    computeLifetimeCredit,
+} from "../lib/tools/compress.js"
+import { calculateTokensSaved, countTokens } from "../lib/strategies/utils.js"
+import { sendDistillNotification } from "../lib/ui/notification.js"
+import { createSessionState } from "../lib/state/state.js"
+import { Logger } from "../lib/logger.js"
+
+// ================================================================
+// Fixtures (loose `any` — mirrors post-management-baseline.test.ts)
+// ================================================================
+const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {}, forSession() { return noopLogger } }
+
+function text(t: string): any {
+    return { type: "text", text: t }
+}
+function reasoning(t: string): any {
+    return { type: "reasoning", text: t }
+}
+function toolPart(
+    callID: string,
+    tool: string,
+    status: string,
+    input: any,
+    output?: any,
+    error?: any,
+): any {
+    return { type: "tool", callID, tool, state: { status, input, output, error } }
+}
+function msg(id: string, role: "assistant" | "user", created: number, parts: any[]): any {
+    return { info: { id, role, time: { created } }, parts }
+}
+
+const noConfig = {} as any // prune() does not read config (verified prune.ts)
+
+// ================================================================
+// computeLiveRemoved + sumRemovedMessages (§1.3.2)
+// ================================================================
+describe("computeLiveRemoved (§1.3.2)", () => {
+    it("T1 clean range: counts content + overhead of removed messages; no consumed summaries", () => {
+        const state = createSessionState()
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                text("alpha bravo charlie delta echo foxtrot"),
+                toolPart("t1", "read", "completed", { filePath: "x" }, "a fairly large tool output body to be counted"),
+            ]),
+        ]
+        const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
+        assert.ok(r)
+        assert.equal(r!.consumedSummaryTokens, 0)
+        assert.ok(r!.liveRemoved > 0, "non-empty removed message has positive live size")
+    })
+
+    it("T2 prune-then-compress same message: still counts the tool INPUT the old de-dup dropped", () => {
+        const state = createSessionState()
+        const bigInput = "BIG INPUT TOKENS ".repeat(50)
+        const bigOutput = "BIG OUTPUT TOKENS ".repeat(50)
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                text("ctx"),
+                toolPart("t1", "read", "completed", { data: bigInput }, bigOutput),
+            ]),
+        ]
+        // A PRIOR prune stubbed t1's OUTPUT (callID already in prune.toolIds), but the message
+        // itself was never removed — so its text + tool INPUT are still live.
+        state.prune.toolIds.add("t1")
+        const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
+        assert.ok(r)
+        // The whole message is removed by compress → its still-live INPUT is freed and MUST be
+        // counted. The OLD de-dup filter excluded the entire tool (callID in prune.toolIds),
+        // dropping this input — the core regression.
+        assert.ok(
+            r!.liveRemoved > countTokens(bigInput),
+            "tool input is counted (old code dropped it)",
+        )
+        // But the stubbed output is NOT counted at its original size.
+        assert.ok(
+            r!.liveRemoved < countTokens(bigInput) + countTokens(bigOutput),
+            "previously-stubbed output not re-credited at full size",
+        )
+    })
+
+    it("T3 distill-then-compress (message removed): distilled tool counted as REPLACEMENT", () => {
+        const state = createSessionState()
+        const bigOutput = "ORIGINAL OUTPUT CONTENT ".repeat(80)
+        const replacement = "[extract-distill output]\n\nDistilled:\nshort"
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                toolPart("t1", "read", "completed", { filePath: "x" }, bigOutput),
+            ]),
+        ]
+        // Prior extract-distill: replacement overlay + added to prune.toolIds.
+        state.extractDistillReplacements.set("t1", replacement)
+        state.prune.toolIds.add("t1")
+        const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
+        assert.ok(r)
+        assert.ok(
+            r!.liveRemoved < countTokens(bigOutput),
+            "original output not counted — distilled item valued as its replacement",
+        )
+    })
+
+    it("T8 standalone omission: a tool in a NON-removed (preserved) message contributes nothing", () => {
+        const state = createSessionState()
+        const keep = msg("mKeep", "assistant", 1000, [
+            toolPart("tKeep", "read", "completed", { filePath: "x" }, "must NOT be counted ".repeat(40)),
+        ])
+        const remove = msg("mRemove", "assistant", 2000, [text("removed content body")])
+        const both = computeLiveRemoved(state, noConfig, [keep, remove] as any, ["mRemove"], [])
+        const onlyRemoved = computeLiveRemoved(state, noConfig, [remove] as any, ["mRemove"], [])
+        assert.ok(both && onlyRemoved)
+        assert.equal(
+            both!.liveRemoved,
+            onlyRemoved!.liveRemoved,
+            "preserved message's tool output excluded from the estimate",
+        )
+    })
+
+    it("T13 standalone edit/write in a non-removed message is not counted", () => {
+        const state = createSessionState()
+        const keep = msg("mKeep", "assistant", 1000, [
+            toolPart("tE", "edit", "completed", { filePath: "x", content: "EDIT ".repeat(50) }, "ok"),
+        ])
+        const remove = msg("mRemove", "assistant", 2000, [text("small")])
+        const r = computeLiveRemoved(state, noConfig, [keep, remove] as any, ["mRemove"], [])
+        const onlyRemoved = computeLiveRemoved(state, noConfig, [remove] as any, ["mRemove"], [])
+        assert.ok(r && onlyRemoved)
+        assert.equal(r!.liveRemoved, onlyRemoved!.liveRemoved, "preserved edit not credited")
+    })
+
+    it("T12 consumed (bN) summary credited — read from compressSummaries before mutation", () => {
+        const state = createSessionState()
+        const priorSummary = "a previously compressed summary body that should be credited ".repeat(8)
+        state.compressSummaries = [{ blockId: 1, anchorMessageId: "anchorOther", summary: priorSummary }]
+        const msgs = [msg("m1", "assistant", 1000, [text("x")])]
+        const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [1])
+        assert.ok(r)
+        assert.ok(r!.consumedSummaryTokens > 0, "consumed summary credited (HIGH-1)")
+        assert.equal(r!.consumedSummaryTokens, countTokens(priorSummary))
+        assert.ok(
+            r!.liveRemoved >= r!.consumedSummaryTokens,
+            "liveRemoved includes the consumed summary tokens",
+        )
+    })
+
+    it("T15 log silence: estimate path completes with a disabled logger (no session-log pollution)", () => {
+        // The internal prune() pass runs with `new Logger(false)`. A removed message that anchors a
+        // prior summary triggers filterCompressedRanges' logger.info path inside the clone — which
+        // must stay silent. We exercise that path and assert the disabled-logger invariant.
+        assert.equal(new Logger(false).enabled, false, "Logger(false) is disabled (logger.ts gates writes on enabled)")
+        const state = createSessionState()
+        state.compressSummaries = [
+            { blockId: 1, anchorMessageId: "m1", summary: "prior summary at the removed anchor" },
+        ]
+        const msgs = [msg("m1", "assistant", 1000, [text("body")])]
+        const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
+        assert.ok(r, "completes even when the clone's prune injects a summary (silently)")
+    })
+
+})
+
+describe("sumRemovedMessages (§1.3.2 helper)", () => {
+    it("counts only ids in removedIds; skips others", () => {
+        const state = createSessionState()
+        const a = msg("a", "assistant", 1000, [text("aaaa bbbb cccc")])
+        const b = msg("b", "assistant", 2000, [text("dddd eeee ffff")])
+        const removed = new Set(["a"])
+        const onlyA = sumRemovedMessages(state, removed, [a, b] as any)
+        const justA = sumRemovedMessages(state, removed, [a] as any)
+        assert.equal(onlyA, justA, "message 'b' not in removedIds contributes nothing")
+        assert.ok(onlyA > 0)
+    })
+
+    it("skips compacted / already-pruned messages", () => {
+        const state = createSessionState()
+        state.prune.messageIds.add("a") // already pruned ⇒ isMessageCompacted true
+        const a = msg("a", "assistant", 1000, [text("should be skipped")])
+        assert.equal(sumRemovedMessages(state, new Set(["a"]), [a] as any), 0)
+    })
+
+    it("counts text, reasoning, and tool content", () => {
+        const state = createSessionState()
+        const plain = msg("a", "assistant", 1000, [text("short")])
+        const rich = msg("a", "assistant", 1000, [
+            text("short"),
+            reasoning("a long private reasoning chain that should be counted toward removal"),
+            toolPart("t1", "read", "completed", { filePath: "x" }, "a tool output body that also counts"),
+        ])
+        const gPlain = sumRemovedMessages(state, new Set(["a"]), [plain] as any)
+        const gRich = sumRemovedMessages(state, new Set(["a"]), [rich] as any)
+        assert.ok(gRich > gPlain, "reasoning + tool content add to the sum")
+    })
+})
+
+// ================================================================
+// computeApproxNewTokens (T9) + computeLifetimeCredit clamp
+// ================================================================
+describe("computeApproxNewTokens (§1.3.3 / T9)", () => {
+    it("normal: lastTokens − liveRemoved + newSummary", () => {
+        assert.equal(computeApproxNewTokens(1000, 500, 100), 600)
+    })
+    it("T9 growth shown when summary > removed (NOT floored to lastTokens)", () => {
+        const r = computeApproxNewTokens(1000, 100, 500)
+        assert.equal(r, 1400)
+        assert.ok(r > 1000, "context grew — surfaced, not hidden (HIGH-4)")
+    })
+    it("clamps at 0 only on impossible over-removal", () => {
+        assert.equal(computeApproxNewTokens(1000, 5000, 0), 0)
+    })
+})
+
+describe("computeLifetimeCredit (§1.3.3)", () => {
+    it("positive saving passes through", () => {
+        assert.equal(computeLifetimeCredit(500, 100), 400)
+    })
+    it("clamped at 0 on a growth op (cumulative savings never ticks negative)", () => {
+        assert.equal(computeLifetimeCredit(100, 500), 0)
+    })
+})
+
+// ================================================================
+// calculateTokensSaved — per-tool-type prune parity (T11, §1.3.6)
+// ================================================================
+describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
+    it("normal completed tool: output − stub, NOT input + output", () => {
+        const state = createSessionState()
+        const bigInput = "INPUT ".repeat(60)
+        const bigOutput = "OUTPUT ".repeat(60)
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                toolPart("t1", "read", "completed", { data: bigInput }, bigOutput),
+            ]),
+        ]
+        const saved = calculateTokensSaved(state, msgs as any, ["t1"])
+        assert.ok(saved > 0)
+        assert.ok(
+            saved <= countTokens(bigOutput),
+            "saving is at most the output (input + wrapper survive the stub)",
+        )
+        assert.ok(
+            saved < countTokens(bigInput) + countTokens(bigOutput),
+            "input is NOT credited — the over-credit bug is fixed",
+        )
+    })
+
+    it("edit: whole part removed → input IS credited", () => {
+        const state = createSessionState()
+        const bigInput = "EDIT CONTENT ".repeat(60)
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                toolPart("t1", "edit", "completed", { filePath: "x", content: bigInput }, "ok"),
+            ]),
+        ]
+        const saved = calculateTokensSaved(state, msgs as any, ["t1"])
+        assert.ok(saved > countTokens(bigInput), "edit input credited (pruneFullTool removes the whole part)")
+    })
+
+    it("question: questions-input delta only (output NOT credited → output-size invariant)", () => {
+        const state = createSessionState()
+        const questions = Array.from({ length: 8 }, (_, i) => ({ header: `Q${i} header`, body: "body ".repeat(20) }))
+        const mkMsgs = (output: string) => [
+            msg("m1", "assistant", 1000, [toolPart("t1", "question", "completed", { questions }, output)]),
+        ]
+        // Output survives the prune, so the saving must be INVARIANT to output size.
+        const savedSmall = calculateTokensSaved(state, mkMsgs("ok") as any, ["t1"])
+        const savedHuge = calculateTokensSaved(state, mkMsgs("ANSWER OUTPUT ".repeat(300)) as any, ["t1"])
+        assert.equal(savedSmall, savedHuge, "output size does not change the saving — output is not credited")
+        assert.ok(savedSmall > 0, "questions input IS credited")
+    })
+
+    it("errored tool: string-input delta only (error survives)", () => {
+        const state = createSessionState()
+        const bigCmd = "rm -rf ".repeat(60)
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                toolPart("t1", "bash", "error", { command: bigCmd }, undefined, "permission denied"),
+            ]),
+        ]
+        const saved = calculateTokensSaved(state, msgs as any, ["t1"])
+        assert.ok(saved > 0, "errored string input credited")
+        assert.ok(saved <= countTokens(bigCmd), "only the input delta (error survives)")
+    })
+
+    it("already extract-distilled tool is skipped → 0 (delta credited to distill)", () => {
+        const state = createSessionState()
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                toolPart("t1", "read", "completed", { filePath: "x" }, "OUTPUT ".repeat(60)),
+            ]),
+        ]
+        state.extractDistillReplacements.set("t1", "[extract-distill output] short")
+        assert.equal(calculateTokensSaved(state, msgs as any, ["t1"]), 0)
+    })
+
+    it("ids not present contribute nothing", () => {
+        const state = createSessionState()
+        const msgs = [msg("m1", "assistant", 1000, [toolPart("t1", "read", "completed", { filePath: "x" }, "out")])]
+        assert.equal(calculateTokensSaved(state, msgs as any, ["nonexistent"]), 0)
+    })
+})
+
+// ================================================================
+// sendDistillNotification (T17, §1.3.8)
+// ================================================================
+describe("sendDistillNotification (T17, §1.3.8)", () => {
+    const successes = [
+        { ref: "msg0005-abc123", callID: "t1", description: "2 extractions + distillation", tokensSaved: 3400 },
+    ]
+
+    it("pruneNotification 'off' → no notification, returns false", async () => {
+        const state = createSessionState()
+        let called = false
+        const client = {
+            session: { prompt: async () => { called = true } },
+            tui: { showToast: async () => { called = true } },
+        }
+        const cfg = { pruneNotification: "off", pruneNotificationType: "chat" }
+        const r = await sendDistillNotification(
+            client as any, noopLogger, cfg as any, state, "ses", successes, new Map(), "", {},
+        )
+        assert.equal(r, false)
+        assert.equal(called, false)
+    })
+
+    it("empty successes → returns false even when enabled", async () => {
+        const state = createSessionState()
+        const client = { session: { prompt: async () => {} }, tui: { showToast: async () => {} } }
+        const cfg = { pruneNotification: "detailed", pruneNotificationType: "chat" }
+        const r = await sendDistillNotification(
+            client as any, noopLogger, cfg as any, state, "ses", [], new Map(), "", {},
+        )
+        assert.equal(r, false)
+    })
+
+    it("detailed + chat → sendIgnoredMessage carrying the token delta", async () => {
+        const state = createSessionState()
+        state.stats.pruneTokenCounter = 3400 // this op's delta (pre-fold), as the call site arranges
+        let sent = ""
+        const client = {
+            session: { prompt: async (req: any) => { sent = req.body.parts[0].text } },
+            tui: { showToast: async () => {} },
+        }
+        const cfg = { pruneNotification: "detailed", pruneNotificationType: "chat" }
+        const r = await sendDistillNotification(
+            client as any, noopLogger, cfg as any, state, "ses", successes, new Map(), "", { agent: "build" },
+        )
+        assert.equal(r, true)
+        assert.match(sent, /Extract-distilling/, "carries the extract-distill toolbox line")
+        assert.match(sent, /3\.4K tokens/, "carries the (accurate) token delta")
+        assert.match(sent, /msg0005-abc123/, "lists the target ref when no metadata")
+    })
+
+    it("detailed + toast → showToast invoked with the ICM Extract-Distill title", async () => {
+        const state = createSessionState()
+        state.stats.pruneTokenCounter = 3400
+        let toast: any = null
+        const client = {
+            session: { prompt: async () => {} },
+            tui: { showToast: async (req: any) => { toast = req.body } },
+        }
+        const cfg = { pruneNotification: "detailed", pruneNotificationType: "toast" }
+        const r = await sendDistillNotification(
+            client as any, noopLogger, cfg as any, state, "ses", successes, new Map(), "", {},
+        )
+        assert.equal(r, true)
+        assert.ok(toast)
+        assert.equal(toast.title, "ICM: Extract-Distill Notification")
+        assert.match(toast.message, /Extract-distilling/)
+    })
+})

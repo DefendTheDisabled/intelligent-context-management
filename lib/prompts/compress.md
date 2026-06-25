@@ -17,7 +17,7 @@ retention; use compress when you need consolidation.
 **Protected anchors pass through — compress consolidates the process around them.** A trajectory-complete delegation-heavy or anchor-rich range consolidates cleanly: the protected task returns (and any outputs you name with `preserve`) stay in place as anchors while the eligible surrounding process — your own reasoning, your assistant text, and the non-protected tool outputs that carried the work — consolidates into your summary. The value is coherence around the preserved product. Ask "what process can I consolidate around these anchors?"
 
 Before considering compress, verify:
-- **Have individual tool outputs been managed first?** Extract-distill and prune operate on individual items with surgical precision. Compress replaces everything in the range — including any extract-distill outputs you've already created. If the range contains tool outputs that could be individually managed via extract-distill, do that first.
+- **Plan in conservation order first — protect signal before you compress.** Compress is *irreversible* and replaces everything eligible in the range, including any extract-distill output you've already created (unless you `preserve` it). So work the hierarchy deliberately *before* you compress: extract-distill the rich tool outputs to concentrate their signal, and `preserve` the ones you want to keep through the compress. `preserve` keeps the preserved output's **whole step** — its co-located reasoning rides along, a modest and bounded overhead, not surgical part-only retention — so prefer preserving at natural step boundaries. Those preserved outputs — alongside the default-protected task returns — are the anchors your summary consolidates around.
 
 Two questions then help evaluate readiness:
 - **Has the understanding separated from the process?** Can you state what was learned without re-reading the transcript?
@@ -31,7 +31,7 @@ Two questions then help evaluate readiness:
 - **Conservation hierarchy** — if individual outputs in the range would benefit from precision retention, extract-distill them; compress is for consolidation, not a substitute for precision management
 - **Uncertain territory** — uncertainty means separation is incomplete; wait
 
-Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. A range that begins early in context re-processes everything after it when compressed; when value is comparable, a more recent range rebuilds less.
+Prefer compressing specific trajectory-complete topics rather than broad conversation ranges. Multiple targeted compressions preserve more nuance than one large compression. The broader the range, the more deliberately you preserve its signal before consolidating: extract-distill and `preserve` the rich parts first, and if a single summary cannot carry the whole range faithfully, split it into trajectory-complete subsets. A range that begins early in context re-processes everything after it when compressed; when value is comparable, a more recent range rebuilds less.
 
 Compression is **irreversible**. The summary permanently replaces the original.
 
@@ -72,9 +72,15 @@ Capture:
 - Values, identifiers, and specifics that may be referenced
 - Enough about *how* conclusions were reached to explain reasoning to the user
 
+The standard is a **thesis, not an abstract**: the capability the range built, carried forward in denser form — not a table of contents of what happened.
+
 **Quality test**: Could you answer the user's reasonable follow-up questions from the summary alone? If not, add more substance. When in doubt, include more rather than less.
 
 Compression summaries are vulnerable to false coherence — a smoothly written summary can mask lost specificity. Preserve constraints verbatim when critical, keep decision rationale alongside decisions, and distinguish what is established from what is inferred. A compressed block with falsely coherent narrative is more dangerous than an imperfect distillation — the original conversation is permanently gone.
+
+**Fidelity sets a summary's size — not reduction.** Compress is a faithful high-signal transformation; its aim is capability, not capacity. A signal-dense range becomes a substantial, dense comprehensive summary. Crushing a rich range into a thin index is a capacity-framing error that sheds signal you may later need. Prioritize fidelity: retaining more can be safely re-managed later, but signal lost is *irreversible*.
+
+An efficiency to recognize: when a range's detail already lives in a durable artifact you created — a file you wrote, a state entry — the summary may point to where it lives rather than reproduce content you won't immediately need. That is a pointer to *existing* durable storage, **not a reason to externalize**: the high-signal you *will* need belongs in the summary itself.
 
 THE FORMAT OF COMPRESS
 `topic`: Short label (3-5 words) for display — e.g., "Auth System Exploration"

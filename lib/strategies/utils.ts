@@ -3,6 +3,11 @@ import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "../logger"
 import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
 import { getLastUserMessage, isMessageCompacted } from "../shared-utils"
+import {
+    PRUNED_TOOL_OUTPUT_REPLACEMENT,
+    PRUNED_QUESTION_INPUT_REPLACEMENT,
+    PRUNED_TOOL_ERROR_INPUT_REPLACEMENT,
+} from "../messages/prune"
 
 /**
  * Get current token usage from the last assistant message.
@@ -106,31 +111,85 @@ export function countToolTokens(part: any): number {
     return estimateTokensBatch(contents)
 }
 
+/**
+ * Value the live token reduction a prune/sweep actually produces, per tool type
+ * (CP-ICM-compress-accuracy-and-planning §1.3.6). The previous implementation summed
+ * input + output + overhead for EVERY pruned tool, but prune() stubs OUTPUTS ONLY for normal
+ * completed tools (input + wrapper survive). That over-credited the lifetime stat AND prune's
+ * own post-op sticky-baseline estimate. This mirrors what prune() removes:
+ *   - edit / write          → whole part removed (pruneFullTool): input + output + envelope
+ *   - normal completed tool → output stubbed (pruneToolOutputs): output − stub; input survives
+ *   - question (completed)  → questions input replaced (pruneToolInputs): input delta; output survives
+ *   - errored tool          → string inputs replaced (pruneToolErrors): input delta; error survives
+ *   - already extract-distilled → prune keeps the replacement (skipped): 0 (delta credited to distill)
+ */
 export const calculateTokensSaved = (
     state: SessionState,
     messages: WithParts[],
     pruneToolIds: string[],
 ): number => {
     try {
-        const contents: string[] = []
-        let toolCount = 0
+        const idSet = new Set(pruneToolIds)
+        const stubTokens = countTokens(PRUNED_TOOL_OUTPUT_REPLACEMENT)
+        const questionStubTokens = countTokens(PRUNED_QUESTION_INPUT_REPLACEMENT)
+        const errorStubTokens = countTokens(PRUNED_TOOL_ERROR_INPUT_REPLACEMENT)
+        // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and
+        // content block markers not in text content. Only freed when the whole part is removed.
+        const TOOL_OVERHEAD = 65
+        let saved = 0
         for (const msg of messages) {
             if (isMessageCompacted(state, msg)) {
                 continue
             }
             const parts = Array.isArray(msg.parts) ? msg.parts : []
             for (const part of parts) {
-                if (part.type !== "tool" || !pruneToolIds.includes(part.callID)) {
+                const p = part as any
+                if (p.type !== "tool" || !idSet.has(p.callID)) {
                     continue
                 }
-                contents.push(...extractToolContent(part))
-                toolCount++
+                // Already extract-distilled: prune keeps the replacement (pruneToolOutputs skips
+                // it), so pruning frees nothing further — the original→replacement delta was
+                // already credited to the distill op.
+                if (state.extractDistillReplacements.has(p.callID)) {
+                    continue
+                }
+                const status = p.state?.status
+                if (p.tool === "edit" || p.tool === "write") {
+                    // pruneFullTool removes the entire part regardless of status.
+                    saved += estimateTokensBatch(extractToolContent(p)) + TOOL_OVERHEAD
+                } else if (status === "error") {
+                    // pruneToolErrors replaces every string input; output/error survives.
+                    const input = p.state?.input
+                    if (input && typeof input === "object") {
+                        for (const key of Object.keys(input)) {
+                            if (typeof input[key] === "string") {
+                                saved += Math.max(0, countTokens(input[key]) - errorStubTokens)
+                            }
+                        }
+                    }
+                } else if (status === "completed" && p.tool === "question") {
+                    // pruneToolInputs replaces input.questions; output survives.
+                    const questions = p.state?.input?.questions
+                    if (questions !== undefined) {
+                        const originalQ =
+                            typeof questions === "string"
+                                ? questions
+                                : JSON.stringify(questions)
+                        saved += Math.max(0, countTokens(originalQ) - questionStubTokens)
+                    }
+                } else if (status === "completed") {
+                    // Normal completed tool: pruneToolOutputs stubs the output; input survives.
+                    const output = p.state?.output
+                    if (output !== undefined && output !== null) {
+                        const outStr =
+                            typeof output === "string" ? output : JSON.stringify(output)
+                        saved += Math.max(0, countTokens(outStr) - stubTokens)
+                    }
+                }
+                // else (pending / running): prune() removes nothing → 0
             }
         }
-        // Structural overhead: API counts tool_use + tool_result wrappers,
-        // base64 IDs, and content block markers not in text content.
-        const TOOL_OVERHEAD = 65
-        return estimateTokensBatch(contents) + toolCount * TOOL_OVERHEAD
+        return saved
     } catch (error: any) {
         return 0
     }

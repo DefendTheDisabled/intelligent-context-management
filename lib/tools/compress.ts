@@ -1,16 +1,19 @@
 import { tool } from "@opencode-ai/plugin"
 import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
 import type { PruneToolContext } from "./types"
-import type { WithParts } from "../state"
+import type { SessionState, WithParts } from "../state"
+import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { loadPrompt } from "../prompts"
-import { countTokens, estimateTokensBatch, getCurrentParams } from "../strategies/utils"
+import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../strategies/utils"
 import { formatTokenCount } from "../messages/inject"
-import { getDisplayCeiling } from "../shared-utils"
+import { getDisplayCeiling, isMessageCompacted } from "../shared-utils"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
+import { prune } from "../messages/prune"
+import { Logger } from "../logger"
 import {
     addCompressedBlockHeader,
     allocateBlockId,
@@ -208,6 +211,17 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 }
             }
 
+            // Empty-removal-set guard (§1.3.5 / DD-4): if every item in range is
+            // protected/preserved, compress would only inject a summary → net GROWTH.
+            // ICM preserves at message-level granularity (a message with a protected `task`
+            // part is excluded entirely), so a tight delegation-stretch range is genuinely
+            // all-protected. Error with actionable feedback rather than silently growing.
+            if (manageableMessageIds.length === 0 && manageableToolIds.length === 0) {
+                throw new Error(
+                    "Nothing to compress in range — all content is protected or preserved. No changes applied. Choose a range containing manageable (non-protected) messages/tools.",
+                )
+            }
+
             // 8. Resolve anchor message ID
             const anchorMessageId = resolveAnchorMessageId(range.startReference)
 
@@ -236,6 +250,43 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             // 13. Build final summary with header
             const storedSummary = addCompressedBlockHeader(blockId, injected.expandedSummary)
 
+            // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
+            // This block runs BEFORE the state mutations (upsertCompressedSummary below, state.prune
+            // adds further down). All reads therefore precede mutation: consumed (bN) summaries are
+            // still present to count (HIGH-1), and the removed-message clone reflects pre-this-compress
+            // state. `lastTokens` is the last real API count — ICM's true current size — so only the
+            // removed-message delta is estimated (the dominant unchanged context lives in lastTokens).
+            const lastTokens = state.contextAwareness.lastTokenCount
+            const newSummaryTokens = countTokens(storedSummary)
+            const estimate = computeLiveRemoved(
+                state,
+                ctx.config,
+                rawMessages,
+                manageableMessageIds,
+                injected.consumedBlockIds,
+            )
+            const liveRemoved = estimate === null ? null : estimate.liveRemoved
+            if (estimate === null) {
+                // Degradation rung (DD-5): clone/transform failure ⇒ skip the corrected estimate +
+                // baseline THIS op. Do NOT fall back to the old buggy subset sum; the next genuine
+                // reading self-corrects.
+                logger.warn("compress estimate skipped (clone/transform failed)")
+            } else {
+                logger.debug("compress estimate", {
+                    liveRemoved: estimate.liveRemoved,
+                    consumedSummaryTokens: estimate.consumedSummaryTokens,
+                    newSummaryTokens,
+                    lastTokens,
+                    // Observability for the all-standalone corner (audit N6): when removedMessages=0
+                    // but manageableTools>0, the estimate intentionally omits the standalone
+                    // output→stub reduction (§1.10) → liveRemoved≈consumedSummaryTokens and the
+                    // post-op may show slight growth. Safe direction (overstates fullness), self-
+                    // corrects on the next genuine reading; surfaced here for §9 live validation.
+                    removedMessages: manageableMessageIds.length,
+                    manageableTools: manageableToolIds.length,
+                })
+            }
+
             // 14. Upsert compressed summary
             state.compressSummaries = upsertCompressedSummary(
                 state.compressSummaries,
@@ -245,14 +296,10 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 injected.consumedBlockIds,
             )
 
-            // 15. Apply message/tool ID tracking to prune state (Set-based)
-            // Filter out IDs already pruned by previous operations (avoid double-counting tokens).
-            // Adding already-present IDs to a Set is idempotent, so we still add all to state.prune.
-            const newToolIds = manageableToolIds.filter((id) => !state.prune.toolIds.has(id))
-            const newMessageIds = manageableMessageIds.filter(
-                (id) => !state.prune.messageIds.has(id),
-            )
-
+            // 15. Apply message/tool ID tracking to prune state (Set-based).
+            // Adding already-present IDs to a Set is idempotent. The estimate (computeLiveRemoved,
+            // above) already valued the live reduction via the real transform on a clone, so no
+            // de-dup id-filter is needed here — the transform reflects prior ops' stubs/removals.
             for (const id of manageableToolIds) {
                 state.prune.toolIds.add(id)
             }
@@ -260,67 +307,12 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 state.prune.messageIds.add(id)
             }
 
-            // Estimate tokens only for NEW (not previously pruned) content.
-            // Collect text AND reasoning content from new message IDs,
-            // plus tool tokens from new tool IDs.
-            const newContents: string[] = []
-            let thinkingPartCount = 0
-            for (const msgId of newMessageIds) {
-                const msg = rawMessages.find((m) => m.info.id === msgId)
-                if (!msg) continue
-                const parts = Array.isArray(msg.parts) ? msg.parts : []
-                for (const part of parts) {
-                    if (
-                        (part.type === "text" || part.type === "reasoning") &&
-                        typeof part.text === "string"
-                    ) {
-                        newContents.push(part.text)
-                    }
-                    if (part.type === "reasoning") thinkingPartCount++
-                }
+            // Lifetime "tokens saved" total (clamped): a cumulative savings total should not tick
+            // negative on a growth op (summary > removed). The signed post-op estimate below still
+            // surfaces growth (HIGH-4). Skipped on the degradation rung (liveRemoved === null).
+            if (liveRemoved !== null) {
+                state.stats.pruneTokenCounter += computeLifetimeCredit(liveRemoved, newSummaryTokens)
             }
-            // Estimate tool tokens for newly-pruned tools only
-            for (const msg of rawMessages) {
-                const parts = Array.isArray(msg.parts) ? msg.parts : []
-                for (const part of parts) {
-                    if (part.type === "tool" && part.callID && newToolIds.includes(part.callID)) {
-                        const toolState = part.state as any
-                        if (toolState?.input) {
-                            newContents.push(
-                                typeof toolState.input === "string"
-                                    ? toolState.input
-                                    : JSON.stringify(toolState.input),
-                            )
-                        }
-                        if (toolState?.status === "completed" && toolState?.output) {
-                            newContents.push(
-                                typeof toolState.output === "string"
-                                    ? toolState.output
-                                    : JSON.stringify(toolState.output),
-                            )
-                        } else if (toolState?.status === "error" && toolState?.error) {
-                            newContents.push(
-                                typeof toolState.error === "string"
-                                    ? toolState.error
-                                    : JSON.stringify(toolState.error),
-                            )
-                        }
-                    }
-                }
-            }
-            // Structural overhead: API counts message wrappers, tool IDs, and
-            // content block markers that aren't included in text content.
-            // Constants are empirically derived from Anthropic API token accounting.
-            const MSG_OVERHEAD = 15 // per message: role, content array, JSON syntax
-            const TOOL_OVERHEAD = 65 // per tool cycle: tool_use + tool_result wrappers, base64 IDs
-            const THINKING_OVERHEAD = 12 // per thinking block: content block wrapper
-            const structuralOverhead =
-                newMessageIds.length * MSG_OVERHEAD +
-                newToolIds.length * TOOL_OVERHEAD +
-                thinkingPartCount * THINKING_OVERHEAD
-            const estimatedCompressedTokens = estimateTokensBatch(newContents) + structuralOverhead
-
-            state.stats.pruneTokenCounter += estimatedCompressedTokens
 
             // Construct raw-index result objects for notification
             const rawStartResult = {
@@ -359,25 +351,24 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 lastUserMessageId: state.lastUserMessageId,
             })
 
-            // 19. Return result
-            const messagesCompressed = endReference.rawIndex - startReference.rawIndex + 1
+            // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span:
+            // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
+            // what was removed when the range contains protected/preserved/user messages.
+            const messagesCompressed = manageableMessageIds.length
             let compressResult = `Compressed ${messagesCompressed} messages (${manageableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} protected tool output(s) preserved within range.`
             }
 
-            // 16-17. ICM: Post-operation utilization feedback + turn-lag writeback
-            const lastTokens = state.contextAwareness.lastTokenCount
+            // 16-17. ICM: Post-operation utilization feedback + turn-lag writeback.
+            // `lastTokens` was captured above (single capture block). Gated on liveRemoved !== null
+            // so the degradation rung skips the estimate + baseline entirely (next reading self-corrects).
             const contextLimit = state.modelContextLimit
-            if (lastTokens !== null && contextLimit && contextLimit > 0) {
-                // Net savings = removed tokens - summary replacement tokens.
-                // The summary replaces the compressed messages, so its tokens
-                // must be added back to the remaining estimate.
-                const summaryTokens = countTokens(storedSummary)
-                const approxNewTokens = Math.max(
-                    0,
-                    lastTokens - estimatedCompressedTokens + summaryTokens,
-                )
+            if (liveRemoved !== null && lastTokens !== null && contextLimit && contextLimit > 0) {
+                // Signed: when the new summary exceeds what it replaced, liveRemoved − newSummaryTokens
+                // < 0 ⇒ approxNewTokens > lastTokens (growth shown — HIGH-4). The max(0,…) floor guards
+                // only impossible over-removal (the removed-message delta ≤ the conversation).
+                const approxNewTokens = computeApproxNewTokens(lastTokens, liveRemoved, newSummaryTokens)
                 // Display ceiling (limit.input || contextLimit) — must match updateContextUsage so the
                 // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
                 const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
@@ -417,4 +408,116 @@ function getBoundaryMessageId(reference: BoundaryReference): string {
         throw new Error("Failed to map boundary matches back to raw messages")
     }
     return reference.anchorMessageId
+}
+
+// === Compress estimate helpers (§1.3.2) ===
+// Structural overhead: the API counts per-message/tool/thinking envelope (role markers, tool_use
+// + tool_result wrappers, content-block framing) not present in the text content. Added so the
+// removed-message delta is dimensionally consistent with the API-anchored lastTokens. Constants
+// are empirically derived from Anthropic API token accounting (unchanged from the prior estimate).
+const MSG_OVERHEAD = 15 // per message: role, content array, JSON syntax
+const TOOL_OVERHEAD = 65 // per tool cycle: tool_use + tool_result wrappers, base64 IDs
+const THINKING_OVERHEAD = 12 // per thinking block: content block wrapper
+
+/**
+ * Sum the live token size of the removed messages at their CURRENT representation. `messages`
+ * is the post-prune() clone; only ids in `removedIds` are counted — any synthetic summary that
+ * filterCompressedRanges injected into the clone has a different id and is skipped. Compacted /
+ * already-pruned messages contribute 0 (already gone). Content + per-view structural overhead
+ * (DD-6) keeps the sum dimensionally consistent with lastTokens.
+ */
+export function sumRemovedMessages(
+    state: SessionState,
+    removedIds: Set<string>,
+    messages: WithParts[],
+): number {
+    const contents: string[] = []
+    let msgCount = 0
+    let toolCount = 0
+    let thinkingCount = 0
+    for (const msg of messages) {
+        if (!removedIds.has(msg.info.id) || isMessageCompacted(state, msg)) continue
+        msgCount++
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        for (const part of parts) {
+            const p = part as any
+            if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
+                contents.push(p.text)
+                if (p.type === "reasoning") thinkingCount++
+            } else if (p.type === "tool") {
+                contents.push(...extractToolContent(p))
+                toolCount++
+            }
+        }
+    }
+    return (
+        estimateTokensBatch(contents) +
+        msgCount * MSG_OVERHEAD +
+        toolCount * TOOL_OVERHEAD +
+        thinkingCount * THINKING_OVERHEAD
+    )
+}
+
+/**
+ * Compute the compress operation's live token reduction (§1.3.2). MUST be called BEFORE the
+ * caller mutates state.compressSummaries (upsertCompressedSummary) and state.prune, so:
+ *   (1) consumed (bN) summaries are still present to count (HIGH-1), and
+ *   (2) the removed-message clone runs through prune() with PRE-this-compress state — applying
+ *       only prior ops' stubs / distill replacements / edit-write removals, never this op's own
+ *       (the removed messages are freed at their full current weight by the wholesale removal).
+ * RAM-only and transient: clones just the removed messages, runs the real transform on the clone
+ * (logger disabled so the estimate pass emits nothing — MED-a), discards it. Returns null on any
+ * clone/transform failure (degradation rung DD-5: caller skips the estimate + baseline this op).
+ */
+export function computeLiveRemoved(
+    state: SessionState,
+    config: PluginConfig,
+    rawMessages: WithParts[],
+    manageableMessageIds: string[],
+    consumedBlockIds: number[],
+): { liveRemoved: number; consumedSummaryTokens: number } | null {
+    try {
+        const removedIds = new Set(manageableMessageIds)
+        // (1) Consumed prior compressed summaries (HIGH-1) — read NOW, before the caller's
+        //     upsertCompressedSummary drops them from state.compressSummaries.
+        const consumedSummaryTokens = state.compressSummaries
+            .filter((s) => consumedBlockIds.includes(s.blockId))
+            .reduce((n, s) => n + countTokens(s.summary), 0)
+        // (2) Removed messages at CURRENT representation: clone just those messages and run the
+        //     real prune() once with a disabled logger (no log pollution of the session daily file).
+        const onlyRemoved = rawMessages.filter((mm) => removedIds.has(mm.info.id))
+        let removedCopy: WithParts[]
+        try {
+            removedCopy = structuredClone(onlyRemoved)
+        } catch {
+            // Fallback: JSON round-trip (drops functions/undefined — fine for token counting).
+            removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
+        }
+        prune(state, new Logger(false), config, removedCopy)
+        const liveRemoved = sumRemovedMessages(state, removedIds, removedCopy) + consumedSummaryTokens
+        return { liveRemoved, consumedSummaryTokens }
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Post-op live estimate (signed): when the new summary exceeds what it replaced,
+ * liveRemoved − newSummaryTokens < 0 ⇒ result > lastTokens (growth shown — HIGH-4). The max(0,…)
+ * floor guards only impossible over-removal (the removed-message delta ≤ the conversation).
+ */
+export function computeApproxNewTokens(
+    lastTokens: number,
+    liveRemoved: number,
+    newSummaryTokens: number,
+): number {
+    return Math.max(0, lastTokens - liveRemoved + newSummaryTokens)
+}
+
+/**
+ * Lifetime "tokens saved" credit (clamped): a cumulative savings total should never tick negative
+ * on a growth op. (The post-op estimate stays signed so growth is still surfaced.)
+ */
+export function computeLifetimeCredit(liveRemoved: number, newSummaryTokens: number): number {
+    return Math.max(0, liveRemoved - newSummaryTokens)
 }
