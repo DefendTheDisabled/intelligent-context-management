@@ -3,7 +3,7 @@ import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 import type { ManageToolContext } from "./types"
 import { syncToolCache } from "../state/tool-cache"
-import { ManageReason, sendUnifiedNotification } from "../ui/notification"
+import { PruneReason, sendPruneNotification } from "../ui/notification"
 import { formatPruningResultForTool } from "../ui/utils"
 import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
@@ -18,14 +18,14 @@ export async function executePruneOperation(
     ctx: ManageToolContext,
     toolCtx: { sessionID: string },
     ids: string[],
-    reason: ManageReason,
+    reason: PruneReason,
     toolName: string,
     distillation?: string[],
 ): Promise<string> {
     const { client, config, workingDirectory } = ctx
     const sessionId = toolCtx.sessionID
     // Session-scoped logger (DD-1/R1): prune-operation logs land in this session's
-    // per-session daily file. Self-scoping here covers all callers (prune + sweep).
+    // per-session daily file. Self-scoping here covers its only caller (the prune tool).
     const logger = ctx.logger.forSession(sessionId)
     const state = ctx.getState(sessionId)
 
@@ -184,7 +184,7 @@ export async function executePruneOperation(
     const tokensSaved = calculateTokensSaved(state, messages, pruneToolIds)
     state.stats.manageTokenCounter += tokensSaved
 
-    await sendUnifiedNotification(
+    await sendPruneNotification(
         client,
         logger,
         config,

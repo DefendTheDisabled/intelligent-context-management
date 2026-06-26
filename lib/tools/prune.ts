@@ -1,7 +1,6 @@
 import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
 import { executePruneOperation } from "./prune-shared"
-import { ManageReason } from "../ui/notification"
 import { loadPrompt } from "../prompts"
 
 const PRUNE_TOOL_DESCRIPTION = loadPrompt("prune-tool-spec")

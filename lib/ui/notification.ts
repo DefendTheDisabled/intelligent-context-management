@@ -12,8 +12,8 @@ import {
 import { ToolParameterEntry } from "../state"
 import { PluginConfig } from "../config"
 
-export type ManageReason = "completion" | "noise" | "extraction"
-export const MANAGE_REASON_LABELS: Record<ManageReason, string> = {
+export type PruneReason = "completion" | "noise" | "extraction"
+export const PRUNE_REASON_LABELS: Record<PruneReason, string> = {
     completion: "Task Complete",
     noise: "Noise Removal",
     extraction: "Extraction",
@@ -21,14 +21,14 @@ export const MANAGE_REASON_LABELS: Record<ManageReason, string> = {
 
 function buildMinimalMessage(
     state: SessionState,
-    reason: ManageReason | undefined,
+    reason: PruneReason | undefined,
     distillation: string[] | undefined,
     showDistillation: boolean,
 ): string {
     const extractedTokens = countDistillationTokens(distillation)
     const extractedSuffix =
         extractedTokens > 0 ? ` (distilled ${formatTokenCount(extractedTokens)})` : ""
-    const reasonSuffix = reason && extractedTokens === 0 ? ` — ${MANAGE_REASON_LABELS[reason]}` : ""
+    const reasonSuffix = reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
     let message =
         formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter) +
         reasonSuffix +
@@ -39,8 +39,8 @@ function buildMinimalMessage(
 
 function buildDetailedMessage(
     state: SessionState,
-    reason: ManageReason | undefined,
-    managedToolIds: string[],
+    reason: PruneReason | undefined,
+    prunedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
     workingDirectory: string,
     distillation: string[] | undefined,
@@ -48,16 +48,16 @@ function buildDetailedMessage(
 ): string {
     let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
 
-    if (managedToolIds.length > 0) {
+    if (prunedToolIds.length > 0) {
         const manageTokenCounterStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
         const extractedTokens = countDistillationTokens(distillation)
         const extractedSuffix =
             extractedTokens > 0 ? `, distilled ${formatTokenCount(extractedTokens)}` : ""
         const reasonLabel =
-            reason && extractedTokens === 0 ? ` — ${MANAGE_REASON_LABELS[reason]}` : ""
+            reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
         message += `\n\n▣ Pruning (${manageTokenCounterStr}${extractedSuffix})${reasonLabel}`
 
-        const itemLines = formatManagedItemsList(managedToolIds, toolMetadata, workingDirectory)
+        const itemLines = formatManagedItemsList(prunedToolIds, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")
     }
 
@@ -100,21 +100,21 @@ function truncateExtractedSection(
     return message.slice(0, index) + truncateToastSummary(extracted, maxChars)
 }
 
-export async function sendUnifiedNotification(
+export async function sendPruneNotification(
     client: any,
     logger: Logger,
     config: PluginConfig,
     state: SessionState,
     sessionId: string,
-    managedToolIds: string[],
+    prunedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
-    reason: ManageReason | undefined,
+    reason: PruneReason | undefined,
     params: any,
     workingDirectory: string,
     distillation?: string[],
 ): Promise<boolean> {
-    const hasManaged = managedToolIds.length > 0
-    if (!hasManaged) {
+    const hasPruned = prunedToolIds.length > 0
+    if (!hasPruned) {
         return false
     }
 
@@ -130,7 +130,7 @@ export async function sendUnifiedNotification(
             : buildDetailedMessage(
                   state,
                   reason,
-                  managedToolIds,
+                  prunedToolIds,
                   toolMetadata,
                   workingDirectory,
                   distillation,
