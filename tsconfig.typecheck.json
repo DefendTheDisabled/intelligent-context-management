@@ -1,0 +1,12 @@
+{
+    // Type-check-only config (no emit). Extends the build config but ALSO
+    // includes tests/ — the base tsconfig.json excludes tests so the build
+    // never compiles them into dist/, which means `tsc` (build config) cannot
+    // catch type errors in test files. This config closes that gap and is what
+    // `npm run typecheck` uses.
+    "extends": "./tsconfig.json",
+    "compilerOptions": {
+        "noEmit": true
+    },
+    "include": ["index.ts", "lib/**/*", "tests/**/*"]
+}
