@@ -293,7 +293,7 @@ describe("post-excision: applyManagement() unconditional; duplicates/errors rout
         ]
     }
 
-    it("applyManagement() re-applies an EXISTING prune mark every step (unconditional, byte-stable)", async () => {
+    it("applyManagement() re-applies an EXISTING management mark every step (unconditional, byte-stable)", async () => {
         const state = workPhaseState()
         state.manage.toolIds.add("toolu_pruneme") // a prior manual prune decision (a stub to re-apply)
         const handler = driver(state, makeConfig())
@@ -302,7 +302,7 @@ describe("post-excision: applyManagement() unconditional; duplicates/errors rout
         assert.match(
             collectInjectedText(msgs),
             /\[Output removed — information served its purpose\]/,
-            "prune re-applied the stub every step (no strategy guard remains)",
+            "management re-applied the stub every step (no strategy guard remains)",
         )
     })
 

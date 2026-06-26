@@ -369,7 +369,7 @@ interface ManageableDisplayCandidate {
 // + unsurfaced but whose toolParameters entry was FIFO-evicted (>1000 tool outputs) would otherwise
 // keep hasNew=true while the delta renders empty → capacityEmitted never fires → the surface
 // counter never resets → capacitySurfaceDueThisStep self-sustains → per-step injection (M1).
-// Returns the callID iff renderable (in map, not pruned, in toolIdList, AND present in
+// Returns the callID iff renderable (in map, not managed, in toolIdList, AND present in
 // toolParameters), else null.
 function renderableCallID(state: SessionState, ref: string): string | null {
     const callID = state.manageableIdMap.get(ref)
@@ -542,7 +542,7 @@ const buildManageableItemsList = (
         state.managementListInitialized = true
     }
 
-    // B6: re-render the entry-frozen base, emitting only still-renderable refs (a managed/pruned/
+    // B6: re-render the entry-frozen base, emitting only still-renderable refs (a managed/removed/
     // FIFO-evicted item drops off — that drop rides the management op's own cache invalidation).
     // Surviving lines are byte-identical to entry → cache-safe across non-management steps.
     const survivingLines: string[] = []

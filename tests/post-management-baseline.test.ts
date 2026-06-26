@@ -326,11 +326,11 @@ describe("estimatePostAnchorGrowth", () => {
         assert.equal(estimatePostAnchorGrowth(state, [synth] as any, baseline), 0)
     })
 
-    it("excludes compacted / pruned messages", () => {
+    it("excludes compacted / managed messages", () => {
         const state = createSessionState()
-        const pruned = textMsg("m_pruned", "assistant", 2000, "content from a pruned message")
-        state.manage.messageIds.add("m_pruned")
-        assert.equal(estimatePostAnchorGrowth(state, [pruned] as any, baseline), 0)
+        const managed = textMsg("m_managed", "assistant", 2000, "content from a managed message")
+        state.manage.messageIds.add("m_managed")
+        assert.equal(estimatePostAnchorGrowth(state, [managed] as any, baseline), 0)
     })
 
     it("includes text, reasoning, and tool I/O content", () => {
@@ -437,7 +437,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
     // T2 — provenance HOLD: stale resurfacing reading suppressed, effective reported.
     it("T2 hold: scan resurfaces the anchor → effective reported, stale raw NOT adopted", () => {
         const s = armed(771_000, "A2", 1_000)
-        // scan lands on A2 whose recorded tokens are the stale pre-prune 925K
+        // scan lands on A2 whose recorded tokens are the stale pre-management 925K
         updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000)], false)
         assert.equal(
             s.contextAwareness.lastTokenCount,
@@ -467,7 +467,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
     // T4 — incident reproduction (§1.1): zero-token abort → hold on the anchor, not 925K.
     it("T4 incident: zero-token abort → hold on the anchor (not 925K), then release to a genuine reading", () => {
         const s = armed(771_000, "A2", 1_000)
-        const A2 = asstMsg("A2", 1_000, 925_000) // anchor; recorded tokens are the pre-prune count
+        const A2 = asstMsg("A2", 1_000, 925_000) // anchor; recorded tokens are the pre-management count
         const A3aborted: any = {
             info: {
                 id: "A3",
@@ -482,7 +482,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         assert.notEqual(
             s.contextAwareness.lastTokenCount,
             925_000,
-            "stale pre-prune 925K NOT resurfaced",
+            "stale pre-management 925K NOT resurfaced",
         )
         // Held ≈ baseline + small post-anchor growth: the aborted A3 is real post-anchor content,
         // so its per-message envelope adds a few tokens (honest-both-directions). The point is
@@ -490,7 +490,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         assert.ok(
             s.contextAwareness.lastTokenCount >= 771_000 &&
                 s.contextAwareness.lastTokenCount < 775_000,
-            `held near the post-prune estimate, got ${s.contextAwareness.lastTokenCount}`,
+            `held near the post-management estimate, got ${s.contextAwareness.lastTokenCount}`,
         )
 
         // a genuine post-anchor assistant (output>0) arrives → RELEASE to it

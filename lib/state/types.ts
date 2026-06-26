@@ -190,7 +190,7 @@ export interface SessionState {
     managementListInitialized: boolean
     /** B6: the entry-frozen manageable-items base — one rendered line per ref, captured at the
      *  first base-list render (with the as-of-entry position hint frozen in). Re-rendered
-     *  byte-stably every management step (filtered through renderableCallID so managed/pruned/
+     *  byte-stably every management step (filtered through renderableCallID so managed/removed/
      *  evicted items drop off). Phase-local, not persisted. */
     entryListLines: { ref: string; line: string }[]
     /** B6: the entry-frozen capacity-phase overflow suffix ("+N more eligible …"), or "" when

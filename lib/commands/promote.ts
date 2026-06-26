@@ -152,12 +152,12 @@ function formatToolDescription(entry: ToolParameterEntry): string {
 
 /**
  * Promote a single compound ref toward the full promoted state (§6.3): present in
- * manageableIdMap, NOT in the managed/pruned set, and registered in promotedCallIds
+ * manageableIdMap, NOT in the managed set, and registered in promotedCallIds
  * (the compress-protection override, §5.5). "Already eligible" fires only when the item
  * is already in that complete state — not merely from map membership.
  *
  * Resolves the callID via the frozen map first, then by scanning messages — so a managed
- * (extract-distilled / pruned) item is detected for re-eligibility (§10.4) even when a
+ * (extract-distilled / removed) item is detected for re-eligibility (§10.4) even when a
  * rebuilt map in a later phase has filtered it out (it lives in manage.toolIds).
  */
 function promoteCompoundRef(
@@ -192,10 +192,10 @@ function promoteCompoundRef(
                 line: `${ref}: re-eligible (managed content) — re-distill to concentrate further${formatPositionHint(ref, state, messages, config)}`,
             }
         }
-        // Purely pruned: content was removed; un-managing would re-inflate the original.
+        // Removed with no retained replacement: un-managing would re-inflate the original.
         return {
             success: false,
-            error: `${ref}: content was pruned — nothing to re-manage`,
+            error: `${ref}: content was already removed — nothing to re-manage`,
         }
     }
 

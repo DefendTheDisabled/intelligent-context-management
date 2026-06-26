@@ -840,7 +840,7 @@ export function createChatMessageTransformHandler(
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
         // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
-        // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress are now
+        // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress / sweep are now
         // the only sources of management marks, so there is no work-phase history mutation to gate.
         applyManagement(state, slog, config, output.messages)
 

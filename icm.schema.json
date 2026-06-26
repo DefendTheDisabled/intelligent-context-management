@@ -84,7 +84,7 @@
         "protectedUserMessages": {
             "type": "boolean",
             "default": true,
-            "description": "Protect user-authored messages from management operations. When true, user messages are excluded from compress ranges and tool outputs in user messages are skipped by prune."
+            "description": "Protect user-authored messages from management operations. When true, user messages are excluded from compress ranges, and tool outputs in user messages are skipped by extract-distill and prune."
         },
         "tools": {
             "type": "object",

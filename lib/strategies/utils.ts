@@ -112,7 +112,7 @@ export function countToolTokens(part: any): number {
 }
 
 /**
- * Value the live token reduction a prune/sweep actually produces, per tool type
+ * Value the live token reduction a management op actually produces, per tool type
  * (CP-ICM-compress-accuracy-and-planning §1.3.6). The previous implementation summed
  * input + output + overhead for EVERY managed tool, but applyManagement() stubs OUTPUTS ONLY for normal
  * completed tools (input + wrapper survive). That over-credited the lifetime stat AND prune's

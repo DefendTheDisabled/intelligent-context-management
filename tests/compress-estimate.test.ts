@@ -159,7 +159,7 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         ]
         const msgs = [msg("m1", "assistant", 1000, [text("body")])]
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
-        assert.ok(r, "completes even when the clone's prune injects a summary (silently)")
+        assert.ok(r, "completes even when the clone's management injects a summary (silently)")
     })
 
 })
@@ -176,7 +176,7 @@ describe("sumRemovedMessages (§1.3.2 helper)", () => {
         assert.ok(onlyA > 0)
     })
 
-    it("skips compacted / already-pruned messages", () => {
+    it("skips compacted / already-managed messages", () => {
         const state = createSessionState()
         state.manage.messageIds.add("a") // already pruned ⇒ isMessageCompacted true
         const a = msg("a", "assistant", 1000, [text("should be skipped")])
@@ -266,7 +266,7 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
         const mkMsgs = (output: string) => [
             msg("m1", "assistant", 1000, [toolPart("t1", "question", "completed", { questions }, output)]),
         ]
-        // Output survives the prune, so the saving must be INVARIANT to output size.
+        // Output survives the management op, so the saving must be INVARIANT to output size.
         const savedSmall = calculateTokensSaved(state, mkMsgs("ok") as any, ["t1"])
         const savedHuge = calculateTokensSaved(state, mkMsgs("ANSWER OUTPUT ".repeat(300)) as any, ["t1"])
         assert.equal(savedSmall, savedHuge, "output size does not change the saving — output is not credited")

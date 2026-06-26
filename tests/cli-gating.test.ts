@@ -281,7 +281,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         )
     })
 
-    it("A1: purely-pruned item rejected — 'content was pruned — nothing to re-manage'", async () => {
+    it("A1: purely-pruned item rejected — 'content was already removed — nothing to re-manage'", async () => {
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
         const callID = "toolu_pruned1"
@@ -294,7 +294,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, makeConfig(), [], [ref]))
 
         assert.equal(result.success, false)
-        assert.match(result.message, /content was pruned — nothing to re-manage/)
+        assert.match(result.message, /content was already removed — nothing to re-manage/)
         assert.equal(state.cliManagementOccurredLastStep, false, "no success → no sunset flag")
     })
 

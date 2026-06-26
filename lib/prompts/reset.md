@@ -27,7 +27,7 @@ can I release?" to "what earns active-context privilege?" Three categories:
   Re-extract-distill existing managed outputs to further concentrate. Promote if needed.
 - **RELEASE**: The majority of context. Compress message ranges — use the `preserve` filter
   for specific tool parts worth keeping alongside the summary. Compress with an empty summary
-  effectively prunes a range while preserving filtered items.
+  effectively removes a range while preserving filtered items.
 
 ### Batch Workflow
 

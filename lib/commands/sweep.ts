@@ -1,10 +1,10 @@
 /**
  * ICM Sweep command handler.
- * Prunes tool outputs since the last user message, or the last N tools.
+ * Removes tool outputs since the last user message, or the last N tools.
  *
  * Usage:
- *   /icm sweep        - Prune all tools since the previous user message
- *   /icm sweep 10     - Prune the last 10 tools
+ *   /icm sweep        - Remove all tools since the previous user message
+ *   /icm sweep 10     - Remove the last 10 tools
  */
 
 import type { Logger } from "../logger"

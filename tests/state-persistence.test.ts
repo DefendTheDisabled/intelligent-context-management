@@ -366,7 +366,7 @@ describe("coalesced flush cadence (A1)", () => {
 // ================================================================
 // DD-2/B1 — persist extractDistillReplacements (fixes §1.2 downgrade-on-resume)
 // ================================================================
-const PRUNE_STUB = "[Output removed — information served its purpose]"
+const REMOVED_STUB = "[Output removed — information served its purpose]"
 
 function toolMessages(callID: string): any[] {
     return [
@@ -415,7 +415,7 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
         assert.equal(r.extractDistillReplacements.size, 0)
     })
 
-    it("§1.2 regression: on resume the prune transform re-applies the distillation, NOT the stub", () => {
+    it("§1.2 regression: on resume the management transform re-applies the distillation, NOT the stub", () => {
         // Resumed session: manage.toolIds has the distilled item AND extractDistillReplacements
         // (restored via B1) has its distillation text.
         const r = createSessionState()
@@ -433,7 +433,7 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
             "CURATED DISTILLATION",
             "distillation survives resume",
         )
-        assert.notEqual(messages[0].parts[0].state.output, PRUNE_STUB)
+        assert.notEqual(messages[0].parts[0].state.output, REMOVED_STUB)
     })
 
     it("control (non-vacuity): WITHOUT the restored replacement the same item downgrades to the stub", () => {
@@ -449,8 +449,8 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
 
         assert.equal(
             messages[0].parts[0].state.output,
-            PRUNE_STUB,
-            "empty replacements → prune stub (the bug B1 fixes)",
+            REMOVED_STUB,
+            "empty replacements → management stub (the bug B1 fixes)",
         )
     })
 })
