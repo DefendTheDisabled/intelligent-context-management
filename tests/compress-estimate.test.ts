@@ -6,7 +6,7 @@ import {
     computeApproxNewTokens,
     computeLifetimeCredit,
 } from "../lib/tools/compress.js"
-import { calculateTokensSaved, countTokens } from "../lib/strategies/utils.js"
+import { calculateTokensSaved, countTokens } from "../lib/token-utils.js"
 import { sendCompressNotification, sendDistillNotification } from "../lib/ui/notification.js"
 import { createSessionState } from "../lib/state/state.js"
 import { Logger } from "../lib/logger.js"

@@ -24,7 +24,7 @@ import {
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
-import { getCurrentParams } from "./strategies/utils"
+import { getCurrentParams } from "./token-utils"
 
 /**
  * Extract token usage from the last assistant message and update context awareness state.

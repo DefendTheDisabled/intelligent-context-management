@@ -1,6 +1,6 @@
 import { ToolParameterEntry } from "../state"
 import { extractParameterKey } from "../messages/utils"
-import { countTokens } from "../strategies/utils"
+import { countTokens } from "../token-utils"
 
 export function countDistillationTokens(distillation?: string[]): number {
     if (!distillation || distillation.length === 0) return 0

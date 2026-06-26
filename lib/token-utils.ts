@@ -1,13 +1,13 @@
-import { SessionState, WithParts } from "../state"
+import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
-import { Logger } from "../logger"
+import { Logger } from "./logger"
 import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
-import { getLastUserMessage, isMessageCompacted } from "../shared-utils"
+import { getLastUserMessage, isMessageCompacted } from "./shared-utils"
 import {
     REMOVED_TOOL_OUTPUT_REPLACEMENT,
     REMOVED_QUESTION_INPUT_REPLACEMENT,
     REMOVED_TOOL_ERROR_INPUT_REPLACEMENT,
-} from "../messages/apply-management"
+} from "./messages/apply-management"
 
 /**
  * Get current token usage from the last assistant message.

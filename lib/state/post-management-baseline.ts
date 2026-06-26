@@ -2,7 +2,7 @@ import type { SessionState, WithParts, PostManagementBaseline } from "./types"
 import { markPersistPending } from "./persistence"
 import { isMessageCompacted } from "../shared-utils"
 import { isIgnoredUserMessage, findMessageIndex } from "../messages/utils"
-import { estimateTokensBatch, extractToolContent } from "../strategies/utils"
+import { estimateTokensBatch, extractToolContent } from "../token-utils"
 
 /**
  * Sticky post-management baseline accounting (CP-ICM-sticky-baseline-accounting).

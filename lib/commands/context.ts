@@ -43,7 +43,7 @@ import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageCompacted } from "../shared-utils"
 import { isIgnoredUserMessage } from "../messages/utils"
-import { countTokens, getCurrentParams } from "../strategies/utils"
+import { countTokens, getCurrentParams } from "../token-utils"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
 export interface ContextCommandContext {

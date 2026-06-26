@@ -9,7 +9,7 @@ import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
-import { calculateTokensSaved, getCurrentParams } from "../strategies/utils"
+import { calculateTokensSaved, getCurrentParams } from "../token-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount, getRemainingBeforeCompaction } from "../messages/inject"
 
