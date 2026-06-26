@@ -18,8 +18,8 @@ export function formatExtracted(distillation?: string[]): string {
     return result
 }
 
-export function formatStatsHeader(totalTokensSaved: number, pruneTokenCounter: number): string {
-    const totalTokensSavedStr = `~${formatTokenCount(totalTokensSaved + pruneTokenCounter)}`
+export function formatStatsHeader(totalTokensSaved: number, manageTokenCounter: number): string {
+    const totalTokensSavedStr = `~${formatTokenCount(totalTokensSaved + manageTokenCounter)}`
     return [`▣ ICM | ${totalTokensSavedStr} saved total`].join("\n")
 }
 
@@ -83,14 +83,14 @@ function shortenSinglePath(path: string, workingDirectory?: string): string {
     return path
 }
 
-export function formatPrunedItemsList(
-    pruneToolIds: string[],
+export function formatManagedItemsList(
+    managedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
     workingDirectory?: string,
 ): string[] {
     const lines: string[] = []
 
-    for (const id of pruneToolIds) {
+    for (const id of managedToolIds) {
         const metadata = toolMetadata.get(id)
 
         if (metadata) {
@@ -105,8 +105,8 @@ export function formatPrunedItemsList(
         }
     }
 
-    const knownCount = pruneToolIds.filter((id) => toolMetadata.has(id)).length
-    const unknownCount = pruneToolIds.length - knownCount
+    const knownCount = managedToolIds.filter((id) => toolMetadata.has(id)).length
+    const unknownCount = managedToolIds.length - knownCount
 
     if (unknownCount > 0) {
         lines.push(`→ (${unknownCount} tool${unknownCount > 1 ? "s" : ""} with unknown metadata)`)
@@ -117,7 +117,7 @@ export function formatPrunedItemsList(
 
 /**
  * Per-target item lines for the extract-distill toolbox output (§1.3.8). Mirrors
- * formatPrunedItemsList: renders tool + file/param key (via metadata) plus the target's
+ * formatManagedItemsList: renders tool + file/param key (via metadata) plus the target's
  * description and token saving. Falls back to the compound ref when metadata is unavailable.
  */
 export function formatDistilledItemsList(
@@ -153,7 +153,7 @@ export function formatPruningResultForTool(
 
     if (prunedIds.length > 0) {
         lines.push(`Semantically pruned (${prunedIds.length}):`)
-        lines.push(...formatPrunedItemsList(prunedIds, toolMetadata, workingDirectory))
+        lines.push(...formatManagedItemsList(prunedIds, toolMetadata, workingDirectory))
     }
 
     return lines.join("\n").trim()

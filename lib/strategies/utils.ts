@@ -4,10 +4,10 @@ import { Logger } from "../logger"
 import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
 import { getLastUserMessage, isMessageCompacted } from "../shared-utils"
 import {
-    PRUNED_TOOL_OUTPUT_REPLACEMENT,
-    PRUNED_QUESTION_INPUT_REPLACEMENT,
-    PRUNED_TOOL_ERROR_INPUT_REPLACEMENT,
-} from "../messages/prune"
+    REMOVED_TOOL_OUTPUT_REPLACEMENT,
+    REMOVED_QUESTION_INPUT_REPLACEMENT,
+    REMOVED_TOOL_ERROR_INPUT_REPLACEMENT,
+} from "../messages/apply-management"
 
 /**
  * Get current token usage from the last assistant message.
@@ -79,7 +79,7 @@ export function extractToolContent(part: any): string[] {
 
     // Extract tool input for ALL tools (not just edit/write/question).
     // Tool inputs contribute to context tokens and must be counted
-    // when estimating savings from pruning.
+    // when estimating savings from management.
     if (part.state?.input) {
         const inputContent =
             typeof part.state.input === "string"
@@ -114,25 +114,25 @@ export function countToolTokens(part: any): number {
 /**
  * Value the live token reduction a prune/sweep actually produces, per tool type
  * (CP-ICM-compress-accuracy-and-planning §1.3.6). The previous implementation summed
- * input + output + overhead for EVERY pruned tool, but prune() stubs OUTPUTS ONLY for normal
+ * input + output + overhead for EVERY managed tool, but applyManagement() stubs OUTPUTS ONLY for normal
  * completed tools (input + wrapper survive). That over-credited the lifetime stat AND prune's
- * own post-op sticky-baseline estimate. This mirrors what prune() removes:
- *   - edit / write          → whole part removed (pruneFullTool): input + output + envelope
- *   - normal completed tool → output stubbed (pruneToolOutputs): output − stub; input survives
- *   - question (completed)  → questions input replaced (pruneToolInputs): input delta; output survives
- *   - errored tool          → string inputs replaced (pruneToolErrors): input delta; error survives
- *   - already extract-distilled → prune keeps the replacement (skipped): 0 (delta credited to distill)
+ * own post-op sticky-baseline estimate. This mirrors what applyManagement() removes:
+ *   - edit / write          → whole part removed (removeManagedFullTools): input + output + envelope
+ *   - normal completed tool → output stubbed (removeManagedToolOutputs): output − stub; input survives
+ *   - question (completed)  → questions input replaced (removeManagedToolInputs): input delta; output survives
+ *   - errored tool          → string inputs replaced (removeManagedToolErrors): input delta; error survives
+ *   - already extract-distilled → management keeps the replacement (skipped): 0 (delta credited to distill)
  */
 export const calculateTokensSaved = (
     state: SessionState,
     messages: WithParts[],
-    pruneToolIds: string[],
+    managedToolIds: string[],
 ): number => {
     try {
-        const idSet = new Set(pruneToolIds)
-        const stubTokens = countTokens(PRUNED_TOOL_OUTPUT_REPLACEMENT)
-        const questionStubTokens = countTokens(PRUNED_QUESTION_INPUT_REPLACEMENT)
-        const errorStubTokens = countTokens(PRUNED_TOOL_ERROR_INPUT_REPLACEMENT)
+        const idSet = new Set(managedToolIds)
+        const stubTokens = countTokens(REMOVED_TOOL_OUTPUT_REPLACEMENT)
+        const questionStubTokens = countTokens(REMOVED_QUESTION_INPUT_REPLACEMENT)
+        const errorStubTokens = countTokens(REMOVED_TOOL_ERROR_INPUT_REPLACEMENT)
         // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and
         // content block markers not in text content. Only freed when the whole part is removed.
         const TOOL_OVERHEAD = 65
@@ -147,18 +147,18 @@ export const calculateTokensSaved = (
                 if (p.type !== "tool" || !idSet.has(p.callID)) {
                     continue
                 }
-                // Already extract-distilled: prune keeps the replacement (pruneToolOutputs skips
-                // it), so pruning frees nothing further — the original→replacement delta was
+                // Already extract-distilled: management keeps the replacement (removeManagedToolOutputs skips
+                // it), so management frees nothing further — the original→replacement delta was
                 // already credited to the distill op.
                 if (state.extractDistillReplacements.has(p.callID)) {
                     continue
                 }
                 const status = p.state?.status
                 if (p.tool === "edit" || p.tool === "write") {
-                    // pruneFullTool removes the entire part regardless of status.
+                    // removeManagedFullTools removes the entire part regardless of status.
                     saved += estimateTokensBatch(extractToolContent(p)) + TOOL_OVERHEAD
                 } else if (status === "error") {
-                    // pruneToolErrors replaces every string input; output/error survives.
+                    // removeManagedToolErrors replaces every string input; output/error survives.
                     const input = p.state?.input
                     if (input && typeof input === "object") {
                         for (const key of Object.keys(input)) {
@@ -168,7 +168,7 @@ export const calculateTokensSaved = (
                         }
                     }
                 } else if (status === "completed" && p.tool === "question") {
-                    // pruneToolInputs replaces input.questions; output survives.
+                    // removeManagedToolInputs replaces input.questions; output survives.
                     const questions = p.state?.input?.questions
                     if (questions !== undefined) {
                         const originalQ =
@@ -178,7 +178,7 @@ export const calculateTokensSaved = (
                         saved += Math.max(0, countTokens(originalQ) - questionStubTokens)
                     }
                 } else if (status === "completed") {
-                    // Normal completed tool: pruneToolOutputs stubs the output; input survives.
+                    // Normal completed tool: removeManagedToolOutputs stubs the output; input survives.
                     const output = p.state?.output
                     if (output !== undefined && output !== null) {
                         const outStr =
@@ -186,7 +186,7 @@ export const calculateTokensSaved = (
                         saved += Math.max(0, countTokens(outStr) - stubTokens)
                     }
                 }
-                // else (pending / running): prune() removes nothing → 0
+                // else (pending / running): applyManagement() removes nothing → 0
             }
         }
         return saved

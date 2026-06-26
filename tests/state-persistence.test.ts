@@ -21,9 +21,9 @@ let createSessionState: any
 let updateContextUsage: any
 let markPersistPending: any
 let flushPendingPersistence: any
-let prune: any
+let applyManagement: any
 let resetOnCompaction: any
-let insertPruneToolContext: any
+let insertManagementContext: any
 let handleInitManagement: any
 let setPhysicalWriteForTests: any
 
@@ -80,12 +80,12 @@ before(async () => {
     ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
     ;({ resetOnCompaction } = await import("../lib/state/utils.js"))
     ;({ updateContextUsage } = await import("../lib/hooks.js"))
-    ;({ prune } = await import("../lib/messages/index.js"))
-    ;({ insertPruneToolContext } = await import("../lib/messages/inject.js"))
+    ;({ applyManagement } = await import("../lib/messages/index.js"))
+    ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
     ;({ handleInitManagement } = await import("../lib/commands/init-management.js"))
 })
 
-// Full-ish config for the insertPruneToolContext / handleInitManagement paths
+// Full-ish config for the insertManagementContext / handleInitManagement paths
 // (mirrors tests/cli-gating.test.ts makeConfig). Fresh object per call.
 function makeConfig(): any {
     return {
@@ -385,14 +385,14 @@ function toolMessages(callID: string): any[] {
 }
 
 describe("extractDistillReplacements persistence (DD-2/B1)", () => {
-    it("round-trips the callID -> distillation map, paired with prune.toolIds", async () => {
+    it("round-trips the callID -> distillation map, paired with manage.toolIds", async () => {
         const s = createSessionState()
         s.sessionId = "ed-roundtrip"
         s.contextAwareness.activated = true
         s.extractDistillReplacements.set("call-1", "DISTILLED ONE")
         s.extractDistillReplacements.set("call-2", "DISTILLED TWO")
-        s.prune.toolIds.add("call-1")
-        s.prune.toolIds.add("call-2")
+        s.manage.toolIds.add("call-1")
+        s.manage.toolIds.add("call-2")
         assert.equal(await saveSessionState(s, noopLogger), true)
 
         const r = createSessionState()
@@ -400,8 +400,8 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
         assert.equal(r.extractDistillReplacements.size, 2)
         assert.equal(r.extractDistillReplacements.get("call-1"), "DISTILLED ONE")
         assert.equal(r.extractDistillReplacements.get("call-2"), "DISTILLED TWO")
-        // Same-snapshot atomicity (§8): the prune.toolIds it pairs with also restored.
-        assert.equal(r.prune.toolIds.has("call-1"), true)
+        // Same-snapshot atomicity (§8): the manage.toolIds it pairs with also restored.
+        assert.equal(r.manage.toolIds.has("call-1"), true)
     })
 
     it("absent entries → restores to an empty Map (no throw)", async () => {
@@ -416,17 +416,17 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
     })
 
     it("§1.2 regression: on resume the prune transform re-applies the distillation, NOT the stub", () => {
-        // Resumed session: prune.toolIds has the distilled item AND extractDistillReplacements
+        // Resumed session: manage.toolIds has the distilled item AND extractDistillReplacements
         // (restored via B1) has its distillation text.
         const r = createSessionState()
         r.sessionId = "ed-nodowngrade"
-        r.prune.toolIds.add("call-x")
+        r.manage.toolIds.add("call-x")
         r.extractDistillReplacements.set("call-x", "CURATED DISTILLATION")
 
         const messages = toolMessages("call-x")
-        // prune() runs applyExtractDistillReplacements (sets the distillation) BEFORE
-        // pruneToolOutputs (which skips items present in extractDistillReplacements).
-        prune(r, noopLogger, {} as any, messages)
+        // applyManagement() runs applyExtractDistillReplacements (sets the distillation) BEFORE
+        // removeManagedToolOutputs (which skips items present in extractDistillReplacements).
+        applyManagement(r, noopLogger, {} as any, messages)
 
         assert.equal(
             messages[0].parts[0].state.output,
@@ -438,14 +438,14 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
 
     it("control (non-vacuity): WITHOUT the restored replacement the same item downgrades to the stub", () => {
         // Negative control proving the regression test above is meaningful: with an EMPTY
-        // replacements map (the §1.2 bug state) pruneToolOutputs overwrites with the stub.
+        // replacements map (the §1.2 bug state) removeManagedToolOutputs overwrites with the stub.
         const r = createSessionState()
         r.sessionId = "ed-control"
-        r.prune.toolIds.add("call-y")
+        r.manage.toolIds.add("call-y")
         // extractDistillReplacements intentionally EMPTY
 
         const messages = toolMessages("call-y")
-        prune(r, noopLogger, {} as any, messages)
+        applyManagement(r, noopLogger, {} as any, messages)
 
         assert.equal(
             messages[0].parts[0].state.output,
@@ -464,9 +464,9 @@ async function writeRawSessionFile(sessionId: string, obj: any): Promise<void> {
 }
 
 const legacyBase = () => ({
-    prune: { toolIds: [], messageIds: [] },
+    manage: { toolIds: [], messageIds: [] },
     compressSummaries: [],
-    stats: { pruneTokenCounter: 0, totalPruneTokens: 0 },
+    stats: { manageTokenCounter: 0, totalManageTokens: 0 },
     contextAwareness: { activated: true, managementCycleCount: 0 },
     lastUpdated: new Date().toISOString(),
 })
@@ -538,9 +538,9 @@ describe("paired one-shot gates (DD-3/B2)", () => {
 describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
     it("loads a legacy v0 file with no crash/NaN, ignores unread legacy keys, defaults new fields", async () => {
         await writeRawSessionFile("v0-file", {
-            prune: { toolIds: ["t1"], messageIds: [] },
+            manage: { toolIds: ["t1"], messageIds: [] },
             compressSummaries: [],
-            stats: { pruneTokenCounter: 0, totalPruneTokens: 5 },
+            stats: { manageTokenCounter: 0, totalManageTokens: 5 },
             contextAwareness: { activated: true, managementCycleCount: 2 },
             // Legacy keys the CP stopped reading:
             messageRefs: { byRawId: { raw1: "msg0001" }, byRef: { msg0001: "raw1" }, nextRef: 2 },
@@ -560,7 +560,7 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         assert.equal(r.checkpointEpoch, 5)
         assert.equal(r.resetCount, 1)
         assert.equal(r.capacityManagementOccurred, true)
-        assert.equal(r.prune.toolIds.has("t1"), true)
+        assert.equal(r.manage.toolIds.has("t1"), true)
         // Legacy keys ignored:
         assert.equal(r.accumulationAnchor, undefined, "no anchor in v0 → undefined")
         assert.equal(r.accumulationNeedsDerive, false, "derive NOT flagged (anchor absent)")
@@ -585,9 +585,9 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
 
     it("forward-migrates: re-saving a loaded v0 file rewrites it in v1 shape", async () => {
         await writeRawSessionFile("v0-migrate", {
-            prune: { toolIds: [], messageIds: [] },
+            manage: { toolIds: [], messageIds: [] },
             compressSummaries: [],
-            stats: { pruneTokenCounter: 0, totalPruneTokens: 0 },
+            stats: { manageTokenCounter: 0, totalManageTokens: 0 },
             contextAwareness: { activated: true, managementCycleCount: 0 },
             messageRefs: { byRawId: {}, byRef: {}, nextRef: 0 },
             accumulationCounter: 12_345,
@@ -709,7 +709,7 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
         s.sessionId = "pmb-atomic"
         s.contextAwareness.activated = true
         // A management op: the prune decision...
-        s.prune.toolIds.add("call-pruned")
+        s.manage.toolIds.add("call-pruned")
         // ...and the baseline armed in the SAME state, before the next transform's coalesced flush.
         s.contextAwareness.postManagementBaseline = {
             active: true,
@@ -723,7 +723,7 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
 
         const r = createSessionState()
         await restoreFromPersistence(r, "pmb-atomic", noopLogger)
-        assert.equal(r.prune.toolIds.has("call-pruned"), true, "prune decision restored")
+        assert.equal(r.manage.toolIds.has("call-pruned"), true, "prune decision restored")
         assert.ok(r.contextAwareness.postManagementBaseline?.active, "baseline restored (atomic with it)")
         assert.equal(r.contextAwareness.postManagementBaseline!.anchorMessageId, "A2")
         // First post-restart transform will validate/reject the stale anchor (MED-2 flag set).
@@ -938,7 +938,7 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         state.resetActive = true
         state.contextAwareness.managementPhaseActive = true
 
-        insertPruneToolContext(state, makeConfig(), noopLogger, [])
+        insertManagementContext(state, makeConfig(), noopLogger, [])
         assert.equal(state.accumulationAnchorNeedsReset, true, "reset flags the deferred re-anchor")
         assert.equal(state.accumulationCounter, 0, "reset zeroed the counter")
         assert.equal(state.persistPending, true, "cooldown convergence armed the flush")
@@ -1121,7 +1121,7 @@ describe("save-side cadence integration (F5)", () => {
         state.assessmentCheckpointActive = true
         state.assessmentStepCounter = 1
 
-        insertPruneToolContext(state, makeConfig(), noopLogger, [])
+        insertManagementContext(state, makeConfig(), noopLogger, [])
         assert.equal(state.resetNoticeShown, true, "E.12 fired")
         assert.equal(state.persistPending, true, "E.12 armed the flush")
 

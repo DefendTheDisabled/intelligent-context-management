@@ -8,27 +8,27 @@ import type { UserMessage } from "@opencode-ai/sdk/v2"
 
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
-// prune delta as (output − stub) / (input − stub) instead of crediting the surviving input+wrapper.
-export const PRUNED_TOOL_OUTPUT_REPLACEMENT =
+// removal delta as (output − stub) / (input − stub) instead of crediting the surviving input+wrapper.
+export const REMOVED_TOOL_OUTPUT_REPLACEMENT =
     "[Output removed — information served its purpose]"
-export const PRUNED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
-export const PRUNED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
+export const REMOVED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
+export const REMOVED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
 
-export const prune = (
+export const applyManagement = (
     state: SessionState,
     logger: Logger,
     config: PluginConfig,
     messages: WithParts[],
 ): void => {
     filterCompressedRanges(state, logger, messages)
-    pruneFullTool(state, logger, messages)
+    removeManagedFullTools(state, logger, messages)
     applyExtractDistillReplacements(state, logger, messages)
-    pruneToolOutputs(state, logger, messages)
-    pruneToolInputs(state, logger, messages)
-    pruneToolErrors(state, logger, messages)
+    removeManagedToolOutputs(state, logger, messages)
+    removeManagedToolInputs(state, logger, messages)
+    removeManagedToolErrors(state, logger, messages)
 }
 
-const pruneFullTool = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
+const removeManagedFullTools = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     const messagesToRemove: string[] = []
 
     for (const msg of messages) {
@@ -43,7 +43,7 @@ const pruneFullTool = (state: SessionState, logger: Logger, messages: WithParts[
             if (part.type !== "tool") {
                 continue
             }
-            if (!state.prune.toolIds.has(part.callID)) {
+            if (!state.manage.toolIds.has(part.callID)) {
                 continue
             }
             if (part.tool !== "edit" && part.tool !== "write") {
@@ -75,8 +75,8 @@ const pruneFullTool = (state: SessionState, logger: Logger, messages: WithParts[
 
 /**
  * Apply extract-distill in-place replacements.
- * Runs BEFORE pruneToolOutputs so that extract-distilled items get their replacement
- * content while pruneToolOutputs skips them (via extractDistillReplacements check).
+ * Runs BEFORE removeManagedToolOutputs so that extract-distilled items get their replacement
+ * content while removeManagedToolOutputs skips them (via extractDistillReplacements check).
  */
 const applyExtractDistillReplacements = (
     state: SessionState,
@@ -109,7 +109,7 @@ const applyExtractDistillReplacements = (
     }
 }
 
-const pruneToolOutputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
+const removeManagedToolOutputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) {
             continue
@@ -120,7 +120,7 @@ const pruneToolOutputs = (state: SessionState, logger: Logger, messages: WithPar
             if (part.type !== "tool") {
                 continue
             }
-            if (!state.prune.toolIds.has(part.callID)) {
+            if (!state.manage.toolIds.has(part.callID)) {
                 continue
             }
             // Skip extract-distilled items — their replacement was applied by
@@ -135,12 +135,12 @@ const pruneToolOutputs = (state: SessionState, logger: Logger, messages: WithPar
                 continue
             }
 
-            part.state.output = PRUNED_TOOL_OUTPUT_REPLACEMENT
+            part.state.output = REMOVED_TOOL_OUTPUT_REPLACEMENT
         }
     }
 }
 
-const pruneToolInputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
+const removeManagedToolInputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) {
             continue
@@ -151,7 +151,7 @@ const pruneToolInputs = (state: SessionState, logger: Logger, messages: WithPart
             if (part.type !== "tool") {
                 continue
             }
-            if (!state.prune.toolIds.has(part.callID)) {
+            if (!state.manage.toolIds.has(part.callID)) {
                 continue
             }
             if (part.state.status !== "completed") {
@@ -162,13 +162,13 @@ const pruneToolInputs = (state: SessionState, logger: Logger, messages: WithPart
             }
 
             if (part.state.input?.questions !== undefined) {
-                part.state.input.questions = PRUNED_QUESTION_INPUT_REPLACEMENT
+                part.state.input.questions = REMOVED_QUESTION_INPUT_REPLACEMENT
             }
         }
     }
 }
 
-const pruneToolErrors = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
+const removeManagedToolErrors = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) {
             continue
@@ -179,19 +179,19 @@ const pruneToolErrors = (state: SessionState, logger: Logger, messages: WithPart
             if (part.type !== "tool") {
                 continue
             }
-            if (!state.prune.toolIds.has(part.callID)) {
+            if (!state.manage.toolIds.has(part.callID)) {
                 continue
             }
             if (part.state.status !== "error") {
                 continue
             }
 
-            // Prune all string inputs for errored tools
+            // Remove all string inputs for errored tools
             const input = part.state.input
             if (input && typeof input === "object") {
                 for (const key of Object.keys(input)) {
                     if (typeof input[key] === "string") {
-                        input[key] = PRUNED_TOOL_ERROR_INPUT_REPLACEMENT
+                        input[key] = REMOVED_TOOL_ERROR_INPUT_REPLACEMENT
                     }
                 }
             }
@@ -204,7 +204,7 @@ const filterCompressedRanges = (
     logger: Logger,
     messages: WithParts[],
 ): void => {
-    if (!state.prune.messageIds?.size) {
+    if (!state.manage.messageIds?.size) {
         return
     }
 
@@ -244,8 +244,8 @@ const filterCompressedRanges = (
             }
         }
 
-        // Skip messages that are in the prune list
-        if (state.prune.messageIds.has(msgId)) {
+        // Skip messages that are in the manage list
+        if (state.manage.messageIds.has(msgId)) {
             continue
         }
 

@@ -1,6 +1,6 @@
 import { tool } from "@opencode-ai/plugin"
-import type { PruneToolContext } from "./types"
-import type { WithParts, PruneOriginSource, ToolParameterEntry } from "../state"
+import type { ManageToolContext } from "./types"
+import type { WithParts, ManageOriginSource, ToolParameterEntry } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { syncToolCache } from "../state/tool-cache"
 import { saveSessionState } from "../state/persistence"
@@ -172,7 +172,7 @@ interface TargetFailure {
 
 // --- Tool Factory ---
 
-export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool> {
+export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof tool> {
     return tool({
         description: EXTRACT_DISTILL_DESCRIPTION,
         args: {
@@ -397,13 +397,13 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                 // Store replacement for application in message transform
                 state.extractDistillReplacements.set(callID, replacementText)
 
-                // Mark as managed — add to prune.toolIds so the item won't
+                // Mark as managed — add to manage.toolIds so the item won't
                 // appear in future manageable-items lists
-                state.prune.toolIds.add(callID)
+                state.manage.toolIds.add(callID)
                 const originMessageId = getLastUserMessage(messages)?.info.id || ""
                 if (originMessageId) {
-                    state.prune.origins.set(callID, {
-                        source: "extract-distill" as PruneOriginSource,
+                    state.manage.origins.set(callID, {
+                        source: "extract-distill" as ManageOriginSource,
                         originMessageId,
                     })
                 }
@@ -446,11 +446,11 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
             }
 
             // Update stats
-            state.stats.pruneTokenCounter += totalTokensSaved
+            state.stats.manageTokenCounter += totalTokensSaved
 
             // Toolbox output (§1.3.8): extract-distill emitted NO notification before, so its use
             // was invisible in the TUI. Surface the (already-accurate, §1.3.7) token delta here —
-            // parity with prune/compress — while pruneTokenCounter still holds THIS op's saving,
+            // parity with prune/compress — while manageTokenCounter still holds THIS op's saving,
             // before the fold below. Reuses the shared notification config (no new key).
             if (successes.length > 0) {
                 const distillToolMetadata = new Map<string, ToolParameterEntry>()
@@ -472,8 +472,8 @@ export function createDistillTool(ctx: PruneToolContext): ReturnType<typeof tool
                 )
             }
 
-            state.stats.totalPruneTokens += state.stats.pruneTokenCounter
-            state.stats.pruneTokenCounter = 0
+            state.stats.totalManageTokens += state.stats.manageTokenCounter
+            state.stats.manageTokenCounter = 0
             state.contextAwareness.lastManagementTimestamp = Date.now()
 
             // Build result string

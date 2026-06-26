@@ -11,7 +11,7 @@ import type { Logger } from "../logger"
 import type { SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import { sendIgnoredMessage } from "../ui/notification"
-import { formatPrunedItemsList } from "../ui/utils"
+import { formatManagedItemsList } from "../ui/utils"
 import { getCurrentParams, calculateTokensSaved } from "../strategies/utils"
 import { buildToolIdList, isIgnoredUserMessage } from "../messages/utils"
 import { saveSessionState } from "../state/persistence"
@@ -114,7 +114,7 @@ function formatSweepMessage(
             lines.push(`(${skippedProtected} protected tool(s) skipped)`)
         }
         lines.push("")
-        const itemLines = formatPrunedItemsList(toolIds, toolMetadata, workingDirectory)
+        const itemLines = formatManagedItemsList(toolIds, toolMetadata, workingDirectory)
         lines.push(...itemLines)
     }
 
@@ -160,9 +160,9 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         }
     }
 
-    // Filter out already-pruned tools, protected tools, and protected file paths
+    // Filter out already-managed tools, protected tools, and protected file paths
     const newToolIds = toolIdsToSweep.filter((id) => {
-        if (state.prune.toolIds.has(id)) {
+        if (state.manage.toolIds.has(id)) {
             return false
         }
         const entry = state.toolParameters.get(id)
@@ -212,20 +212,20 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         return
     }
 
-    // Add to prune list and record origins
+    // Add to manage list and record origins
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
     for (const id of newToolIds) {
-        state.prune.toolIds.add(id)
+        state.manage.toolIds.add(id)
         if (originMessageId) {
-            state.prune.origins.set(id, { source: "sweep", originMessageId })
+            state.manage.origins.set(id, { source: "sweep", originMessageId })
         }
     }
 
     // Calculate tokens saved
     const tokensSaved = calculateTokensSaved(state, messages, newToolIds)
-    state.stats.pruneTokenCounter += tokensSaved
-    state.stats.totalPruneTokens += state.stats.pruneTokenCounter
-    state.stats.pruneTokenCounter = 0
+    state.stats.manageTokenCounter += tokensSaved
+    state.stats.totalManageTokens += state.stats.manageTokenCounter
+    state.stats.manageTokenCounter = 0
 
     // Collect metadata for logging
     const toolMetadata: Map<string, ToolParameterEntry> = new Map()

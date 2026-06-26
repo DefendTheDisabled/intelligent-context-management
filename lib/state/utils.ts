@@ -42,11 +42,11 @@ export function countSteps(state: SessionState, messages: WithParts[]): number {
 }
 
 export function resetOnCompaction(state: SessionState): void {
-    // Reset pruning state (messages renumbered after compaction)
+    // Reset management state (messages renumbered after compaction)
     state.toolParameters.clear()
-    state.prune.toolIds = new Set<string>()
-    state.prune.messageIds = new Set<string>()
-    state.prune.origins = new Map()
+    state.manage.toolIds = new Set<string>()
+    state.manage.messageIds = new Set<string>()
+    state.manage.origins = new Map()
     state.compressSummaries = []
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()

@@ -13,7 +13,7 @@ bun run dcp [TYPE] [-p] [-d] [-c]
 | Flag                 | Description                 |
 | -------------------- | --------------------------- |
 | `--system`           | System prompt               |
-| `--prune-list`       | Example manageable items list |
+| `--manageable-list`       | Example manageable items list |
 | `--compress-context` | Example compress context    |
 
 ## Tool Flags
@@ -31,7 +31,7 @@ If no tool flags specified, all are enabled.
 ```bash
 bun run dcp --system -p -d -c   # System prompt with all tools
 bun run dcp --system -p         # System prompt with prune only
-bun run dcp --prune-list        # Example manageable items list
+bun run dcp --manageable-list        # Example manageable items list
 ```
 
 ## Purpose

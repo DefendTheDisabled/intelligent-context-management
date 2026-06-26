@@ -2,7 +2,7 @@ import type { SessionState, WithParts } from "./state"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import { syncToolCache } from "./state/tool-cache"
-import { prune, insertPruneToolContext } from "./messages"
+import { applyManagement, insertManagementContext } from "./messages"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
 import { checkSession } from "./state"
@@ -416,7 +416,7 @@ export function updateContextUsage(
                 }
 
                 // Phase preservation: managementPhaseActive stays true when cooldownPending
-                // is set. This allows the threshold gate in insertPruneToolContext (§7.5)
+                // is set. This allows the threshold gate in insertManagementContext (§7.5)
                 // to pass so cooldown can fire. inject.ts sets managementPhaseActive = false
                 // after firing the cooldown message.
             }
@@ -828,7 +828,7 @@ export function createChatMessageTransformHandler(
         // for the status-injection event predicate, regardless of entry path. Capacity entry
         // flips managementPhaseActive inside updateContextUsage (above); init-management / reset
         // flip it in a prior hook — both are caught here as active-now AND not-active-last-step.
-        // Nothing between updateContextUsage and insertPruneToolContext mutates managementPhaseActive.
+        // Nothing between updateContextUsage and insertManagementContext mutates managementPhaseActive.
         state.managementPhaseEntryThisStep =
             state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
 
@@ -837,14 +837,14 @@ export function createChatMessageTransformHandler(
 
         syncToolOrigins(state, slog, output.messages)
 
-        // prune() re-applies EXISTING prune-mark stubs deterministically every step so history
+        // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
         // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
         // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress are now
-        // the only sources of prune marks, so there is no work-phase history mutation to gate.
-        prune(state, slog, config, output.messages)
+        // the only sources of management marks, so there is no work-phase history mutation to gate.
+        applyManagement(state, slog, config, output.messages)
 
-        insertPruneToolContext(state, config, slog, output.messages)
+        insertManagementContext(state, config, slog, output.messages)
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
         // entry detection. Read AFTER inject — inject flips managementPhaseActive=false on the

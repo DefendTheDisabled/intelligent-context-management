@@ -1,2 +1,2 @@
-export { prune } from "./prune"
-export { insertPruneToolContext } from "./inject"
+export { applyManagement } from "./apply-management"
+export { insertManagementContext } from "./inject"

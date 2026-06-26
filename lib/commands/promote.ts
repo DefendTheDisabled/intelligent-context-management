@@ -158,7 +158,7 @@ function formatToolDescription(entry: ToolParameterEntry): string {
  *
  * Resolves the callID via the frozen map first, then by scanning messages — so a managed
  * (extract-distilled / pruned) item is detected for re-eligibility (§10.4) even when a
- * rebuilt map in a later phase has filtered it out (it lives in prune.toolIds).
+ * rebuilt map in a later phase has filtered it out (it lives in manage.toolIds).
  */
 function promoteCompoundRef(
     ref: string,
@@ -177,14 +177,14 @@ function promoteCompoundRef(
         return { success: false, error: `${ref}: ref not found` }
     }
 
-    // CASE 1 — managed item (in prune.toolIds): re-eligibility per §10.4.
-    if (state.prune.toolIds.has(callID)) {
+    // CASE 1 — managed item (in manage.toolIds): re-eligibility per §10.4.
+    if (state.manage.toolIds.has(callID)) {
         if (state.extractDistillReplacements.has(callID)) {
             // Extract-distilled: remove from the managed set so it reappears in the display
             // list; the distillation stays visible (applyExtractDistillReplacements is keyed
             // on extractDistillReplacements, which is RETAINED). Re-add to the map so the
             // tools can target it, and add the compress override.
-            state.prune.toolIds.delete(callID)
+            state.manage.toolIds.delete(callID)
             state.manageableIdMap.set(ref, callID)
             state.promotedCallIds.add(callID)
             return {

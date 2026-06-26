@@ -1,6 +1,6 @@
 /**
  * State persistence module for ICM plugin.
- * Persists pruned tool IDs across sessions so they survive OpenCode restarts.
+ * Persists managed tool IDs across sessions so they survive OpenCode restarts.
  * Storage location: ~/.local/share/opencode/storage/plugin/icm/{sessionId}.json
  * Migration: falls back to legacy dcp/ directory for existing sessions.
  */
@@ -14,20 +14,20 @@ import type { SessionState, SessionStats, CompressSummary } from "./types"
 import type { Logger } from "../logger"
 
 /**
- * Prune state as stored on disk (arrays for JSON compatibility).
+ * Manage state as stored on disk (arrays for JSON compatibility).
  *
- * STORE-vs-DERIVED note (audit F6): `prune.*` holds two classes of mutation.
+ * STORE-vs-DERIVED note (audit F6): `manage.*` holds two classes of mutation.
  *   - Agent-directed tool ops (tools/prune-shared, tools/distill, tools/compress, commands/sweep)
  *     are durable DECISIONS — persisted; each tool handler calls saveSessionState.
- *   - Origin reconciliation (messages/sync) is DERIVED: it recomputes its prune.* mutations from
- *     the CURRENT message set on every transform (the hook runs it each step before prune), so it
+ *   - Origin reconciliation (messages/sync) is DERIVED: it recomputes its manage.* mutations from
+ *     the CURRENT message set on every transform (the hook runs it each step before applyManagement), so it
  *     re-derives on resume and is intentionally NOT flagged with markPersistPending. It was never
  *     persisted incrementally pre-CP either; the save-cadence covers durable maturity/decision
  *     state, not these idempotent recomputations.
  *   (The DCP-inherited automatic strategies were a third DERIVED writer here until removed by
  *    CP-ICM-remove-automatic-strategies.)
  */
-export interface PersistedPrune {
+export interface PersistedManage {
     toolIds: string[]
     messageIds: string[]
     origins?: Record<string, { source: string; originMessageId: string }>
@@ -55,11 +55,11 @@ export interface PersistedContextAwareness {
 
 export interface PersistedSessionState {
     sessionName?: string
-    prune: PersistedPrune
+    manage: PersistedManage
     compressSummaries: CompressSummary[]
     /** Extract-distill replacement text (callID -> distillation). Homologous to
      *  compressSummaries (DD-2/B1) — persisted so a restart re-applies the distillation
-     *  instead of downgrading the item to the bare prune stub (the §1.2 data loss).
+     *  instead of downgrading the item to the bare removal stub (the §1.2 data loss).
      *  Reconstruction state re-applied each transform, NOT a retrieval store. */
     extractDistillReplacements?: Record<string, string>
     stats: SessionStats
@@ -191,14 +191,14 @@ export async function saveSessionState(
             sessionName: sessionName,
             isSubAgent: sessionState.isSubAgent,
             agentName: sessionState.agentName,
-            prune: {
-                toolIds: [...sessionState.prune.toolIds],
-                messageIds: [...sessionState.prune.messageIds],
-                origins: Object.fromEntries(sessionState.prune.origins),
+            manage: {
+                toolIds: [...sessionState.manage.toolIds],
+                messageIds: [...sessionState.manage.messageIds],
+                origins: Object.fromEntries(sessionState.manage.origins),
             },
             compressSummaries: sessionState.compressSummaries,
             // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
-            // as prune.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
+            // as manage.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
             extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
             stats: sessionState.stats,
             contextAwareness: {
@@ -318,6 +318,40 @@ export async function flushPendingPersistence(state: SessionState, logger: Logge
     }
 }
 
+/**
+ * CP-ICM-schema-coherence: normalize a legacy `prune`-keyed snapshot to the current `manage`
+ * schema on load. The prune→manage rename changed the serialized container key and the two stats
+ * keys; a pre-rename session file (written by an earlier ICM/DCP build) still carries
+ * `prune`/`pruneTokenCounter`/`totalPruneTokens`. Map them forward so the typed load paths
+ * (validation, restore, aggregation) see only `manage`. Presence-guarded — the new key is filled
+ * ONLY when absent, so a current-schema file is untouched. Runs on the raw parsed object BEFORE
+ * any typed access (it is intentionally NOT typed as PersistedSessionState). Behavioral: the
+ * container shim keeps previously-removed content suppressed across the rename (else a legacy
+ * session's removed set fails to load and the content reappears → context bloat + cache
+ * invalidation); the stats shim preserves cumulative display totals.
+ */
+export function normalizeLegacyPersisted(parsed: any): any {
+    if (!parsed || typeof parsed !== "object") {
+        return parsed
+    }
+    // Container key: legacy `prune` → `manage` (the prune tool is now one of four management writers)
+    if (parsed.prune && !parsed.manage) {
+        parsed.manage = parsed.prune
+        delete parsed.prune
+    }
+    // Stats keys: legacy pruneTokenCounter/totalPruneTokens → manageTokenCounter/totalManageTokens
+    const stats = parsed.stats
+    if (stats && typeof stats === "object") {
+        if (stats.pruneTokenCounter !== undefined && stats.manageTokenCounter === undefined) {
+            stats.manageTokenCounter = stats.pruneTokenCounter
+        }
+        if (stats.totalPruneTokens !== undefined && stats.totalManageTokens === undefined) {
+            stats.totalManageTokens = stats.totalPruneTokens
+        }
+    }
+    return parsed
+}
+
 export async function loadSessionState(
     sessionId: string,
     logger: Logger,
@@ -336,9 +370,10 @@ export async function loadSessionState(
         }
 
         const content = await fs.readFile(filePath, "utf-8")
-        const state = JSON.parse(content) as PersistedSessionState
+        // CP-ICM-schema-coherence: forward-migrate a legacy `prune`-keyed file before the typed read.
+        const state = normalizeLegacyPersisted(JSON.parse(content)) as PersistedSessionState
 
-        if (!state || !state.prune || !Array.isArray(state.prune.toolIds) || !state.stats) {
+        if (!state || !state.manage || !Array.isArray(state.manage.toolIds) || !state.stats) {
             logger.warn("Invalid session state file, ignoring", {
                 sessionId: sessionId,
             })
@@ -425,12 +460,13 @@ export async function loadAllSessionStats(logger: Logger): Promise<AggregatedSta
                 try {
                     const filePath = join(dir, file)
                     const content = await fs.readFile(filePath, "utf-8")
-                    const state = JSON.parse(content) as PersistedSessionState
+                    // CP-ICM-schema-coherence: forward-migrate a legacy `prune`-keyed file.
+                    const state = normalizeLegacyPersisted(JSON.parse(content)) as PersistedSessionState
 
-                    if (state?.stats?.totalPruneTokens && state?.prune?.toolIds) {
-                        result.totalTokens += state.stats.totalPruneTokens
-                        result.totalTools += state.prune.toolIds.length
-                        result.totalMessages += state.prune.messageIds?.length || 0
+                    if (state?.stats?.totalManageTokens && state?.manage?.toolIds) {
+                        result.totalTokens += state.stats.totalManageTokens
+                        result.totalTools += state.manage.toolIds.length
+                        result.totalMessages += state.manage.messageIds?.length || 0
                         result.sessionCount++
                     }
                 } catch {

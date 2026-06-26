@@ -2,16 +2,16 @@ import type { SessionState, WithParts } from "../state"
 import type { Logger } from "../logger"
 
 /**
- * Sync prune origins with current message state.
- * Removes orphaned origins (tool no longer pruned) and
- * reconciles undo operations (origin message removed → undo the prune).
+ * Sync manage origins with current message state.
+ * Removes orphaned origins (tool no longer in the manage set) and
+ * reconciles undo operations (origin message removed → undo the management).
  */
 export const syncToolOrigins = (
     state: SessionState,
     logger: Logger,
     messages: WithParts[],
 ): void => {
-    if (!state.prune.origins?.size) {
+    if (!state.manage.origins?.size) {
         return
     }
 
@@ -19,29 +19,29 @@ export const syncToolOrigins = (
     let removedToolCount = 0
     let removedOriginCount = 0
 
-    // DERIVED prune.* reconciliation — recomputed from persisted origins + the current message set
+    // DERIVED manage.* reconciliation — recomputed from persisted origins + the current message set
     // every transform; idempotent, so it re-derives on resume and is intentionally NOT flushed
-    // (audit F6; see persistence.ts PersistedPrune for the STORE-vs-DERIVED note).
-    for (const [toolId, origin] of state.prune.origins.entries()) {
-        // Orphan: tool is no longer in the prune set
-        if (!state.prune.toolIds.has(toolId)) {
-            state.prune.origins.delete(toolId)
+    // (audit F6; see persistence.ts PersistedManage for the STORE-vs-DERIVED note).
+    for (const [toolId, origin] of state.manage.origins.entries()) {
+        // Orphan: tool is no longer in the manage set
+        if (!state.manage.toolIds.has(toolId)) {
+            state.manage.origins.delete(toolId)
             removedOriginCount++
             continue
         }
 
-        // Undo reconciliation: origin message no longer exists → undo the prune
+        // Undo reconciliation: origin message no longer exists → undo the management
         if (!messageIds.has(origin.originMessageId)) {
-            state.prune.origins.delete(toolId)
+            state.manage.origins.delete(toolId)
             removedOriginCount++
-            if (state.prune.toolIds.delete(toolId)) {
+            if (state.manage.toolIds.delete(toolId)) {
                 removedToolCount++
             }
         }
     }
 
     if (removedToolCount > 0 || removedOriginCount > 0) {
-        logger.info("Synced prune origins", {
+        logger.info("Synced manage origins", {
             removedToolCount,
             removedOriginCount,
         })

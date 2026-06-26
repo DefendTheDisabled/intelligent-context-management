@@ -1,12 +1,12 @@
 import { tool } from "@opencode-ai/plugin"
-import type { PruneToolContext } from "./types"
+import type { ManageToolContext } from "./types"
 import { executePruneOperation } from "./prune-shared"
-import { PruneReason } from "../ui/notification"
+import { ManageReason } from "../ui/notification"
 import { loadPrompt } from "../prompts"
 
 const PRUNE_TOOL_DESCRIPTION = loadPrompt("prune-tool-spec")
 
-export function createPruneTool(ctx: PruneToolContext): ReturnType<typeof tool> {
+export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool> {
     return tool({
         description: PRUNE_TOOL_DESCRIPTION,
         args: {

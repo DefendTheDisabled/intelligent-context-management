@@ -1,6 +1,6 @@
 /**
  * ICM Stats command handler.
- * Shows pruning statistics for the current session and all-time totals.
+ * Shows management statistics for the current session and all-time totals.
  */
 
 import type { Logger } from "../logger"
@@ -33,9 +33,9 @@ function formatStatsMessage(
     lines.push("")
     lines.push("Session:")
     lines.push("─".repeat(60))
-    lines.push(`  Tokens pruned:   ~${formatTokenCount(sessionTokens)}`)
-    lines.push(`  Tools pruned:     ${sessionTools}`)
-    lines.push(`  Messages pruned:  ${sessionMessages}`)
+    lines.push(`  Tokens managed:  ~${formatTokenCount(sessionTokens)}`)
+    lines.push(`  Tools managed:    ${sessionTools}`)
+    lines.push(`  Messages managed: ${sessionMessages}`)
     const lastMgmt = lastManagementTimestamp
         ? new Date(lastManagementTimestamp).toISOString()
         : "none"
@@ -44,8 +44,8 @@ function formatStatsMessage(
     lines.push("All-time:")
     lines.push("─".repeat(60))
     lines.push(`  Tokens saved:    ~${formatTokenCount(allTime.totalTokens)}`)
-    lines.push(`  Tools pruned:     ${allTime.totalTools}`)
-    lines.push(`  Messages pruned:  ${allTime.totalMessages}`)
+    lines.push(`  Tools managed:    ${allTime.totalTools}`)
+    lines.push(`  Messages managed: ${allTime.totalMessages}`)
     lines.push(`  Sessions:         ${allTime.sessionCount}`)
 
     return lines.join("\n")
@@ -55,9 +55,9 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
     const { client, state, logger, sessionId, messages } = ctx
 
     // Session stats from in-memory state
-    const sessionTokens = state.stats.totalPruneTokens
-    const sessionTools = state.prune.toolIds.size
-    const sessionMessages = state.prune.messageIds.size
+    const sessionTokens = state.stats.totalManageTokens
+    const sessionTools = state.manage.toolIds.size
+    const sessionMessages = state.manage.messageIds.size
 
     // All-time stats from storage files
     const allTime = await loadAllSessionStats(logger)

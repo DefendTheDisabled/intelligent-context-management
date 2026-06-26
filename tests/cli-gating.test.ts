@@ -4,7 +4,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { insertPruneToolContext } from "../lib/messages/inject.js"
+import { insertManagementContext } from "../lib/messages/inject.js"
 import { extractFragment } from "../lib/messages/utils.js"
 
 // --- Test Helpers ---
@@ -17,7 +17,7 @@ const noopLogger: any = {
 }
 
 // Full-ish config mirroring lib/config.ts defaultConfig for the paths these handlers and
-// insertPruneToolContext touch. Returns a fresh object each call.
+// insertManagementContext touch. Returns a fresh object each call.
 function makeConfig(): any {
     return {
         contextAwareness: {
@@ -244,13 +244,13 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         assert.match(result.message, /Promotion requires active management phase/)
     })
 
-    it("A1: extract-distilled item re-eligible — removed from prune.toolIds, distillation retained", async () => {
+    it("A1: extract-distilled item re-eligible — removed from manage.toolIds, distillation retained", async () => {
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
         const callID = "toolu_distilled1"
         const ref = "msg0005-" + extractFragment(callID, 6)
         state.manageableIdMap.set(ref, callID) // still in frozen map (within-phase)
-        state.prune.toolIds.add(callID) // managed
+        state.manage.toolIds.add(callID) // managed
         state.extractDistillReplacements.set(
             callID,
             "[extract-distill output]\n\nDistilled:\nsummary",
@@ -267,7 +267,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         assert.equal(result.success, true)
         assert.match(result.message, /re-eligible/)
         assert.equal(
-            state.prune.toolIds.has(callID),
+            state.manage.toolIds.has(callID),
             false,
             "removed from managed set → reappears in list",
         )
@@ -287,7 +287,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const callID = "toolu_pruned1"
         const ref = "msg0006-" + extractFragment(callID, 6)
         state.manageableIdMap.set(ref, callID)
-        state.prune.toolIds.add(callID)
+        state.manage.toolIds.add(callID)
         // NOT in extractDistillReplacements → purely pruned
         state.toolParameters.set(callID, { tool: "bash", parameters: {}, step: 0, tokenCount: 50 })
 
@@ -348,7 +348,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
 })
 
 // ================================================================
-// C2: no-tool management exit notice (E.4b) via insertPruneToolContext
+// C2: no-tool management exit notice (E.4b) via insertManagementContext
 // ================================================================
 describe("no-tool management exit notice (C2)", () => {
     function cooldownState(phaseHadTool: boolean, exitTier: number): any {
@@ -371,7 +371,7 @@ describe("no-tool management exit notice (C2)", () => {
     it("no tool used → neutral E.4b notice, no cycle increment", () => {
         const state = cooldownState(false, 3) // sunset exit, no tool
         const messages = [makeUserMessage("raw_u1")]
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
 
         const injected = collectInjectedText(messages)
         assert.match(
@@ -387,7 +387,7 @@ describe("no-tool management exit notice (C2)", () => {
     it("tool used → E.4 cycle-complete notice + cycle increment", () => {
         const state = cooldownState(true, 2) // turn-end exit, tool succeeded
         const messages = [makeUserMessage("raw_u2")]
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
 
         const injected = collectInjectedText(messages)
         assert.match(injected, /Management complete/, "E.4 concluding notice (variant a)")
@@ -397,7 +397,7 @@ describe("no-tool management exit notice (C2)", () => {
     it("hard-floor exit (Tier 1) keeps the E.7 notice regardless of tool use", () => {
         const state = cooldownState(false, 1) // hard floor, no tool
         const messages = [makeUserMessage("raw_u3")]
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
 
         const injected = collectInjectedText(messages)
         assert.match(injected, /per-cycle retention floor/, "E.7 hard-floor notice retained")
@@ -452,7 +452,7 @@ describe("manageable-items base durable during management (B6)", () => {
         const { state, callID, rawId } = listState()
 
         const m1 = baseMessages(rawId, callID)
-        insertPruneToolContext(state, makeConfig(), noopLogger, m1)
+        insertManagementContext(state, makeConfig(), noopLogger, m1)
         const base1 = collectInjectedText(m1)
         assert.match(base1, /<manageable-items>/, "base injected at entry")
         assert.match(base1, /msg0001-/, "entry ref present in the base")
@@ -469,7 +469,7 @@ describe("manageable-items base durable during management (B6)", () => {
         // B6: the subsequent management step RE-RENDERS the durable base (not once-at-entry), and
         // the <manageable-items> block is BYTE-IDENTICAL to entry (entry-frozen lines).
         const m2 = baseMessages(rawId, callID)
-        insertPruneToolContext(state, makeConfig(), noopLogger, m2)
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
         const base2 = collectInjectedText(m2)
         assert.match(base2, /<manageable-items>/, "base durably re-rendered on the next step")
         const block1 = base1.match(/<manageable-items>[\s\S]*<\/manageable-items>/)?.[0]
@@ -482,13 +482,13 @@ describe("manageable-items base durable during management (B6)", () => {
         const { state, callID, rawId } = listState()
 
         const m1 = baseMessages(rawId, callID)
-        insertPruneToolContext(state, makeConfig(), noopLogger, m1)
+        insertManagementContext(state, makeConfig(), noopLogger, m1)
         assert.match(collectInjectedText(m1), /msg0001-/, "entry item present in the base")
 
         // The agent manages (prunes) the only entry item → renderableCallID drops it next step.
-        state.prune.toolIds.add(callID)
+        state.manage.toolIds.add(callID)
         const m2 = baseMessages(rawId, callID)
-        insertPruneToolContext(state, makeConfig(), noopLogger, m2)
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
         assert.match(
             collectInjectedText(m2),
             /No unprotected items currently eligible/,
@@ -501,7 +501,7 @@ describe("manageable-items base durable during management (B6)", () => {
 
         // First phase — inject once.
         const m1 = baseMessages(rawId, callID)
-        insertPruneToolContext(state, makeConfig(), noopLogger, m1)
+        insertManagementContext(state, makeConfig(), noopLogger, m1)
         assert.equal(state.managementListInitialized, true)
 
         // Simulate phase exit cooldown (normal branch clears managementListInitialized).
@@ -509,7 +509,7 @@ describe("manageable-items base durable during management (B6)", () => {
         state.phaseHadManagementTool = true
         state.lastExitTier = 2
         const mExit = [makeUserMessage("raw_exit")]
-        insertPruneToolContext(state, makeConfig(), noopLogger, mExit)
+        insertManagementContext(state, makeConfig(), noopLogger, mExit)
         assert.equal(state.managementListInitialized, false, "re-armed on phase exit")
         assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
@@ -575,14 +575,14 @@ describe("D2: exitManagementPhase shared by both cooldown branches", () => {
         const normal = dirtyExitState()
         normal.resetActive = false
         normal.phaseReason = "capacity-threshold"
-        insertPruneToolContext(normal, makeConfig(), noopLogger, [makeUserMessage("u_n")])
+        insertManagementContext(normal, makeConfig(), noopLogger, [makeUserMessage("u_n")])
 
         // Reset-completion exit.
         const reset = dirtyExitState()
         reset.resetActive = true
         reset.allPromoted = true
         reset.phaseReason = "in-session-reset"
-        insertPruneToolContext(reset, makeConfig(), noopLogger, [makeUserMessage("u_r")])
+        insertManagementContext(reset, makeConfig(), noopLogger, [makeUserMessage("u_r")])
 
         assert.deepEqual(
             read13(normal),

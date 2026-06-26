@@ -24,7 +24,7 @@ function formatHelpMessage(): string {
     lines.push("╰───────────────────────────────────────────────────────────╯")
     lines.push("")
     lines.push("  /icm context           Show token usage breakdown for current session")
-    lines.push("  /icm stats            Show ICM pruning statistics")
+    lines.push("  /icm stats            Show ICM management statistics")
     lines.push("  /icm sweep [n]        Prune tools since last user message, or last n tools")
     lines.push("")
 

@@ -1,9 +1,9 @@
-import type { SessionState, ToolParameterEntry, WithParts, PruneOriginSource } from "../state"
+import type { SessionState, ToolParameterEntry, WithParts, ManageOriginSource } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
-import type { PruneToolContext } from "./types"
+import type { ManageToolContext } from "./types"
 import { syncToolCache } from "../state/tool-cache"
-import { PruneReason, sendUnifiedNotification } from "../ui/notification"
+import { ManageReason, sendUnifiedNotification } from "../ui/notification"
 import { formatPruningResultForTool } from "../ui/utils"
 import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
@@ -15,10 +15,10 @@ import { formatTokenCount, getRemainingBeforeCompaction } from "../messages/inje
 
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
-    ctx: PruneToolContext,
+    ctx: ManageToolContext,
     toolCtx: { sessionID: string },
     ids: string[],
-    reason: PruneReason,
+    reason: ManageReason,
     toolName: string,
     distillation?: string[],
 ): Promise<string> {
@@ -163,11 +163,11 @@ export async function executePruneOperation(
 
     const pruneToolIds: string[] = validCallIds
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
-    const originSource = toolName.toLowerCase() as PruneOriginSource
+    const originSource = toolName.toLowerCase() as ManageOriginSource
     for (const id of pruneToolIds) {
-        state.prune.toolIds.add(id)
+        state.manage.toolIds.add(id)
         if (originMessageId) {
-            state.prune.origins.set(id, { source: originSource, originMessageId })
+            state.manage.origins.set(id, { source: originSource, originMessageId })
         }
     }
 
@@ -182,7 +182,7 @@ export async function executePruneOperation(
     }
 
     const tokensSaved = calculateTokensSaved(state, messages, pruneToolIds)
-    state.stats.pruneTokenCounter += tokensSaved
+    state.stats.manageTokenCounter += tokensSaved
 
     await sendUnifiedNotification(
         client,
@@ -198,8 +198,8 @@ export async function executePruneOperation(
         distillation,
     )
 
-    state.stats.totalPruneTokens += state.stats.pruneTokenCounter
-    state.stats.pruneTokenCounter = 0
+    state.stats.totalManageTokens += state.stats.manageTokenCounter
+    state.stats.manageTokenCounter = 0
     state.contextAwareness.lastManagementTimestamp = Date.now()
 
     let result = formatPruningResultForTool(pruneToolIds, toolMetadata, workingDirectory)

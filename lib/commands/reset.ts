@@ -73,14 +73,14 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
 
     // A3: rebuild the frozen manageable map under all-promote. Clearing the frozen flag
     // forces buildManageableIdMap to re-run on the next injection with allPromoted active,
-    // so formerly-protected items enter the list. The prune.toolIds skip stays intact, so
-    // pruned/auto-removed content is correctly excluded (P4).
+    // so formerly-protected items enter the list. The manage.toolIds skip stays intact, so
+    // managed/auto-removed content is correctly excluded (P4).
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
     state.promotedCallIds.clear()
 
     // Step 1: allPromoted — bypasses protected-tool + step-protection checks for EXISTING
-    // content (does NOT resurrect pruned content or auto-removals; file-path safeguards stay — P4)
+    // content (does NOT resurrect managed content or auto-removals; file-path safeguards stay — P4)
     state.allPromoted = true
 
     // Step 2: resetActive — gates reset-specific behavior (and hard-floor suspension)

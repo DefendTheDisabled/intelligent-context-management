@@ -129,9 +129,9 @@ export function armPostManagementBaseline(
 
 /**
  * Sum the estimated content tokens of messages created STRICTLY AFTER the anchor (§2.3).
- * Post-anchor content is un-pruned by construction (any prune re-arms the baseline with a
+ * Post-anchor content is un-managed by construction (any management re-arms the baseline with a
  * fresh anchor), so summing it raw is correct even though updateContextUsage runs before
- * prune() in the transform. Excludes ICM synthetic / ignored user messages and compacted
+ * applyManagement() in the transform. Excludes ICM synthetic / ignored user messages and compacted
  * messages. MUST NOT call getCurrentTokenUsage() (the same fragile `output > 0` scan).
  */
 export function estimatePostAnchorGrowth(
@@ -146,7 +146,7 @@ export function estimatePostAnchorGrowth(
         if (msg.info.time.created <= baseline.anchorCreatedAt) {
             continue
         }
-        // compacted (pre-compaction boundary or already pruned) — not live content
+        // compacted (pre-compaction boundary or already removed) — not live content
         if (isMessageCompacted(state, msg)) {
             continue
         }

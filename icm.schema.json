@@ -20,17 +20,17 @@
             "default": false,
             "description": "Enable debug logging"
         },
-        "pruneNotification": {
+        "manageNotification": {
             "type": "string",
             "enum": ["off", "minimal", "detailed"],
             "default": "detailed",
-            "description": "Level of notification shown when pruning occurs"
+            "description": "Level of notification shown when a management operation occurs"
         },
-        "pruneNotificationType": {
+        "manageNotificationType": {
             "type": "string",
             "enum": ["chat", "toast"],
             "default": "chat",
-            "description": "Where to display prune notifications (chat message or toast notification)"
+            "description": "Where to display management notifications (chat message or toast notification)"
         },
         "commands": {
             "type": "object",
@@ -48,7 +48,7 @@
                         "type": "string"
                     },
                     "default": [],
-                    "description": "Additional tool names to protect from pruning via commands (e.g., /icm sweep)"
+                    "description": "Additional tool names to protect from management via commands (e.g., /icm sweep)"
                 }
             },
             "default": {
@@ -69,7 +69,7 @@
                 "steps": {
                     "type": "number",
                     "default": 4,
-                    "description": "Number of recent steps (LLM API calls) to protect from pruning"
+                    "description": "Number of recent steps (LLM API calls) to protect from management"
                 }
             }
         },
@@ -79,7 +79,7 @@
                 "type": "string"
             },
             "default": [],
-            "description": "Glob patterns for files that should be protected from pruning (e.g., '**/*.config.ts')"
+            "description": "Glob patterns for files that should be protected from management (e.g., '**/*.config.ts')"
         },
         "protectedUserMessages": {
             "type": "boolean",
@@ -88,7 +88,7 @@
         },
         "tools": {
             "type": "object",
-            "description": "Configuration for pruning tools",
+            "description": "Configuration for management tools",
             "additionalProperties": false,
             "properties": {
                 "settings": {

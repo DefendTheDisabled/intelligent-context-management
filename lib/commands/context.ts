@@ -17,8 +17,8 @@
  *   SYSTEM = firstAssistant.input + cache.read - tokenizer(firstUserMessage)
  *            The first response's input contains system + first user message.
  *
- *   TOOLS  = tokenizer(toolInputs + toolOutputs) - prunedTokens
- *            We must tokenize tools anyway for pruning decisions.
+ *   TOOLS  = tokenizer(toolInputs + toolOutputs) - managedTokens
+ *            We must tokenize tools anyway for management decisions.
  *
  *   USER   = tokenizer(all user messages)
  *            User messages are typically small, so estimation is acceptable.
@@ -60,9 +60,9 @@ interface TokenBreakdown {
     assistant: number
     tools: number
     toolCount: number
-    prunedTokens: number
-    prunedToolCount: number
-    prunedMessageCount: number
+    managedTokens: number
+    managedToolCount: number
+    managedMessageCount: number
     total: number
 }
 
@@ -73,9 +73,9 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
         assistant: 0,
         tools: 0,
         toolCount: 0,
-        prunedTokens: state.stats.totalPruneTokens,
-        prunedToolCount: state.prune.toolIds.size,
-        prunedMessageCount: state.prune.messageIds.size,
+        managedTokens: state.stats.totalManageTokens,
+        managedToolCount: state.manage.toolIds.size,
+        managedMessageCount: state.manage.messageIds.size,
         total: 0,
     }
 
@@ -129,8 +129,8 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
                     foundToolIds.add(toolPart.callID)
                 }
 
-                const isPruned = toolPart.callID && state.prune.toolIds.has(toolPart.callID)
-                if (!isCompacted && !isPruned) {
+                const isManaged = toolPart.callID && state.manage.toolIds.has(toolPart.callID)
+                if (!isCompacted && !isManaged) {
                     if (toolPart.state?.input) {
                         const inputStr =
                             typeof toolPart.state.input === "string"
@@ -198,7 +198,7 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
     const lines: string[] = []
     const barWidth = 30
 
-    const toolsInContext = breakdown.toolCount - breakdown.prunedToolCount
+    const toolsInContext = breakdown.toolCount - breakdown.managedToolCount
     const toolsLabel = `Tools (${toolsInContext})`
 
     const categories = [
@@ -233,17 +233,17 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
 
     lines.push("Summary:")
 
-    if (breakdown.prunedTokens > 0) {
-        const withoutPruning = breakdown.total + breakdown.prunedTokens
-        const pruned = []
-        if (breakdown.prunedToolCount > 0) pruned.push(`${breakdown.prunedToolCount} tools`)
-        if (breakdown.prunedMessageCount > 0)
-            pruned.push(`${breakdown.prunedMessageCount} messages`)
+    if (breakdown.managedTokens > 0) {
+        const withoutManagement = breakdown.total + breakdown.managedTokens
+        const managed = []
+        if (breakdown.managedToolCount > 0) managed.push(`${breakdown.managedToolCount} tools`)
+        if (breakdown.managedMessageCount > 0)
+            managed.push(`${breakdown.managedMessageCount} messages`)
         lines.push(
-            `  Pruned:          ${pruned.join(", ")} (~${formatTokenCount(breakdown.prunedTokens)})`,
+            `  Managed:         ${managed.join(", ")} (~${formatTokenCount(breakdown.managedTokens)})`,
         )
         lines.push(`  Current context: ~${formatTokenCount(breakdown.total)}`)
-        lines.push(`  Without ICM:     ~${formatTokenCount(withoutPruning)}`)
+        lines.push(`  Without ICM:     ~${formatTokenCount(withoutManagement)}`)
     } else {
         lines.push(`  Current context: ~${formatTokenCount(breakdown.total)}`)
     }

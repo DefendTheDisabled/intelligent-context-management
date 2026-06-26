@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { insertPruneToolContext } from "../lib/messages/inject.js"
+import { insertManagementContext } from "../lib/messages/inject.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { isIgnoredUserMessage } from "../lib/messages/utils.js"
@@ -124,7 +124,7 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
     it("no event flags, sub-threshold → no status line, cache-clean step", () => {
         const state = makeActivatedState(200_000)
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.doesNotMatch(
             collectInjectedText(messages),
             STATUS,
@@ -153,7 +153,7 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
         state.managementPhaseEntryThisStep = false
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.doesNotMatch(
             collectInjectedText(messages),
             STATUS,
@@ -177,7 +177,7 @@ describe("event-gated: turn start injects status (b)", () => {
         const state = makeActivatedState(200_000)
         state.isNewTurnThisStep = true
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.match(collectInjectedText(messages), STATUS, "status injected at turn start")
     })
 })
@@ -192,7 +192,7 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         state.assessmentStepCounter = 1
         state.checkpointEpoch = 1
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies E.1")
         assert.match(injected, /ASSESSMENT CHECKPOINT/, "E.1 notice present")
@@ -202,7 +202,7 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         const state = makeActivatedState(200_000)
         state.assessmentCompletePending = true
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies E.3")
         assert.match(
@@ -220,7 +220,7 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         state.lastExitTier = 2
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies cooldown")
         assert.match(injected, /Management complete/, "E.4 → concluding variant (a) present")
@@ -233,7 +233,7 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         state.resetNoticeShown = false
         // Not the entry step and no op — ONLY isResetNoticeDue should drive injection.
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies E.12")
         assert.match(injected, /IN-SESSION RESET AVAILABLE/, "E.12 notice present")
@@ -261,7 +261,7 @@ describe("event-gated: post-op step injects status with estimate (d)", () => {
         const state = makeActivatedState(200_000)
         state.lastStepHadManagementTool = true
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status present after a management op")
         assert.match(injected, /\[context: ~/, "post-management estimate marked with ~")
@@ -274,7 +274,7 @@ describe("event-gated: post-op step injects status with estimate (d)", () => {
         const state = makeActivatedState(200_000)
         state.managementStatusDueThisStep = true
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.match(
             collectInjectedText(messages),
             STATUS,
@@ -291,20 +291,20 @@ describe('"every-step" restores per-step injection (e)', () => {
         const state = makeActivatedState(200_000)
         // identical state to test (a) — only the config differs
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("every-step"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("every-step"), noopLogger, messages)
         assert.match(collectInjectedText(messages), STATUS, "every-step injects on a plain step")
     })
 
     it("event-gated vs every-step differ ONLY on plain steps (same state)", () => {
         const gated = inLoopMessages()
-        insertPruneToolContext(
+        insertManagementContext(
             makeActivatedState(200_000),
             makeConfig("event-gated"),
             noopLogger,
             gated,
         )
         const every = inLoopMessages()
-        insertPruneToolContext(
+        insertManagementContext(
             makeActivatedState(200_000),
             makeConfig("every-step"),
             noopLogger,
@@ -332,7 +332,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
             "precondition: not yet shown",
         )
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on the crossing step")
         // Pass 2b: the management-entry imperative moved to the standalone directive; the
@@ -353,7 +353,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
     it("critical crossing fires the near-limit notice under event-gated", () => {
         const state = makeActivatedState(950_000) // 95% ≥ critical 94
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on critical crossing")
         assert.match(injected, /near usable context limit/, "near-limit (critical) notice fires")
@@ -365,7 +365,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         const cfg = makeConfig("event-gated")
         cfg.contextAwareness.thresholds.advisory = 85 // enable advisory
         const messages = inLoopMessages()
-        insertPruneToolContext(state, cfg, noopLogger, messages)
+        insertManagementContext(state, cfg, noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on advisory crossing")
         assert.match(injected, /advisory threshold/, "advisory notice fires")
@@ -375,7 +375,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         const state = makeActivatedState(200_000) // 20% — suppressed
         // Step 1: plain in-loop, suppressed. Must not call buildContextStatus / set latches.
         const m1 = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, m1)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, m1)
         assert.doesNotMatch(collectInjectedText(m1), STATUS, "suppressed step: no status")
         assert.equal(
             state.contextAwareness.managementPhaseShown,
@@ -387,7 +387,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         state.contextAwareness.lastTokenCount = 920_000
         state.contextAwareness.lastUsagePct = 92
         const m2 = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, m2)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, m2)
         // Pass 2b: the management-tier branch still fires (latch flips) after a suppressed step;
         // the status is a plain bracket (the entry imperative is in the directive).
         assert.match(collectInjectedText(m2), STATUS, "status injected after the suppressed step")
@@ -405,7 +405,7 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         state.managementListInitialized = true
         // not entry, no op, no cooldown → crossing false (already shown) → suppressed
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.doesNotMatch(
             collectInjectedText(messages),
             STATUS,
@@ -426,7 +426,7 @@ describe("H1: direct-to-critical entry does not reintroduce per-step injection (
         const state = makeActivatedState(950_000) // 95% >= critical 94
         state.contextAwareness.managementPhaseActive = true // capacity entry already flipped it
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on critical entry")
         assert.match(injected, /near usable context limit/, "critical notice fires")
@@ -445,7 +445,7 @@ describe("H1: direct-to-critical entry does not reintroduce per-step injection (
         state.contextAwareness.managementPhaseShown = false // never consumed (the H1 trap)
         // No event flags. A flat-OR predicate would inject here; branch-priority must not.
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.doesNotMatch(
             collectInjectedText(messages),
             STATUS,
@@ -461,7 +461,7 @@ describe("H1: direct-to-critical entry does not reintroduce per-step injection (
         state.contextAwareness.criticalShown = false // re-armed below critical
         state.contextAwareness.managementPhaseShown = false
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on settle-down")
         // Pass 2b: the management-tier branch fires (latch flips) on settle-down; status is a
@@ -509,7 +509,7 @@ describe("management entry: status accompanies the manageable-items list (g)", (
                 },
             ]),
         ]
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies the list at entry")
         assert.match(injected, /<manageable-items>/, "list injected at entry")
@@ -623,7 +623,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
 // CLI management status events in the REAL transform pipeline (audit M1/M2).
 // These drive createChatMessageTransformHandler with model limits + assistant token
 // data so updateContextUsage actually runs — exercising the real ordering that the
-// direct insertPruneToolContext unit tests bypassed.
+// direct insertManagementContext unit tests bypassed.
 // ================================================================
 describe("hooks: CLI management status events in the real transform (audit M1/M2)", () => {
     function fakeLogger(): any {
@@ -767,7 +767,7 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         state.managementPhaseEntryThisStep = true
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.equal(
             allParts(messages).some((p) => p.type === "tool" && p.tool === "context_info"),
             false,
@@ -785,7 +785,7 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         const run = () => {
             const state = makeActivatedState(200_000)
             const messages = inLoopMessages()
-            insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+            insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
             return messages
         }
         const a = run()
@@ -813,7 +813,7 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         state.assessmentStepCounter = 1
         state.checkpointEpoch = 1
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.equal(messages.length, 4, "U1 + U2 appended ([user, assistant, U1, U2])")
         const u1 = messages[2]
         const u2 = messages[3]
@@ -840,7 +840,7 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         state.isNewTurnThisStep = true // event step → both U1 and U2
         const messages = inLoopMessages()
         const realUser = messages[0]
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         for (let i = 2; i < messages.length; i++) {
             assert.equal(
                 isIgnoredUserMessage(messages[i]),
@@ -861,7 +861,7 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         state.managementPhaseEntryThisStep = true
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.equal(messages.length, 4, "U1 + U2 appended")
         const u1Text = collectInjectedText([messages[2]])
         assert.match(u1Text, /MANAGEMENT PHASE/, "U1 carries the phase indicator")
@@ -887,7 +887,7 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
         state.assessmentStepCounter = 1
         state.checkpointEpoch = 1
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, SYSREMINDER, "E.1 wrapped in <system-reminder>")
         assert.match(
@@ -901,7 +901,7 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
         const state = makeActivatedState(200_000)
         state.assessmentCompletePending = true
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.match(
             collectInjectedText(messages),
             /ICM · ASSESSMENT CHECKPOINT CLOSED\. No management this interval/,
@@ -917,7 +917,7 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
         state.lastExitTier = 2
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, /ICM · WORK PHASE\. Management complete/, "E.4 → variant (a) directive")
         assert.doesNotMatch(injected, /Management cycle \d+ complete/, "no cycle count in variant (a)")
@@ -927,7 +927,7 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
         const state = makeActivatedState(200_000)
         state.isNewTurnThisStep = true
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status present at turn start")
         assert.doesNotMatch(injected, SYSREMINDER, "status is not a <system-reminder>")
@@ -947,7 +947,7 @@ describe("B6 boundary: no manageable-items at the assessment checkpoint", () => 
         state.checkpointEpoch = 1
         // NOT managementPhaseActive — an assessment checkpoint is a gate WITHIN work phase.
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.doesNotMatch(
             collectInjectedText(messages),
             /<manageable-items>/,
@@ -969,7 +969,7 @@ describe("Pass 2b: management-entry directive", () => {
         state.managementPhaseEntryThisStep = true
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(
             injected,
@@ -985,7 +985,7 @@ describe("Pass 2b: management-entry directive", () => {
         state.managementPhaseEntryThisStep = true
         state.phaseReason = "capacity-threshold"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(
             injected,
@@ -1003,7 +1003,7 @@ describe("Pass 2b: management-entry directive", () => {
         state.managementListInitialized = true
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.doesNotMatch(
             collectInjectedText(messages),
             /Management tools are licensed/,
@@ -1019,7 +1019,7 @@ describe("Pass 2b: management-entry directive", () => {
         state.phaseReason = "capacity-threshold"
         // makeConfig default advisory=0 — the OLD cyclic-nudge condition. Post-2b: no separate nudge.
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         const directiveCount = (injected.match(new RegExp(SYSREMINDER, "g")) ?? []).length
         assert.equal(directiveCount, 1, "exactly one directive at entry (no nudge stack)")
@@ -1055,7 +1055,7 @@ describe("(e) post-management held-estimate labeling (T13)", () => {
         const state = heldState()
         state.isNewTurnThisStep = true // a legitimate injecting event
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on the turn-start event")
         assert.match(injected, /\[context: ~/, "held estimate marked approximate (~) across the hold")
@@ -1065,7 +1065,7 @@ describe("(e) post-management held-estimate labeling (T13)", () => {
     it("baseline.active alone does NOT force injection on a plain in-loop step (Surface 19)", () => {
         const state = heldState() // 20% — below all thresholds, no isNewTurnThisStep, no flag
         const messages = inLoopMessages()
-        insertPruneToolContext(state, makeConfig("event-gated"), noopLogger, messages)
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.doesNotMatch(injected, STATUS, "baseline.active is NOT in the injection trigger (cache-safe)")
     })

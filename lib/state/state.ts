@@ -1,4 +1,4 @@
-import type { SessionState, ToolParameterEntry, WithParts, PruneOrigin } from "./types"
+import type { SessionState, ToolParameterEntry, WithParts, ManageOrigin } from "./types"
 import type { Logger } from "../logger"
 import { loadSessionState, saveSessionState } from "./persistence"
 import type { PersistedSessionState } from "./persistence"
@@ -44,15 +44,15 @@ export function createSessionState(): SessionState {
         isSubAgent: false,
         agentName: undefined,
         modelId: undefined,
-        prune: {
+        manage: {
             toolIds: new Set<string>(),
             messageIds: new Set<string>(),
             origins: new Map(),
         },
         compressSummaries: [],
         stats: {
-            pruneTokenCounter: 0,
-            totalPruneTokens: 0,
+            manageTokenCounter: 0,
+            totalManageTokens: 0,
         },
         toolParameters: new Map<string, ToolParameterEntry>(),
         toolIdList: [],
@@ -132,15 +132,15 @@ export function resetSessionState(state: SessionState): void {
     state.isSubAgent = false
     state.agentName = undefined
     state.modelId = undefined
-    state.prune = {
+    state.manage = {
         toolIds: new Set<string>(),
         messageIds: new Set<string>(),
         origins: new Map(),
     }
     state.compressSummaries = []
     state.stats = {
-        pruneTokenCounter: 0,
-        totalPruneTokens: 0,
+        manageTokenCounter: 0,
+        totalManageTokens: 0,
     }
     state.toolParameters.clear()
     state.toolIdList = []
@@ -259,25 +259,25 @@ export async function restoreFromPersistence(
         return null
     }
 
-    state.prune = {
-        toolIds: new Set(persisted.prune.toolIds || []),
-        messageIds: new Set(persisted.prune.messageIds || []),
-        origins: new Map(Object.entries(persisted.prune?.origins ?? {})) as Map<
+    state.manage = {
+        toolIds: new Set(persisted.manage.toolIds || []),
+        messageIds: new Set(persisted.manage.messageIds || []),
+        origins: new Map(Object.entries(persisted.manage?.origins ?? {})) as Map<
             string,
-            PruneOrigin
+            ManageOrigin
         >,
     }
     state.compressSummaries = persisted.compressSummaries || []
     // DD-2/B1: rebuild extract-distill replacements (presence-guarded; absent → empty Map,
-    // identical to pre-CP). Restored in the same snapshot as prune.toolIds so the transform
-    // re-applies the distillation (prune.ts applyExtractDistillReplacements before
-    // pruneToolOutputs) instead of overwriting it with the bare stub — the §1.2 fix.
+    // identical to pre-CP). Restored in the same snapshot as manage.toolIds so the transform
+    // re-applies the distillation (apply-management.ts applyExtractDistillReplacements before
+    // removeManagedToolOutputs) instead of overwriting it with the bare stub — the §1.2 fix.
     state.extractDistillReplacements = new Map(
         Object.entries(persisted.extractDistillReplacements ?? {}),
     )
     state.stats = {
-        pruneTokenCounter: persisted.stats?.pruneTokenCounter || 0,
-        totalPruneTokens: persisted.stats?.totalPruneTokens || 0,
+        manageTokenCounter: persisted.stats?.manageTokenCounter || 0,
+        totalManageTokens: persisted.stats?.totalManageTokens || 0,
     }
     if (persisted.contextAwareness?.usableCapacity != null) {
         state.contextAwareness.usableCapacity = persisted.contextAwareness.usableCapacity
@@ -309,7 +309,7 @@ export async function restoreFromPersistence(
     }
     // CP-ICM-sticky-baseline-accounting: rehydrate the post-management baseline (presence-
     // guarded, mirroring accumulationAnchor DD-1). A resume landing mid-hold would otherwise
-    // re-scan the stale pre-prune message and reproduce the bug. Provisionally seed
+    // re-scan the stale pre-management message and reproduce the bug. Provisionally seed
     // lastTokenCount/lastUsagePct so the first transform doesn't momentarily expose the stale
     // scan before the discriminator runs. managementPhaseActive is NOT restored from it (§2.6 —
     // accounting continuity, not phase license). Anchor presence is validated on the first

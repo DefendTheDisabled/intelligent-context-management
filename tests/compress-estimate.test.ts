@@ -36,7 +36,7 @@ function msg(id: string, role: "assistant" | "user", created: number, parts: any
     return { info: { id, role, time: { created } }, parts }
 }
 
-const noConfig = {} as any // prune() does not read config (verified prune.ts)
+const noConfig = {} as any // applyManagement() does not read config (verified apply-management.ts)
 
 // ================================================================
 // computeLiveRemoved + sumRemovedMessages (§1.3.2)
@@ -66,13 +66,13 @@ describe("computeLiveRemoved (§1.3.2)", () => {
                 toolPart("t1", "read", "completed", { data: bigInput }, bigOutput),
             ]),
         ]
-        // A PRIOR prune stubbed t1's OUTPUT (callID already in prune.toolIds), but the message
+        // A PRIOR prune stubbed t1's OUTPUT (callID already in manage.toolIds), but the message
         // itself was never removed — so its text + tool INPUT are still live.
-        state.prune.toolIds.add("t1")
+        state.manage.toolIds.add("t1")
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
         assert.ok(r)
         // The whole message is removed by compress → its still-live INPUT is freed and MUST be
-        // counted. The OLD de-dup filter excluded the entire tool (callID in prune.toolIds),
+        // counted. The OLD de-dup filter excluded the entire tool (callID in manage.toolIds),
         // dropping this input — the core regression.
         assert.ok(
             r!.liveRemoved > countTokens(bigInput),
@@ -94,9 +94,9 @@ describe("computeLiveRemoved (§1.3.2)", () => {
                 toolPart("t1", "read", "completed", { filePath: "x" }, bigOutput),
             ]),
         ]
-        // Prior extract-distill: replacement overlay + added to prune.toolIds.
+        // Prior extract-distill: replacement overlay + added to manage.toolIds.
         state.extractDistillReplacements.set("t1", replacement)
-        state.prune.toolIds.add("t1")
+        state.manage.toolIds.add("t1")
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
         assert.ok(r)
         assert.ok(
@@ -149,7 +149,7 @@ describe("computeLiveRemoved (§1.3.2)", () => {
     })
 
     it("T15 log silence: estimate path completes with a disabled logger (no session-log pollution)", () => {
-        // The internal prune() pass runs with `new Logger(false)`. A removed message that anchors a
+        // The internal applyManagement() pass runs with `new Logger(false)`. A removed message that anchors a
         // prior summary triggers filterCompressedRanges' logger.info path inside the clone — which
         // must stay silent. We exercise that path and assert the disabled-logger invariant.
         assert.equal(new Logger(false).enabled, false, "Logger(false) is disabled (logger.ts gates writes on enabled)")
@@ -178,7 +178,7 @@ describe("sumRemovedMessages (§1.3.2 helper)", () => {
 
     it("skips compacted / already-pruned messages", () => {
         const state = createSessionState()
-        state.prune.messageIds.add("a") // already pruned ⇒ isMessageCompacted true
+        state.manage.messageIds.add("a") // already pruned ⇒ isMessageCompacted true
         const a = msg("a", "assistant", 1000, [text("should be skipped")])
         assert.equal(sumRemovedMessages(state, new Set(["a"]), [a] as any), 0)
     })
@@ -257,7 +257,7 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
             ]),
         ]
         const saved = calculateTokensSaved(state, msgs as any, ["t1"])
-        assert.ok(saved > countTokens(bigInput), "edit input credited (pruneFullTool removes the whole part)")
+        assert.ok(saved > countTokens(bigInput), "edit input credited (removeManagedFullTools removes the whole part)")
     })
 
     it("question: questions-input delta only (output NOT credited → output-size invariant)", () => {
@@ -312,14 +312,14 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
         { ref: "msg0005-abc123", callID: "t1", description: "2 extractions + distillation", tokensSaved: 3400 },
     ]
 
-    it("pruneNotification 'off' → no notification, returns false", async () => {
+    it("manageNotification 'off' → no notification, returns false", async () => {
         const state = createSessionState()
         let called = false
         const client = {
             session: { prompt: async () => { called = true } },
             tui: { showToast: async () => { called = true } },
         }
-        const cfg = { pruneNotification: "off", pruneNotificationType: "chat" }
+        const cfg = { manageNotification: "off", manageNotificationType: "chat" }
         const r = await sendDistillNotification(
             client as any, noopLogger, cfg as any, state, "ses", successes, new Map(), "", {},
         )
@@ -330,7 +330,7 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
     it("empty successes → returns false even when enabled", async () => {
         const state = createSessionState()
         const client = { session: { prompt: async () => {} }, tui: { showToast: async () => {} } }
-        const cfg = { pruneNotification: "detailed", pruneNotificationType: "chat" }
+        const cfg = { manageNotification: "detailed", manageNotificationType: "chat" }
         const r = await sendDistillNotification(
             client as any, noopLogger, cfg as any, state, "ses", [], new Map(), "", {},
         )
@@ -339,13 +339,13 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
 
     it("detailed + chat → sendIgnoredMessage carrying the token delta", async () => {
         const state = createSessionState()
-        state.stats.pruneTokenCounter = 3400 // this op's delta (pre-fold), as the call site arranges
+        state.stats.manageTokenCounter = 3400 // this op's delta (pre-fold), as the call site arranges
         let sent = ""
         const client = {
             session: { prompt: async (req: any) => { sent = req.body.parts[0].text } },
             tui: { showToast: async () => {} },
         }
-        const cfg = { pruneNotification: "detailed", pruneNotificationType: "chat" }
+        const cfg = { manageNotification: "detailed", manageNotificationType: "chat" }
         const r = await sendDistillNotification(
             client as any, noopLogger, cfg as any, state, "ses", successes, new Map(), "", { agent: "build" },
         )
@@ -357,13 +357,13 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
 
     it("detailed + toast → showToast invoked with the ICM Extract-Distill title", async () => {
         const state = createSessionState()
-        state.stats.pruneTokenCounter = 3400
+        state.stats.manageTokenCounter = 3400
         let toast: any = null
         const client = {
             session: { prompt: async () => {} },
             tui: { showToast: async (req: any) => { toast = req.body } },
         }
-        const cfg = { pruneNotification: "detailed", pruneNotificationType: "toast" }
+        const cfg = { manageNotification: "detailed", manageNotificationType: "toast" }
         const r = await sendDistillNotification(
             client as any, noopLogger, cfg as any, state, "ses", successes, new Map(), "", {},
         )

@@ -329,7 +329,7 @@ describe("estimatePostAnchorGrowth", () => {
     it("excludes compacted / pruned messages", () => {
         const state = createSessionState()
         const pruned = textMsg("m_pruned", "assistant", 2000, "content from a pruned message")
-        state.prune.messageIds.add("m_pruned")
+        state.manage.messageIds.add("m_pruned")
         assert.equal(estimatePostAnchorGrowth(state, [pruned] as any, baseline), 0)
     })
 

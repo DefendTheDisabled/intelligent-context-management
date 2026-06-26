@@ -254,7 +254,7 @@ function buildManageableIdMap(
 // CP-ICM-capacity-list-refresh (MF5): shared per-item eligibility predicate — the SINGLE gate used
 // by both buildManageableIdMap (entry build) and growManageableIdMap (capacity append), so they
 // cannot drift. Mirrors the original inline checks. (The prior debug warn for an in-cache /
-// not-in-toolIdList entry is dropped — it is benign and fires normally after pruning/compaction.)
+// not-in-toolIdList entry is dropped — it is benign and fires normally after management/compaction.)
 function isManageableEligible(
     state: SessionState,
     config: PluginConfig,
@@ -262,7 +262,7 @@ function isManageableEligible(
     entry: { tool: string; parameters: any },
     messages: WithParts[],
 ): boolean {
-    if (state.prune.toolIds.has(callID)) return false
+    if (state.manage.toolIds.has(callID)) return false
     // Protected tools — honor promotedCallIds and allPromoted (C1 fix)
     if (
         !state.allPromoted &&
@@ -329,7 +329,7 @@ function seedFragmentOccupancy(state: SessionState): Map<string, Map<string, str
 
 // CP-ICM-capacity-list-refresh (MF5): append-only growth of the manageable map for capacity phases.
 // Cache-NEUTRAL — mutates only state.manageableIdMap (no message bytes), so it is safe every step.
-// Runs in insertPruneToolContext (toolParameters/toolIdList are fresh there — buildToolIdList runs
+// Runs in insertManagementContext (toolParameters/toolIdList are fresh there — buildToolIdList runs
 // before it in hooks.ts; NOT in updateContextUsage, where they are a step stale). Existing entries
 // are never rewritten (stable refs preserve in-flight tool targets + the cache prefix).
 function growManageableIdMap(
@@ -374,7 +374,7 @@ interface ManageableDisplayCandidate {
 function renderableCallID(state: SessionState, ref: string): string | null {
     const callID = state.manageableIdMap.get(ref)
     if (!callID) return null
-    if (state.prune.toolIds.has(callID)) return null
+    if (state.manage.toolIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
     return callID
@@ -632,7 +632,7 @@ const buildPhaseIndicator = (state: SessionState, config: PluginConfig): string 
     return `WORK PHASE`
 }
 
-export const insertPruneToolContext = (
+export const insertManagementContext = (
     state: SessionState,
     config: PluginConfig,
     logger: Logger,

@@ -124,8 +124,8 @@ export interface HostAgentPermissions {
 export interface PluginConfig {
     enabled: boolean
     debug: boolean
-    pruneNotification: "off" | "minimal" | "detailed"
-    pruneNotificationType: "chat" | "toast"
+    manageNotification: "off" | "minimal" | "detailed"
+    manageNotificationType: "chat" | "toast"
     commands: Commands
     stepProtection: StepProtection
     protectedFilePatterns: string[]
@@ -158,8 +158,8 @@ export const VALID_CONFIG_KEYS = new Set([
     "enabled",
     "debug",
     "showUpdateToasts", // Deprecated but kept for backwards compatibility
-    "pruneNotification",
-    "pruneNotificationType",
+    "manageNotification",
+    "manageNotificationType",
     "stepProtection",
     "stepProtection.enabled",
     "stepProtection.steps",
@@ -167,6 +167,8 @@ export const VALID_CONFIG_KEYS = new Set([
     "turnProtection",
     "turnProtection.enabled",
     "turnProtection.turns",
+    "pruneNotification", // deprecated alias → manageNotification (CP-ICM-schema-coherence)
+    "pruneNotificationType", // deprecated alias → manageNotificationType (CP-ICM-schema-coherence)
     "protectedFilePatterns",
     "protectedUserMessages",
     "commands",
@@ -255,24 +257,27 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
     if (config.debug !== undefined && typeof config.debug !== "boolean") {
         errors.push({ key: "debug", expected: "boolean", actual: typeof config.debug })
     }
-    if (config.pruneNotification !== undefined) {
+    // CP-ICM-schema-coherence: accept the deprecated pruneNotification* aliases (also validated)
+    const manageNotif = config.manageNotification ?? config.pruneNotification
+    if (manageNotif !== undefined) {
         const validValues = ["off", "minimal", "detailed"]
-        if (!validValues.includes(config.pruneNotification)) {
+        if (!validValues.includes(manageNotif)) {
             errors.push({
-                key: "pruneNotification",
+                key: "manageNotification",
                 expected: '"off" | "minimal" | "detailed"',
-                actual: JSON.stringify(config.pruneNotification),
+                actual: JSON.stringify(manageNotif),
             })
         }
     }
 
-    if (config.pruneNotificationType !== undefined) {
+    const manageNotifType = config.manageNotificationType ?? config.pruneNotificationType
+    if (manageNotifType !== undefined) {
         const validValues = ["chat", "toast"]
-        if (!validValues.includes(config.pruneNotificationType)) {
+        if (!validValues.includes(manageNotifType)) {
             errors.push({
-                key: "pruneNotificationType",
+                key: "manageNotificationType",
                 expected: '"chat" | "toast"',
-                actual: JSON.stringify(config.pruneNotificationType),
+                actual: JSON.stringify(manageNotifType),
             })
         }
     }
@@ -790,8 +795,8 @@ function showConfigValidationWarnings(
 export const defaultConfig: PluginConfig = {
     enabled: true,
     debug: false,
-    pruneNotification: "detailed",
-    pruneNotificationType: "chat",
+    manageNotification: "detailed",
+    manageNotificationType: "chat",
     commands: {
         enabled: true,
         protectedTools: [...DEFAULT_PROTECTED_TOOLS],
@@ -946,8 +951,25 @@ function getConfigPaths(ctx?: PluginInput): {
  * - turnProtection → stepProtection (top-level)
  * - turnProtection.turns → stepProtection.steps (inner field)
  * - contextAwareness.turnProtection → contextAwareness.stepProtection
+ * - pruneNotification → manageNotification (CP-ICM-schema-coherence)
+ * - pruneNotificationType → manageNotificationType (CP-ICM-schema-coherence)
  */
-function migrateConfigData(data: Record<string, any>): void {
+export function migrateConfigData(data: Record<string, any>): void {
+    // CP-ICM-schema-coherence: pruneNotification* → manageNotification*
+    if (data.pruneNotification !== undefined && data.manageNotification === undefined) {
+        console.warn(
+            "[ICM] Config key 'pruneNotification' is deprecated — rename to 'manageNotification'",
+        )
+        data.manageNotification = data.pruneNotification
+        delete data.pruneNotification
+    }
+    if (data.pruneNotificationType !== undefined && data.manageNotificationType === undefined) {
+        console.warn(
+            "[ICM] Config key 'pruneNotificationType' is deprecated — rename to 'manageNotificationType'",
+        )
+        data.manageNotificationType = data.pruneNotificationType
+        delete data.pruneNotificationType
+    }
     // Top-level: turnProtection → stepProtection
     if (data.turnProtection && !data.stepProtection) {
         console.warn(
@@ -1253,9 +1275,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
-                pruneNotification: result.data.pruneNotification ?? config.pruneNotification,
-                pruneNotificationType:
-                    result.data.pruneNotificationType ?? config.pruneNotificationType,
+                manageNotification: result.data.manageNotification ?? config.manageNotification,
+                manageNotificationType:
+                    result.data.manageNotificationType ?? config.manageNotificationType,
                 commands: mergeCommands(config.commands, result.data.commands as any),
                 stepProtection: {
                     enabled: result.data.stepProtection?.enabled ?? config.stepProtection.enabled,
@@ -1305,9 +1327,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
-                pruneNotification: result.data.pruneNotification ?? config.pruneNotification,
-                pruneNotificationType:
-                    result.data.pruneNotificationType ?? config.pruneNotificationType,
+                manageNotification: result.data.manageNotification ?? config.manageNotification,
+                manageNotificationType:
+                    result.data.manageNotificationType ?? config.manageNotificationType,
                 commands: mergeCommands(config.commands, result.data.commands as any),
                 stepProtection: {
                     enabled: result.data.stepProtection?.enabled ?? config.stepProtection.enabled,
@@ -1354,9 +1376,9 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
-                pruneNotification: result.data.pruneNotification ?? config.pruneNotification,
-                pruneNotificationType:
-                    result.data.pruneNotificationType ?? config.pruneNotificationType,
+                manageNotification: result.data.manageNotification ?? config.manageNotification,
+                manageNotificationType:
+                    result.data.manageNotificationType ?? config.manageNotificationType,
                 commands: mergeCommands(config.commands, result.data.commands as any),
                 stepProtection: {
                     enabled: result.data.stepProtection?.enabled ?? config.stepProtection.enabled,

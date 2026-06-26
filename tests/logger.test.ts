@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "os"
 import { join } from "path"
 import { Logger, flushLogs, __resetSessionLogState } from "../lib/logger.js"
-import { insertPruneToolContext } from "../lib/messages/inject.js"
+import { insertManagementContext } from "../lib/messages/inject.js"
 import { createSessionState } from "../lib/state/state.js"
 
 // ================================================================
@@ -261,7 +261,7 @@ describe("C2 — serialized non-lossy writes", () => {
 // ================================================================
 // C3 — authoritative "Manageable map built | count=N" + refs snapshot
 //
-// Drives buildManageableIdMap through the exported insertPruneToolContext
+// Drives buildManageableIdMap through the exported insertManagementContext
 // with a REAL session-scoped logger, then reads the per-session file and
 // asserts: count === manageableIdMap.size === number of per-item lines,
 // and the refs snapshot lists every compound ref (R3: full list, untruncated).
@@ -347,7 +347,7 @@ describe("C3 — authoritative manageable-map summary line", () => {
         ]
 
         const slog = new Logger(true).forSession("ses_c3")
-        insertPruneToolContext(state, makeC3Config(), slog, messages)
+        insertManagementContext(state, makeC3Config(), slog, messages)
         await flushLogs()
 
         const content = readFileSync(sessionLogPath(home, date, "ses_c3"), "utf8")

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { insertPruneToolContext } from "../lib/messages/inject.js"
+import { insertManagementContext } from "../lib/messages/inject.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
@@ -10,7 +10,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 // CP-ICM-cache-aware-operations (CP-A2) F3 + post-excision regression.
 // F3 — make management-operation cache cost visible (position hints):
 //   F3a manageable-items list position annotation; D6 promote-confirmation hint.
-// Post-excision (CP-ICM-remove-automatic-strategies): prune() stays unconditional;
+// Post-excision (CP-ICM-remove-automatic-strategies): applyManagement() stays unconditional;
 //   duplicate/errored tool calls route to manageable_items (no automatic strategies).
 //
 // TEST-HYGIENE NOTE: the local makeConfig() partial builder omits toggles that then read as
@@ -157,7 +157,7 @@ describe("F3a: manageable-items list position hints", () => {
     it("appends a continuous (pos ~N%) — early item low %, last item high %", () => {
         const state = mgmtState()
         const messages = buildSetup(state)
-        insertPruneToolContext(state, makeConfig({ positionHints: true }), noopLogger, messages)
+        insertManagementContext(state, makeConfig({ positionHints: true }), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, /msg0001-aaaaaa:.*\(pos ~20%\)/, "early item annotated ~20%")
         assert.match(injected, /msg0005-bbbbbb:.*\(pos ~100%\)/, "last item annotated ~100%")
@@ -166,7 +166,7 @@ describe("F3a: manageable-items list position hints", () => {
     it("positionHints=false → no hint (current format preserved, D2)", () => {
         const state = mgmtState()
         const messages = buildSetup(state)
-        insertPruneToolContext(state, makeConfig({ positionHints: false }), noopLogger, messages)
+        insertManagementContext(state, makeConfig({ positionHints: false }), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, /<manageable-items>/, "list still injected")
         assert.doesNotMatch(injected, /\(pos ~/, "no position hint when toggled off")
@@ -241,12 +241,12 @@ describe("D6: promote confirmation includes the position hint", () => {
 // ================================================================
 // Post-excision (CP-ICM-remove-automatic-strategies): the three DCP-inherited
 // automatic strategies (deduplication / supersede-writes / purge-errors) were
-// removed. This section locks in the two surviving guarantees: (1) prune() still
+// removed. This section locks in the two surviving guarantees: (1) applyManagement() still
 // re-applies EXISTING marks every step (byte-stable history); (2) duplicate /
 // errored tool calls are no longer auto-pruned — they route to the agent via the
 // manageable-items list for deliberate, in-phase assessment.
 // ================================================================
-describe("post-excision: prune() unconditional; duplicates/errors route to manageable_items", () => {
+describe("post-excision: applyManagement() unconditional; duplicates/errors route to manageable_items", () => {
     function fakeLogger(): any {
         const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
         l.forSession = () => l
@@ -293,9 +293,9 @@ describe("post-excision: prune() unconditional; duplicates/errors route to manag
         ]
     }
 
-    it("prune() re-applies an EXISTING prune mark every step (unconditional, byte-stable)", async () => {
+    it("applyManagement() re-applies an EXISTING prune mark every step (unconditional, byte-stable)", async () => {
         const state = workPhaseState()
-        state.prune.toolIds.add("toolu_pruneme") // a prior manual prune decision (a stub to re-apply)
+        state.manage.toolIds.add("toolu_pruneme") // a prior manual prune decision (a stub to re-apply)
         const handler = driver(state, makeConfig())
         const msgs = [makeUserMessage("u0"), makeAssistantTool("a1", "toolu_pruneme", "bash")]
         await handler({}, { messages: msgs })
@@ -314,7 +314,7 @@ describe("post-excision: prune() unconditional; duplicates/errors route to manag
         await handler({}, { messages: dupMessages("u0") }) // plain step
         await handler({}, { messages: dupMessages("u1") }) // turn boundary — the former dedup coherent moment
         assert.equal(
-            state.prune.toolIds.has("toolu_dup1"),
+            state.manage.toolIds.has("toolu_dup1"),
             false,
             "older duplicate is NOT auto-pruned — duplicates now route to agent assessment",
         )
@@ -386,12 +386,12 @@ describe("post-excision: prune() unconditional; duplicates/errors route to manag
                 ],
             },
         ]
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, /msg0002-/, "duplicate read surfaces (not auto-deduped)")
         assert.match(injected, /msg0003-/, "errored read surfaces (not auto-purged)")
-        assert.equal(state.prune.toolIds.has(read1), false, "no auto-dedup mark")
-        assert.equal(state.prune.toolIds.has(errRead), false, "no auto-purge mark")
+        assert.equal(state.manage.toolIds.has(read1), false, "no auto-dedup mark")
+        assert.equal(state.manage.toolIds.has(errRead), false, "no auto-purge mark")
     })
 })
 
@@ -429,7 +429,7 @@ describe("LOW-2: production default config path (deepCloneConfig(defaultConfig))
         ls.messageRefs.byRawId.set("a1", "msg0001")
         ls.messageRefs.byRef.set("msg0001", "a1")
         const lmsgs = [makeUserMessage("u0"), makeAssistantTool("a1", "toolu_aaaaaa", "bash")]
-        insertPruneToolContext(ls, cfg, noopLogger, lmsgs)
+        insertManagementContext(ls, cfg, noopLogger, lmsgs)
         assert.match(
             collectInjectedText(lmsgs),
             /\(pos ~/,

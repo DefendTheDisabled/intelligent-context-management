@@ -1,6 +1,6 @@
 import { tool } from "@opencode-ai/plugin"
 import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
-import type { PruneToolContext } from "./types"
+import type { ManageToolContext } from "./types"
 import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
@@ -12,7 +12,7 @@ import { formatTokenCount } from "../messages/inject"
 import { getDisplayCeiling, isMessageCompacted } from "../shared-utils"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
-import { prune } from "../messages/prune"
+import { applyManagement } from "../messages/apply-management"
 import { Logger } from "../logger"
 import {
     addCompressedBlockHeader,
@@ -52,7 +52,7 @@ function getToolNameFromMessages(
 
 const COMPRESS_TOOL_DESCRIPTION = loadPrompt("compress-tool-spec")
 
-export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof tool> {
+export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof tool> {
     return tool({
         description: COMPRESS_TOOL_DESCRIPTION,
         args: {
@@ -187,7 +187,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 )
             }
 
-            // Filter message IDs: only prune messages where ALL tool parts are
+            // Filter message IDs: only remove messages where ALL tool parts are
             // unprotected (or the message has no tool parts). Messages containing
             // any protected tool part must be preserved to keep that content in context.
             const manageableMessageIds: string[] = []
@@ -251,7 +251,7 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
             const storedSummary = addCompressedBlockHeader(blockId, injected.expandedSummary)
 
             // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
-            // This block runs BEFORE the state mutations (upsertCompressedSummary below, state.prune
+            // This block runs BEFORE the state mutations (upsertCompressedSummary below, state.manage
             // adds further down). All reads therefore precede mutation: consumed (bN) summaries are
             // still present to count (HIGH-1), and the removed-message clone reflects pre-this-compress
             // state. `lastTokens` is the last real API count — ICM's true current size — so only the
@@ -296,22 +296,22 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 injected.consumedBlockIds,
             )
 
-            // 15. Apply message/tool ID tracking to prune state (Set-based).
+            // 15. Apply message/tool ID tracking to manage state (Set-based).
             // Adding already-present IDs to a Set is idempotent. The estimate (computeLiveRemoved,
             // above) already valued the live reduction via the real transform on a clone, so no
             // de-dup id-filter is needed here — the transform reflects prior ops' stubs/removals.
             for (const id of manageableToolIds) {
-                state.prune.toolIds.add(id)
+                state.manage.toolIds.add(id)
             }
             for (const id of manageableMessageIds) {
-                state.prune.messageIds.add(id)
+                state.manage.messageIds.add(id)
             }
 
             // Lifetime "tokens saved" total (clamped): a cumulative savings total should not tick
             // negative on a growth op (summary > removed). The signed post-op estimate below still
             // surfaces growth (HIGH-4). Skipped on the degradation rung (liveRemoved === null).
             if (liveRemoved !== null) {
-                state.stats.pruneTokenCounter += computeLifetimeCredit(liveRemoved, newSummaryTokens)
+                state.stats.manageTokenCounter += computeLifetimeCredit(liveRemoved, newSummaryTokens)
             }
 
             // Construct raw-index result objects for notification
@@ -341,8 +341,8 @@ export function createCompressTool(ctx: PruneToolContext): ReturnType<typeof too
                 currentParams,
             )
 
-            state.stats.totalPruneTokens += state.stats.pruneTokenCounter
-            state.stats.pruneTokenCounter = 0
+            state.stats.totalManageTokens += state.stats.manageTokenCounter
+            state.stats.manageTokenCounter = 0
             state.contextAwareness.lastManagementTimestamp = Date.now()
             state.lastManagementSucceeded = true
             state.turnHadSuccessfulManagement = true
@@ -421,9 +421,9 @@ const THINKING_OVERHEAD = 12 // per thinking block: content block wrapper
 
 /**
  * Sum the live token size of the removed messages at their CURRENT representation. `messages`
- * is the post-prune() clone; only ids in `removedIds` are counted — any synthetic summary that
+ * is the post-applyManagement() clone; only ids in `removedIds` are counted — any synthetic summary that
  * filterCompressedRanges injected into the clone has a different id and is skipped. Compacted /
- * already-pruned messages contribute 0 (already gone). Content + per-view structural overhead
+ * already-removed messages contribute 0 (already gone). Content + per-view structural overhead
  * (DD-6) keeps the sum dimensionally consistent with lastTokens.
  */
 export function sumRemovedMessages(
@@ -460,9 +460,9 @@ export function sumRemovedMessages(
 
 /**
  * Compute the compress operation's live token reduction (§1.3.2). MUST be called BEFORE the
- * caller mutates state.compressSummaries (upsertCompressedSummary) and state.prune, so:
+ * caller mutates state.compressSummaries (upsertCompressedSummary) and state.manage, so:
  *   (1) consumed (bN) summaries are still present to count (HIGH-1), and
- *   (2) the removed-message clone runs through prune() with PRE-this-compress state — applying
+ *       (2) the removed-message clone runs through applyManagement() with PRE-this-compress state — applying
  *       only prior ops' stubs / distill replacements / edit-write removals, never this op's own
  *       (the removed messages are freed at their full current weight by the wholesale removal).
  * RAM-only and transient: clones just the removed messages, runs the real transform on the clone
@@ -484,7 +484,7 @@ export function computeLiveRemoved(
             .filter((s) => consumedBlockIds.includes(s.blockId))
             .reduce((n, s) => n + countTokens(s.summary), 0)
         // (2) Removed messages at CURRENT representation: clone just those messages and run the
-        //     real prune() once with a disabled logger (no log pollution of the session daily file).
+        //     real applyManagement() once with a disabled logger (no log pollution of the session daily file).
         const onlyRemoved = rawMessages.filter((mm) => removedIds.has(mm.info.id))
         let removedCopy: WithParts[]
         try {
@@ -493,7 +493,7 @@ export function computeLiveRemoved(
             // Fallback: JSON round-trip (drops functions/undefined — fine for token counting).
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
-        prune(state, new Logger(false), config, removedCopy)
+        applyManagement(state, new Logger(false), config, removedCopy)
         const liveRemoved = sumRemovedMessages(state, removedIds, removedCopy) + consumedSummaryTokens
         return { liveRemoved, consumedSummaryTokens }
     } catch {

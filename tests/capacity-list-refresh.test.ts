@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { insertPruneToolContext } from "../lib/messages/inject.js"
+import { insertManagementContext } from "../lib/messages/inject.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 
 // ================================================================
@@ -150,7 +150,7 @@ describe("(a) capacity phase grows the map append-only", () => {
     it("appends a new eligible item mid-phase", () => {
         const { state, messages } = setup({ toolIndices: [1] })
         assert.equal(state.manageableIdMap.has(refOf(1)), false, "precondition: not yet mapped")
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         assert.equal(state.manageableIdMap.has(refOf(1)), true, "new item appended to map")
     })
 })
@@ -163,7 +163,7 @@ describe("(b/c) existing refs stable + appended ref is a valid target", () => {
             mapEntries: [1],
             surfaced: [1],
         })
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         assert.equal(state.manageableIdMap.get(refOf(1)), cidOf(1), "existing ref unchanged")
         assert.equal(state.manageableIdMap.get(refOf(2)), cidOf(2), "appended ref resolves (valid target)")
     })
@@ -173,7 +173,7 @@ describe("(b/c) existing refs stable + appended ref is a valid target", () => {
 describe("(d) delta only when there is new content", () => {
     it("no new content → no delta", () => {
         const { state, messages } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         assert.doesNotMatch(injectedText(messages), DELTA, "no delta when nothing is new")
     })
     it("new content on a status step (Path A) → delta", () => {
@@ -183,7 +183,7 @@ describe("(d) delta only when there is new content", () => {
             surfaced: [1],
         })
         state.isNewTurnThisStep = true // Path A: status already injecting
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         const t = injectedText(messages)
         assert.match(t, DELTA, "delta fires opportunistically")
         assert.match(t, new RegExp(refOf(2)), "delta lists the new ref")
@@ -201,7 +201,7 @@ describe("(e) optimize/reset phases freeze (no growth, no delta)", () => {
             })
             state.isNewTurnThisStep = true // force a status step; capacity behavior must still not fire
             const before = state.manageableIdMap.size
-            insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+            insertManagementContext(state, makeConfig(), noopLogger, messages)
             assert.equal(state.manageableIdMap.size, before, "no append growth in non-capacity phase")
             assert.doesNotMatch(injectedText(messages), DELTA, "no delta in non-capacity phase")
         })
@@ -212,7 +212,7 @@ describe("(e) optimize/reset phases freeze (no growth, no delta)", () => {
 describe("(f) plain capacity step is silent", () => {
     it("no event, nothing new, counter below interval → no synthetic part", () => {
         const { state, messages } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         assert.doesNotMatch(injectedText(messages), STATUS, "no status on a plain capacity step")
         assert.doesNotMatch(injectedText(messages), DELTA, "no delta")
         assert.equal(messages[1].parts.length, 1, "no synthetic part appended (cache-clean)")
@@ -228,7 +228,7 @@ describe("(g) Path B is rate-limited to <=1 per surfaceInterval", () => {
             surfaced: [1],
         })
         state.capacitySurfaceCounter = 6 // == max(stepProtection 4, sunsetSteps 6)
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         assert.match(injectedText(messages), DELTA, "Path B surfaces the new item at the interval")
         assert.match(injectedText(messages), STATUS, "Path-B-only emission co-injects the status line (Opus F3)")
         assert.equal(state.capacitySurfaceCounter, 0, "counter reset on emit")
@@ -242,7 +242,7 @@ describe("(g) Path B is rate-limited to <=1 per surfaceInterval", () => {
         })
         state.toolIdList.push(cidOf(3))
         const m2 = messagesFor([1, 2, 3])
-        insertPruneToolContext(state, makeConfig(), noopLogger, m2)
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
         assert.doesNotMatch(injectedText(m2), DELTA, "rate-limited: no delta before the interval refills")
     })
 })
@@ -255,13 +255,13 @@ describe("(h) content-less re-arm bounded by maxRearms", () => {
         for (let k = 1; k <= 2; k++) {
             state.capacitySurfaceCounter = 6
             const m = messagesFor([1])
-            insertPruneToolContext(state, cfg, noopLogger, m)
+            insertManagementContext(state, cfg, noopLogger, m)
             assert.match(injectedText(m), REARM, `re-arm #${k} fires`)
             assert.equal(state.capacityRearmCount, k, `rearm count = ${k}`)
         }
         state.capacitySurfaceCounter = 6
         const m3 = messagesFor([1])
-        insertPruneToolContext(state, cfg, noopLogger, m3)
+        insertManagementContext(state, cfg, noopLogger, m3)
         assert.doesNotMatch(injectedText(m3), REARM, "no re-arm past maxRearms")
     })
 })
@@ -276,7 +276,7 @@ describe("(i) display cap is display-only; map stays complete", () => {
         })
         state.managementPhaseEntryThisStep = true // entry step → status + list inject
         const cfg = makeConfig({ manageableListCap: 3 })
-        insertPruneToolContext(state, cfg, noopLogger, messages)
+        insertManagementContext(state, cfg, noopLogger, messages)
         const t = injectedText(messages)
         assert.match(t, /<manageable-items>/, "entry list injected")
         assert.equal(state.manageableIdMap.size, 5, "map is complete (all 5 eligible items)")
@@ -301,7 +301,7 @@ describe("(k) capped-out overflow surfaces later (surfaced = displayed)", () => 
         })
         state.managementPhaseEntryThisStep = true
         const cfg = makeConfig({ manageableListCap: 3 })
-        insertPruneToolContext(state, cfg, noopLogger, messages)
+        insertManagementContext(state, cfg, noopLogger, messages)
         assert.equal(state.manageableListSurfacedRefs.has(refOf(1)), true, "displayed item surfaced")
         assert.equal(state.manageableListSurfacedRefs.has(refOf(5)), false, "overflow NOT surfaced")
 
@@ -309,7 +309,7 @@ describe("(k) capped-out overflow surfaces later (surfaced = displayed)", () => 
         state.managementPhaseEntryThisStep = false
         state.capacitySurfaceCounter = 6
         const m2 = messagesFor([1, 2, 3, 4, 5])
-        insertPruneToolContext(state, cfg, noopLogger, m2)
+        insertManagementContext(state, cfg, noopLogger, m2)
         const t = injectedText(m2)
         assert.match(t, DELTA, "overflow surfaces via delta")
         assert.match(t, new RegExp(refOf(4)), "n4 surfaces")
@@ -329,7 +329,7 @@ describe("(l) capacityListRefresh:false reverts to freeze", () => {
         })
         state.managementPhaseEntryThisStep = true
         const cfg = makeConfig({ capacityListRefresh: false, manageableListCap: 3 })
-        insertPruneToolContext(state, cfg, noopLogger, messages)
+        insertManagementContext(state, cfg, noopLogger, messages)
         const t = injectedText(messages)
         for (const i of [1, 2, 3, 4, 5]) {
             assert.match(t, new RegExp(refOf(i)), `item ${i} shown (uncapped)`)
@@ -340,7 +340,7 @@ describe("(l) capacityListRefresh:false reverts to freeze", () => {
         const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
         state.isNewTurnThisStep = true
         const before = state.manageableIdMap.size
-        insertPruneToolContext(state, makeConfig({ capacityListRefresh: false }), noopLogger, messages)
+        insertManagementContext(state, makeConfig({ capacityListRefresh: false }), noopLogger, messages)
         assert.equal(state.manageableIdMap.size, before, "disabled → no append growth")
         assert.doesNotMatch(injectedText(messages), DELTA, "disabled → no delta")
     })
@@ -377,7 +377,7 @@ describe("(MF-A) FIFO-evicted ref does not phantom-fire", () => {
         state.capacitySurfaceCounter = 6 // would fire IF hasNew were true
         state.capacityRearmCount = 2 // == maxRearms → re-arm off, isolates the phantom
         const messages = messagesFor([9]) // tool part exists; toolParameters does not
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         const t = injectedText(messages)
         assert.doesNotMatch(t, DELTA, "no phantom delta for an evicted ref")
         assert.doesNotMatch(t, STATUS, "no self-sustaining status injection (M1 regression)")
@@ -443,7 +443,7 @@ describe("(MF-B) new post-entry content wins cap slots over older overflow", () 
             makeAssistantMessage("a_old", old.map(([cid]) => tp(cid))),
             makeAssistantMessage("a_new", fresh.map(([cid]) => tp(cid))),
         ]
-        insertPruneToolContext(state, makeConfig({ manageableListCap: 2 }), noopLogger, messages)
+        insertManagementContext(state, makeConfig({ manageableListCap: 2 }), noopLogger, messages)
         const t = injectedText(messages)
         assert.match(t, DELTA, "delta fired")
         assert.match(t, /msg0002-new001/, "newer item shown (not starved by larger older overflow)")
@@ -464,7 +464,7 @@ describe("(F4) optimize/reset entry list uncapped (freeze equivalence)", () => {
                 tokenById: { 1: 500, 2: 400, 3: 300, 4: 200, 5: 100 },
             })
             state.managementPhaseEntryThisStep = true
-            insertPruneToolContext(state, makeConfig({ manageableListCap: 3 }), noopLogger, messages)
+            insertManagementContext(state, makeConfig({ manageableListCap: 3 }), noopLogger, messages)
             const t = injectedText(messages)
             for (const i of [1, 2, 3, 4, 5]) {
                 assert.match(t, new RegExp(refOf(i)), `item ${i} shown (uncapped freeze)`)
@@ -482,7 +482,7 @@ describe("(cap boundary) cap-1 / cap / cap+1", () => {
         for (const i of idx) tokenById[i] = 1000 - i
         const { state, messages } = setup({ listInjected: false, toolIndices: idx, tokenById })
         state.managementPhaseEntryThisStep = true
-        insertPruneToolContext(state, makeConfig({ manageableListCap: cap }), noopLogger, messages)
+        insertManagementContext(state, makeConfig({ manageableListCap: cap }), noopLogger, messages)
         return injectedText(messages)
     }
     it("cap-1 (2 items, cap 3) → all shown, no truncation", () => {
@@ -510,7 +510,7 @@ describe("B4b: capacity delta/re-arm framing (not directives)", () => {
     it("capacity delta rides <manageable-items> growth framing, not a directive", () => {
         const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
         state.capacitySurfaceCounter = 6
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         const injected = injectedText(messages)
         assert.match(injected, DELTA, "delta content present")
         assert.match(injected, /<manageable-items>/, "delta uses <manageable-items> growth framing")
@@ -521,7 +521,7 @@ describe("B4b: capacity delta/re-arm framing (not directives)", () => {
         const { state } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
         state.capacitySurfaceCounter = 6
         const m = messagesFor([1])
-        insertPruneToolContext(state, makeConfig({ maxRearms: 2 }), noopLogger, m)
+        insertManagementContext(state, makeConfig({ maxRearms: 2 }), noopLogger, m)
         const injected = injectedText(m)
         assert.match(injected, REARM, "re-arm content present")
         assert.doesNotMatch(injected, /<system-reminder>/, "re-arm is NOT a directive")
@@ -544,7 +544,7 @@ describe("B6 compose: durable base + landed growth delta", () => {
             listInjected: false,
         })
         state.managementPhaseEntryThisStep = true
-        insertPruneToolContext(state, makeConfig(), noopLogger, messages)
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
         assert.match(injectedText(messages), new RegExp(refOf(1)), "entry base item present")
         assert.ok(state.managementListInitialized, "initialized after entry capture")
 
@@ -559,7 +559,7 @@ describe("B6 compose: durable base + landed growth delta", () => {
         state.toolIdList.push(cidOf(2))
         state.capacitySurfaceCounter = 6
         const m2 = messagesFor([1, 2])
-        insertPruneToolContext(state, makeConfig(), noopLogger, m2)
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
         const t2 = injectedText(m2)
         assert.match(t2, new RegExp(refOf(1)), "durable base item 1 still present (B6)")
         assert.match(t2, DELTA, "growth delta still fires for the cooled item (compose intact)")

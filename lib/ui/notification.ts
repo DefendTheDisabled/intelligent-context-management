@@ -4,7 +4,7 @@ import {
     countDistillationTokens,
     formatDistilledItemsList,
     formatExtracted,
-    formatPrunedItemsList,
+    formatManagedItemsList,
     formatStatsHeader,
     formatTokenCount,
     formatProgressBar,
@@ -12,8 +12,8 @@ import {
 import { ToolParameterEntry } from "../state"
 import { PluginConfig } from "../config"
 
-export type PruneReason = "completion" | "noise" | "extraction"
-export const PRUNE_REASON_LABELS: Record<PruneReason, string> = {
+export type ManageReason = "completion" | "noise" | "extraction"
+export const MANAGE_REASON_LABELS: Record<ManageReason, string> = {
     completion: "Task Complete",
     noise: "Noise Removal",
     extraction: "Extraction",
@@ -21,16 +21,16 @@ export const PRUNE_REASON_LABELS: Record<PruneReason, string> = {
 
 function buildMinimalMessage(
     state: SessionState,
-    reason: PruneReason | undefined,
+    reason: ManageReason | undefined,
     distillation: string[] | undefined,
     showDistillation: boolean,
 ): string {
     const extractedTokens = countDistillationTokens(distillation)
     const extractedSuffix =
         extractedTokens > 0 ? ` (distilled ${formatTokenCount(extractedTokens)})` : ""
-    const reasonSuffix = reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
+    const reasonSuffix = reason && extractedTokens === 0 ? ` — ${MANAGE_REASON_LABELS[reason]}` : ""
     let message =
-        formatStatsHeader(state.stats.totalPruneTokens, state.stats.pruneTokenCounter) +
+        formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter) +
         reasonSuffix +
         extractedSuffix
 
@@ -39,25 +39,25 @@ function buildMinimalMessage(
 
 function buildDetailedMessage(
     state: SessionState,
-    reason: PruneReason | undefined,
-    pruneToolIds: string[],
+    reason: ManageReason | undefined,
+    managedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
     workingDirectory: string,
     distillation: string[] | undefined,
     showDistillation: boolean,
 ): string {
-    let message = formatStatsHeader(state.stats.totalPruneTokens, state.stats.pruneTokenCounter)
+    let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
 
-    if (pruneToolIds.length > 0) {
-        const pruneTokenCounterStr = `~${formatTokenCount(state.stats.pruneTokenCounter)}`
+    if (managedToolIds.length > 0) {
+        const manageTokenCounterStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
         const extractedTokens = countDistillationTokens(distillation)
         const extractedSuffix =
             extractedTokens > 0 ? `, distilled ${formatTokenCount(extractedTokens)}` : ""
         const reasonLabel =
-            reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
-        message += `\n\n▣ Pruning (${pruneTokenCounterStr}${extractedSuffix})${reasonLabel}`
+            reason && extractedTokens === 0 ? ` — ${MANAGE_REASON_LABELS[reason]}` : ""
+        message += `\n\n▣ Pruning (${manageTokenCounterStr}${extractedSuffix})${reasonLabel}`
 
-        const itemLines = formatPrunedItemsList(pruneToolIds, toolMetadata, workingDirectory)
+        const itemLines = formatManagedItemsList(managedToolIds, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")
     }
 
@@ -106,41 +106,41 @@ export async function sendUnifiedNotification(
     config: PluginConfig,
     state: SessionState,
     sessionId: string,
-    pruneToolIds: string[],
+    managedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
-    reason: PruneReason | undefined,
+    reason: ManageReason | undefined,
     params: any,
     workingDirectory: string,
     distillation?: string[],
 ): Promise<boolean> {
-    const hasPruned = pruneToolIds.length > 0
-    if (!hasPruned) {
+    const hasManaged = managedToolIds.length > 0
+    if (!hasManaged) {
         return false
     }
 
-    if (config.pruneNotification === "off") {
+    if (config.manageNotification === "off") {
         return false
     }
 
     const showDistillation = config.tools.distill.showDistillation
 
     const message =
-        config.pruneNotification === "minimal"
+        config.manageNotification === "minimal"
             ? buildMinimalMessage(state, reason, distillation, showDistillation)
             : buildDetailedMessage(
                   state,
                   reason,
-                  pruneToolIds,
+                  managedToolIds,
                   toolMetadata,
                   workingDirectory,
                   distillation,
                   showDistillation,
               )
 
-    if (config.pruneNotificationType === "toast") {
+    if (config.manageNotificationType === "toast") {
         let toastMessage = truncateExtractedSection(message)
         toastMessage =
-            config.pruneNotification === "minimal" ? toastMessage : truncateToastBody(toastMessage)
+            config.manageNotification === "minimal" ? toastMessage : truncateToastBody(toastMessage)
 
         await client.tui.showToast({
             body: {
@@ -172,25 +172,25 @@ export async function sendCompressNotification(
     totalMessages: number,
     params: any,
 ): Promise<boolean> {
-    if (config.pruneNotification === "off") {
+    if (config.manageNotification === "off") {
         return false
     }
 
     let message: string
 
-    if (config.pruneNotification === "minimal") {
-        message = formatStatsHeader(state.stats.totalPruneTokens, state.stats.pruneTokenCounter)
+    if (config.manageNotification === "minimal") {
+        message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
     } else {
-        message = formatStatsHeader(state.stats.totalPruneTokens, state.stats.pruneTokenCounter)
+        message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
 
-        const pruneTokenCounterStr = `~${formatTokenCount(state.stats.pruneTokenCounter)}`
+        const manageTokenCounterStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
         const progressBar = formatProgressBar(
             totalMessages,
             startResult.messageIndex,
             endResult.messageIndex,
             25,
         )
-        message += `\n\n▣ Compressing (${pruneTokenCounterStr}) ${progressBar}`
+        message += `\n\n▣ Compressing (${manageTokenCounterStr}) ${progressBar}`
         message += `\n→ Topic: ${topic}`
         message += `\n→ Items: ${messageIds.length} messages`
         if (toolIds.length > 0) {
@@ -203,7 +203,7 @@ export async function sendCompressNotification(
         }
     }
 
-    if (config.pruneNotificationType === "toast") {
+    if (config.manageNotificationType === "toast") {
         let toastMessage = message
         if (config.tools.compress.showCompression) {
             const truncatedSummary = truncateToastSummary(summary)
@@ -215,7 +215,7 @@ export async function sendCompressNotification(
             }
         }
         toastMessage =
-            config.pruneNotification === "minimal" ? toastMessage : truncateToastBody(toastMessage)
+            config.manageNotification === "minimal" ? toastMessage : truncateToastBody(toastMessage)
 
         await client.tui.showToast({
             body: {
@@ -243,27 +243,27 @@ export async function sendDistillNotification(
     workingDirectory: string,
     params: any,
 ): Promise<boolean> {
-    if (config.pruneNotification === "off") {
+    if (config.manageNotification === "off") {
         return false
     }
     if (successes.length === 0) {
         return false
     }
 
-    // Parity with sendCompressNotification: header reads pruneTokenCounter as THIS op's delta
-    // (the caller fires this before folding it into totalPruneTokens).
-    let message = formatStatsHeader(state.stats.totalPruneTokens, state.stats.pruneTokenCounter)
+    // Parity with sendCompressNotification: header reads manageTokenCounter as THIS op's delta
+    // (the caller fires this before folding it into totalManageTokens).
+    let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
 
-    if (config.pruneNotification !== "minimal") {
-        const distilledStr = `~${formatTokenCount(state.stats.pruneTokenCounter)}`
+    if (config.manageNotification !== "minimal") {
+        const distilledStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
         message += `\n\n▣ Extract-distilling (${distilledStr})`
         const itemLines = formatDistilledItemsList(successes, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")
     }
 
-    if (config.pruneNotificationType === "toast") {
+    if (config.manageNotificationType === "toast") {
         const toastMessage =
-            config.pruneNotification === "minimal" ? message : truncateToastBody(message)
+            config.manageNotification === "minimal" ? message : truncateToastBody(message)
         await client.tui.showToast({
             body: {
                 title: "ICM: Extract-Distill Notification",

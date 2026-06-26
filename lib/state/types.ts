@@ -26,8 +26,8 @@ export interface ToolParameterEntry {
 }
 
 export interface SessionStats {
-    pruneTokenCounter: number
-    totalPruneTokens: number
+    manageTokenCounter: number
+    totalManageTokens: number
 }
 
 export interface CompressSummary {
@@ -42,20 +42,20 @@ export interface MessageIdState {
     nextRef: number
 }
 
-export type PruneOriginSource =
+export type ManageOriginSource =
     | "prune"
     | "extract-distill"
     | "sweep"
 
-export interface PruneOrigin {
-    source: PruneOriginSource
+export interface ManageOrigin {
+    source: ManageOriginSource
     originMessageId: string
 }
 
-export interface Prune {
+export interface Manage {
     toolIds: Set<string>
     messageIds: Set<string>
-    origins: Map<string, PruneOrigin>
+    origins: Map<string, ManageOrigin>
 }
 
 /**
@@ -105,7 +105,7 @@ export interface SessionState {
     agentName: string | undefined
     /** Cached model ID from chat.message hook — used for per-model mode overrides */
     modelId: string | undefined
-    prune: Prune
+    manage: Manage
     compressSummaries: CompressSummary[]
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>
@@ -116,8 +116,8 @@ export interface SessionState {
      *  Distinguishes "not yet built" from "built and legitimately empty." */
     manageableIdMapFrozen: boolean
     /** Extract-distill replacements (callID → distillation text) re-applied each transform by
-     *  prune.ts. PERSISTED (DD-2/B1): a reconstruction overlay so a restart re-applies the
-     *  distillation instead of downgrading the item to the prune stub — NOT a retrieval store. */
+     *  apply-management.ts. PERSISTED (DD-2/B1): a reconstruction overlay so a restart re-applies the
+     *  distillation instead of downgrading the item to the removal stub — NOT a retrieval store. */
     extractDistillReplacements: Map<string, string>
     messageRefs: MessageIdState
     lastManagementSucceeded: boolean

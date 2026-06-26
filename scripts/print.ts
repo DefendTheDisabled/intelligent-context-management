@@ -22,21 +22,21 @@ if (!flags.prune && !flags.distill && !flags.compress) {
 }
 
 const showSystem = args.includes("--system")
-const showPruneList = args.includes("--prune-list")
+const showManageableList = args.includes("--manageable-list")
 const showCooldown = args.includes("--cooldown")
 const showHelp = args.includes("--help") || args.includes("-h")
 
 if (
     showHelp ||
-    (!showSystem && !showPruneList && !showCooldown)
+    (!showSystem && !showManageableList && !showCooldown)
 ) {
     console.log(`
 Usage: bun run icm [TYPE] [-d] [-c] [-p]
 
 Types:
   --system            System prompt
-  --prune-list        Example manageable items list
-  --cooldown          Cooldown message after pruning
+  --manageable-list   Example manageable items list
+  --cooldown          Cooldown message after management
 
 Tool flags (for --system):
   -d, --distill       Enable distill tool
@@ -48,7 +48,7 @@ If no tool flags specified, all are enabled.
 Examples:
    bun run icm --system -d -c -p   # System prompt with all tools
   bun run icm --system -p         # System prompt with prune only
-  bun run icm --prune-list        # Example manageable items list
+  bun run icm --manageable-list   # Example manageable items list
 `)
     process.exit(0)
 }
@@ -72,7 +72,7 @@ if (showSystem) {
     console.log(renderSystemPrompt(flags))
 }
 
-if (showPruneList) {
+if (showManageableList) {
     header("MANAGEABLE ITEMS LIST (mock example)")
     const mockList = `5: read, /path/to/file.ts
 8: bash, npm run build
