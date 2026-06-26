@@ -7,7 +7,7 @@ import {
     computeLifetimeCredit,
 } from "../lib/tools/compress.js"
 import { calculateTokensSaved, countTokens } from "../lib/strategies/utils.js"
-import { sendDistillNotification } from "../lib/ui/notification.js"
+import { sendCompressNotification, sendDistillNotification } from "../lib/ui/notification.js"
 import { createSessionState } from "../lib/state/state.js"
 import { Logger } from "../lib/logger.js"
 
@@ -371,5 +371,98 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
         assert.ok(toast)
         assert.equal(toast.title, "ICM: Extract-Distill Notification")
         assert.match(toast.message, /Extract-distilling/)
+    })
+})
+
+// ================================================================
+// sendCompressNotification (output metrics — output token count + preserved count)
+// ================================================================
+describe("sendCompressNotification (output metrics)", () => {
+    const baseCfg = {
+        manageNotification: "detailed",
+        manageNotificationType: "chat",
+        tools: { compress: { showCompression: false } },
+    }
+    const startResult = { messageId: "m0", messageIndex: 0 }
+    const endResult = { messageId: "m50", messageIndex: 50 }
+
+    function chatClient(capture: { sent: string }): any {
+        return {
+            session: {
+                prompt: async (req: any) => {
+                    capture.sent = req.body.parts[0].text
+                },
+            },
+            tui: { showToast: async () => {} },
+        }
+    }
+
+    it("manageNotification 'off' → no notification, returns false", async () => {
+        const state = createSessionState()
+        let called = false
+        const client = {
+            session: { prompt: async () => { called = true } },
+            tui: { showToast: async () => { called = true } },
+        }
+        const cfg = { ...baseCfg, manageNotification: "off" }
+        const r = await sendCompressNotification(
+            client as any, noopLogger, cfg as any, state, "ses",
+            ["t1", "t2"], ["m1"], "Topic", "summary text",
+            startResult, endResult, 100, 1300, 3, {},
+        )
+        assert.equal(r, false)
+        assert.equal(called, false)
+    })
+
+    it("detailed + chat → Items counts, preserved clause, and Output footprint line", async () => {
+        const state = createSessionState()
+        const cap = { sent: "" }
+        const r = await sendCompressNotification(
+            chatClient(cap), noopLogger, baseCfg as any, state, "ses",
+            new Array(101).fill("t"), new Array(47).fill("m"), "Partner Empty Return",
+            "summary text", startResult, endResult, 100, 1300, 3, { agent: "build" },
+        )
+        assert.equal(r, true)
+        assert.match(cap.sent, /47 messages and 101 tools condensed/, "Items line with condensed counts")
+        assert.match(cap.sent, /; 3 tools preserved/, "preserved clause when > 0")
+        assert.match(cap.sent, /→ Output: ~1\.3K tokens/, "Output line shows footprint token count")
+    })
+
+    it("preservedCount 0 → no preserved clause; 1 → singular 'tool'", async () => {
+        const state = createSessionState()
+        const cap0 = { sent: "" }
+        await sendCompressNotification(
+            chatClient(cap0), noopLogger, baseCfg as any, state, "ses",
+            ["t1"], ["m1"], "Topic", "summary", startResult, endResult, 100, 800, 0, {},
+        )
+        assert.ok(!/preserved/.test(cap0.sent), "no preserved clause when count is 0")
+
+        const cap1 = { sent: "" }
+        await sendCompressNotification(
+            chatClient(cap1), noopLogger, baseCfg as any, state, "ses",
+            ["t1"], ["m1"], "Topic", "summary", startResult, endResult, 100, 800, 1, {},
+        )
+        assert.match(cap1.sent, /; 1 tool preserved/, "singular 'tool' when count is 1")
+        assert.ok(!/1 tools preserved/.test(cap1.sent), "no plural for count of 1")
+    })
+
+    it("Output line present regardless of showCompression; summary text gated by it", async () => {
+        const state = createSessionState()
+        const capOn = { sent: "" }
+        const cfgOn = { ...baseCfg, tools: { compress: { showCompression: true } } }
+        await sendCompressNotification(
+            chatClient(capOn), noopLogger, cfgOn as any, state, "ses",
+            ["t1"], ["m1"], "Topic", "THE_SUMMARY_BODY", startResult, endResult, 100, 800, 0, {},
+        )
+        assert.match(capOn.sent, /→ Compression: THE_SUMMARY_BODY/, "summary shown when showCompression true")
+        assert.match(capOn.sent, /→ Output: ~800 tokens/, "Output present with showCompression true")
+
+        const capOff = { sent: "" }
+        await sendCompressNotification(
+            chatClient(capOff), noopLogger, baseCfg as any, state, "ses",
+            ["t1"], ["m1"], "Topic", "THE_SUMMARY_BODY", startResult, endResult, 100, 800, 0, {},
+        )
+        assert.ok(!/THE_SUMMARY_BODY/.test(capOff.sent), "summary text omitted when showCompression false")
+        assert.match(capOff.sent, /→ Output: ~800 tokens/, "Output present without showCompression")
     })
 })

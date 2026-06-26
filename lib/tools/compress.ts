@@ -338,6 +338,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 rawStartResult,
                 rawEndResult,
                 rawMessages.length,
+                newSummaryTokens,
+                protectedToolIds.size,
                 currentParams,
             )
 
@@ -357,7 +359,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const messagesCompressed = manageableMessageIds.length
             let compressResult = `Compressed ${messagesCompressed} messages (${manageableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
             if (protectedToolIds.size > 0) {
-                compressResult += ` ${protectedToolIds.size} protected tool output(s) preserved within range.`
+                compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
             }
 
             // 16-17. ICM: Post-operation utilization feedback + turn-lag writeback.

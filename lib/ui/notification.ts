@@ -170,6 +170,8 @@ export async function sendCompressNotification(
     startResult: any,
     endResult: any,
     totalMessages: number,
+    summaryTokens: number,
+    preservedCount: number,
     params: any,
 ): Promise<boolean> {
     if (config.manageNotification === "off") {
@@ -198,6 +200,10 @@ export async function sendCompressNotification(
         } else {
             message += ` condensed`
         }
+        if (preservedCount > 0) {
+            message += `; ${preservedCount} ${preservedCount === 1 ? "tool" : "tools"} preserved`
+        }
+        message += `\n→ Output: ~${formatTokenCount(summaryTokens)}`
         if (config.tools.compress.showCompression) {
             message += `\n→ Compression: ${summary}`
         }
