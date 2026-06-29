@@ -340,6 +340,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 rawMessages.length,
                 newSummaryTokens,
                 protectedToolIds.size,
+                liveRemoved,
                 currentParams,
             )
 

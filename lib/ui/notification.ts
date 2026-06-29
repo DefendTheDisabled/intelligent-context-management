@@ -172,6 +172,7 @@ export async function sendCompressNotification(
     totalMessages: number,
     summaryTokens: number,
     preservedCount: number,
+    removedTokens: number | null,
     params: any,
 ): Promise<boolean> {
     if (config.manageNotification === "off") {
@@ -185,14 +186,17 @@ export async function sendCompressNotification(
     } else {
         message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
 
-        const manageTokenCounterStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
         const progressBar = formatProgressBar(
             totalMessages,
             startResult.messageIndex,
             endResult.messageIndex,
             25,
         )
-        message += `\n\n▣ Compressing (${manageTokenCounterStr}) ${progressBar}`
+        const headerTokens =
+            removedTokens === null
+                ? `~${formatTokenCount(summaryTokens)}`
+                : `~${formatTokenCount(removedTokens, false)} → ~${formatTokenCount(summaryTokens)}`
+        message += `\n\n▣ Compressing (${headerTokens}) ${progressBar}`
         message += `\n→ Topic: ${topic}`
         message += `\n→ Items: ${messageIds.length} messages`
         if (toolIds.length > 0) {
@@ -203,7 +207,6 @@ export async function sendCompressNotification(
         if (preservedCount > 0) {
             message += `; ${preservedCount} ${preservedCount === 1 ? "tool" : "tools"} preserved`
         }
-        message += `\n→ Output: ~${formatTokenCount(summaryTokens)}`
         if (config.tools.compress.showCompression) {
             message += `\n→ Compression: ${summary}`
         }
@@ -244,7 +247,14 @@ export async function sendDistillNotification(
     config: PluginConfig,
     state: SessionState,
     sessionId: string,
-    successes: { ref: string; callID: string; description: string; tokensSaved: number }[],
+    successes: {
+        ref: string
+        callID: string
+        description: string
+        tokensSaved: number
+        originalTokens: number
+        replacementTokens: number
+    }[],
     toolMetadata: Map<string, ToolParameterEntry>,
     workingDirectory: string,
     params: any,
@@ -256,12 +266,14 @@ export async function sendDistillNotification(
         return false
     }
 
-    // Parity with sendCompressNotification: header reads manageTokenCounter as THIS op's delta
-    // (the caller fires this before folding it into totalManageTokens).
+    // The caller fires this before folding manageTokenCounter into totalManageTokens, so the
+    // top line still includes this operation's saved delta while the section shows before→after.
     let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
 
     if (config.manageNotification !== "minimal") {
-        const distilledStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
+        const beforeTotal = successes.reduce((sum, s) => sum + s.originalTokens, 0)
+        const afterTotal = successes.reduce((sum, s) => sum + s.replacementTokens, 0)
+        const distilledStr = `~${formatTokenCount(beforeTotal, false)} → ~${formatTokenCount(afterTotal)}`
         message += `\n\n▣ Extract-distilling (${distilledStr})`
         const itemLines = formatDistilledItemsList(successes, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")

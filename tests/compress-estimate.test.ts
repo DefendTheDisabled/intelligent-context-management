@@ -8,6 +8,7 @@ import {
 } from "../lib/tools/compress.js"
 import { calculateTokensSaved, countTokens } from "../lib/token-utils.js"
 import { sendCompressNotification, sendDistillNotification } from "../lib/ui/notification.js"
+import { formatTokenCount, truncateMiddle } from "../lib/ui/utils.js"
 import { createSessionState } from "../lib/state/state.js"
 import { Logger } from "../lib/logger.js"
 
@@ -309,7 +310,22 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
 // ================================================================
 describe("sendDistillNotification (T17, §1.3.8)", () => {
     const successes = [
-        { ref: "msg0005-abc123", callID: "t1", description: "2 extractions + distillation", tokensSaved: 3400 },
+        {
+            ref: "msg0005-abc123",
+            callID: "t1",
+            description: "2 extractions + distillation",
+            tokensSaved: 1400,
+            originalTokens: 2400,
+            replacementTokens: 1000,
+        },
+        {
+            ref: "msg0006-def456",
+            callID: "t2",
+            description: "distillation only",
+            tokensSaved: 300,
+            originalTokens: 1000,
+            replacementTokens: 700,
+        },
     ]
 
     it("manageNotification 'off' → no notification, returns false", async () => {
@@ -337,9 +353,9 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
         assert.equal(r, false)
     })
 
-    it("detailed + chat → sendIgnoredMessage carrying the token delta", async () => {
+    it("detailed + chat → sendIgnoredMessage carrying before→after totals and items", async () => {
         const state = createSessionState()
-        state.stats.manageTokenCounter = 3400 // this op's delta (pre-fold), as the call site arranges
+        state.stats.manageTokenCounter = 1700 // this op's delta (pre-fold), as the call site arranges
         let sent = ""
         const client = {
             session: { prompt: async (req: any) => { sent = req.body.parts[0].text } },
@@ -351,8 +367,21 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
         )
         assert.equal(r, true)
         assert.match(sent, /Extract-distilling/, "carries the extract-distill toolbox line")
-        assert.match(sent, /3\.4K tokens/, "carries the (accurate) token delta")
-        assert.match(sent, /msg0005-abc123/, "lists the target ref when no metadata")
+        assert.match(
+            sent,
+            /Extract-distilling \(~3\.4K → ~1\.7K tokens\)/,
+            "header carries summed before→after tokens",
+        )
+        assert.match(
+            sent,
+            /msg0005-abc123 \(2 extractions \+ distillation\): ~2\.4K → ~1K tokens/,
+            "first item carries before→after tokens",
+        )
+        assert.match(
+            sent,
+            /msg0006-def456 \(distillation only\): ~1K → ~700 tokens/,
+            "second item carries before→after tokens",
+        )
     })
 
     it("detailed + toast → showToast invoked with the ICM Extract-Distill title", async () => {
@@ -408,24 +437,29 @@ describe("sendCompressNotification (output metrics)", () => {
         const r = await sendCompressNotification(
             client as any, noopLogger, cfg as any, state, "ses",
             ["t1", "t2"], ["m1"], "Topic", "summary text",
-            startResult, endResult, 100, 1300, 3, {},
+            startResult, endResult, 100, 1300, 3, 2800, {},
         )
         assert.equal(r, false)
         assert.equal(called, false)
     })
 
-    it("detailed + chat → Items counts, preserved clause, and Output footprint line", async () => {
+    it("detailed + chat → before→after header, Items counts, and preserved clause", async () => {
         const state = createSessionState()
         const cap = { sent: "" }
         const r = await sendCompressNotification(
             chatClient(cap), noopLogger, baseCfg as any, state, "ses",
             new Array(101).fill("t"), new Array(47).fill("m"), "Partner Empty Return",
-            "summary text", startResult, endResult, 100, 1300, 3, { agent: "build" },
+            "summary text", startResult, endResult, 100, 1300, 3, 2800, { agent: "build" },
         )
         assert.equal(r, true)
+        assert.match(
+            cap.sent,
+            /Compressing \(~2\.8K → ~1\.3K tokens\)/,
+            "header shows before→after footprint",
+        )
         assert.match(cap.sent, /47 messages and 101 tools condensed/, "Items line with condensed counts")
         assert.match(cap.sent, /; 3 tools preserved/, "preserved clause when > 0")
-        assert.match(cap.sent, /→ Output: ~1\.3K tokens/, "Output line shows footprint token count")
+        assert.ok(!/→ Output:/.test(cap.sent), "redundant Output line removed")
     })
 
     it("preservedCount 0 → no preserved clause; 1 → singular 'tool'", async () => {
@@ -433,36 +467,80 @@ describe("sendCompressNotification (output metrics)", () => {
         const cap0 = { sent: "" }
         await sendCompressNotification(
             chatClient(cap0), noopLogger, baseCfg as any, state, "ses",
-            ["t1"], ["m1"], "Topic", "summary", startResult, endResult, 100, 800, 0, {},
+            ["t1"], ["m1"], "Topic", "summary", startResult, endResult, 100, 800, 0, 1600, {},
         )
         assert.ok(!/preserved/.test(cap0.sent), "no preserved clause when count is 0")
 
         const cap1 = { sent: "" }
         await sendCompressNotification(
             chatClient(cap1), noopLogger, baseCfg as any, state, "ses",
-            ["t1"], ["m1"], "Topic", "summary", startResult, endResult, 100, 800, 1, {},
+            ["t1"], ["m1"], "Topic", "summary", startResult, endResult, 100, 800, 1, 1600, {},
         )
         assert.match(cap1.sent, /; 1 tool preserved/, "singular 'tool' when count is 1")
         assert.ok(!/1 tools preserved/.test(cap1.sent), "no plural for count of 1")
     })
 
-    it("Output line present regardless of showCompression; summary text gated by it", async () => {
+    it("before→after header present regardless of showCompression; summary text gated by it", async () => {
         const state = createSessionState()
         const capOn = { sent: "" }
         const cfgOn = { ...baseCfg, tools: { compress: { showCompression: true } } }
         await sendCompressNotification(
             chatClient(capOn), noopLogger, cfgOn as any, state, "ses",
-            ["t1"], ["m1"], "Topic", "THE_SUMMARY_BODY", startResult, endResult, 100, 800, 0, {},
+            ["t1"], ["m1"], "Topic", "THE_SUMMARY_BODY", startResult, endResult, 100, 800, 0, 1600, {},
         )
         assert.match(capOn.sent, /→ Compression: THE_SUMMARY_BODY/, "summary shown when showCompression true")
-        assert.match(capOn.sent, /→ Output: ~800 tokens/, "Output present with showCompression true")
+        assert.match(
+            capOn.sent,
+            /Compressing \(~1\.6K → ~800 tokens\)/,
+            "before→after header present with showCompression true",
+        )
+        assert.ok(!/→ Output:/.test(capOn.sent), "Output line removed with showCompression true")
 
         const capOff = { sent: "" }
         await sendCompressNotification(
             chatClient(capOff), noopLogger, baseCfg as any, state, "ses",
-            ["t1"], ["m1"], "Topic", "THE_SUMMARY_BODY", startResult, endResult, 100, 800, 0, {},
+            ["t1"], ["m1"], "Topic", "THE_SUMMARY_BODY", startResult, endResult, 100, 800, 0, 1600, {},
         )
         assert.ok(!/THE_SUMMARY_BODY/.test(capOff.sent), "summary text omitted when showCompression false")
-        assert.match(capOff.sent, /→ Output: ~800 tokens/, "Output present without showCompression")
+        assert.match(
+            capOff.sent,
+            /Compressing \(~1\.6K → ~800 tokens\)/,
+            "before→after header present without showCompression",
+        )
+        assert.ok(!/→ Output:/.test(capOff.sent), "Output line removed without showCompression")
+    })
+
+    it("removedTokens null → after-only header fallback", async () => {
+        const state = createSessionState()
+        const cap = { sent: "" }
+        await sendCompressNotification(
+            chatClient(cap), noopLogger, baseCfg as any, state, "ses",
+            ["t1"], ["m1"], "Topic", "summary", startResult, endResult, 100, 800, 0, null, {},
+        )
+        assert.match(
+            cap.sent,
+            /Compressing \(~800 tokens\)/,
+            "unknown before value falls back to after-only footprint",
+        )
+        assert.ok(!/→ ~800 tokens/.test(cap.sent), "fallback does not render a before→after arrow")
+    })
+})
+
+describe("toolbox display helpers", () => {
+    it("formatTokenCount bare mode omits the tokens suffix", () => {
+        assert.equal(formatTokenCount(3400, false), "3.4K")
+        assert.equal(formatTokenCount(234, false), "234")
+        assert.equal(formatTokenCount(234), "234 tokens")
+    })
+
+    it("truncateMiddle preserves short strings and trailing filenames", () => {
+        const short = "lib/ui/utils.ts"
+        assert.equal(truncateMiddle(short, 60), short)
+
+        const longPath = "C:/ai-work/DTD/context-management/intelligent-context-management/lib/ui/notification.ts"
+        const truncated = truncateMiddle(longPath, 60)
+        assert.equal(truncated.length, 60)
+        assert.ok(truncated.includes("…"), "middle truncation marker present")
+        assert.ok(truncated.endsWith("notification.ts"), "trailing filename retained")
     })
 })

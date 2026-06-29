@@ -23,16 +23,35 @@ export function formatStatsHeader(totalTokensSaved: number, manageTokenCounter: 
     return [`▣ ICM | ${totalTokensSavedStr} saved total`].join("\n")
 }
 
-export function formatTokenCount(tokens: number): string {
+export function formatTokenCount(tokens: number, includeSuffix: boolean = true): string {
+    let formatted: string
     if (tokens >= 1000) {
-        return `${(tokens / 1000).toFixed(1)}K`.replace(".0K", "K") + " tokens"
+        formatted = `${(tokens / 1000).toFixed(1)}K`.replace(".0K", "K")
+    } else {
+        formatted = tokens.toString()
     }
-    return tokens.toString() + " tokens"
+
+    return includeSuffix ? `${formatted} tokens` : formatted
 }
 
-export function truncate(str: string, maxLen: number = 60): string {
+export function truncateMiddle(str: string, maxLen: number = 60): string {
     if (str.length <= maxLen) return str
-    return str.slice(0, maxLen - 3) + "..."
+    if (maxLen <= 0) return ""
+
+    const marker = "…"
+    if (maxLen <= marker.length) return marker.slice(0, maxLen)
+
+    const available = maxLen - marker.length
+    const separatorIndex = Math.max(str.lastIndexOf("/"), str.lastIndexOf("\\"))
+    const filenameLength = separatorIndex === -1 ? 0 : str.length - separatorIndex - 1
+    const filenameTailLength = filenameLength > 0 ? filenameLength + 1 : 0
+    const tailLen = Math.min(
+        Math.max(Math.floor(available / 2), filenameTailLength),
+        available - 1,
+    )
+    const headLen = available - tailLen
+
+    return str.slice(0, headLen) + marker + str.slice(str.length - tailLen)
 }
 
 export function formatProgressBar(
@@ -97,7 +116,7 @@ export function formatManagedItemsList(
             const paramKey = extractParameterKey(metadata.tool, metadata.parameters)
             if (paramKey) {
                 // Use 60 char limit to match notification style
-                const displayKey = truncate(shortenPath(paramKey, workingDirectory), 60)
+                const displayKey = truncateMiddle(shortenPath(paramKey, workingDirectory), 60)
                 lines.push(`→ ${metadata.tool}: ${displayKey}`)
             } else {
                 lines.push(`→ ${metadata.tool}`)
@@ -118,25 +137,32 @@ export function formatManagedItemsList(
 /**
  * Per-target item lines for the extract-distill toolbox output (§1.3.8). Mirrors
  * formatManagedItemsList: renders tool + file/param key (via metadata) plus the target's
- * description and token saving. Falls back to the compound ref when metadata is unavailable.
+ * description and before/after token sizes. Falls back to the compound ref when metadata is unavailable.
  */
 export function formatDistilledItemsList(
-    successes: { ref: string; callID: string; description: string; tokensSaved: number }[],
+    successes: {
+        ref: string
+        callID: string
+        description: string
+        tokensSaved: number
+        originalTokens: number
+        replacementTokens: number
+    }[],
     toolMetadata: Map<string, ToolParameterEntry>,
     workingDirectory?: string,
 ): string[] {
     const lines: string[] = []
     for (const s of successes) {
-        const savedStr = `~${formatTokenCount(s.tokensSaved)}`
+        const tokenRangeStr = `~${formatTokenCount(s.originalTokens, false)} → ~${formatTokenCount(s.replacementTokens)}`
         const metadata = toolMetadata.get(s.callID)
         if (metadata) {
             const paramKey = extractParameterKey(metadata.tool, metadata.parameters)
             const label = paramKey
-                ? `${metadata.tool}: ${truncate(shortenPath(paramKey, workingDirectory), 60)}`
+                ? `${metadata.tool}: ${truncateMiddle(shortenPath(paramKey, workingDirectory), 60)}`
                 : metadata.tool
-            lines.push(`→ ${label} (${s.description}) → ${savedStr}`)
+            lines.push(`→ ${label} (${s.description}): ${tokenRangeStr}`)
         } else {
-            lines.push(`→ ${s.ref} (${s.description}) → ${savedStr}`)
+            lines.push(`→ ${s.ref} (${s.description}): ${tokenRangeStr}`)
         }
     }
     return lines

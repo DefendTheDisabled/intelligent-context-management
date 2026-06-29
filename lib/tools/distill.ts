@@ -7,6 +7,7 @@ import { saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { countTokens, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
+import { formatTokenCount as formatTokens } from "../ui/utils"
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { sendDistillNotification } from "../ui/notification"
@@ -163,6 +164,8 @@ interface TargetSuccess {
     callID: string
     description: string
     tokensSaved: number
+    originalTokens: number
+    replacementTokens: number
 }
 
 interface TargetFailure {
@@ -423,6 +426,8 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     callID,
                     description,
                     tokensSaved: saved,
+                    originalTokens,
+                    replacementTokens,
                 })
 
                 logger.info("Extract-distill target processed", {
@@ -482,7 +487,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // All targets succeeded
                 result = `Extract-distill applied to ${successes.length} target(s):`
                 for (const s of successes) {
-                    result += `\n- ${s.ref}: ${s.description} → ~${formatTokenCount(s.tokensSaved)} saved`
+                    result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)}`
                 }
             } else if (successes.length === 0) {
                 // All targets failed
