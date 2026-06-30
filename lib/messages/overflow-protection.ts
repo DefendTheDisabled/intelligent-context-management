@@ -391,7 +391,9 @@ function collectCandidates(
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
     const excluded = new Set(overflowConfig.excludedTools)
-    for (const msg of messages) {
+    const anchorIdx = findLastTokenizedAssistantIndex(messages)
+    for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
+        const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue
         for (const part of msg.parts ?? []) {
             const p = part as any

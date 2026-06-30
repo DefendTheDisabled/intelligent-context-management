@@ -81,13 +81,21 @@ function toolPart(callID: string, tool: string, output: string, extraState: any 
 }
 
 function assistantWithTools(parts: any[]): any {
+    return assistantMessage("a1", parts, {
+        input: 39_000,
+        output: 1_000,
+        cache: { read: 0, write: 0 },
+    })
+}
+
+function assistantMessage(id: string, parts: any[], tokens?: any): any {
     return {
         info: {
-            id: "a1",
+            id,
             sessionID: "ses_overflow",
             role: "assistant",
             time: { created: Date.now() },
-            tokens: { input: 39_000, output: 1_000, cache: { read: 0, write: 0 } },
+            ...(tokens ? { tokens } : {}),
         },
         parts,
     }
@@ -151,6 +159,31 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.overflowWithheldCallIds.has("call-distilled"), false)
         assert.doesNotMatch(msgs[1].parts[1].state.output, /ICM removed/)
         assert.doesNotMatch(msgs[1].parts[2].state.output, /ICM removed/)
+    })
+
+    it("scopes burst candidates to the post-anchor range", () => {
+        const state = makeState(44_000, 50_000)
+        const oldOutput = bigOutput(30_000)
+        const newOutput = bigOutput(25_000)
+        const oldPart = toolPart("call-old", "read", oldOutput)
+        const newPart = toolPart("call-new", "read", newOutput)
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-old", [oldPart]),
+            assistantMessage("a-anchor", [], {
+                input: 44_000,
+                output: 1_000,
+                cache: { read: 0, write: 0 },
+            }),
+            assistantMessage("a-new", [newPart]),
+        ]
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-new"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-old"), false)
+        assert.equal(oldPart.state.output, oldOutput)
+        assert.match(newPart.state.output, /ICM removed this tool output/)
     })
 
     it("can withhold a burst group even when individual outputs are below minWithholdTokens", () => {
