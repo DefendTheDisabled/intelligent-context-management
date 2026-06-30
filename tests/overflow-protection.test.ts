@@ -186,6 +186,62 @@ describe("applyOverflowProtection", () => {
         assert.match(newPart.state.output, /ICM removed this tool output/)
     })
 
+    it("routes read-family and caution notices while excluding task and attachment outputs", () => {
+        const state = makeState(47_000, 50_000)
+        const readPart = toolPart("call-read", "read", bigOutput(8_000))
+        const bashPart = toolPart("call-bash", "bash", bigOutput(8_000))
+        const taskPart = toolPart("call-task", "task", bigOutput(8_000))
+        const attachmentPart = toolPart("call-attachment", "read", bigOutput(8_000), {
+            attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
+        })
+        const msgs = messages([readPart, bashPart, taskPart, attachmentPart])
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-bash"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-task"), false)
+        assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
+        assert.match(readPart.state.output, /file read or search returns the same result/)
+        assert.match(bashPart.state.output, /read the command first/)
+        assert.match(bashPart.state.output, /may return a different result or change something/)
+        assert.doesNotMatch(taskPart.state.output, /ICM removed/)
+        assert.doesNotMatch(attachmentPart.state.output, /ICM removed/)
+    })
+
+    it("includes post-anchor reasoning content in the overflow projection", () => {
+        const baseState = makeState(44_000, 50_000)
+        const reasoningState = makeState(44_000, 50_000)
+        const anchor = assistantMessage("a-anchor", [], {
+            input: 44_000,
+            output: 1_000,
+            cache: { read: 0, write: 0 },
+        })
+        const withoutReasoning = [userMessage(), anchor, assistantMessage("a-after", [])]
+        const withReasoning = [
+            userMessage(),
+            anchor,
+            assistantMessage("a-after", [{ type: "reasoning", text: bigOutput(8_000) }]),
+        ]
+
+        const baseResult = applyOverflowProtection(
+            baseState,
+            noopLogger,
+            makeConfig(),
+            withoutReasoning,
+        )
+        const reasoningResult = applyOverflowProtection(
+            reasoningState,
+            noopLogger,
+            makeConfig(),
+            withReasoning,
+        )
+
+        assert.ok(reasoningResult.projectedBefore > baseResult.projectedBefore)
+        assert.equal(reasoningResult.triggered, true)
+        assert.equal(reasoningResult.withheldCount, 0)
+    })
+
     it("can withhold a burst group even when individual outputs are below minWithholdTokens", () => {
         const state = makeState(17_000, 20_000)
         const cfg = makeConfig({
