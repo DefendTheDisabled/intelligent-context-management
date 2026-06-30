@@ -274,6 +274,68 @@ describe("overflow injection wiring", () => {
         assert.match(text, /1 of 3 burst outputs withheld/)
     })
 
+    it("emits overflow directives for repeat overflow events within an overflow phase", () => {
+        const state = makeState(40_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "overflow"
+        state.managementPhaseEntryThisStep = false
+        state.overflowEventThisStep = true
+        state.overflowWithheldCallIds.add("call-read")
+        state.overflowWithheldOutputs.set("call-read", {
+            tool: "read",
+            tier: "rerun-safe",
+            estimatedTokens: 12_000,
+        })
+        state.lastOverflowProjection = {
+            projectedTokens: 42_000,
+            deliveryTarget: 48_000,
+            effectiveBoundary: 50_000,
+            withheldTokens: 12_000,
+            withheldCount: 1,
+            eligibleCount: 1,
+            withholdingCapped: false,
+            headroomAfter: 8_000,
+            outcome: "full-success",
+        }
+        const msgs = messages([toolPart("call-read", "read", "placeholder")])
+
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+
+        assert.match(text, /OVERFLOW-THRESHOLD/)
+    })
+
+    it("keeps nested overflow directives under capacity phases", () => {
+        const state = makeState(92_000, 100_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "capacity-threshold"
+        state.managementPhaseEntryThisStep = false
+        state.overflowEventThisStep = true
+        state.overflowWithheldCallIds.add("call-read")
+        state.overflowWithheldOutputs.set("call-read", {
+            tool: "read",
+            tier: "rerun-safe",
+            estimatedTokens: 12_000,
+        })
+        state.lastOverflowProjection = {
+            projectedTokens: 92_000,
+            deliveryTarget: 98_000,
+            effectiveBoundary: 100_000,
+            withheldTokens: 12_000,
+            withheldCount: 1,
+            eligibleCount: 1,
+            withholdingCapped: false,
+            headroomAfter: 8_000,
+            outcome: "full-success",
+        }
+        const msgs = messages([toolPart("call-read", "read", "placeholder")])
+
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+
+        assert.match(text, /OVERFLOW-THRESHOLD/)
+    })
+
     it("uses the overflow cooldown variant instead of generic phase-exit notices", () => {
         const state = makeState(40_000, 50_000)
         state.contextAwareness.managementPhaseActive = true

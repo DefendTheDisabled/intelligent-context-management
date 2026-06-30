@@ -969,10 +969,12 @@ export const insertManagementContext = (
             // (B6) + the U1 phase indicator (B2) carry the standing state, so it does not repeat
             // per step. The `— capacity` label distinguishes capacity-pressure entry from
             // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
+            let overflowDirectiveEmitted = false
             if (state.managementPhaseEntryThisStep) {
                 const entryCycleN = state.contextAwareness.managementCycleCount + 1
                 if (state.phaseReason === "overflow") {
                     contentParts.push(wrapDirective(buildOverflowDirectiveText(state)))
+                    overflowDirectiveEmitted = true
                 } else {
                     const capacityLabel =
                         state.phaseReason === "capacity-threshold" ? " — capacity" : ""
@@ -984,7 +986,7 @@ export const insertManagementContext = (
                 }
             }
 
-            if (state.overflowEventThisStep && state.phaseReason !== "overflow") {
+            if (state.overflowEventThisStep && !overflowDirectiveEmitted) {
                 contentParts.push(wrapDirective(buildOverflowDirectiveText(state)))
             }
 
