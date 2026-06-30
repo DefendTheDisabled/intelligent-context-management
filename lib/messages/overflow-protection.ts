@@ -239,6 +239,8 @@ export function applyOverflowProtection(
         outcome,
     }
     state.overflowEventThisStep = true
+    // Intentional transient for this step's downstream injection: updateContextUsage
+    // self-corrects next step from the genuine post-withholding API reading (no sticky baseline).
     state.contextAwareness.lastTokenCount = projectedAfter
     state.contextAwareness.lastUsagePct = Math.round((projectedAfter / getDisplayCeiling(state)) * 100)
     if (config.contextAwareness.thresholds.critical > 0) {
