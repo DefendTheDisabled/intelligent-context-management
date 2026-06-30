@@ -97,6 +97,9 @@ export interface OverflowProjectionSnapshot {
     deliveryTarget: number
     effectiveBoundary: number
     withheldTokens: number
+    withheldCount: number
+    eligibleCount: number
+    withholdingCapped: boolean
     headroomAfter: number
     outcome: OverflowOutcome
 }

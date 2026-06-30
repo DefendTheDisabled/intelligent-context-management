@@ -87,14 +87,32 @@ To get it back, run the command again once there is room — but read the comman
 export function buildOverflowDirectiveText(state: SessionState): string {
     const lines: string[] = []
     let total = 0
+    const usableCapacity = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? 0
+    const veryLargeThreshold = usableCapacity > 0 ? usableCapacity * 0.5 : Infinity
+    const veryLargeLines: string[] = []
     for (const callID of state.overflowWithheldCallIds) {
         const entry = state.overflowWithheldOutputs.get(callID)
         if (!entry) continue
         total += entry.estimatedTokens
         lines.push(`· ${entry.tool} (call ${callID}) ~${formatTokenCount(entry.estimatedTokens)}`)
+        if (entry.estimatedTokens > veryLargeThreshold) {
+            veryLargeLines.push(
+                `${entry.tool} (call ${callID}) is very large (~${formatTokenCount(entry.estimatedTokens)}, over half your context) — bring back only the part you need rather than the whole output.`,
+            )
+        }
     }
     if (lines.length > 0) {
         lines.push(`Total withheld: ~${formatTokenCount(total)}`)
+        lines.push(...veryLargeLines)
+        const projection = state.lastOverflowProjection
+        if (
+            projection?.withholdingCapped &&
+            projection.eligibleCount > projection.withheldCount
+        ) {
+            lines.push(
+                `${projection.withheldCount} of ${projection.eligibleCount} burst outputs withheld; the remainder are still present and may keep the request near the limit.`,
+            )
+        }
     } else {
         lines.push("· Output details unavailable in ICM metadata; check the in-place notices.")
     }
@@ -199,6 +217,10 @@ export function applyOverflowProtection(
     }
 
     const projectedAfter = Math.max(0, projectedBefore - netSaved)
+    const withholdingCapped =
+        selected.length >= cfg.maxWithheldOutputs &&
+        candidates.length > selected.length &&
+        projectedAfter > deliveryTarget
     const outcome: OverflowOutcome =
         projectedAfter <= deliveryTarget
             ? "full-success"
@@ -210,6 +232,9 @@ export function applyOverflowProtection(
         deliveryTarget,
         effectiveBoundary,
         withheldTokens,
+        withheldCount: selected.length,
+        eligibleCount: candidates.length,
+        withholdingCapped,
         headroomAfter: effectiveBoundary - projectedAfter,
         outcome,
     }

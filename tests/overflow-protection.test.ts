@@ -249,13 +249,16 @@ describe("overflow injection wiring", () => {
         state.overflowWithheldOutputs.set("call-read", {
             tool: "read",
             tier: "rerun-safe",
-            estimatedTokens: 12_000,
+            estimatedTokens: 30_000,
         })
         state.lastOverflowProjection = {
             projectedTokens: 42_000,
             deliveryTarget: 48_000,
             effectiveBoundary: 50_000,
-            withheldTokens: 12_000,
+            withheldTokens: 30_000,
+            withheldCount: 1,
+            eligibleCount: 3,
+            withholdingCapped: true,
             headroomAfter: 8_000,
             outcome: "full-success",
         }
@@ -266,7 +269,9 @@ describe("overflow injection wiring", () => {
 
         assert.match(text, /MANAGEMENT PHASE · cycle 1 · overflow/)
         assert.match(text, /OVERFLOW-THRESHOLD/)
-        assert.match(text, /· read \(call call-read\) ~12K/)
+        assert.match(text, /· read \(call call-read\) ~30K/)
+        assert.match(text, /very large \(~30K, over half your context\)/)
+        assert.match(text, /1 of 3 burst outputs withheld/)
     })
 
     it("uses the overflow cooldown variant instead of generic phase-exit notices", () => {
