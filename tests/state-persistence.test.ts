@@ -456,6 +456,67 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
 })
 
 // ================================================================
+// CP-ICM-overflow-protection — withheld metadata persistence (M-3)
+// ================================================================
+describe("overflow withholding persistence (CP-ICM-overflow-protection M-3)", () => {
+    it("round-trips withheld call IDs and notice metadata without raw output", async () => {
+        const s = createSessionState()
+        s.sessionId = "overflow-roundtrip"
+        s.contextAwareness.activated = true
+        s.overflowWithheldCallIds.add("call-read")
+        s.overflowWithheldOutputs.set("call-read", {
+            tool: "read",
+            tier: "rerun-safe",
+            estimatedTokens: 27_000,
+        })
+        s.overflowWithheldCallIds.add("call-bash")
+        s.overflowWithheldOutputs.set("call-bash", {
+            tool: "bash",
+            tier: "caution",
+            estimatedTokens: 14_500,
+        })
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "overflow-roundtrip.json"), "utf-8"))
+        assert.equal(raw.persistedVersion, 2)
+        assert.deepEqual(raw.overflowWithheldCallIds, ["call-read", "call-bash"])
+        assert.equal(raw.overflowWithheldOutputs["call-read"].tool, "read")
+        assert.equal(
+            JSON.stringify(raw).includes("ORIGINAL FULL OUTPUT"),
+            false,
+            "raw tool output is not stored in ICM persistence",
+        )
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "overflow-roundtrip", noopLogger)
+        assert.equal(r.overflowWithheldCallIds.has("call-read"), true)
+        assert.equal(r.overflowWithheldCallIds.has("call-bash"), true)
+        assert.deepEqual(r.overflowWithheldOutputs.get("call-read"), {
+            tool: "read",
+            tier: "rerun-safe",
+            estimatedTokens: 27_000,
+        })
+        assert.deepEqual(r.overflowWithheldOutputs.get("call-bash"), {
+            tool: "bash",
+            tier: "caution",
+            estimatedTokens: 14_500,
+        })
+    })
+
+    it("older persisted files restore empty overflow state", async () => {
+        await writeRawSessionFile("overflow-v1-legacy", {
+            ...legacyBase(),
+            persistedVersion: 1,
+        })
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "overflow-v1-legacy", noopLogger)
+        assert.equal(r.overflowWithheldCallIds.size, 0)
+        assert.equal(r.overflowWithheldOutputs.size, 0)
+    })
+})
+
+// ================================================================
 // DD-3/B2 — pair-persist the one-shot gates
 // ================================================================
 async function writeRawSessionFile(sessionId: string, obj: any): Promise<void> {
@@ -545,7 +606,8 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
             // Legacy keys the CP stopped reading:
             messageRefs: { byRawId: { raw1: "msg0001" }, byRef: { msg0001: "raw1" }, nextRef: 2 },
             accumulationCounter: 80_000,
-            // v1-only fields ABSENT: accumulationAnchor, persistedVersion, the gates
+            // v1/v2-only fields ABSENT: accumulationAnchor, persistedVersion, the gates,
+            // overflow metadata
             checkpointEpoch: 5,
             resetCount: 1,
             capacityManagementOccurred: true,
@@ -604,10 +666,12 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         assert.equal(await saveSessionState(r, noopLogger), true)
 
         const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "v0-migrate.json"), "utf-8"))
-        assert.equal(raw.persistedVersion, 1, "stamped v1")
+        assert.equal(raw.persistedVersion, 2, "stamped v2")
         assert.equal("accumulationCounter" in raw, false, "legacy accumulationCounter dropped")
         assert.equal("messageRefs" in raw, false, "legacy messageRefs dropped")
         assert.equal(raw.accumulationAnchor, 7_000, "anchor written")
+        assert.deepEqual(raw.overflowWithheldCallIds, [], "overflow call IDs initialized empty")
+        assert.deepEqual(raw.overflowWithheldOutputs, {}, "overflow metadata initialized empty")
     })
 })
 

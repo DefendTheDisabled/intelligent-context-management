@@ -10,7 +10,7 @@ import { existsSync } from "fs"
 import { randomUUID } from "crypto"
 import { homedir } from "os"
 import { join } from "path"
-import type { SessionState, SessionStats, CompressSummary } from "./types"
+import type { SessionState, SessionStats, CompressSummary, OverflowWithheldEntry } from "./types"
 import type { Logger } from "../logger"
 
 /**
@@ -62,6 +62,9 @@ export interface PersistedSessionState {
      *  instead of downgrading the item to the bare removal stub (the §1.2 data loss).
      *  Reconstruction state re-applied each transform, NOT a retrieval store. */
     extractDistillReplacements?: Record<string, string>
+    /** Overflow withholding metadata (callID -> metadata). Raw output stays in OpenCode storage. */
+    overflowWithheldCallIds?: string[]
+    overflowWithheldOutputs?: Record<string, OverflowWithheldEntry>
     stats: SessionStats
     contextAwareness?: PersistedContextAwareness
     // messageRefs is NOT persisted (DD-5/B6) — rebuilt by assignMessageRefs from the
@@ -97,7 +100,7 @@ export interface PersistedSessionState {
 
 /** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
  *  in a way that needs migration logic beyond per-field presence guards. */
-const PERSISTED_VERSION = 1
+const PERSISTED_VERSION = 2
 
 const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
@@ -200,6 +203,10 @@ export async function saveSessionState(
             // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
             // as manage.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
             extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
+            // CP-ICM-overflow-protection: persist only call IDs + metadata needed to re-apply
+            // byte-stable in-place notices. Raw outputs remain in OpenCode session storage.
+            overflowWithheldCallIds: [...sessionState.overflowWithheldCallIds],
+            overflowWithheldOutputs: Object.fromEntries(sessionState.overflowWithheldOutputs),
             stats: sessionState.stats,
             contextAwareness: {
                 usableCapacity: sessionState.contextAwareness.usableCapacity,
@@ -244,8 +251,9 @@ export async function saveSessionState(
             // DD-3/B2: one-shot gates travel with their partner latch (restore is paired).
             initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
             resetNoticeShown: sessionState.resetNoticeShown,
-            // DD-4/B3: stamp the v1 shape. Loading a v0 file then re-saving rewrites it as v1
-            // (legacy accumulationCounter/messageRefs keys dropped — we build a fresh object).
+            // DD-4/B3 + CP-ICM-overflow-protection M-3: stamp the current shape. Loading an
+            // older file then re-saving rewrites it in the current schema (legacy keys dropped,
+            // overflow metadata present as empty arrays/objects when no withholding exists).
             persistedVersion: PERSISTED_VERSION,
             lastUpdated: new Date().toISOString(),
         }

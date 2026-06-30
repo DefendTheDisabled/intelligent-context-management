@@ -13,6 +13,7 @@ export type PhaseReason =
     | "capacity-threshold"
     | "optimization-checkpoint"
     | "in-session-reset"
+    | "overflow"
     | null
 
 export interface ToolParameterEntry {
@@ -79,6 +80,25 @@ export interface PostManagementBaseline {
     anchorCreatedAt: number
     /** OPTIONAL telemetry: raw mgmt-step tokens seen while holding; never a discriminator. */
     staleRefDebug?: number
+}
+
+export type OverflowRecoveryTier = "rerun-safe" | "caution"
+
+export type OverflowOutcome = "full-success" | "partial-success" | "prevention-failed"
+
+export interface OverflowWithheldEntry {
+    tool: string
+    tier: OverflowRecoveryTier
+    estimatedTokens: number
+}
+
+export interface OverflowProjectionSnapshot {
+    projectedTokens: number
+    deliveryTarget: number
+    effectiveBoundary: number
+    withheldTokens: number
+    headroomAfter: number
+    outcome: OverflowOutcome
 }
 
 export interface ContextAwareness {
@@ -201,6 +221,15 @@ export interface SessionState {
      *  reset the within-turn sunset counter without touching token-accounting flags (§3.5, C1).
      *  Per-step, not persisted. */
     cliManagementOccurredLastStep: boolean
+    /** Call IDs whose model-facing tool output has been withheld by overflow protection. Persisted
+     *  with metadata only; the raw output remains in OpenCode session storage. */
+    overflowWithheldCallIds: Set<string>
+    /** Metadata for byte-stable in-place notices and entry directives (callID -> metadata). */
+    overflowWithheldOutputs: Map<string, OverflowWithheldEntry>
+    /** True on a step where overflow withholding happened under an already-active management phase. */
+    overflowEventThisStep: boolean
+    /** Last overflow projection snapshot for logging and one-shot directive rendering. */
+    lastOverflowProjection?: OverflowProjectionSnapshot
     // === CP-ICM-capacity-list-refresh transients (phase-local — NOT persisted) ===
     /** Compound refs actually DISPLAYED in the manageable-items list (after the display cap),
      *  not merely eligible. Seeded with displayed refs at entry; the capped-out overflow stays

@@ -109,6 +109,10 @@ export function createSessionState(): SessionState {
         entryListLines: [],
         entryListOverflow: "",
         cliManagementOccurredLastStep: false,
+        overflowWithheldCallIds: new Set<string>(),
+        overflowWithheldOutputs: new Map(),
+        overflowEventThisStep: false,
+        lastOverflowProjection: undefined,
         // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
         manageableListSurfacedRefs: new Set<string>(),
         capacitySurfaceCounter: 0,
@@ -198,6 +202,10 @@ export function resetSessionState(state: SessionState): void {
     state.entryListLines = []
     state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
+    state.overflowWithheldCallIds = new Set<string>()
+    state.overflowWithheldOutputs = new Map()
+    state.overflowEventThisStep = false
+    state.lastOverflowProjection = undefined
     // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
     state.manageableListSurfacedRefs = new Set<string>()
     state.capacitySurfaceCounter = 0
@@ -327,6 +335,10 @@ export async function restoreFromPersistence(
         state.contextAwareness.lastUsagePct = pb.baselineUsagePct
         state.postManagementBaselineNeedsValidation = true
     }
+    state.overflowWithheldCallIds = new Set(persisted.overflowWithheldCallIds ?? [])
+    state.overflowWithheldOutputs = new Map(
+        Object.entries(persisted.overflowWithheldOutputs ?? {}),
+    )
     // messageRefs is NOT restored (DD-5/B6) — assignMessageRefs rebuilds it
     // deterministically from the current messages each transform; nothing persisted
     // references the msgNNNN labels, so re-deriving avoids stale-alias accumulation.
