@@ -41,6 +41,8 @@ export function exitManagementPhase(state: SessionState): void {
     state.entryListLines = []
     state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
+    state.overflowEventThisStep = false
+    state.lastOverflowProjection = undefined
     // CP-ICM-capacity-list-refresh: phase-local surfacing state (must-fix 9)
     state.manageableListSurfacedRefs.clear()
     state.capacitySurfaceCounter = 0

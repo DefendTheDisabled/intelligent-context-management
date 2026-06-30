@@ -1,0 +1,255 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState } from "../lib/state/state.js"
+import { applyOverflowProtection } from "../lib/messages/overflow-protection.js"
+import { insertManagementContext } from "../lib/messages/inject.js"
+
+const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+
+function makeConfig(over: any = {}): any {
+    return {
+        contextAwareness: {
+            enabled: true,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 96 },
+            accumulationInterval: { cyclic: 0, optimize: 150_000 },
+            assessmentStepLimit: 6,
+            hardFloor: { enabled: true, retentionPct: 0.5 },
+            promotion: { enabled: true },
+            reset: { enabled: true, cyclicTriggerCount: 4 },
+            overflowProtection: {
+                enabled: true,
+                minHeadroomTokens: 2_000,
+                minWithholdTokens: 100,
+                maxWithheldOutputs: 8,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: ["task"],
+            },
+            sunsetSteps: 6,
+            stepProtection: 4,
+            modeAutoThreshold: 300_000,
+            modelModes: {},
+            agentModes: {},
+            disabledAgents: [],
+            statusInjection: "event-gated",
+            positionHints: false,
+            capacityListRefresh: true,
+            manageableListCap: 40,
+            maxRearms: 2,
+            ...over,
+        },
+        tools: {
+            settings: { protectedTools: ["task", "write", "edit", "question"] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            prune: { permission: "allow" },
+        },
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        commands: { enabled: true, protectedTools: [] },
+        stepProtection: { enabled: false, steps: 4 },
+        hostPermissions: { agentToolPermissions: new Map() },
+    }
+}
+
+function makeState(tokens = 40_000, limit = 50_000): any {
+    const state = createSessionState()
+    state.contextAwareness.activated = true
+    state.modelContextLimit = limit
+    state.modelInputLimit = limit
+    state.contextAwareness.usableCapacity = limit
+    state.contextAwareness.lastTokenCount = tokens
+    state.contextAwareness.lastUsagePct = Math.round((tokens / limit) * 100)
+    state.resolvedMode = "optimize"
+    return state
+}
+
+function userMessage(id = "u1"): any {
+    return {
+        info: { id, sessionID: "ses_overflow", role: "user", time: { created: Date.now() } },
+        parts: [{ type: "text", text: "user", id: `${id}_p`, messageID: id, sessionID: "ses_overflow" }],
+    }
+}
+
+function toolPart(callID: string, tool: string, output: string, extraState: any = {}): any {
+    return {
+        type: "tool",
+        callID,
+        tool,
+        state: { status: "completed", input: { path: "/tmp/file" }, output, ...extraState },
+    }
+}
+
+function assistantWithTools(parts: any[]): any {
+    return {
+        info: {
+            id: "a1",
+            sessionID: "ses_overflow",
+            role: "assistant",
+            time: { created: Date.now() },
+            tokens: { input: 39_000, output: 1_000, cache: { read: 0, write: 0 } },
+        },
+        parts,
+    }
+}
+
+function messages(parts: any[]): any[] {
+    return [userMessage(), assistantWithTools(parts)]
+}
+
+function injectedText(messages: any[]): string {
+    let out = ""
+    for (const m of messages) {
+        for (const p of m.parts || []) {
+            if (typeof p.text === "string") out += "\n" + p.text
+            if (p.state && typeof p.state.output === "string") out += "\n" + p.state.output
+        }
+    }
+    return out
+}
+
+const bigOutput = (words: number) => "overflow output ".repeat(words)
+
+describe("applyOverflowProtection", () => {
+    it("withholds a below-threshold burst and opens an overflow management phase", () => {
+        const state = makeState(40_000, 50_000)
+        const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(result.withheldCount, 1)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.phaseReason, "overflow")
+        assert.equal(state.managementPhaseEntryThisStep, true)
+        assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
+        assert.match(msgs[1].parts[0].state.output, /ICM removed this tool output/)
+        assert.match(msgs[1].parts[0].state.output, /Call ID: call-read/)
+        assert.equal(state.contextAwareness.postManagementBaseline?.active ?? false, false)
+    })
+
+    it("excludes task returns, attachment outputs, and already-managed outputs", () => {
+        const state = makeState(40_000, 50_000)
+        state.manage.toolIds.add("call-managed")
+        state.extractDistillReplacements.set("call-distilled", "distilled replacement")
+        const msgs = messages([
+            toolPart("call-read", "read", bigOutput(8_000)),
+            toolPart("call-task", "task", bigOutput(8_000)),
+            toolPart("call-media", "read", bigOutput(8_000), {
+                attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
+            }),
+            toolPart("call-managed", "read", bigOutput(8_000)),
+            toolPart("call-distilled", "read", bigOutput(8_000)),
+        ])
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-task"), false)
+        assert.equal(state.overflowWithheldCallIds.has("call-media"), false)
+        assert.equal(state.overflowWithheldCallIds.has("call-managed"), false)
+        assert.equal(state.overflowWithheldCallIds.has("call-distilled"), false)
+        assert.doesNotMatch(msgs[1].parts[1].state.output, /ICM removed/)
+        assert.doesNotMatch(msgs[1].parts[2].state.output, /ICM removed/)
+    })
+
+    it("can withhold a burst group even when individual outputs are below minWithholdTokens", () => {
+        const state = makeState(17_000, 20_000)
+        const cfg = makeConfig({
+            overflowProtection: {
+                enabled: true,
+                minHeadroomTokens: 2_000,
+                minWithholdTokens: 1_000_000,
+                maxWithheldOutputs: 8,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: ["task"],
+            },
+        })
+        const msgs = messages([
+            toolPart("call-a", "read", bigOutput(2_000)),
+            toolPart("call-b", "read", bigOutput(2_000)),
+        ])
+
+        applyOverflowProtection(state, noopLogger, cfg, msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-a"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-b"), true)
+    })
+
+    it("preserves an owning active phase and emits a nested overflow event", () => {
+        const state = makeState(92_000, 100_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "capacity-threshold"
+        state.managementPhaseEntryThisStep = false
+        const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.phaseReason, "capacity-threshold")
+        assert.equal(state.managementPhaseEntryThisStep, false)
+        assert.equal(state.overflowEventThisStep, true)
+    })
+
+    it("re-applies byte-stable notices until normal management removes them", () => {
+        const state = makeState(40_000, 50_000)
+        const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const firstNotice = msgs[1].parts[0].state.output
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        assert.equal(msgs[1].parts[0].state.output, firstNotice)
+
+        state.manage.toolIds.add("call-read")
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
+        assert.equal(state.overflowWithheldOutputs.has("call-read"), false)
+    })
+})
+
+describe("overflow injection wiring", () => {
+    it("renders the overflow phase indicator and entry directive", () => {
+        const state = makeState(40_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "overflow"
+        state.managementPhaseEntryThisStep = true
+        state.overflowWithheldCallIds.add("call-read")
+        state.overflowWithheldOutputs.set("call-read", {
+            tool: "read",
+            tier: "rerun-safe",
+            estimatedTokens: 12_000,
+        })
+        state.lastOverflowProjection = {
+            projectedTokens: 42_000,
+            deliveryTarget: 48_000,
+            effectiveBoundary: 50_000,
+            withheldTokens: 12_000,
+            headroomAfter: 8_000,
+            outcome: "full-success",
+        }
+        const msgs = messages([toolPart("call-read", "read", "placeholder")])
+
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+
+        assert.match(text, /MANAGEMENT PHASE · cycle 1 · overflow/)
+        assert.match(text, /OVERFLOW-THRESHOLD/)
+        assert.match(text, /· read \(call call-read\) ~12K/)
+    })
+
+    it("uses the overflow cooldown variant instead of generic phase-exit notices", () => {
+        const state = makeState(40_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.cooldownPending = true
+        state.phaseReason = "overflow"
+        state.phaseHadManagementTool = false
+        state.lastExitTier = 1
+        const msgs = messages([])
+
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+
+        assert.match(text, /Overflow phase closed/)
+        assert.doesNotMatch(text, /Management phase reached its per-cycle retention floor/)
+        assert.doesNotMatch(text, /Management phase closed — no management this cycle/)
+    })
+})

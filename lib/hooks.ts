@@ -2,7 +2,7 @@ import type { SessionState, WithParts } from "./state"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import { syncToolCache } from "./state/tool-cache"
-import { applyManagement, insertManagementContext } from "./messages"
+import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
 import { checkSession } from "./state"
@@ -843,6 +843,8 @@ export function createChatMessageTransformHandler(
         // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress / sweep are now
         // the only sources of management marks, so there is no work-phase history mutation to gate.
         applyManagement(state, slog, config, output.messages)
+
+        applyOverflowProtection(state, slog, config, output.messages)
 
         insertManagementContext(state, config, slog, output.messages)
 

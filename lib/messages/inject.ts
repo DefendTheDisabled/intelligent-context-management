@@ -12,6 +12,7 @@ import { getFilePathsFromParameters, isProtected } from "../protected-file-patte
 import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { exitManagementPhase } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
+import { buildOverflowDirectiveText } from "./overflow-protection"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -516,7 +517,7 @@ const buildManageableItemsList = (
         // manages the top-N away). It applies ONLY when capacityListRefresh is on. optimize/reset
         // phases stay UNCAPPED, so their entry list is byte-identical to the freeze.
         const capScoped =
-            state.phaseReason === "capacity-threshold" &&
+            (state.phaseReason === "capacity-threshold" || state.phaseReason === "overflow") &&
             config.contextAwareness.capacityListRefresh !== false
         const cap = capScoped ? (config.contextAwareness.manageableListCap ?? 40) : 0
         const { shown, hidden } = applyDisplayCap(candidates, cap)
@@ -624,7 +625,8 @@ const buildPhaseIndicator = (state: SessionState, config: PluginConfig): string 
     if (!config.contextAwareness.enabled) return ""
     if (state.contextAwareness.managementPhaseActive) {
         const cycleN = state.contextAwareness.managementCycleCount + 1
-        return `MANAGEMENT PHASE · cycle ${cycleN}`
+        const overflowLabel = state.phaseReason === "overflow" ? " · overflow" : ""
+        return `MANAGEMENT PHASE · cycle ${cycleN}${overflowLabel}`
     }
     if (state.assessmentCheckpointActive) {
         return `WORK PHASE · ASSESSMENT OPEN`
@@ -691,7 +693,7 @@ export const insertManagementContext = (
     const capacityRefreshEnabled = config.contextAwareness.capacityListRefresh !== false
     const capacityActive =
         capacityRefreshEnabled &&
-        state.phaseReason === "capacity-threshold" &&
+        (state.phaseReason === "capacity-threshold" || state.phaseReason === "overflow") &&
         state.contextAwareness.managementPhaseActive &&
         !state.cooldownPending
     const capAboveThreshold =
@@ -765,6 +767,7 @@ export const insertManagementContext = (
         state.assessmentCompletePending || // E.3
         state.lastStepHadManagementTool || // post-management-op (writeback estimate)
         state.managementStatusDueThisStep || // CLI management event: promote / reset (audit M1/M2)
+        state.overflowEventThisStep || // overflow withholding event (entry or nested active phase)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)
         capacitySurfaceDueThisStep || // CP-ICM-capacity-list-refresh: rate-limited delta / re-arm (Path B)
         isResetNoticeDue(state, config) // E.12 reset-availability notice
@@ -886,6 +889,7 @@ export const insertManagementContext = (
 
                 // Capture before any reset — drives both cycle accounting and the C2 notice.
                 const hadManagementTool = state.phaseHadManagementTool
+                const wasOverflowPhase = state.phaseReason === "overflow"
 
                 // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
                 if (hadManagementTool) {
@@ -895,7 +899,7 @@ export const insertManagementContext = (
                 const exitPct = getThresholdPct(state)
 
                 // Track capacity management for reset trigger (§13.5.2)
-                if (state.phaseReason === "capacity-threshold") {
+                if (state.phaseReason === "capacity-threshold" || (wasOverflowPhase && hadManagementTool)) {
                     state.capacityManagementOccurred = true
                 }
 
@@ -906,7 +910,18 @@ export const insertManagementContext = (
                 // Shared phase-exit cleanup (D2) — see exitManagementPhase
                 exitManagementPhase(state)
 
-                if (exitTier === 1) {
+                if (wasOverflowPhase) {
+                    contentParts.push(
+                        wrapDirective(
+                            "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
+                        ),
+                    )
+                    logger.info("Overflow phase exited", {
+                        cycleCount,
+                        exitPct,
+                        hadManagementTool,
+                    })
+                } else if (exitTier === 1) {
                     // E.7: Hard-floor exit — distinct notice per SPEC E.7
                     // No cycle count (implies agent chose to finish — inaccurate for forced exit)
                     // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
@@ -956,13 +971,21 @@ export const insertManagementContext = (
             // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
             if (state.managementPhaseEntryThisStep) {
                 const entryCycleN = state.contextAwareness.managementCycleCount + 1
-                const capacityLabel =
-                    state.phaseReason === "capacity-threshold" ? " — capacity" : ""
-                contentParts.push(
-                    wrapDirective(
-                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. When the next operation would degrade your context rather than improve it, the phase is complete.`,
-                    ),
-                )
+                if (state.phaseReason === "overflow") {
+                    contentParts.push(wrapDirective(buildOverflowDirectiveText(state)))
+                } else {
+                    const capacityLabel =
+                        state.phaseReason === "capacity-threshold" ? " — capacity" : ""
+                    contentParts.push(
+                        wrapDirective(
+                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. When the next operation would degrade your context rather than improve it, the phase is complete.`,
+                        ),
+                    )
+                }
+            }
+
+            if (state.overflowEventThisStep && state.phaseReason !== "overflow") {
+                contentParts.push(wrapDirective(buildOverflowDirectiveText(state)))
             }
 
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled
