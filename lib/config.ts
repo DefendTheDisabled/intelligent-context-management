@@ -66,6 +66,15 @@ export interface ResetConfig {
     cyclicTriggerCount: number // mode-cyclic: reset available after N cycles
 }
 
+export interface OverflowProtectionConfig {
+    enabled: boolean
+    minHeadroomTokens: number
+    minWithholdTokens: number
+    maxWithheldOutputs: number
+    reRunSafeTools: string[]
+    excludedTools: string[]
+}
+
 export interface ContextAwarenessThresholds {
     advisory: number
     managementPhase: number
@@ -81,6 +90,7 @@ export interface ContextAwarenessConfig {
     hardFloor: HardFloor
     promotion: PromotionConfig
     reset: ResetConfig
+    overflowProtection: OverflowProtectionConfig
     sunsetSteps: number
     /** Step-based recency protection. 0 = disabled, >0 = steps before eligible for management. */
     stepProtection: number
@@ -207,6 +217,13 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.reset",
     "contextAwareness.reset.enabled",
     "contextAwareness.reset.cyclicTriggerCount",
+    "contextAwareness.overflowProtection",
+    "contextAwareness.overflowProtection.enabled",
+    "contextAwareness.overflowProtection.minHeadroomTokens",
+    "contextAwareness.overflowProtection.minWithholdTokens",
+    "contextAwareness.overflowProtection.maxWithheldOutputs",
+    "contextAwareness.overflowProtection.reRunSafeTools",
+    "contextAwareness.overflowProtection.excludedTools",
     "contextAwareness.sunsetSteps",
     "contextAwareness.stepProtection",
     "contextAwareness.turnProtection", // deprecated alias
@@ -599,6 +616,54 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 actual: String(contextAwareness.maxRearms),
             })
         }
+        if (contextAwareness.overflowProtection !== undefined) {
+            const op = contextAwareness.overflowProtection
+            if (typeof op !== "object" || Array.isArray(op) || op === null) {
+                errors.push({
+                    key: "contextAwareness.overflowProtection",
+                    expected: "{ enabled, minHeadroomTokens, minWithholdTokens, maxWithheldOutputs, reRunSafeTools, excludedTools }",
+                    actual: typeof op,
+                })
+            } else {
+                if (op.enabled !== undefined && typeof op.enabled !== "boolean") {
+                    errors.push({
+                        key: "contextAwareness.overflowProtection.enabled",
+                        expected: "boolean",
+                        actual: typeof op.enabled,
+                    })
+                }
+                for (const key of [
+                    "minHeadroomTokens",
+                    "minWithholdTokens",
+                    "maxWithheldOutputs",
+                ] as const) {
+                    if (op[key] !== undefined && (typeof op[key] !== "number" || op[key] < 0)) {
+                        errors.push({
+                            key: `contextAwareness.overflowProtection.${key}`,
+                            expected: "number >= 0",
+                            actual: String(op[key]),
+                        })
+                    }
+                }
+                for (const key of ["reRunSafeTools", "excludedTools"] as const) {
+                    if (op[key] !== undefined) {
+                        if (!Array.isArray(op[key])) {
+                            errors.push({
+                                key: `contextAwareness.overflowProtection.${key}`,
+                                expected: "string[]",
+                                actual: typeof op[key],
+                            })
+                        } else if (!op[key].every((v: any) => typeof v === "string")) {
+                            errors.push({
+                                key: `contextAwareness.overflowProtection.${key}`,
+                                expected: "string[] (all entries must be strings)",
+                                actual: "non-string entries",
+                            })
+                        }
+                    }
+                }
+            }
+        }
 
         // === ICM v2.0 config validators ===
         // accumulationInterval
@@ -820,6 +885,14 @@ export const defaultConfig: PluginConfig = {
         hardFloor: { enabled: true, retentionPct: 0.5 },
         promotion: { enabled: true },
         reset: { enabled: true, cyclicTriggerCount: 4 },
+        overflowProtection: {
+            enabled: true,
+            minHeadroomTokens: 12000,
+            minWithholdTokens: 8000,
+            maxWithheldOutputs: 8,
+            reRunSafeTools: ["read", "grep", "glob", "list"],
+            excludedTools: ["task"],
+        },
         sunsetSteps: 6,
         stepProtection: 4,
         modeAutoThreshold: 300000,
@@ -1136,6 +1209,23 @@ function mergeContextAwareness(
             enabled: override.reset?.enabled ?? base.reset.enabled,
             cyclicTriggerCount: override.reset?.cyclicTriggerCount ?? base.reset.cyclicTriggerCount,
         },
+        overflowProtection: {
+            enabled: override.overflowProtection?.enabled ?? base.overflowProtection.enabled,
+            minHeadroomTokens:
+                override.overflowProtection?.minHeadroomTokens ??
+                base.overflowProtection.minHeadroomTokens,
+            minWithholdTokens:
+                override.overflowProtection?.minWithholdTokens ??
+                base.overflowProtection.minWithholdTokens,
+            maxWithheldOutputs:
+                override.overflowProtection?.maxWithheldOutputs ??
+                base.overflowProtection.maxWithheldOutputs,
+            reRunSafeTools:
+                override.overflowProtection?.reRunSafeTools ??
+                base.overflowProtection.reRunSafeTools,
+            excludedTools:
+                override.overflowProtection?.excludedTools ?? base.overflowProtection.excludedTools,
+        },
         sunsetSteps: override.sunsetSteps ?? base.sunsetSteps,
         stepProtection:
             override.stepProtection ?? (override as any).turnProtection ?? base.stepProtection,
@@ -1218,6 +1308,11 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
             hardFloor: { ...config.contextAwareness.hardFloor },
             promotion: { ...config.contextAwareness.promotion },
             reset: { ...config.contextAwareness.reset },
+            overflowProtection: {
+                ...config.contextAwareness.overflowProtection,
+                reRunSafeTools: [...config.contextAwareness.overflowProtection.reRunSafeTools],
+                excludedTools: [...config.contextAwareness.overflowProtection.excludedTools],
+            },
             sunsetSteps: config.contextAwareness.sunsetSteps,
             stepProtection: config.contextAwareness.stepProtection,
             modeAutoThreshold: config.contextAwareness.modeAutoThreshold,

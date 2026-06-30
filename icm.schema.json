@@ -285,6 +285,48 @@
                         }
                     }
                 },
+                "overflowProtection": {
+                    "type": "object",
+                    "description": "Burst-aware withholding before a tool-output burst would make the next request too large to send. Withholding preserves raw output in session storage and replaces model-facing output with a recovery notice.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Enable Overflow-Threshold protection for large tool-output bursts"
+                        },
+                        "minHeadroomTokens": {
+                            "type": "number",
+                            "default": 12000,
+                            "minimum": 0,
+                            "description": "Tokens to keep below the effective overflow boundary after withholding. This margin gives the agent room to act and absorbs residual estimation error."
+                        },
+                        "minWithholdTokens": {
+                            "type": "number",
+                            "default": 8000,
+                            "minimum": 0,
+                            "description": "Ignore individually tiny outputs when selecting withhold candidates. This floor is not applied to members of a burst group whose total crosses the target."
+                        },
+                        "maxWithheldOutputs": {
+                            "type": "number",
+                            "default": 8,
+                            "minimum": 0,
+                            "description": "Maximum number of outputs to withhold for a single Overflow-Threshold event"
+                        },
+                        "reRunSafeTools": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "default": ["read", "grep", "glob", "list"],
+                            "description": "Tool names whose withheld outputs use the simple re-run recovery notice. Other withholdable tools use the caution notice."
+                        },
+                        "excludedTools": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "default": ["task"],
+                            "description": "Tool names never withheld. Media/attachment-bearing outputs are also excluded by detection."
+                        }
+                    }
+                },
                 "sunsetSteps": {
                     "type": "number",
                     "default": 6,

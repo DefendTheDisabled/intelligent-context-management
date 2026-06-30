@@ -54,3 +54,57 @@ describe("config back-compat: legacy `strategies` block (CP-ICM-remove-automatic
         assert.equal((cfg as any).strategies, undefined, "config.strategies is absent")
     })
 })
+
+describe("overflowProtection config", () => {
+    it("exposes safe defaults in the default config", () => {
+        const cfg = deepCloneConfig(defaultConfig)
+
+        assert.deepEqual(cfg.contextAwareness.overflowProtection, {
+            enabled: true,
+            minHeadroomTokens: 12000,
+            minWithholdTokens: 8000,
+            maxWithheldOutputs: 8,
+            reRunSafeTools: ["read", "grep", "glob", "list"],
+            excludedTools: ["task"],
+        })
+    })
+
+    it("accepts overflowProtection keys as valid config", () => {
+        const invalid = getInvalidConfigKeys({
+            contextAwareness: {
+                overflowProtection: {
+                    enabled: false,
+                    minHeadroomTokens: 9000,
+                    minWithholdTokens: 3000,
+                    maxWithheldOutputs: 4,
+                    reRunSafeTools: ["read"],
+                    excludedTools: ["task", "custom"],
+                },
+            },
+        })
+
+        assert.deepEqual(invalid, [])
+    })
+
+    it("validates overflowProtection value types", () => {
+        const errs = validateConfigTypes({
+            contextAwareness: {
+                overflowProtection: {
+                    enabled: "yes",
+                    minHeadroomTokens: -1,
+                    minWithholdTokens: "big",
+                    maxWithheldOutputs: -2,
+                    reRunSafeTools: ["read", 7],
+                    excludedTools: "task",
+                },
+            },
+        })
+
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.enabled"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.minHeadroomTokens"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.minWithholdTokens"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.maxWithheldOutputs"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.reRunSafeTools"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.excludedTools"))
+    })
+})
