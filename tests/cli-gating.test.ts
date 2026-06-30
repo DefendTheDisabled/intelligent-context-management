@@ -113,7 +113,7 @@ describe("init-management activation precondition (B2)", () => {
         assert.equal(result.success, false)
         assert.match(
             result.message,
-            /no assessment checkpoint or capacity-threshold event has occurred yet/,
+            /no assessment checkpoint, capacity-threshold event, or Overflow-Threshold event has occurred yet/,
         )
         assert.equal(state.contextAwareness.managementPhaseActive, false)
         assert.equal(state.contextAwareness.activated, false, "no self-activation (F50 removed)")
@@ -148,7 +148,7 @@ describe("init-management activation precondition (B2)", () => {
         assert.equal(result.success, false)
         assert.match(
             result.message,
-            /no assessment checkpoint or capacity-threshold/,
+            /no assessment checkpoint, capacity-threshold event, or Overflow-Threshold/,
             "activation rejection fires first",
         )
     })

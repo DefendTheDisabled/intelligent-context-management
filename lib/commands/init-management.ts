@@ -43,12 +43,12 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     }
 
     // B2 (§8.3 step 1, Addendum A.1): activation precondition. ICM must have activated via a
-    // prior assessment checkpoint or capacity threshold — init-management is NOT an activation
-    // event. Checked BEFORE the epoch limit per §8.3 ordering. No user-directed bypass: user
-    // direction overrides the agent's discretion, not the system's precondition (§8.2).
+    // prior assessment checkpoint, capacity threshold, or Overflow-Threshold — init-management is
+    // NOT an activation event. Checked BEFORE the epoch limit per §8.3 ordering. No user-directed
+    // bypass: user direction overrides the agent's discretion, not the system's precondition (§8.2).
     if (!state.contextAwareness.activated) {
         const message =
-            "init-management unavailable: no assessment checkpoint or capacity-threshold event has occurred yet."
+            "init-management unavailable: no assessment checkpoint, capacity-threshold event, or Overflow-Threshold event has occurred yet."
         logger.info("init-management rejected — not activated")
         return { success: false, message }
     }
