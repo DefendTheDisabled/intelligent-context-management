@@ -2,12 +2,13 @@ import type { PluginConfig } from "../config"
 import type {
     OverflowOutcome,
     OverflowRecoveryTier,
+    OverflowWarning,
     OverflowWithheldEntry,
     SessionState,
     WithParts,
 } from "../state"
 import type { Logger } from "../logger"
-import { getDisplayCeiling, isMessageCompacted } from "../shared-utils"
+import { getDisplayCeiling, getEffectiveInputBoundary, isMessageCompacted } from "../shared-utils"
 import { countTokens, estimateTokensBatch, extractToolContent } from "../token-utils"
 import { markPersistPending } from "../state/persistence"
 
@@ -17,12 +18,15 @@ const FUTURE_ICM_INJECTION_BUDGET = 3_000
 const MESSAGE_ID_TAG_BUDGET = 10
 const DEFAULT_OVERFLOW_PROTECTION_CONFIG: PluginConfig["contextAwareness"]["overflowProtection"] = {
     enabled: true,
-    minHeadroomTokens: 12000,
-    minWithholdTokens: 8000,
-    maxWithheldOutputs: 8,
+    safetyMargin: 4000,
+    operationalRoom: 12000,
+    deprioritizeBelowTokens: 8000,
+    maxWithheldOutputs: 16,
     reRunSafeTools: ["read", "grep", "glob", "list"],
-    excludedTools: ["task"],
+    excludedTools: [],
 }
+
+const STORAGE_ONLY_TOOLS = new Set(["task", "write", "edit", "multiedit", "apply_patch", "skill", "question"])
 
 interface OverflowCandidate {
     part: any
@@ -47,9 +51,11 @@ export interface OverflowProtectionResult {
     withheldCount: number
     projectedBefore: number
     projectedAfter: number
-    deliveryTarget: number
+    triggerThreshold: number
+    recoveryTarget: number
     effectiveBoundary: number
     outcome?: OverflowOutcome
+    warnings: OverflowWarning[]
 }
 
 const getOverflowConfig = (config: PluginConfig) =>
@@ -58,13 +64,6 @@ const getOverflowConfig = (config: PluginConfig) =>
 const formatTokenCount = (tokens: number): string => {
     if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
     return `${tokens}`
-}
-
-const getEffectiveBoundary = (state: SessionState): number | null => {
-    const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
-    if (!usable || usable <= 0) return null
-    const inputLimit = state.modelInputLimit && state.modelInputLimit > 0 ? state.modelInputLimit : Infinity
-    return Math.min(usable, inputLimit)
 }
 
 export function buildOverflowReplacementNotice(
@@ -78,17 +77,28 @@ The call ran and its full output is saved in your harness's session storage.
 Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
 To get it back, run the same call again once there is room — a file read or search returns the same result. You can also run it for just the part you need (a smaller line range, a narrower search), or keep working without it.`
     }
+    if (entry.tier === "storage-only") {
+        const operation = entry.tool === "task" ? "subagent call" : "operation"
+        const recovery =
+            entry.tool === "task"
+                ? "read the subagent's last message via session tools"
+                : "read the saved output from your harness's session storage"
+        return `[ICM removed this tool output — including it would have made the request too large to send]
+The ${operation} ran and its full output is saved in your harness's session storage.
+Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
+Do not re-run this to recover it — running it again may repeat state changes or duplicate completed work. To see its output, ${recovery}, or keep working without it.`
+    }
     return `[ICM removed this tool output — including it would have made the request too large to send]
 The command ran and its full output is saved in your harness's session storage.
 Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
 To get it back, run the command again once there is room — but read the command first (shown above): unlike a file read, running it again may return a different result or change something. Or read its saved output from your harness's session storage, or keep working without it.`
 }
 
-export function buildOverflowDirectiveText(state: SessionState): string {
+export function buildOverflowDirectiveText(state: SessionState, config: PluginConfig): string {
     const lines: string[] = []
     let total = 0
-    const usableCapacity = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? 0
-    const veryLargeThreshold = usableCapacity > 0 ? usableCapacity * 0.5 : Infinity
+    const effectiveBoundary = getEffectiveInputBoundary(state, config) ?? 0
+    const veryLargeThreshold = effectiveBoundary > 0 ? effectiveBoundary * 0.5 : Infinity
     const veryLargeLines: string[] = []
     for (const callID of state.overflowWithheldCallIds) {
         const entry = state.overflowWithheldOutputs.get(callID)
@@ -141,13 +151,14 @@ export function applyOverflowProtection(
     reapplyWithheldNotices(state, messages)
 
     const cfg = getOverflowConfig(config)
-    const effectiveBoundary = getEffectiveBoundary(state)
+    const effectiveBoundary = getEffectiveInputBoundary(state, config)
     const baseTokens = state.contextAwareness.lastTokenCount
     if (!cfg.enabled || effectiveBoundary === null || baseTokens === null) {
         return emptyResult(baseTokens ?? 0, effectiveBoundary ?? 0)
     }
 
-    const deliveryTarget = Math.max(0, effectiveBoundary - cfg.minHeadroomTokens)
+    const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
+    const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
     const projection = estimateCurrentProjection(state, messages, baseTokens)
     const projectedBefore =
         projection.baseTokens +
@@ -158,39 +169,72 @@ export function applyOverflowProtection(
 
     logger.debug("Overflow projection", {
         projected: projectedBefore,
-        target: deliveryTarget,
-        boundary: effectiveBoundary,
+        triggerThreshold,
+        recoveryTarget,
+        effectiveBoundary,
         components: projection,
     })
 
-    if (projectedBefore <= deliveryTarget) {
+    if (projectedBefore <= triggerThreshold) {
         return {
             triggered: false,
             withheldCount: 0,
             projectedBefore,
             projectedAfter: projectedBefore,
-            deliveryTarget,
+            triggerThreshold,
+            recoveryTarget,
             effectiveBoundary,
+            warnings: [],
         }
     }
 
     const candidates = collectCandidates(state, config, messages)
-    const selected = selectCandidates(candidates, projectedBefore - deliveryTarget, cfg)
+    const attachmentStats = collectAttachmentOutputStats(state, messages)
+    const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
     if (selected.length === 0) {
-        logger.warn("Overflow projection exceeded target but no withholdable outputs were available", {
+        const outcome = projectedBefore <= effectiveBoundary ? "partial-success" : "prevention-failed"
+        const warnings = buildOverflowWarnings(
+            outcome,
+            attachmentStats,
+            projectedBefore,
+            effectiveBoundary,
+        )
+        state.lastOverflowProjection = {
+            projectedTokens: projectedBefore,
+            triggerThreshold,
+            recoveryTarget,
+            effectiveBoundary,
+            withheldTokens: 0,
+            withheldCount: 0,
+            eligibleCount: candidates.length,
+            withholdingCapped: false,
+            headroomAfter: effectiveBoundary - projectedBefore,
+            outcome,
+        }
+        state.overflowEventThisStep = true
+        state.contextAwareness.lastTokenCount = projectedBefore
+        state.contextAwareness.lastUsagePct = Math.round((projectedBefore / getDisplayCeiling(state)) * 100)
+        if (!state.contextAwareness.managementPhaseActive) {
+            enterOverflowPhase(state, projectedBefore, logger)
+        }
+        logger.warn("Overflow projection exceeded recovery target but no withholdable outputs were available", {
             projected: projectedBefore,
-            target: deliveryTarget,
-            boundary: effectiveBoundary,
+            triggerThreshold,
+            recoveryTarget,
+            effectiveBoundary,
             candidates: candidates.length,
+            warnings: warnings.map((w) => w.kind),
         })
         return {
             triggered: true,
             withheldCount: 0,
             projectedBefore,
             projectedAfter: projectedBefore,
-            deliveryTarget,
+            triggerThreshold,
+            recoveryTarget,
             effectiveBoundary,
-            outcome: projectedBefore < effectiveBoundary ? "partial-success" : "prevention-failed",
+            outcome,
+            warnings,
         }
     }
 
@@ -220,16 +264,18 @@ export function applyOverflowProtection(
     const withholdingCapped =
         selected.length >= cfg.maxWithheldOutputs &&
         candidates.length > selected.length &&
-        projectedAfter > deliveryTarget
+        projectedAfter > recoveryTarget
     const outcome: OverflowOutcome =
-        projectedAfter <= deliveryTarget
+        projectedAfter <= recoveryTarget
             ? "full-success"
-            : projectedAfter < effectiveBoundary
+            : projectedAfter <= effectiveBoundary
               ? "partial-success"
               : "prevention-failed"
+    const warnings = buildOverflowWarnings(outcome, attachmentStats, projectedAfter, effectiveBoundary)
     state.lastOverflowProjection = {
         projectedTokens: projectedAfter,
-        deliveryTarget,
+        triggerThreshold,
+        recoveryTarget,
         effectiveBoundary,
         withheldTokens,
         withheldCount: selected.length,
@@ -259,9 +305,11 @@ export function applyOverflowProtection(
         withheldCount: selected.length,
         projectedBefore,
         projectedAfter,
-        deliveryTarget,
+        triggerThreshold,
+        recoveryTarget,
         effectiveBoundary,
         outcome,
+        warnings,
     }
 }
 
@@ -271,8 +319,10 @@ function emptyResult(baseTokens: number, boundary: number): OverflowProtectionRe
         withheldCount: 0,
         projectedBefore: baseTokens,
         projectedAfter: baseTokens,
-        deliveryTarget: boundary,
+        triggerThreshold: boundary,
+        recoveryTarget: boundary,
         effectiveBoundary: boundary,
+        warnings: [],
     }
 }
 
@@ -410,6 +460,68 @@ function estimateMessageIdTagBudget(state: SessionState, messages: WithParts[]):
     return count * MESSAGE_ID_TAG_BUDGET
 }
 
+interface AttachmentOutputStats {
+    count: number
+    totalTokens: number
+    largestTokens: number
+}
+
+function collectAttachmentOutputStats(state: SessionState, messages: WithParts[]): AttachmentOutputStats {
+    const anchorIdx = findLastTokenizedAssistantIndex(messages)
+    let count = 0
+    let totalTokens = 0
+    let largestTokens = 0
+    for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
+        const msg = messages[i]
+        if (isMessageCompacted(state, msg)) continue
+        for (const part of msg.parts ?? []) {
+            const p = part as any
+            if (p.type !== "tool" || p.state?.status !== "completed") continue
+            if (typeof p.state.output !== "string" || !hasAttachmentOutput(p)) continue
+            const tokens = countTokens(p.state.output)
+            count++
+            totalTokens += tokens
+            largestTokens = Math.max(largestTokens, tokens)
+        }
+    }
+    return { count, totalTokens, largestTokens }
+}
+
+function buildOverflowWarnings(
+    outcome: OverflowOutcome,
+    attachmentStats: AttachmentOutputStats,
+    projectedTokens: number,
+    effectiveBoundary: number,
+): OverflowWarning[] {
+    if (outcome !== "prevention-failed") return []
+    const warnings: OverflowWarning[] = [
+        {
+            kind: "prevention-failed",
+            message: "Overflow protection could not reduce this request below the effective input boundary.",
+        },
+    ]
+    const breachTokens = Math.max(0, projectedTokens - effectiveBoundary)
+    const attachmentDominatesBreach =
+        attachmentStats.totalTokens >= Math.max(1, breachTokens - FUTURE_ICM_INJECTION_BUDGET)
+    if (attachmentStats.count > 0 && attachmentDominatesBreach) {
+        warnings.push({
+            kind: "attachment-overflow",
+            message:
+                "An attachment-bearing tool output is contributing to overflow; attachment outputs cannot be withheld by text replacement.",
+        })
+    }
+    return warnings
+}
+
+function classifyRecoveryTier(
+    tool: string,
+    cfg: PluginConfig["contextAwareness"]["overflowProtection"],
+): OverflowRecoveryTier {
+    if (STORAGE_ONLY_TOOLS.has(tool)) return "storage-only"
+    if (cfg.reRunSafeTools.includes(tool)) return "rerun-safe"
+    return "caution"
+}
+
 function collectCandidates(
     state: SessionState,
     config: PluginConfig,
@@ -430,9 +542,7 @@ function collectCandidates(
             if (state.manage.toolIds.has(p.callID) || state.extractDistillReplacements.has(p.callID)) continue
             if (excluded.has(p.tool) || hasAttachmentOutput(p)) continue
             const outputTokens = countTokens(p.state.output)
-            const tier: OverflowRecoveryTier = overflowConfig.reRunSafeTools.includes(p.tool)
-                ? "rerun-safe"
-                : "caution"
+            const tier = classifyRecoveryTier(p.tool, overflowConfig)
             const noticeTokens = countTokens(
                 buildOverflowReplacementNotice(p.callID, {
                     tool: p.tool,
@@ -453,7 +563,7 @@ function collectCandidates(
             })
         }
     }
-    return out.sort((a, b) => b.netSaved - a.netSaved)
+    return out
 }
 
 function hasAttachmentOutput(part: any): boolean {
@@ -468,16 +578,35 @@ function selectCandidates(
 ): OverflowCandidate[] {
     const max = cfg.maxWithheldOutputs
     if (max <= 0) return []
-    const large = candidates.filter((c) => c.outputTokens >= cfg.minWithholdTokens)
-    const largeSavings = large.reduce((sum, c) => sum + c.netSaved, 0)
-    const pool = largeSavings >= neededTokens ? large : candidates
     const selected: OverflowCandidate[] = []
     let saved = 0
-    for (const c of pool) {
-        if (selected.length >= max) break
-        selected.push(c)
-        saved += c.netSaved
-        if (saved >= neededTokens) break
+
+    const selectFrom = (pool: OverflowCandidate[]): void => {
+        for (const c of orderBySoftSizePriority(pool, cfg.deprioritizeBelowTokens)) {
+            if (selected.length >= max || saved >= neededTokens) break
+            selected.push(c)
+            saved += c.netSaved
+        }
     }
+
+    const normal = candidates.filter((c) => c.tier !== "storage-only")
+    selectFrom(normal)
+
+    if (saved < neededTokens && selected.length < max) {
+        selectFrom(candidates.filter((c) => c.tier === "storage-only"))
+    }
+
     return selected
+}
+
+function orderBySoftSizePriority(
+    candidates: OverflowCandidate[],
+    deprioritizeBelowTokens: number,
+): OverflowCandidate[] {
+    const priority = (c: OverflowCandidate) => (c.outputTokens >= deprioritizeBelowTokens ? 0 : 1)
+    return [...candidates].sort((a, b) => {
+        const priorityDiff = priority(a) - priority(b)
+        if (priorityDiff !== 0) return priorityDiff
+        return b.netSaved - a.netSaved
+    })
 }

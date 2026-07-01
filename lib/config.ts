@@ -68,8 +68,9 @@ export interface ResetConfig {
 
 export interface OverflowProtectionConfig {
     enabled: boolean
-    minHeadroomTokens: number
-    minWithholdTokens: number
+    safetyMargin: number
+    operationalRoom: number
+    deprioritizeBelowTokens: number
     maxWithheldOutputs: number
     reRunSafeTools: string[]
     excludedTools: string[]
@@ -149,6 +150,10 @@ export interface PluginConfig {
      *  real value (zero reserve). Consumed by computeUsableCapacity so ICM mirrors isOverflow's
      *  ACTUAL reserve, not a presumed default (CP-ICM-displaypct-input-ceiling DD-2 refinement). */
     compactionReserved?: number
+    /** Runtime capture (NOT a user ICM config key): OpenCode's `config.compaction.auto`,
+     *  populated by the `config` plugin hook at bootstrap. undefined stays undefined because
+     *  OpenCode treats only `false` as disabled; undefined/true means auto-compaction is ON. */
+    compactionAuto?: boolean
 }
 
 const DEFAULT_PROTECTED_TOOLS = [
@@ -219,6 +224,10 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.reset.cyclicTriggerCount",
     "contextAwareness.overflowProtection",
     "contextAwareness.overflowProtection.enabled",
+    "contextAwareness.overflowProtection.safetyMargin",
+    "contextAwareness.overflowProtection.operationalRoom",
+    "contextAwareness.overflowProtection.deprioritizeBelowTokens",
+    // Deprecated aliases (accepted so existing deployed configs migrate without unknown-key warnings)
     "contextAwareness.overflowProtection.minHeadroomTokens",
     "contextAwareness.overflowProtection.minWithholdTokens",
     "contextAwareness.overflowProtection.maxWithheldOutputs",
@@ -621,7 +630,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             if (typeof op !== "object" || Array.isArray(op) || op === null) {
                 errors.push({
                     key: "contextAwareness.overflowProtection",
-                    expected: "{ enabled, minHeadroomTokens, minWithholdTokens, maxWithheldOutputs, reRunSafeTools, excludedTools }",
+                    expected: "{ enabled, safetyMargin, operationalRoom, deprioritizeBelowTokens, maxWithheldOutputs, reRunSafeTools, excludedTools }",
                     actual: typeof op,
                 })
             } else {
@@ -633,6 +642,10 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                     })
                 }
                 for (const key of [
+                    "safetyMargin",
+                    "operationalRoom",
+                    "deprioritizeBelowTokens",
+                    // Deprecated aliases — still type-validated before migration.
                     "minHeadroomTokens",
                     "minWithholdTokens",
                     "maxWithheldOutputs",
@@ -887,11 +900,12 @@ export const defaultConfig: PluginConfig = {
         reset: { enabled: true, cyclicTriggerCount: 4 },
         overflowProtection: {
             enabled: true,
-            minHeadroomTokens: 12000,
-            minWithholdTokens: 8000,
-            maxWithheldOutputs: 8,
+            safetyMargin: 4000,
+            operationalRoom: 12000,
+            deprioritizeBelowTokens: 8000,
+            maxWithheldOutputs: 16,
             reRunSafeTools: ["read", "grep", "glob", "list"],
-            excludedTools: ["task"],
+            excludedTools: [],
         },
         sunsetSteps: 6,
         stepProtection: 4,
@@ -1026,6 +1040,8 @@ function getConfigPaths(ctx?: PluginInput): {
  * - contextAwareness.turnProtection → contextAwareness.stepProtection
  * - pruneNotification → manageNotification (CP-ICM-schema-coherence)
  * - pruneNotificationType → manageNotificationType (CP-ICM-schema-coherence)
+ * - contextAwareness.overflowProtection.minHeadroomTokens → operationalRoom
+ * - contextAwareness.overflowProtection.minWithholdTokens → deprioritizeBelowTokens
  */
 export function migrateConfigData(data: Record<string, any>): void {
     // CP-ICM-schema-coherence: pruneNotification* → manageNotification*
@@ -1064,6 +1080,31 @@ export function migrateConfigData(data: Record<string, any>): void {
         )
         data.contextAwareness.stepProtection = data.contextAwareness.turnProtection
         delete data.contextAwareness.turnProtection
+    }
+    const overflowProtection = data.contextAwareness?.overflowProtection
+    if (
+        overflowProtection &&
+        typeof overflowProtection === "object" &&
+        !Array.isArray(overflowProtection)
+    ) {
+        if (overflowProtection.minHeadroomTokens !== undefined) {
+            console.warn(
+                "[ICM] Config key 'contextAwareness.overflowProtection.minHeadroomTokens' is deprecated — rename to 'contextAwareness.overflowProtection.operationalRoom'",
+            )
+            if (overflowProtection.operationalRoom === undefined) {
+                overflowProtection.operationalRoom = overflowProtection.minHeadroomTokens
+            }
+            delete overflowProtection.minHeadroomTokens
+        }
+        if (overflowProtection.minWithholdTokens !== undefined) {
+            console.warn(
+                "[ICM] Config key 'contextAwareness.overflowProtection.minWithholdTokens' is deprecated — rename to 'contextAwareness.overflowProtection.deprioritizeBelowTokens'",
+            )
+            if (overflowProtection.deprioritizeBelowTokens === undefined) {
+                overflowProtection.deprioritizeBelowTokens = overflowProtection.minWithholdTokens
+            }
+            delete overflowProtection.minWithholdTokens
+        }
     }
 }
 
@@ -1211,12 +1252,14 @@ function mergeContextAwareness(
         },
         overflowProtection: {
             enabled: override.overflowProtection?.enabled ?? base.overflowProtection.enabled,
-            minHeadroomTokens:
-                override.overflowProtection?.minHeadroomTokens ??
-                base.overflowProtection.minHeadroomTokens,
-            minWithholdTokens:
-                override.overflowProtection?.minWithholdTokens ??
-                base.overflowProtection.minWithholdTokens,
+            safetyMargin:
+                override.overflowProtection?.safetyMargin ?? base.overflowProtection.safetyMargin,
+            operationalRoom:
+                override.overflowProtection?.operationalRoom ??
+                base.overflowProtection.operationalRoom,
+            deprioritizeBelowTokens:
+                override.overflowProtection?.deprioritizeBelowTokens ??
+                base.overflowProtection.deprioritizeBelowTokens,
             maxWithheldOutputs:
                 override.overflowProtection?.maxWithheldOutputs ??
                 base.overflowProtection.maxWithheldOutputs,

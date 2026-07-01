@@ -82,7 +82,7 @@ export interface PostManagementBaseline {
     staleRefDebug?: number
 }
 
-export type OverflowRecoveryTier = "rerun-safe" | "caution"
+export type OverflowRecoveryTier = "rerun-safe" | "caution" | "storage-only"
 
 export type OverflowOutcome = "full-success" | "partial-success" | "prevention-failed"
 
@@ -94,7 +94,10 @@ export interface OverflowWithheldEntry {
 
 export interface OverflowProjectionSnapshot {
     projectedTokens: number
-    deliveryTarget: number
+    /** Deprecated pre-trigger/recovery-split target. Optional for old persisted/in-memory snapshots. */
+    deliveryTarget?: number
+    triggerThreshold?: number
+    recoveryTarget?: number
     effectiveBoundary: number
     withheldTokens: number
     withheldCount: number
@@ -102,6 +105,11 @@ export interface OverflowProjectionSnapshot {
     withholdingCapped: boolean
     headroomAfter: number
     outcome: OverflowOutcome
+}
+
+export interface OverflowWarning {
+    kind: "prevention-failed" | "attachment-overflow"
+    message: string
 }
 
 export interface ContextAwareness {

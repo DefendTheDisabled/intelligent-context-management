@@ -225,6 +225,8 @@ const plugin: Plugin = (async (ctx) => {
             // and a configured 0 (zero reserve) is preserved via downstream `??`.
             const reserved = opencodeConfig?.compaction?.reserved
             config.compactionReserved = typeof reserved === "number" ? reserved : undefined
+            const auto = opencodeConfig?.compaction?.auto
+            config.compactionAuto = typeof auto === "boolean" ? auto : undefined
 
             if (config.commands.enabled) {
                 opencodeConfig.command ??= {}

@@ -973,7 +973,7 @@ export const insertManagementContext = (
             if (state.managementPhaseEntryThisStep) {
                 const entryCycleN = state.contextAwareness.managementCycleCount + 1
                 if (state.phaseReason === "overflow") {
-                    contentParts.push(wrapDirective(buildOverflowDirectiveText(state)))
+                    contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
                     overflowDirectiveEmitted = true
                 } else {
                     const capacityLabel =
@@ -987,7 +987,7 @@ export const insertManagementContext = (
             }
 
             if (state.overflowEventThisStep && !overflowDirectiveEmitted) {
-                contentParts.push(wrapDirective(buildOverflowDirectiveText(state)))
+                contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
             }
 
             const pruneOrDistillEnabled = pruneEnabled || distillEnabled

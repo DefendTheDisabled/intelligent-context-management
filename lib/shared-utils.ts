@@ -1,4 +1,5 @@
 import { SessionState, WithParts } from "./state"
+import type { PluginConfig } from "./config"
 import { isIgnoredUserMessage } from "./messages/utils"
 
 /**
@@ -22,6 +23,25 @@ export const getDisplayCeiling = (state: SessionState): number => {
     return state.modelInputLimit && state.modelInputLimit > 0
         ? state.modelInputLimit
         : (state.modelContextLimit ?? 0)
+}
+
+/**
+ * Resolve the model-facing boundary ICM should protect before the next request is sent.
+ * OpenCode treats only `compaction.auto === false` as auto-compaction OFF; undefined/true
+ * means auto-compaction is ON, so ICM must stay below usableCapacity in that degraded-safe mode.
+ */
+export const getEffectiveInputBoundary = (
+    state: SessionState,
+    config: PluginConfig,
+): number | null => {
+    const autoCompactionOn = config.compactionAuto !== false
+    if (autoCompactionOn) {
+        const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
+        return usable && usable > 0 ? usable : null
+    }
+
+    const boundary = getDisplayCeiling(state)
+    return boundary > 0 ? boundary : null
 }
 
 export const isMessageCompacted = (state: SessionState, msg: WithParts): boolean => {
