@@ -1,6 +1,4 @@
-import type { SessionState, ToolParameterEntry, WithParts, ManageOriginSource } from "../state"
-import type { PluginConfig } from "../config"
-import type { Logger } from "../logger"
+import type { ToolParameterEntry, WithParts, ManageOriginSource } from "../state"
 import type { ManageToolContext } from "./types"
 import { syncToolCache } from "../state/tool-cache"
 import { PruneReason, sendPruneNotification } from "../ui/notification"
