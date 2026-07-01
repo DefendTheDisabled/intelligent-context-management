@@ -3,10 +3,12 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { applyOverflowProtection } from "../lib/messages/overflow-protection.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
+import { getEffectiveInputBoundary } from "../lib/shared-utils.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
 function makeConfig(over: any = {}): any {
+    const { compactionAuto, ...contextAwarenessOverrides } = over
     return {
         contextAwareness: {
             enabled: true,
@@ -19,11 +21,12 @@ function makeConfig(over: any = {}): any {
             reset: { enabled: true, cyclicTriggerCount: 4 },
             overflowProtection: {
                 enabled: true,
-                minHeadroomTokens: 2_000,
-                minWithholdTokens: 100,
-                maxWithheldOutputs: 8,
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 100,
+                maxWithheldOutputs: 16,
                 reRunSafeTools: ["read", "grep", "glob", "list"],
-                excludedTools: ["task"],
+                excludedTools: [],
             },
             sunsetSteps: 6,
             stepProtection: 4,
@@ -36,7 +39,7 @@ function makeConfig(over: any = {}): any {
             capacityListRefresh: true,
             manageableListCap: 40,
             maxRearms: 2,
-            ...over,
+            ...contextAwarenessOverrides,
         },
         tools: {
             settings: { protectedTools: ["task", "write", "edit", "question"] },
@@ -49,6 +52,7 @@ function makeConfig(over: any = {}): any {
         commands: { enabled: true, protectedTools: [] },
         stepProtection: { enabled: false, steps: 4 },
         hostPermissions: { agentToolPermissions: new Map() },
+        ...(compactionAuto !== undefined ? { compactionAuto } : {}),
     }
 }
 
@@ -61,6 +65,14 @@ function makeState(tokens = 40_000, limit = 50_000): any {
     state.contextAwareness.lastTokenCount = tokens
     state.contextAwareness.lastUsagePct = Math.round((tokens / limit) * 100)
     state.resolvedMode = "optimize"
+    return state
+}
+
+function makeInputLimitedState(tokens = 240_000): any {
+    const state = makeState(tokens, 400_000)
+    state.modelInputLimit = 258_400
+    state.contextAwareness.usableCapacity = 238_400
+    state.contextAwareness.lastUsagePct = Math.round((tokens / 258_400) * 100)
     return state
 }
 
@@ -118,6 +130,24 @@ function injectedText(messages: any[]): string {
 
 const bigOutput = (words: number) => "overflow output ".repeat(words)
 
+describe("getEffectiveInputBoundary", () => {
+    it("targets the model input limit only when OpenCode auto-compaction is explicitly off", () => {
+        const state = makeInputLimitedState()
+
+        assert.equal(getEffectiveInputBoundary(state, makeConfig({ compactionAuto: false })), 258_400)
+        assert.equal(getEffectiveInputBoundary(state, makeConfig({ compactionAuto: true })), 238_400)
+        assert.equal(getEffectiveInputBoundary(state, makeConfig()), 238_400)
+    })
+
+    it("falls back to the display/context ceiling when compaction is off and modelInputLimit is unset", () => {
+        const state = makeState(100_000, 1_000_000)
+        state.modelInputLimit = undefined
+        state.contextAwareness.usableCapacity = 900_000
+
+        assert.equal(getEffectiveInputBoundary(state, makeConfig({ compactionAuto: false })), 1_000_000)
+    })
+})
+
 describe("applyOverflowProtection", () => {
     it("withholds a below-threshold burst and opens an overflow management phase", () => {
         const state = makeState(40_000, 50_000)
@@ -136,13 +166,58 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.contextAwareness.postManagementBaseline?.active ?? false, false)
     })
 
-    it("excludes task returns, attachment outputs, and already-managed outputs", () => {
+    it("does not trigger early at usableCapacity when compaction is explicitly off", () => {
+        const state = makeInputLimitedState(240_000)
+        const msgs = [userMessage(), assistantMessage("a-after", [])]
+
+        const result = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig({ compactionAuto: false }),
+            msgs,
+        )
+
+        assert.equal(result.effectiveBoundary, 258_400)
+        assert.equal(result.triggerThreshold, 256_400)
+        assert.ok(result.projectedBefore > 238_400)
+        assert.ok(result.projectedBefore < result.triggerThreshold)
+        assert.equal(result.triggered, false)
+    })
+
+    it("triggers just below the model input limit when compaction is explicitly off", () => {
+        const state = makeInputLimitedState(254_000)
+        const msgs = [userMessage(), assistantMessage("a-after", [])]
+
+        const result = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig({ compactionAuto: false }),
+            msgs,
+        )
+
+        assert.equal(result.effectiveBoundary, 258_400)
+        assert.equal(result.triggered, true)
+        assert.ok(result.projectedBefore > result.triggerThreshold)
+    })
+
+    it("recovers below recoveryTarget so the next step does not immediately re-fire", () => {
+        const state = makeState(40_000, 50_000)
+        const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.outcome, "full-success")
+        assert.ok(result.projectedAfter <= result.recoveryTarget)
+        assert.ok(result.projectedAfter < result.triggerThreshold)
+        assert.equal(state.lastOverflowProjection?.recoveryTarget, result.recoveryTarget)
+    })
+
+    it("excludes attachment outputs and already-managed outputs", () => {
         const state = makeState(40_000, 50_000)
         state.manage.toolIds.add("call-managed")
         state.extractDistillReplacements.set("call-distilled", "distilled replacement")
         const msgs = messages([
             toolPart("call-read", "read", bigOutput(8_000)),
-            toolPart("call-task", "task", bigOutput(8_000)),
             toolPart("call-media", "read", bigOutput(8_000), {
                 attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
             }),
@@ -153,12 +228,10 @@ describe("applyOverflowProtection", () => {
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
 
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
-        assert.equal(state.overflowWithheldCallIds.has("call-task"), false)
         assert.equal(state.overflowWithheldCallIds.has("call-media"), false)
         assert.equal(state.overflowWithheldCallIds.has("call-managed"), false)
         assert.equal(state.overflowWithheldCallIds.has("call-distilled"), false)
         assert.doesNotMatch(msgs[1].parts[1].state.output, /ICM removed/)
-        assert.doesNotMatch(msgs[1].parts[2].state.output, /ICM removed/)
     })
 
     it("scopes burst candidates to the post-anchor range", () => {
@@ -186,27 +259,77 @@ describe("applyOverflowProtection", () => {
         assert.match(newPart.state.output, /ICM removed this tool output/)
     })
 
-    it("routes read-family and caution notices while excluding task and attachment outputs", () => {
+    it("routes read-family and caution notices", () => {
         const state = makeState(47_000, 50_000)
         const readPart = toolPart("call-read", "read", bigOutput(8_000))
         const bashPart = toolPart("call-bash", "bash", bigOutput(8_000))
-        const taskPart = toolPart("call-task", "task", bigOutput(8_000))
-        const attachmentPart = toolPart("call-attachment", "read", bigOutput(8_000), {
-            attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
-        })
-        const msgs = messages([readPart, bashPart, taskPart, attachmentPart])
+        const msgs = messages([readPart, bashPart])
 
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
 
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-bash"), true)
-        assert.equal(state.overflowWithheldCallIds.has("call-task"), false)
-        assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
         assert.match(readPart.state.output, /file read or search returns the same result/)
         assert.match(bashPart.state.output, /read the command first/)
         assert.match(bashPart.state.output, /may return a different result or change something/)
+    })
+
+    it("withholds a last-resort task return only when normal candidates are insufficient", () => {
+        const state = makeState(47_000, 50_000)
+        const readPart = toolPart("call-read", "read", bigOutput(500))
+        const taskPart = toolPart("call-task", "task", bigOutput(8_000))
+        const msgs = messages([readPart, taskPart])
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-task"), true)
+        assert.equal(state.overflowWithheldOutputs.get("call-task")?.tier, "storage-only")
+        assert.match(taskPart.state.output, /Do not re-run this to recover it/)
+        assert.match(taskPart.state.output, /read the subagent's last message via session tools/)
+    })
+
+    it("respects excludedTools as an absolute never-withhold override", () => {
+        const state = makeState(48_000, 50_000)
+        const taskPart = toolPart("call-task", "task", bigOutput(8_000))
+        const msgs = messages([taskPart])
+        const cfg = makeConfig({
+            overflowProtection: {
+                enabled: true,
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 100,
+                maxWithheldOutputs: 16,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: ["task"],
+            },
+        })
+
+        const result = applyOverflowProtection(state, noopLogger, cfg, msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(result.outcome, "prevention-failed")
+        assert.equal(state.overflowWithheldCallIds.has("call-task"), false)
         assert.doesNotMatch(taskPart.state.output, /ICM removed/)
-        assert.doesNotMatch(attachmentPart.state.output, /ICM removed/)
+        assert.deepEqual(result.warnings.map((w) => w.kind), ["prevention-failed"])
+    })
+
+    it("returns an attachment-overflow warning when an un-withholdable attachment dominates the breach", () => {
+        const state = makeState(48_000, 50_000)
+        const attachmentPart = toolPart("call-attachment", "read", bigOutput(8_000), {
+            attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
+        })
+        const msgs = messages([attachmentPart])
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.outcome, "prevention-failed")
+        assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
+        assert.deepEqual(result.warnings.map((w) => w.kind), [
+            "prevention-failed",
+            "attachment-overflow",
+        ])
     })
 
     it("includes post-anchor reasoning content in the overflow projection", () => {
@@ -242,27 +365,32 @@ describe("applyOverflowProtection", () => {
         assert.equal(reasoningResult.withheldCount, 0)
     })
 
-    it("can withhold a burst group even when individual outputs are below minWithholdTokens", () => {
+    it("can withhold a burst group even when individual outputs are below deprioritizeBelowTokens", () => {
         const state = makeState(17_000, 20_000)
         const cfg = makeConfig({
             overflowProtection: {
                 enabled: true,
-                minHeadroomTokens: 2_000,
-                minWithholdTokens: 1_000_000,
-                maxWithheldOutputs: 8,
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 1_000_000,
+                maxWithheldOutputs: 16,
                 reRunSafeTools: ["read", "grep", "glob", "list"],
-                excludedTools: ["task"],
+                excludedTools: [],
             },
         })
         const msgs = messages([
             toolPart("call-a", "read", bigOutput(2_000)),
             toolPart("call-b", "read", bigOutput(2_000)),
+            toolPart("call-c", "read", bigOutput(2_000)),
+            toolPart("call-d", "read", bigOutput(2_000)),
         ])
 
         applyOverflowProtection(state, noopLogger, cfg, msgs)
 
         assert.equal(state.overflowWithheldCallIds.has("call-a"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-b"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-c"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-d"), true)
     })
 
     it("preserves an owning active phase and emits a nested overflow event", () => {
@@ -309,7 +437,8 @@ describe("overflow injection wiring", () => {
         })
         state.lastOverflowProjection = {
             projectedTokens: 42_000,
-            deliveryTarget: 48_000,
+            triggerThreshold: 48_000,
+            recoveryTarget: 44_000,
             effectiveBoundary: 50_000,
             withheldTokens: 30_000,
             withheldCount: 1,
@@ -344,7 +473,8 @@ describe("overflow injection wiring", () => {
         })
         state.lastOverflowProjection = {
             projectedTokens: 42_000,
-            deliveryTarget: 48_000,
+            triggerThreshold: 48_000,
+            recoveryTarget: 44_000,
             effectiveBoundary: 50_000,
             withheldTokens: 12_000,
             withheldCount: 1,
@@ -375,7 +505,8 @@ describe("overflow injection wiring", () => {
         })
         state.lastOverflowProjection = {
             projectedTokens: 92_000,
-            deliveryTarget: 98_000,
+            triggerThreshold: 98_000,
+            recoveryTarget: 94_000,
             effectiveBoundary: 100_000,
             withheldTokens: 12_000,
             withheldCount: 1,

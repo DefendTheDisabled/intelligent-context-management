@@ -5,6 +5,7 @@ import {
     validateConfigTypes,
     defaultConfig,
     deepCloneConfig,
+    migrateConfigData,
 } from "../lib/config.js"
 
 // ================================================================
@@ -61,11 +62,12 @@ describe("overflowProtection config", () => {
 
         assert.deepEqual(cfg.contextAwareness.overflowProtection, {
             enabled: true,
-            minHeadroomTokens: 12000,
-            minWithholdTokens: 8000,
-            maxWithheldOutputs: 8,
+            safetyMargin: 4000,
+            operationalRoom: 12000,
+            deprioritizeBelowTokens: 8000,
+            maxWithheldOutputs: 16,
             reRunSafeTools: ["read", "grep", "glob", "list"],
-            excludedTools: ["task"],
+            excludedTools: [],
         })
     })
 
@@ -74,8 +76,9 @@ describe("overflowProtection config", () => {
             contextAwareness: {
                 overflowProtection: {
                     enabled: false,
-                    minHeadroomTokens: 9000,
-                    minWithholdTokens: 3000,
+                    safetyMargin: 1000,
+                    operationalRoom: 9000,
+                    deprioritizeBelowTokens: 3000,
                     maxWithheldOutputs: 4,
                     reRunSafeTools: ["read"],
                     excludedTools: ["task", "custom"],
@@ -86,13 +89,45 @@ describe("overflowProtection config", () => {
         assert.deepEqual(invalid, [])
     })
 
+    it("accepts legacy overflowProtection aliases so migration does not warn unknown keys", () => {
+        const invalid = getInvalidConfigKeys({
+            contextAwareness: {
+                overflowProtection: {
+                    minHeadroomTokens: 9000,
+                    minWithholdTokens: 3000,
+                },
+            },
+        })
+
+        assert.deepEqual(invalid, [])
+    })
+
+    it("migrates legacy overflowProtection aliases to the new key names", () => {
+        const cfg: any = {
+            contextAwareness: {
+                overflowProtection: {
+                    minHeadroomTokens: 9000,
+                    minWithholdTokens: 3000,
+                },
+            },
+        }
+
+        migrateConfigData(cfg)
+
+        assert.equal(cfg.contextAwareness.overflowProtection.operationalRoom, 9000)
+        assert.equal(cfg.contextAwareness.overflowProtection.deprioritizeBelowTokens, 3000)
+        assert.equal(cfg.contextAwareness.overflowProtection.minHeadroomTokens, undefined)
+        assert.equal(cfg.contextAwareness.overflowProtection.minWithholdTokens, undefined)
+    })
+
     it("validates overflowProtection value types", () => {
         const errs = validateConfigTypes({
             contextAwareness: {
                 overflowProtection: {
                     enabled: "yes",
-                    minHeadroomTokens: -1,
-                    minWithholdTokens: "big",
+                    safetyMargin: -1,
+                    operationalRoom: "big",
+                    deprioritizeBelowTokens: -2,
                     maxWithheldOutputs: -2,
                     reRunSafeTools: ["read", 7],
                     excludedTools: "task",
@@ -101,8 +136,9 @@ describe("overflowProtection config", () => {
         })
 
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.enabled"))
-        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.minHeadroomTokens"))
-        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.minWithholdTokens"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.safetyMargin"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.operationalRoom"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.deprioritizeBelowTokens"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.maxWithheldOutputs"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.reRunSafeTools"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.excludedTools"))
