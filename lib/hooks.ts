@@ -519,6 +519,48 @@ export function updateContextUsage(
     }
 }
 
+function preflightOverflowAccounting(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+): void {
+    if (config.contextAwareness.enabled) return
+    if (!config.contextAwareness.overflowProtection.enabled) return
+    if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i]
+        if (msg.info.role !== "assistant") continue
+
+        const assistantInfo = msg.info as any
+        if (assistantInfo.tokens?.output == null || assistantInfo.tokens.output <= 0) continue
+
+        const inputTokens = assistantInfo.tokens.input ?? 0
+        const cacheRead = assistantInfo.tokens?.cache?.read ?? 0
+        const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0
+        const outputTokens = assistantInfo.tokens?.output ?? 0
+        const count = inputTokens + cacheRead + cacheWrite + outputTokens
+        const displayCeiling = getDisplayCeiling(state)
+
+        state.contextAwareness.lastTokenCount = count
+        state.contextAwareness.lastUsagePct =
+            displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null
+        if (state.contextAwareness.usableCapacity == null) {
+            state.contextAwareness.usableCapacity =
+                state.modelInputLimit && state.modelInputLimit > 0
+                    ? Math.min(state.modelContextLimit, state.modelInputLimit)
+                    : state.modelContextLimit
+        }
+        logger.debug("Overflow preflight accounting updated with context awareness disabled", {
+            count,
+            usagePct: state.contextAwareness.lastUsagePct,
+            usableCapacity: state.contextAwareness.usableCapacity,
+        })
+        return
+    }
+}
+
 const INTERNAL_AGENT_SIGNATURES = [
     "You are a title generator",
     "You are a helpful AI assistant tasked with summarizing conversations",
@@ -847,6 +889,7 @@ export function createChatMessageTransformHandler(
             ) ?? false
 
         updateContextUsage(state, config, slog, output.messages, isNewTurn)
+        preflightOverflowAccounting(state, config, slog, output.messages)
 
         // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry)
         // for the status-injection event predicate, regardless of entry path. Capacity entry

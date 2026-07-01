@@ -760,9 +760,27 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
 
         await handler({}, { messages: [makeUserMessage("u1"), makeAssistantWithTokens("a1", 20_000)] })
         await handler({}, { messages: [makeUserMessage("u1"), makeAssistantWithTokens("a2", 20_000)] })
+        await handler(
+            {},
+            {
+                messages: [
+                    makeUserMessage("u1"),
+                    {
+                        info: {
+                            id: "summary-1",
+                            sessionID: "ses_test",
+                            role: "assistant",
+                            summary: true,
+                            time: { created: Date.now() + 1_000 },
+                        },
+                        parts: [],
+                    },
+                ],
+            },
+        )
 
         assert.deepEqual(promptTexts(prompts), [WARNING_COMPACTION_ON])
-        assert.equal(state.compactionMisconfigWarned, true, "one-shot flag latched")
+        assert.equal(state.compactionMisconfigWarned, true, "one-shot flag survives compaction")
 
         const offConfig = quietConfig()
         const offPrompts = await runTransform(warningState(20_000), offConfig, [
@@ -770,6 +788,28 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
             makeAssistantWithTokens("a1", 20_000),
         ])
         assert.deepEqual(offPrompts, [], "explicit compactionAuto=false suppresses degraded-mode warning")
+    })
+
+    it("runs overflow preflight accounting when contextAwareness is disabled", async () => {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.modelContextLimit = 50_000
+        state.modelInputLimit = 50_000
+        state.resolvedMode = "optimize"
+        state.lastUserMessageId = "u1"
+        const config = quietConfig()
+        config.contextAwareness.enabled = false
+        const readPart = makeToolPart("call-read", "read", bigOutput(8_000))
+
+        await runTransform(state, config, [
+            makeUserMessage("u1"),
+            makeAssistantWithTokens("a1", 48_000, [readPart]),
+        ])
+
+        assert.notEqual(state.contextAwareness.lastTokenCount, null, "preflight seeded base tokens")
+        assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
+        assert.match(readPart.state.output, /ICM withheld this tool output/)
+        assert.equal(state.phaseReason, "overflow")
     })
 
     it("status remaining counts to modelInputLimit in compaction-off mode, not usableCapacity", () => {
