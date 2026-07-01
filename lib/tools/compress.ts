@@ -377,7 +377,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
                 // Estimate remaining before the effective input boundary after this operation.
-                const boundary = getEffectiveInputBoundary(state, config) ?? contextLimit
+                const boundary = getEffectiveInputBoundary(state, ctx.config) ?? contextLimit
                 const approxRemaining = Math.max(0, boundary - approxNewTokens)
                 compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before model input limit) — was ~${prevPct}%`
 

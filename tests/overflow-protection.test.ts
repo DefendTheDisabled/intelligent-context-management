@@ -161,7 +161,8 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.phaseReason, "overflow")
         assert.equal(state.managementPhaseEntryThisStep, true)
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
-        assert.match(msgs[1].parts[0].state.output, /ICM removed this tool output/)
+        assert.match(msgs[1].parts[0].state.output, /ICM withheld this tool output/)
+        assert.match(msgs[1].parts[0].state.output, /model input limit/)
         assert.match(msgs[1].parts[0].state.output, /Call ID: call-read/)
         assert.equal(state.contextAwareness.postManagementBaseline?.active ?? false, false)
     })
@@ -231,7 +232,7 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.overflowWithheldCallIds.has("call-media"), false)
         assert.equal(state.overflowWithheldCallIds.has("call-managed"), false)
         assert.equal(state.overflowWithheldCallIds.has("call-distilled"), false)
-        assert.doesNotMatch(msgs[1].parts[1].state.output, /ICM removed/)
+        assert.doesNotMatch(msgs[1].parts[1].state.output, /ICM withheld/)
     })
 
     it("scopes burst candidates to the post-anchor range", () => {
@@ -256,7 +257,7 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.overflowWithheldCallIds.has("call-new"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-old"), false)
         assert.equal(oldPart.state.output, oldOutput)
-        assert.match(newPart.state.output, /ICM removed this tool output/)
+        assert.match(newPart.state.output, /ICM withheld this tool output/)
     })
 
     it("routes read-family and caution notices", () => {
@@ -270,7 +271,7 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-bash"), true)
         assert.match(readPart.state.output, /file read or search returns the same result/)
-        assert.match(bashPart.state.output, /read the command first/)
+        assert.match(bashPart.state.output, /read the command \(shown above\)/)
         assert.match(bashPart.state.output, /may return a different result or change something/)
     })
 
@@ -288,6 +289,7 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.overflowWithheldOutputs.get("call-task")?.tier, "storage-only")
         assert.match(taskPart.state.output, /Do not re-run this to recover it/)
         assert.match(taskPart.state.output, /read the subagent's last message via session tools/)
+        assert.match(taskPart.state.output, /saved in your harness's session storage/)
     })
 
     it("respects excludedTools as an absolute never-withhold override", () => {
@@ -311,7 +313,7 @@ describe("applyOverflowProtection", () => {
         assert.equal(result.triggered, true)
         assert.equal(result.outcome, "prevention-failed")
         assert.equal(state.overflowWithheldCallIds.has("call-task"), false)
-        assert.doesNotMatch(taskPart.state.output, /ICM removed/)
+        assert.doesNotMatch(taskPart.state.output, /ICM withheld/)
         assert.deepEqual(result.warnings.map((w) => w.kind), ["prevention-failed"])
     })
 
@@ -455,8 +457,10 @@ describe("overflow injection wiring", () => {
         assert.match(text, /MANAGEMENT PHASE · cycle 1 · overflow/)
         assert.match(text, /OVERFLOW-THRESHOLD/)
         assert.match(text, /· read \(call call-read\) ~30K/)
-        assert.match(text, /very large \(~30K, over half your context\)/)
-        assert.match(text, /1 of 3 burst outputs withheld/)
+        assert.match(text, /very large \(~30K, over half the model input limit\)/)
+        assert.match(text, /1 of 3 recent outputs withheld/)
+        assert.doesNotMatch(text, /before compaction/)
+        assert.match(text, /model input limit/)
     })
 
     it("emits overflow directives for repeat overflow events within an overflow phase", () => {
@@ -489,6 +493,7 @@ describe("overflow injection wiring", () => {
         const text = injectedText(msgs)
 
         assert.match(text, /OVERFLOW-THRESHOLD/)
+        assert.match(text, /model input limit/)
     })
 
     it("keeps nested overflow directives under capacity phases", () => {
@@ -521,6 +526,35 @@ describe("overflow injection wiring", () => {
         const text = injectedText(msgs)
 
         assert.match(text, /OVERFLOW-THRESHOLD/)
+        assert.match(text, /model input limit/)
+    })
+
+    it("renders a coherent overflow directive when nothing could be withheld", () => {
+        const state = makeState(48_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "overflow"
+        state.managementPhaseEntryThisStep = true
+        state.lastOverflowProjection = {
+            projectedTokens: 51_000,
+            triggerThreshold: 48_000,
+            recoveryTarget: 44_000,
+            effectiveBoundary: 50_000,
+            withheldTokens: 0,
+            withheldCount: 0,
+            eligibleCount: 0,
+            withholdingCapped: false,
+            headroomAfter: -1_000,
+            outcome: "prevention-failed",
+        }
+        const msgs = messages([])
+
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+
+        assert.match(text, /No text tool output was withheld/)
+        assert.match(text, /What to do next is your call/)
+        assert.match(text, /still ~1K over the model input limit/)
+        assert.doesNotMatch(text, /What to do with the withheld output\(s\)/)
     })
 
     it("uses the overflow cooldown variant instead of generic phase-exit notices", () => {

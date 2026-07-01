@@ -40,6 +40,15 @@ function makeConfig(statusInjection: "event-gated" | "every-step" = "event-gated
             agentModes: {},
             disabledAgents: [],
             statusInjection,
+            overflowProtection: {
+                enabled: true,
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 100,
+                maxWithheldOutputs: 16,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: [],
+            },
         },
         tools: {
             settings: {
@@ -67,7 +76,14 @@ function makeConfig(statusInjection: "event-gated" | "every-step" = "event-gated
 
 function makeUserMessage(id: string): any {
     return {
-        info: { id, sessionID: "ses_test", role: "user", time: { created: Date.now() } },
+        info: {
+            id,
+            sessionID: "ses_test",
+            role: "user",
+            time: { created: Date.now() },
+            agent: "build",
+            model: { providerID: "test", modelID: "test-model" },
+        },
         parts: [
             {
                 type: "text",
@@ -84,6 +100,42 @@ function makeAssistantMessage(id: string, parts: any[] = []): any {
     return {
         info: { id, sessionID: "ses_test", role: "assistant", time: { created: Date.now() } },
         parts,
+    }
+}
+
+function makeAssistantWithTokens(id: string, total: number, parts: any[] = []): any {
+    return {
+        info: {
+            id,
+            sessionID: "ses_test",
+            role: "assistant",
+            time: { created: Date.now() },
+            tokens: { input: total - 100, output: 100, cache: { read: 0, write: 0 } },
+        },
+        parts,
+    }
+}
+
+function makeToolPart(callID: string, tool: string, output: string, extraState: any = {}): any {
+    return {
+        type: "tool",
+        callID,
+        tool,
+        state: { status: "completed", input: { path: "/tmp/file" }, output, ...extraState },
+    }
+}
+
+function fakePromptClient(): { client: any; prompts: any[] } {
+    const prompts: any[] = []
+    return {
+        prompts,
+        client: {
+            session: {
+                prompt: async (payload: any) => {
+                    prompts.push(payload)
+                },
+            },
+        },
     }
 }
 
@@ -116,6 +168,11 @@ function inLoopMessages(): any[] {
 }
 
 const STATUS = /\[context:/
+const WARNING_PREVENTION_FAILED =
+    "[ICM] Overflow protection could not reduce this request below the model input limit; the non-withholdable content alone exceeds it."
+const WARNING_COMPACTION_ON =
+    "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
+const bigOutput = (words: number) => "overflow output ".repeat(words)
 
 // ================================================================
 // (a) plain in-loop post-activation step → NO injection (the fix)
@@ -356,7 +413,9 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on critical crossing")
-        assert.match(injected, /near usable context limit/, "near-limit (critical) notice fires")
+        assert.match(injected, /approaching the model input limit/, "near-limit (critical) notice fires")
+        assert.match(injected, /before model input limit/, "remaining suffix names the protected boundary")
+        assert.doesNotMatch(injected, /before compaction/, "retired compaction suffix absent")
         assert.equal(state.contextAwareness.criticalShown, true, "critical latch set")
     })
 
@@ -369,6 +428,8 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on advisory crossing")
         assert.match(injected, /advisory threshold/, "advisory notice fires")
+        assert.match(injected, /Remaining before the model input limit/, "advisory notice retargets remaining capacity")
+        assert.doesNotMatch(injected, /before compaction/, "retired compaction suffix absent")
     })
 
     it("latch integrity: a suppressed sub-threshold step does NOT consume the management-phase latch", () => {
@@ -429,7 +490,7 @@ describe("H1: direct-to-critical entry does not reintroduce per-step injection (
         insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on critical entry")
-        assert.match(injected, /near usable context limit/, "critical notice fires")
+        assert.match(injected, /approaching the model input limit/, "critical notice fires")
         assert.equal(state.contextAwareness.criticalShown, true, "critical latch set")
         assert.equal(
             state.contextAwareness.managementPhaseShown,
@@ -616,6 +677,122 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a1")] })
         assert.equal(state.managementPhaseEntryThisStep, false, "work phase → no entry flag")
         assert.equal(state.managementPhaseActiveLastStep, false, "last-step memory stays false")
+    })
+})
+
+// ================================================================
+// CP-ICM-model-input-limit Phase 2: warning emission + display-boundary retarget.
+// These drive the real transform handler so warnings are emitted through
+// sendIgnoredMessage (ignored:true/noReply:true), not model-context injection.
+// ================================================================
+describe("hooks: overflow warning emission and input-boundary display retarget", () => {
+    function fakeLogger(): any {
+        const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
+        l.forSession = () => l
+        return l
+    }
+    function warningState(tokens = 48_000, limit = 50_000): any {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true
+        state.modelContextLimit = limit
+        state.modelInputLimit = limit
+        state.contextAwareness.usableCapacity = limit
+        state.contextAwareness.lastTokenCount = tokens
+        state.contextAwareness.lastUsagePct = Math.round((tokens / limit) * 100)
+        state.resolvedMode = "optimize"
+        state.lastUserMessageId = "u1"
+        state.accumulationAnchor = tokens
+        return state
+    }
+    function quietConfig(): any {
+        const c = makeConfig("event-gated")
+        c.compactionAuto = false
+        c.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 0 }
+        c.contextAwareness.hardFloor.enabled = false
+        return c
+    }
+    function promptTexts(prompts: any[]): string[] {
+        return prompts.map((p) => p.body.parts[0].text)
+    }
+    async function runTransform(state: any, config: any, messages: any[]): Promise<any[]> {
+        const { client, prompts } = fakePromptClient()
+        const sessions = new Map<string, any>([["ses_test", state]])
+        await createChatMessageTransformHandler(client, sessions, fakeLogger(), config)(
+            {},
+            { messages },
+        )
+        return prompts
+    }
+
+    it("emits prevention-failed warnings via ignored user-visible messages only on prevention-failed", async () => {
+        const state = warningState()
+        const config = quietConfig()
+        config.contextAwareness.overflowProtection.excludedTools = ["task"]
+        const messages = [
+            makeUserMessage("u1"),
+            makeAssistantWithTokens("a1", 48_000, [
+                makeToolPart("call-task", "task", bigOutput(8_000)),
+            ]),
+        ]
+
+        const prompts = await runTransform(state, config, messages)
+
+        assert.deepEqual(promptTexts(prompts), [WARNING_PREVENTION_FAILED])
+        assert.equal(prompts[0].body.noReply, true, "warning is user-visible but no-reply")
+        assert.equal(prompts[0].body.parts[0].ignored, true, "warning does not enter model context")
+
+        const quietState = warningState(20_000)
+        const quietPrompts = await runTransform(quietState, quietConfig(), [
+            makeUserMessage("u1"),
+            makeAssistantWithTokens("a1", 20_000),
+        ])
+        assert.deepEqual(quietPrompts, [], "non-prevention-failed/no-overflow emits no warning")
+    })
+
+    it("emits the compaction-on warning once per session, and never when compactionAuto is false", async () => {
+        const config = makeConfig("event-gated")
+        config.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 0 }
+        const state = warningState(20_000)
+        const { client, prompts } = fakePromptClient()
+        const sessions = new Map<string, any>([["ses_test", state]])
+        const handler = createChatMessageTransformHandler(client, sessions, fakeLogger(), config)
+
+        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantWithTokens("a1", 20_000)] })
+        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantWithTokens("a2", 20_000)] })
+
+        assert.deepEqual(promptTexts(prompts), [WARNING_COMPACTION_ON])
+        assert.equal(state.compactionMisconfigWarned, true, "one-shot flag latched")
+
+        const offConfig = quietConfig()
+        const offPrompts = await runTransform(warningState(20_000), offConfig, [
+            makeUserMessage("u1"),
+            makeAssistantWithTokens("a1", 20_000),
+        ])
+        assert.deepEqual(offPrompts, [], "explicit compactionAuto=false suppresses degraded-mode warning")
+    })
+
+    it("status remaining counts to modelInputLimit in compaction-off mode, not usableCapacity", () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.modelContextLimit = 400_000
+        state.modelInputLimit = 258_400
+        state.contextAwareness.usableCapacity = 238_400
+        state.contextAwareness.lastTokenCount = 84_221
+        state.contextAwareness.lastUsagePct = 33
+        state.resolvedMode = "optimize"
+        state.isNewTurnThisStep = true
+        const config = makeConfig("event-gated")
+        config.compactionAuto = false
+        const messages = inLoopMessages()
+
+        insertManagementContext(state, config, noopLogger, messages)
+        const injected = collectInjectedText(messages)
+
+        assert.match(injected, /84K\/258K tokens \(33%\)/, "status denominator is the input ceiling")
+        assert.match(injected, /~174K before model input limit/, "remaining counts to 258400")
+        assert.doesNotMatch(injected, /~154K before model input limit/, "remaining no longer counts to usableCapacity")
+        assert.doesNotMatch(injected, /before compaction/, "retired compaction suffix absent")
     })
 })
 
