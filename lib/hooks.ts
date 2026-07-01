@@ -1,4 +1,4 @@
-import type { SessionState, WithParts } from "./state"
+import type { OverflowWarning, SessionState, WithParts } from "./state"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import { syncToolCache } from "./state/tool-cache"
@@ -25,6 +25,30 @@ import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
 import { getCurrentParams } from "./token-utils"
+
+const COMPACTION_AUTO_ON_WARNING =
+    "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
+
+async function emitUserFacingWarnings(
+    client: any,
+    sessionID: string,
+    state: SessionState,
+    messages: WithParts[],
+    logger: Logger,
+    warnings: Pick<OverflowWarning, "message">[],
+): Promise<void> {
+    if (warnings.length === 0) return
+    if (typeof client?.session?.prompt !== "function") {
+        logger.debug("ICM warning emission skipped — client.session.prompt unavailable", {
+            count: warnings.length,
+        })
+        return
+    }
+    const params = getCurrentParams(state, messages, logger)
+    for (const warning of warnings) {
+        await sendIgnoredMessage(client, sessionID, warning.message, params, logger)
+    }
+}
 
 /**
  * Extract token usage from the last assistant message and update context awareness state.
@@ -844,7 +868,20 @@ export function createChatMessageTransformHandler(
         // the only sources of management marks, so there is no work-phase history mutation to gate.
         applyManagement(state, slog, config, output.messages)
 
-        applyOverflowProtection(state, slog, config, output.messages)
+        const pendingUserWarnings: Pick<OverflowWarning, "message">[] = []
+        if (config.compactionAuto !== false && !state.compactionMisconfigWarned) {
+            state.compactionMisconfigWarned = true
+            pendingUserWarnings.push({ message: COMPACTION_AUTO_ON_WARNING })
+            slog.debug("OpenCode auto-compaction detected; ICM using degraded boundary", {
+                compactionAuto: config.compactionAuto,
+                target: "usableCapacity",
+                usableCapacity: state.contextAwareness.usableCapacity,
+                warningEmitted: true,
+            })
+        }
+
+        const overflowResult = applyOverflowProtection(state, slog, config, output.messages)
+        pendingUserWarnings.push(...overflowResult.warnings)
 
         insertManagementContext(state, config, slog, output.messages)
 
@@ -859,6 +896,15 @@ export function createChatMessageTransformHandler(
 
         // Insert <icm-id> tags into each message (must come after all other injections)
         insertMessageIdContext(state, config, slog, output.messages)
+
+        await emitUserFacingWarnings(
+            client,
+            sessionID,
+            state,
+            output.messages,
+            slog,
+            pendingUserWarnings,
+        )
 
         if (state.sessionId) {
             await slog.saveContext(state.sessionId, output.messages)
