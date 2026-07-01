@@ -37,7 +37,10 @@ export const getEffectiveInputBoundary = (
     const autoCompactionOn = config.compactionAuto !== false
     if (autoCompactionOn) {
         const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
-        return usable && usable > 0 ? usable : null
+        if (!usable || usable <= 0) return null
+        return state.modelInputLimit && state.modelInputLimit > 0
+            ? Math.min(usable, state.modelInputLimit)
+            : usable
     }
 
     const boundary = getDisplayCeiling(state)

@@ -139,6 +139,14 @@ describe("getEffectiveInputBoundary", () => {
         assert.equal(getEffectiveInputBoundary(state, makeConfig()), 238_400)
     })
 
+    it("caps the compaction-on fallback at modelInputLimit when usableCapacity is unset", () => {
+        const state = makeInputLimitedState()
+        state.contextAwareness.usableCapacity = null
+
+        assert.equal(getEffectiveInputBoundary(state, makeConfig()), 258_400)
+        assert.equal(getEffectiveInputBoundary(state, makeConfig({ compactionAuto: true })), 258_400)
+    })
+
     it("falls back to the display/context ceiling when compaction is off and modelInputLimit is unset", () => {
         const state = makeState(100_000, 1_000_000)
         state.modelInputLimit = undefined
@@ -292,6 +300,23 @@ describe("applyOverflowProtection", () => {
         assert.match(taskPart.state.output, /saved in your harness's session storage/)
     })
 
+    it("reselects from the combined pool so last-resort task can displace cap-filling normal outputs", () => {
+        const state = makeState(30_000, 50_000)
+        const readParts = Array.from({ length: 16 }, (_, i) =>
+            toolPart(`call-read-${i}`, "read", "small output ".repeat(250)),
+        )
+        const taskPart = toolPart("call-task", "task", bigOutput(20_000))
+        const msgs = messages([...readParts, taskPart])
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(result.outcome, "full-success")
+        assert.equal(state.overflowWithheldCallIds.has("call-task"), true)
+        assert.equal(state.overflowWithheldOutputs.get("call-task")?.tier, "storage-only")
+        assert.match(taskPart.state.output, /Do not re-run this to recover it/)
+    })
+
     it("respects excludedTools as an absolute never-withhold override", () => {
         const state = makeState(48_000, 50_000)
         const taskPart = toolPart("call-task", "task", bigOutput(8_000))
@@ -332,6 +357,56 @@ describe("applyOverflowProtection", () => {
             "prevention-failed",
             "attachment-overflow",
         ])
+    })
+
+    it("returns an attachment-overflow warning for real media attachments with little text output", () => {
+        const state = makeState(48_000, 50_000)
+        const attachmentPart = toolPart("call-attachment", "read", "", {
+            attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
+        })
+        const msgs = messages([attachmentPart])
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.outcome, "prevention-failed")
+        assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
+        assert.deepEqual(result.warnings.map((w) => w.kind), [
+            "prevention-failed",
+            "attachment-overflow",
+        ])
+    })
+
+    it("logs impossible overflow margin configs once while using clamped thresholds", () => {
+        const state = makeState(10_000, 50_000)
+        const debugMessages: string[] = []
+        const logger = {
+            ...noopLogger,
+            debug(message: string) {
+                debugMessages.push(message)
+            },
+        }
+        const cfg = makeConfig({
+            overflowProtection: {
+                enabled: true,
+                safetyMargin: 50_000,
+                operationalRoom: 1,
+                deprioritizeBelowTokens: 100,
+                maxWithheldOutputs: 16,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: [],
+            },
+        })
+        const msgs = [userMessage(), assistantMessage("a-after", [])]
+
+        applyOverflowProtection(state, logger, cfg, msgs)
+        applyOverflowProtection(state, logger, cfg, msgs)
+
+        assert.equal(
+            debugMessages.filter((m) => m.includes("Overflow protection margin config exceeds"))
+                .length,
+            1,
+        )
+        assert.equal(state.overflowMarginConfigWarned, true)
     })
 
     it("includes post-anchor reasoning content in the overflow projection", () => {
@@ -554,7 +629,9 @@ describe("overflow injection wiring", () => {
         assert.match(text, /No text tool output was withheld/)
         assert.match(text, /What to do next is your call/)
         assert.match(text, /still ~1K over the model input limit/)
+        assert.match(text, /Recover capacity if possible/)
         assert.doesNotMatch(text, /What to do with the withheld output\(s\)/)
+        assert.doesNotMatch(text, /To bring one back/)
     })
 
     it("uses the overflow cooldown variant instead of generic phase-exit notices", () => {

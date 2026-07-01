@@ -243,6 +243,8 @@ export interface SessionState {
     lastOverflowProjection?: OverflowProjectionSnapshot
     /** Session one-shot: OpenCode auto-compaction is on, so ICM targets usableCapacity. */
     compactionMisconfigWarned: boolean
+    /** Session one-shot: overflow safety/room margins exceed the active boundary and are clamped. */
+    overflowMarginConfigWarned: boolean
     // === CP-ICM-capacity-list-refresh transients (phase-local — NOT persisted) ===
     /** Compound refs actually DISPLAYED in the manageable-items list (after the display cap),
      *  not merely eligible. Seeded with displayed refs at entry; the capped-out overflow stays

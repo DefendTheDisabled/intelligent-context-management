@@ -114,6 +114,7 @@ export function createSessionState(): SessionState {
         overflowEventThisStep: false,
         lastOverflowProjection: undefined,
         compactionMisconfigWarned: false,
+        overflowMarginConfigWarned: false,
         // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
         manageableListSurfacedRefs: new Set<string>(),
         capacitySurfaceCounter: 0,
@@ -208,6 +209,7 @@ export function resetSessionState(state: SessionState): void {
     state.overflowEventThisStep = false
     state.lastOverflowProjection = undefined
     state.compactionMisconfigWarned = false
+    state.overflowMarginConfigWarned = false
     // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
     state.manageableListSurfacedRefs = new Set<string>()
     state.capacitySurfaceCounter = 0
