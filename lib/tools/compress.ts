@@ -9,7 +9,7 @@ import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
-import { getDisplayCeiling, isMessageCompacted } from "../shared-utils"
+import { getDisplayCeiling, getEffectiveInputBoundary, isMessageCompacted } from "../shared-utils"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
@@ -376,10 +376,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
                 const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
-                // Estimate remaining before compaction after this operation
-                const usable = state.contextAwareness.usableCapacity ?? contextLimit
-                const approxRemaining = Math.max(0, usable - approxNewTokens)
-                compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
+                // Estimate remaining before the effective input boundary after this operation.
+                const boundary = getEffectiveInputBoundary(state, config) ?? contextLimit
+                const approxRemaining = Math.max(0, boundary - approxNewTokens)
+                compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before model input limit) — was ~${prevPct}%`
 
                 // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
                 // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate)

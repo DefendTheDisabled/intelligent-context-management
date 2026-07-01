@@ -72,7 +72,7 @@ export function buildOverflowReplacementNotice(
 ): string {
     const withheld = `~${formatTokenCount(entry.estimatedTokens)}`
     if (entry.tier === "rerun-safe") {
-        return `[ICM removed this tool output — including it would have made the request too large to send]
+        return `[ICM withheld this tool output — including it would have pushed your request past the model input limit]
 The call ran and its full output is saved in your harness's session storage.
 Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
 To get it back, run the same call again once there is room — a file read or search returns the same result. You can also run it for just the part you need (a smaller line range, a narrower search), or keep working without it.`
@@ -82,16 +82,16 @@ To get it back, run the same call again once there is room — a file read or se
         const recovery =
             entry.tool === "task"
                 ? "read the subagent's last message via session tools"
-                : "read the saved output from your harness's session storage"
-        return `[ICM removed this tool output — including it would have made the request too large to send]
+                : "read the saved copy from session storage"
+        return `[ICM withheld this tool output — including it would have pushed your request past the model input limit]
 The ${operation} ran and its full output is saved in your harness's session storage.
 Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
-Do not re-run this to recover it — running it again may repeat state changes or duplicate completed work. To see its output, ${recovery}, or keep working without it.`
+Do not re-run this to recover it — it changed state or may duplicate completed work. To see its output, ${recovery}, or keep working without it.`
     }
-    return `[ICM removed this tool output — including it would have made the request too large to send]
+    return `[ICM withheld this tool output — including it would have pushed your request past the model input limit]
 The command ran and its full output is saved in your harness's session storage.
 Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
-To get it back, run the command again once there is room — but read the command first (shown above): unlike a file read, running it again may return a different result or change something. Or read its saved output from your harness's session storage, or keep working without it.`
+Before re-running to recover it, read the command (shown above): unlike a file read, running it again may return a different result or change something. If in doubt, read its saved output from session storage instead, or keep working without it.`
 }
 
 export function buildOverflowDirectiveText(state: SessionState, config: PluginConfig): string {
@@ -107,7 +107,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         lines.push(`· ${entry.tool} (call ${callID}) ~${formatTokenCount(entry.estimatedTokens)}`)
         if (entry.estimatedTokens > veryLargeThreshold) {
             veryLargeLines.push(
-                `${entry.tool} (call ${callID}) is very large (~${formatTokenCount(entry.estimatedTokens)}, over half your context) — bring back only the part you need rather than the whole output.`,
+                `${entry.tool} (call ${callID}) is very large (~${formatTokenCount(entry.estimatedTokens)}, over half the model input limit) — bring back only the part you need rather than the whole output.`,
             )
         }
     }
@@ -120,22 +120,33 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
             projection.eligibleCount > projection.withheldCount
         ) {
             lines.push(
-                `${projection.withheldCount} of ${projection.eligibleCount} burst outputs withheld; the remainder are still present and may keep the request near the limit.`,
+                `${projection.withheldCount} of ${projection.eligibleCount} recent outputs withheld; the remainder are still present and may keep the request near the model input limit.`,
             )
         }
     } else {
-        lines.push("· Output details unavailable in ICM metadata; check the in-place notices.")
+        lines.push(
+            "· No text tool output was withheld. Non-withholdable content may still be present; check any user-facing warning for the cause.",
+        )
     }
 
-    const headroom = state.lastOverflowProjection
-        ? Math.max(0, state.lastOverflowProjection.headroomAfter)
-        : 0
-    return `OVERFLOW-THRESHOLD. A burst of tool output would have made your next request too large to send — enough to trigger a native compaction or exceed the model's input limit. ICM withheld the output(s) below so the request could go through; each call ran and its output is saved in your harness's session storage:
+    const headroom = state.lastOverflowProjection?.headroomAfter ?? 0
+    const hasWithheld = state.overflowWithheldCallIds.size > 0
+    const opening = hasWithheld
+        ? "ICM withheld the output(s) below so the request goes through; each call ran and its full output is saved in your harness's session storage:"
+        : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
+    const headroomLine =
+        headroom >= 0
+            ? `Your next request is now ~${formatTokenCount(headroom)} under the model input limit.`
+            : `Your next request is still ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
+    const recoverLine = hasWithheld
+        ? "What to do with the withheld output(s) is your call:"
+        : "What to do next is your call:"
+    return `OVERFLOW-THRESHOLD. Your next request would have exceeded the model input limit — the hard ceiling past which a request cannot be sent. ${opening}
 
 ${lines.join("\n")}
 
-Your next request is now ~${formatTokenCount(headroom)} under the limit. What to do with the withheld output(s) is your call:
-• To bring one back: running a file read or search again returns the same output; for a command, read it first (shown in its tool call), since running it again may return a different result or change something. A large output may not fit until you free room (extract-distill, compress, or prune) — how much to free, and whether to leave yourself room to keep working, is your judgment.
+${headroomLine} ${recoverLine}
+• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.
 • Or keep working without it.
 
 Management tools are licensed and the eligible items are shown.`
@@ -497,7 +508,8 @@ function buildOverflowWarnings(
     const warnings: OverflowWarning[] = [
         {
             kind: "prevention-failed",
-            message: "Overflow protection could not reduce this request below the effective input boundary.",
+            message:
+                "[ICM] Overflow protection could not reduce this request below the model input limit; the non-withholdable content alone exceeds it.",
         },
     ]
     const breachTokens = Math.max(0, projectedTokens - effectiveBoundary)
@@ -507,7 +519,7 @@ function buildOverflowWarnings(
         warnings.push({
             kind: "attachment-overflow",
             message:
-                "An attachment-bearing tool output is contributing to overflow; attachment outputs cannot be withheld by text replacement.",
+                "[ICM] An oversized attachment output (image/PDF) is pushing this request toward the model input limit; attachments cannot be withheld, and may cause the model input limit to be exceeded.",
         })
     }
     return warnings

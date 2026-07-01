@@ -8,7 +8,7 @@ import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { countTokens, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { formatTokenCount as formatTokens } from "../ui/utils"
-import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
+import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { sendDistillNotification } from "../ui/notification"
 import { loadPrompt } from "../prompts"
@@ -515,9 +515,9 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
                 const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
                 const prevPct = state.contextAwareness.lastUsagePct ?? 0
-                const usable = state.contextAwareness.usableCapacity ?? contextLimit
-                const approxRemaining = Math.max(0, usable - approxNewTokens)
-                result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
+                const boundary = getEffectiveInputBoundary(state, config) ?? contextLimit
+                const approxRemaining = Math.max(0, boundary - approxNewTokens)
+                result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before model input limit) — was ~${prevPct}%`
 
                 // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
                 // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate)

@@ -9,7 +9,7 @@ import {
     formatPositionHint,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
-import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
+import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { exitManagementPhase } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
 import { buildOverflowDirectiveText } from "./overflow-protection"
@@ -30,18 +30,20 @@ const getThresholdPct = (state: SessionState): number => {
     return Math.round((state.contextAwareness.lastTokenCount / usable) * 100)
 }
 
-// Compute remaining usable tokens before auto-compaction may trigger.
-// Uses usableCapacity (contextLimit - output budget) as the ceiling.
-export const getRemainingBeforeCompaction = (state: SessionState): number | null => {
+// Compute remaining tokens before the effective input boundary ICM is protecting.
+export const getRemainingBeforeCompaction = (
+    state: SessionState,
+    config: PluginConfig,
+): number | null => {
     if (state.contextAwareness.lastTokenCount === null) return null
-    const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit
-    if (!usable || usable === 0) return null
-    return Math.max(0, usable - state.contextAwareness.lastTokenCount)
+    const boundary = getEffectiveInputBoundary(state, config)
+    if (!boundary || boundary === 0) return null
+    return Math.max(0, boundary - state.contextAwareness.lastTokenCount)
 }
 
-// Format the "before compaction" suffix for context status strings.
-const formatCompactionSuffix = (state: SessionState): string => {
-    const remaining = getRemainingBeforeCompaction(state)
+// Format the boundary-headroom suffix for context status strings.
+const formatCompactionSuffix = (state: SessionState, config: PluginConfig): string => {
+    const remaining = getRemainingBeforeCompaction(state, config)
     if (remaining === null) return ""
     // Track the multi-step hold (CP-ICM-sticky-baseline-accounting): the one-shot flag clears
     // after step 1, but the held estimate persists across the hold — keep the caveat while held.
@@ -49,7 +51,7 @@ const formatCompactionSuffix = (state: SessionState): string => {
         state.lastStepHadManagementTool ||
         (state.contextAwareness.postManagementBaseline?.active ?? false)
     const estimateNote = isEstimate ? ", post-management estimate" : ""
-    return ` | ~${formatTokenCount(remaining)} before compaction${estimateNote}`
+    return ` | ~${formatTokenCount(remaining)} before model input limit${estimateNote}`
 }
 
 // Build context status string. Uses displayPct (display ceiling: limit.input || contextLimit)
@@ -77,7 +79,7 @@ const buildContextStatus = (
     // Display ceiling (limit.input || contextLimit) so used/limit/% is coherent for input-limited
     // models (e.g. 84K/258K (33%), not 84K/400K (33%)) — CP-ICM-displaypct-input-ceiling.
     const limit = formatTokenCount(getDisplayCeiling(state))
-    const compactionSuffix = formatCompactionSuffix(state)
+    const compactionSuffix = formatCompactionSuffix(state, config)
     const advisoryThreshold = config.contextAwareness.thresholds.advisory
 
     // M2 (CP-ICM-injection-redesign): phase state is owned solely by the byte-stable phase
@@ -96,7 +98,7 @@ const buildContextStatus = (
         }
         if (!state.contextAwareness.criticalShown) {
             state.contextAwareness.criticalShown = true
-            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — near usable context limit. If auto-compaction triggers, some earlier detail will be summarized by the system (some detail may be lost). If you want specific material preserved verbatim, consider whether any completed work can be distilled or compressed now. Otherwise, continue with your task.]`
+            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — approaching the model input limit (the hard ceiling past which a request cannot be sent). Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]`
         }
         // Near-limit already shown this crossing — just show status
         return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
@@ -125,12 +127,12 @@ const buildContextStatus = (
         !state.contextAwareness.advisoryShown
     ) {
         state.contextAwareness.advisoryShown = true
-        const remaining = getRemainingBeforeCompaction(state)
+        const remaining = getRemainingBeforeCompaction(state, config)
         const remainingStr =
             remaining !== null
                 ? formatTokenCount(remaining)
                 : formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context approaching advisory threshold. Remaining usable capacity: ${remainingStr} tokens. Auto-compaction may occur when usable capacity is exhausted, replacing older content with a lossy representation. Consider whether context allocation serves your current goals.]`
+        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context approaching the advisory threshold. Remaining before the model input limit: ~${remainingStr} tokens (a hard ceiling — a request that reaches it cannot be sent). Consider whether your current context allocation serves your goals.]`
     }
 
     return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`

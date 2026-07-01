@@ -1,6 +1,6 @@
 ## In-Session Reset
 
-In-session reset is the alternative to starting a new session or auto-compaction. Your context
+In-session reset is the alternative to starting a new session. Your context
 is high-signal — the result of multiple optimization cycles — but must be reduced to continue
 working. Everything managed during reset remains indexed in SAMS for retrieval. Content moves
 from active context to indexed retrieval — a transition in access modality, not permanent loss.

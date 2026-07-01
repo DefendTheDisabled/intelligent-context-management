@@ -6,12 +6,12 @@ import { syncToolCache } from "../state/tool-cache"
 import { PruneReason, sendPruneNotification } from "../ui/notification"
 import { formatPruningResultForTool } from "../ui/utils"
 import { ensureSessionInitialized } from "../state"
-import { getLastUserMessage, getDisplayCeiling } from "../shared-utils"
+import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { calculateTokensSaved, getCurrentParams } from "../token-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
-import { formatTokenCount, getRemainingBeforeCompaction } from "../messages/inject"
+import { formatTokenCount } from "../messages/inject"
 
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
@@ -216,10 +216,10 @@ export async function executePruneOperation(
         // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
         const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
         const prevPct = state.contextAwareness.lastUsagePct ?? 0
-        // Estimate remaining before compaction after this operation
-        const usable = state.contextAwareness.usableCapacity ?? contextLimit
-        const approxRemaining = Math.max(0, usable - approxNewTokens)
-        result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before compaction) — was ~${prevPct}%`
+        // Estimate remaining before the effective input boundary after this operation.
+        const boundary = getEffectiveInputBoundary(state, config) ?? contextLimit
+        const approxRemaining = Math.max(0, boundary - approxNewTokens)
+        result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before model input limit) — was ~${prevPct}%`
 
         // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
         // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate —
