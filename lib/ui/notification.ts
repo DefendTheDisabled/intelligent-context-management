@@ -20,7 +20,8 @@ export const PRUNE_REASON_LABELS: Record<PruneReason, string> = {
 }
 
 function buildMinimalMessage(
-    state: SessionState,
+    outputCount: number,
+    plannedTokens: number,
     reason: PruneReason | undefined,
     distillation: string[] | undefined,
     showDistillation: boolean,
@@ -30,7 +31,7 @@ function buildMinimalMessage(
         extractedTokens > 0 ? ` (distilled ${formatTokenCount(extractedTokens)})` : ""
     const reasonSuffix = reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
     let message =
-        formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter) +
+        `▣ ICM | Queued prune (${outputCount} ${outputCount === 1 ? "output" : "outputs"}, ~${formatTokenCount(plannedTokens)} planned)` +
         reasonSuffix +
         extractedSuffix
 
@@ -38,7 +39,7 @@ function buildMinimalMessage(
 }
 
 function buildDetailedMessage(
-    state: SessionState,
+    plannedTokens: number,
     reason: PruneReason | undefined,
     prunedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
@@ -46,16 +47,16 @@ function buildDetailedMessage(
     distillation: string[] | undefined,
     showDistillation: boolean,
 ): string {
-    let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+    const outputLabel = `${prunedToolIds.length} ${prunedToolIds.length === 1 ? "output" : "outputs"}`
+    let message = `▣ ICM | Queued prune (${outputLabel}, ~${formatTokenCount(plannedTokens)} planned)`
 
     if (prunedToolIds.length > 0) {
-        const manageTokenCounterStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
         const extractedTokens = countDistillationTokens(distillation)
         const extractedSuffix =
             extractedTokens > 0 ? `, distilled ${formatTokenCount(extractedTokens)}` : ""
         const reasonLabel =
             reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
-        message += `\n\n▣ Pruning (${manageTokenCounterStr}${extractedSuffix})${reasonLabel}`
+        message += `\n\n▣ Queued prune (${outputLabel}, ~${formatTokenCount(plannedTokens)} planned${extractedSuffix})${reasonLabel}`
 
         const itemLines = formatManagedItemsList(prunedToolIds, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")
@@ -108,6 +109,7 @@ export async function sendPruneNotification(
     sessionId: string,
     prunedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
+    plannedTokens: number,
     reason: PruneReason | undefined,
     params: any,
     workingDirectory: string,
@@ -126,9 +128,15 @@ export async function sendPruneNotification(
 
     const message =
         config.manageNotification === "minimal"
-            ? buildMinimalMessage(state, reason, distillation, showDistillation)
+            ? buildMinimalMessage(
+                  prunedToolIds.length,
+                  plannedTokens,
+                  reason,
+                  distillation,
+                  showDistillation,
+              )
             : buildDetailedMessage(
-                  state,
+                  plannedTokens,
                   reason,
                   prunedToolIds,
                   toolMetadata,
@@ -266,15 +274,15 @@ export async function sendDistillNotification(
         return false
     }
 
-    // The caller fires this before folding manageTokenCounter into totalManageTokens, so the
-    // top line still includes this operation's saved delta while the section shows before→after.
-    let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+    const plannedTokens = successes.reduce((sum, s) => sum + s.tokensSaved, 0)
+    const targetLabel = `${successes.length} ${successes.length === 1 ? "target" : "targets"}`
+    let message = `▣ ICM | Queued extract-distill (${targetLabel}, ~${formatTokenCount(plannedTokens)} planned)`
 
     if (config.manageNotification !== "minimal") {
         const beforeTotal = successes.reduce((sum, s) => sum + s.originalTokens, 0)
         const afterTotal = successes.reduce((sum, s) => sum + s.replacementTokens, 0)
         const distilledStr = `~${formatTokenCount(beforeTotal, false)} → ~${formatTokenCount(afterTotal)}`
-        message += `\n\n▣ Extract-distilling (${distilledStr})`
+        message += `\n\n▣ Queued extract-distill (${distilledStr} planned)`
         const itemLines = formatDistilledItemsList(successes, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")
     }

@@ -306,9 +306,9 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
 })
 
 // ================================================================
-// sendDistillNotification (T17, §1.3.8)
+// sendDistillNotification (queued planned-savings phrasing)
 // ================================================================
-describe("sendDistillNotification (T17, §1.3.8)", () => {
+describe("sendDistillNotification (queued planned-savings phrasing)", () => {
     const successes = [
         {
             ref: "msg0005-abc123",
@@ -353,7 +353,7 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
         assert.equal(r, false)
     })
 
-    it("detailed + chat → sendIgnoredMessage carrying before→after totals and items", async () => {
+    it("detailed + chat → sendIgnoredMessage carrying queued before→after totals and items", async () => {
         const state = createSessionState()
         state.stats.manageTokenCounter = 1700 // this op's delta (pre-fold), as the call site arranges
         let sent = ""
@@ -366,10 +366,10 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
             client as any, noopLogger, cfg as any, state, "ses", successes, new Map(), "", { agent: "build" },
         )
         assert.equal(r, true)
-        assert.match(sent, /Extract-distilling/, "carries the extract-distill toolbox line")
+        assert.match(sent, /Queued extract-distill/, "carries the queued extract-distill toolbox line")
         assert.match(
             sent,
-            /Extract-distilling \(~3\.4K → ~1\.7K tokens\)/,
+            /Queued extract-distill \(~3\.4K → ~1\.7K tokens planned\)/,
             "header carries summed before→after tokens",
         )
         assert.match(
@@ -382,9 +382,10 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
             /msg0006-def456 \(distillation only\): ~1K → ~700 tokens/,
             "second item carries before→after tokens",
         )
+        assert.doesNotMatch(sent, /Extract-distilling|saved total|tokens saved/)
     })
 
-    it("detailed + toast → showToast invoked with the ICM Extract-Distill title", async () => {
+    it("detailed + toast → showToast invoked with queued phrasing", async () => {
         const state = createSessionState()
         state.stats.manageTokenCounter = 3400
         let toast: any = null
@@ -399,7 +400,8 @@ describe("sendDistillNotification (T17, §1.3.8)", () => {
         assert.equal(r, true)
         assert.ok(toast)
         assert.equal(toast.title, "ICM: Extract-Distill Notification")
-        assert.match(toast.message, /Extract-distilling/)
+        assert.match(toast.message, /Queued extract-distill/)
+        assert.doesNotMatch(toast.message, /Extract-distilling|saved total|tokens saved/)
     })
 })
 

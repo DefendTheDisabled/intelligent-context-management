@@ -1,15 +1,20 @@
-import type { ToolParameterEntry, WithParts, ManageOriginSource } from "../state"
+import type { ToolParameterEntry, WithParts, ManageOrigin, ManageOriginSource } from "../state"
 import type { ManageToolContext } from "./types"
 import { syncToolCache } from "../state/tool-cache"
 import { PruneReason, sendPruneNotification } from "../ui/notification"
-import { formatPruningResultForTool } from "../ui/utils"
 import { ensureSessionInitialized } from "../state"
-import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
+import { getLastUserMessage } from "../shared-utils"
 import { saveSessionState } from "../state/persistence"
-import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { calculateTokensSaved, getCurrentParams } from "../token-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount } from "../messages/inject"
+import { stageOperation } from "../state/staged-queue"
+import {
+    buildQueuedProjectionLines,
+    formatInlineManagedTargets,
+    formatQueuedCompressSubsumptionNotes,
+    formatSupersessionNotes,
+} from "./queue-result"
 
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
@@ -67,6 +72,7 @@ export async function executePruneOperation(
 
     const validCallIds: string[] = []
     const skippedIds: string[] = []
+    const refsByCallID = new Map<string, string>()
 
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of validRefs) {
@@ -141,6 +147,9 @@ export async function executePruneOperation(
         }
 
         validCallIds.push(callId)
+        if (!refsByCallID.has(callId)) {
+            refsByCallID.set(callId, ref)
+        }
     }
 
     if (validCallIds.length === 0) {
@@ -154,7 +163,6 @@ export async function executePruneOperation(
     // At least one ID validated — mark as successful
     state.lastManagementSucceeded = true
     state.turnHadSuccessfulManagement = true
-    state.phaseHadManagementTool = true // H6: track for §3.6 cycle count
     logger.debug(`${toolName}: turnHadSuccessfulManagement set`, {
         lastUserMessageId: state.lastUserMessageId,
     })
@@ -162,10 +170,10 @@ export async function executePruneOperation(
     const pruneToolIds: string[] = validCallIds
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
     const originSource = toolName.toLowerCase() as ManageOriginSource
+    const origins = new Map<string, ManageOrigin>()
     for (const id of pruneToolIds) {
-        state.manage.toolIds.add(id)
         if (originMessageId) {
-            state.manage.origins.set(id, { source: originSource, originMessageId })
+            origins.set(id, { source: originSource, originMessageId })
         }
     }
 
@@ -180,7 +188,19 @@ export async function executePruneOperation(
     }
 
     const tokensSaved = calculateTokensSaved(state, messages, pruneToolIds)
-    state.stats.manageTokenCounter += tokensSaved
+    const staged = stageOperation(state, {
+        tool: "prune",
+        callIDs: pruneToolIds,
+        plannedDelta: tokensSaved,
+        origins,
+    })
+    logger.debug("Operation staged", {
+        tool: "prune",
+        seq: staged.operation.seq,
+        targets: pruneToolIds.length,
+        plannedTokens: tokensSaved,
+        superseded: staged.superseded.length,
+    })
 
     await sendPruneNotification(
         client,
@@ -190,46 +210,36 @@ export async function executePruneOperation(
         sessionId,
         pruneToolIds,
         toolMetadata,
+        tokensSaved,
         reason,
         currentParams,
         workingDirectory,
         distillation,
     )
 
-    state.stats.totalManageTokens += state.stats.manageTokenCounter
-    state.stats.manageTokenCounter = 0
     state.contextAwareness.lastManagementTimestamp = Date.now()
 
-    let result = formatPruningResultForTool(pruneToolIds, toolMetadata, workingDirectory)
+    const targetList = formatInlineManagedTargets(pruneToolIds, toolMetadata, workingDirectory)
+    const resultLines = [
+        `Queued prune for ${pruneToolIds.length} tool output(s): [${targetList}]`,
+        `Planned reduction: ~${formatTokenCount(tokensSaved)}.`,
+        ...buildQueuedProjectionLines(state, config),
+        ...formatSupersessionNotes(staged.superseded, refsByCallID),
+        ...formatQueuedCompressSubsumptionNotes(
+            state,
+            pruneToolIds.map((callID) => ({ ref: refsByCallID.get(callID) ?? callID, callID })),
+            "prune",
+        ),
+    ]
     if (skippedIds.length > 0) {
-        result += `\n\nNote: ${skippedIds.length} IDs were skipped (invalid, protected, or missing metadata): ${skippedIds.join(", ")}`
+        resultLines.push(
+            `Note: ${skippedIds.length} IDs were skipped (invalid, protected, or missing metadata): ${skippedIds.join(", ")}`,
+        )
     }
 
-    // Post-operation utilization feedback — gives agent a stopping signal
-    const lastTokens = state.contextAwareness.lastTokenCount
-    const contextLimit = state.modelContextLimit
-    if (lastTokens !== null && contextLimit && contextLimit > 0) {
-        const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
-        // Display ceiling (limit.input || contextLimit) — must match updateContextUsage so the
-        // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
-        const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
-        const prevPct = state.contextAwareness.lastUsagePct ?? 0
-        // Estimate remaining before the effective input boundary after this operation.
-        const boundary = getEffectiveInputBoundary(state, config) ?? contextLimit
-        const approxRemaining = Math.max(0, boundary - approxNewTokens)
-        result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before model input limit) — was ~${prevPct}%`
+    const result = resultLines.join("\n")
 
-        // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
-        // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate —
-        // the 2026-02-15 turn-lag compensation) AND records the management-step assistant
-        // as the provenance anchor so a stale post-abort scan cannot resurface the
-        // pre-prune count across the turn boundary.
-        armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
-    }
-
-    // Persist AFTER arming (HIGH-1 atomicity, §2.6): the single direct save snapshots both
-    // the prune decision and the baseline, so a restart after the tool returns but before
-    // the next transform flush cannot lose the baseline and reproduce the stale-scan bug.
+    // Persist the staging mutation directly; staged records themselves are process-local and not serialized.
     saveSessionState(state, logger).catch((err) =>
         logger.error("Failed to persist state", { error: err.message }),
     )

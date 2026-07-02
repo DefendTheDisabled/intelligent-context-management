@@ -1,17 +1,22 @@
 import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
-import type { WithParts, ManageOriginSource, ToolParameterEntry } from "../state"
+import type { WithParts, ManageOrigin, ToolParameterEntry } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { syncToolCache } from "../state/tool-cache"
 import { saveSessionState } from "../state/persistence"
-import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { countTokens, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { formatTokenCount as formatTokens } from "../ui/utils"
-import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
+import { getLastUserMessage } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { sendDistillNotification } from "../ui/notification"
 import { loadPrompt } from "../prompts"
+import { stageOperation } from "../state/staged-queue"
+import {
+    buildQueuedProjectionLines,
+    formatQueuedCompressSubsumptionNotes,
+    formatSupersessionNotes,
+} from "./queue-result"
 
 const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
 
@@ -163,6 +168,7 @@ interface TargetSuccess {
     ref: string
     callID: string
     description: string
+    replacementText: string
     tokensSaved: number
     originalTokens: number
     replacementTokens: number
@@ -250,6 +256,9 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             const successes: TargetSuccess[] = []
             const failures: TargetFailure[] = []
             let totalTokensSaved = 0
+            const refsByCallID = new Map<string, string>()
+            const stagedSuperseded: ReturnType<typeof stageOperation>["superseded"] = []
+            const originMessageId = getLastUserMessage(messages)?.info.id || ""
 
             for (const target of args.targets) {
                 const ref = target.id
@@ -394,22 +403,9 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // Estimate token savings
                 const originalTokens = countTokens(originalContent)
                 const replacementTokens = countTokens(replacementText)
-                const saved = Math.max(0, originalTokens - replacementTokens)
+                const saved = originalTokens - replacementTokens
                 totalTokensSaved += saved
-
-                // Store replacement for application in message transform
-                state.extractDistillReplacements.set(callID, replacementText)
-
-                // Mark as managed — add to manage.toolIds so the item won't
-                // appear in future manageable-items lists
-                state.manage.toolIds.add(callID)
-                const originMessageId = getLastUserMessage(messages)?.info.id || ""
-                if (originMessageId) {
-                    state.manage.origins.set(callID, {
-                        source: "extract-distill" as ManageOriginSource,
-                        originMessageId,
-                    })
-                }
+                refsByCallID.set(callID, ref)
 
                 // Build description for result
                 let description = ""
@@ -425,6 +421,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     ref,
                     callID,
                     description,
+                    replacementText,
                     tokensSaved: saved,
                     originalTokens,
                     replacementTokens,
@@ -444,19 +441,39 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             if (successes.length > 0) {
                 state.lastManagementSucceeded = true
                 state.turnHadSuccessfulManagement = true
-                state.phaseHadManagementTool = true // H6: track for §3.6 cycle count
                 logger.debug("Extract-distill: turnHadSuccessfulManagement set", {
                     lastUserMessageId: state.lastUserMessageId,
                 })
+
+                for (const s of successes) {
+                    const origins = new Map<string, ManageOrigin>()
+                    if (originMessageId) {
+                        origins.set(s.callID, {
+                            source: "extract-distill",
+                            originMessageId,
+                        })
+                    }
+                    const staged = stageOperation(state, {
+                        tool: "extract-distill",
+                        callID: s.callID,
+                        replacementText: s.replacementText,
+                        originalTokens: s.originalTokens,
+                        replacementTokens: s.replacementTokens,
+                        plannedDelta: s.tokensSaved,
+                        origins,
+                    })
+                    stagedSuperseded.push(...staged.superseded)
+                    logger.debug("Operation staged", {
+                        tool: "extract-distill",
+                        seq: staged.operation.seq,
+                        callID: s.callID,
+                        plannedTokens: s.tokensSaved,
+                        superseded: staged.superseded.length,
+                    })
+                }
             }
 
-            // Update stats
-            state.stats.manageTokenCounter += totalTokensSaved
-
-            // Toolbox output (§1.3.8): extract-distill emitted NO notification before, so its use
-            // was invisible in the TUI. Surface the (already-accurate, §1.3.7) token delta here —
-            // parity with prune/compress — while manageTokenCounter still holds THIS op's saving,
-            // before the fold below. Reuses the shared notification config (no new key).
+            // Toolbox output: surface the validated queued plan in the user-visible channel.
             if (successes.length > 0) {
                 const distillToolMetadata = new Map<string, ToolParameterEntry>()
                 for (const s of successes) {
@@ -477,56 +494,37 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 )
             }
 
-            state.stats.totalManageTokens += state.stats.manageTokenCounter
-            state.stats.manageTokenCounter = 0
             state.contextAwareness.lastManagementTimestamp = Date.now()
 
             // Build result string
             let result: string
-            if (failures.length === 0) {
-                // All targets succeeded
-                result = `Extract-distill applied to ${successes.length} target(s):`
+            if (successes.length > 0) {
+                result = `Queued extract-distill for ${successes.length} target(s):`
                 for (const s of successes) {
-                    result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)}`
+                    result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)} planned`
                 }
-            } else if (successes.length === 0) {
-                // All targets failed
+
+                for (const f of failures) {
+                    result += `\nFailed: ${f.message}`
+                }
+
+                result += `\nPlanned reduction: ~${formatTokenCount(totalTokensSaved)}.`
+                result += `\n${buildQueuedProjectionLines(state, config).join("\n")}`
+                const notes = [
+                    ...formatSupersessionNotes(stagedSuperseded, refsByCallID),
+                    ...formatQueuedCompressSubsumptionNotes(state, successes, "extract-distill"),
+                ]
+                if (notes.length > 0) {
+                    result += `\n${notes.join("\n")}`
+                }
+            } else {
                 result = `Extract-distill failed for all targets:`
                 for (const f of failures) {
                     result += `\nFailed: ${f.message}`
                 }
-            } else {
-                // Partial success
-                result = `Extract-distill partial result:`
-                for (const s of successes) {
-                    result += `\nApplied: ${s.ref} (${s.description})`
-                }
-                for (const f of failures) {
-                    result += `\nFailed: ${f.message}`
-                }
             }
 
-            // Post-operation utilization feedback (matches prune-shared.ts pattern)
-            const lastTokens = state.contextAwareness.lastTokenCount
-            const contextLimit = state.modelContextLimit
-            if (lastTokens !== null && contextLimit && contextLimit > 0 && successes.length > 0) {
-                const approxNewTokens = Math.max(0, lastTokens - totalTokensSaved)
-                // Display ceiling (limit.input || contextLimit) — must match updateContextUsage so the
-                // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
-                const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
-                const prevPct = state.contextAwareness.lastUsagePct ?? 0
-                const boundary = getEffectiveInputBoundary(state, config) ?? contextLimit
-                const approxRemaining = Math.max(0, boundary - approxNewTokens)
-                result += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before model input limit) — was ~${prevPct}%`
-
-                // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
-                // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate)
-                // AND records the management-step assistant as the provenance anchor.
-                armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
-            }
-
-            // Persist AFTER arming (HIGH-1 atomicity, §2.6): one direct save snapshots both
-            // the extract-distill decision and the baseline.
+            // Persist the staging mutation directly; staged records themselves are process-local and not serialized.
             saveSessionState(state, logger).catch((err) =>
                 logger.error("Failed to persist state", { error: err.message }),
             )
