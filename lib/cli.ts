@@ -5,6 +5,7 @@ const USAGE = `Usage: icm <command> [args]
 Commands:
   init-management        Enter management phase
   promote <ref> [...]    Promote protected items for this management phase
+  queue-clear [tool]     Clear queued management operations
   reset                  Initiate in-session reset`
 
 interface IpcResponse {

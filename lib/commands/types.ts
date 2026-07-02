@@ -3,4 +3,4 @@ export interface CommandResult {
     message: string
 }
 
-export const ICM_CLI_COMMANDS = ["init-management", "promote", "reset"] as const
+export const ICM_CLI_COMMANDS = ["init-management", "promote", "reset", "queue-clear"] as const
