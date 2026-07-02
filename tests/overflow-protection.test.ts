@@ -346,6 +346,21 @@ describe("applyOverflowProtection", () => {
         }
     })
 
+    it("withholds a cap-bounded subset of an oversized parallel read burst", () => {
+        const state = makeState(30_000, 50_000)
+        const burst = Array.from({ length: 20 }, (_, i) =>
+            toolPart(`call-burst-${i}`, "read", bigOutput(1_600)),
+        )
+        const msgs = messages(burst)
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.notEqual(result.outcome, "prevention-failed")
+        assert.ok(result.projectedAfter <= result.effectiveBoundary)
+        assert.equal(burst.filter((p) => state.overflowWithheldCallIds.has(p.callID)).length, 16)
+    })
+
     it("leaves an older parallel group untouched when a newer single read suffices", () => {
         const state = makeState(45_500, 50_000)
         const burst = Array.from({ length: 4 }, (_, i) =>
@@ -365,6 +380,50 @@ describe("applyOverflowProtection", () => {
         for (let i = 0; i < burst.length; i++) {
             assert.equal(state.overflowWithheldCallIds.has(`call-burst-${i}`), false)
         }
+    })
+
+    it("prefers the newest sufficient group over a smaller older sufficient group", () => {
+        const state = makeState(45_500, 50_000)
+        const lone = toolPart("call-lone", "read", bigOutput(3_000))
+        const burst = Array.from({ length: 4 }, (_, i) =>
+            toolPart(`call-burst-new-${i}`, "read", bigOutput(2_500)),
+        )
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-lone", [lone]),
+            assistantMessage("a-burst-new", burst),
+            assistantWithTokenReading("a-anchor", 45_500),
+        ]
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-lone"), false)
+        for (let i = 0; i < burst.length; i++) {
+            assert.equal(state.overflowWithheldCallIds.has(`call-burst-new-${i}`), true)
+        }
+    })
+
+    it("deprioritizes trivial groups when accumulating insufficient groups", () => {
+        const state = makeState(55_000, 50_000)
+        const olderNontrivial = toolPart("call-nontrivial", "read", bigOutput(3_000))
+        const newerTrivial = toolPart("call-trivial", "read", bigOutput(50))
+        const cfg = makeConfig({
+            overflowProtection: overflowConfig({
+                deprioritizeBelowTokens: 1_000,
+                maxWithheldOutputs: 1,
+            }),
+        })
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-nontrivial", [olderNontrivial]),
+            assistantMessage("a-trivial", [newerTrivial]),
+            assistantWithTokenReading("a-anchor", 55_000),
+        ]
+
+        applyOverflowProtection(state, noopLogger, cfg, msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-nontrivial"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-trivial"), false)
     })
 
     it("withholds newest pre-anchor reads first within the reproducible tier", () => {
@@ -480,6 +539,26 @@ describe("applyOverflowProtection", () => {
 
         assert.equal(result.outcome, "prevention-failed")
         assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
+        assert.deepEqual(result.warnings.map((w) => w.kind), [
+            "prevention-failed",
+            "attachment-overflow",
+        ])
+    })
+
+    it("returns an attachment-overflow warning for pre-anchor attachments within reach", () => {
+        const state = makeState(50_500, 50_000)
+        const attachmentPart = toolPart("call-old-attachment", "read", "", {
+            attachments: [{ type: "file", mime: "image/png", url: "file://old-image.png" }],
+        })
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-old-attachment", [attachmentPart]),
+            assistantWithTokenReading("a-anchor", 50_500),
+        ]
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.outcome, "prevention-failed")
         assert.deepEqual(result.warnings.map((w) => w.kind), [
             "prevention-failed",
             "attachment-overflow",
