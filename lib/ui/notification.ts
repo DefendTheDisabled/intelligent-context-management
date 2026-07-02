@@ -188,11 +188,14 @@ export async function sendCompressNotification(
     }
 
     let message: string
+    const plannedTokens =
+        removedTokens === null ? summaryTokens : Math.max(0, removedTokens - summaryTokens)
+    const itemLabel = `${messageIds.length} ${messageIds.length === 1 ? "message" : "messages"}`
 
     if (config.manageNotification === "minimal") {
-        message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+        message = `▣ ICM | Queued compress (${itemLabel}, ~${formatTokenCount(plannedTokens)} planned)`
     } else {
-        message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+        message = `▣ ICM | Queued compress (${itemLabel}, ~${formatTokenCount(plannedTokens)} planned)`
 
         const progressBar = formatProgressBar(
             totalMessages,
@@ -204,13 +207,13 @@ export async function sendCompressNotification(
             removedTokens === null
                 ? `~${formatTokenCount(summaryTokens)}`
                 : `~${formatTokenCount(removedTokens, false)} → ~${formatTokenCount(summaryTokens)}`
-        message += `\n\n▣ Compressing (${headerTokens}) ${progressBar}`
+        message += `\n\n▣ Queued compress (${headerTokens} planned) ${progressBar}`
         message += `\n→ Topic: ${topic}`
         message += `\n→ Items: ${messageIds.length} messages`
         if (toolIds.length > 0) {
-            message += ` and ${toolIds.length} tools condensed`
+            message += ` and ${toolIds.length} tools queued`
         } else {
-            message += ` condensed`
+            message += ` queued`
         }
         if (preservedCount > 0) {
             message += `; ${preservedCount} ${preservedCount === 1 ? "tool" : "tools"} preserved`

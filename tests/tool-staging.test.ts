@@ -3,8 +3,10 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createDistillTool } from "../lib/tools/distill.js"
+import { createCompressTool } from "../lib/tools/compress.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
+import { countTokens } from "../lib/token-utils.js"
 
 const noopLogger: any = {
     info() {},
@@ -75,13 +77,13 @@ function userMessage(): any {
     }
 }
 
-function assistantMessage(parts: any[]): any {
+function assistantMessage(parts: any[], id = "a1", created = 200): any {
     return {
         info: {
-            id: "a1",
+            id,
             sessionID: "ses_tool_staging",
             role: "assistant",
-            time: { created: 200 },
+            time: { created },
         },
         parts,
     }
@@ -106,6 +108,17 @@ function makeState(callID = "call-read", ref = "msg0001-read01", tool = "read"):
         tokenCount: 200,
     })
     return state
+}
+
+function addManageable(state: any, callID: string, ref: string, tool = "read"): void {
+    state.manageableIdMap.set(ref, callID)
+    state.toolParameters.set(callID, {
+        tool,
+        parameters: { filePath: `${callID}.txt` },
+        status: "completed",
+        step: 0,
+        tokenCount: 200,
+    })
 }
 
 function makeClient(messages: any[], capture: { prompts: string[] }): any {
@@ -163,6 +176,37 @@ async function runDistill(
         { sessionID: null as any },
     )
     return { result, capture }
+}
+
+async function runCompress(
+    state: any,
+    messages: any[],
+    config = makeConfig(),
+    args: any = {
+        topic: "Range Summary",
+        content: { startId: "msg0001", endId: "msg0002", summary: "short summary" },
+    },
+    preserve?: string[],
+) {
+    const capture = { prompts: [] as string[] }
+    const client = makeClient(messages, capture)
+    const tool = createCompressTool(context(state, client, config)) as any
+    const result = await tool.execute(
+        preserve === undefined ? args : { ...args, preserve },
+        { sessionID: null as any, ask: async () => {} },
+    )
+    return { result, capture }
+}
+
+function compressMessages(
+    firstTools: any | any[] = toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
+): any[] {
+    const toolParts = Array.isArray(firstTools) ? firstTools : [firstTools]
+    return [
+        userMessage(),
+        assistantMessage([text("first range message"), ...toolParts], "a1", 200),
+        assistantMessage([text("second range message")], "a2", 300),
+    ]
 }
 
 describe("prune tool staging", () => {
@@ -356,5 +400,190 @@ describe("extract-distill tool staging", () => {
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.extractDistillReplacements.size, 0)
         assert.equal(state.manage.toolIds.size, 0)
+    })
+})
+
+describe("compress tool staging", () => {
+    it("queues validated compress decisions without changing rendered context or arming baselines", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = compressMessages()
+        const before = rendered(state, messages, config)
+
+        const { result, capture } = await runCompress(state, messages, config)
+
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.stagedOps[0].tool, "compress")
+        const op = state.stagedOps[0] as any
+        assert.equal(op.anchorMessageId, "a1")
+        assert.equal(op.expandedSummary, "short summary")
+        assert.deepEqual(op.consumedBlockIds, [])
+        assert.deepEqual(op.manageableToolIds, ["call-read"])
+        assert.deepEqual(op.manageableMessageIds, ["a1", "a2"])
+        assert.equal(op.newSummaryTokens > countTokens(op.expandedSummary), true)
+        assert.equal(op.plannedDelta, op.liveRemoved - op.newSummaryTokens)
+        assert.equal(state.compressSummaries.length, 0)
+        assert.equal(state.manage.toolIds.has("call-read"), false)
+        assert.equal(state.manage.messageIds.size, 0)
+        assert.equal(rendered(state, messages, config), before)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.match(result, /^Queued compress for message range msg0001 to msg0002:/)
+        assert.match(result, /Planned reduction: ~\d+/)
+        assert.match(result, /Queue: 1 operations, ~\d+ planned\./)
+        assert.match(result, /Projected after execution:/)
+        assert.doesNotMatch(result, /Compressed \d+ messages|Context:/)
+        assert.match(capture.prompts[0], /Queued compress/)
+        assert.doesNotMatch(capture.prompts[0], /Compressing|saved total|tokens saved|condensed/)
+    })
+
+    it("uses staged-aware estimates for staged distill in range without mutating live state", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const rawOutput = "ORIGINAL OUTPUT ".repeat(200)
+        const messages = compressMessages(toolPart("call-read", "read", rawOutput))
+        const replacement = "[extract-distill output]\n\nDistilled:\nshort"
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-read",
+            replacementText: replacement,
+            originalTokens: countTokens(rawOutput),
+            replacementTokens: countTokens(replacement),
+            plannedDelta: countTokens(rawOutput) - countTokens(replacement),
+            origins: new Map(),
+        })
+
+        await runCompress(state, messages, config)
+
+        const compressOp = state.stagedOps.find((op: any) => op.tool === "compress") as any
+        assert.ok(compressOp)
+        assert.ok(
+            compressOp.liveRemoved < countTokens(rawOutput),
+            "staged distill replacement valued below raw output weight",
+        )
+        assert.equal(state.manage.toolIds.has("call-read"), false, "estimate does not mutate manage.toolIds")
+        assert.equal(
+            state.extractDistillReplacements.has("call-read"),
+            false,
+            "estimate does not mutate extractDistillReplacements",
+        )
+    })
+
+    it("surfaces rule 2 staged prune/distill subsumption notes", async () => {
+        const state = makeState()
+        addManageable(state, "call-other", "msg0001-otherr")
+        const config = makeConfig()
+        const messages = compressMessages([
+            toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
+            toolPart("call-other", "read", "OTHER OUTPUT ".repeat(200)),
+        ] as any)
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-read",
+            replacementText: "[extract-distill output]\n\nDistilled:\nshort",
+            originalTokens: 100,
+            replacementTokens: 10,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-other"],
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        const { result } = await runCompress(state, messages, config)
+
+        assert.match(result, /msg0001-read01 is queued for extract-distill and falls inside this range/)
+        assert.match(result, /msg0001-otherr is queued for prune and falls inside this range/)
+        assert.match(result, /the prune is redundant within the range/)
+    })
+
+    it("surfaces rule 3 concert and rule 8 preserved-prune notes", async () => {
+        const state = makeState()
+        addManageable(state, "call-other", "msg0001-otherr")
+        const config = makeConfig()
+        const messages = compressMessages([
+            toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
+            toolPart("call-other", "read", "OTHER OUTPUT ".repeat(200)),
+        ] as any)
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-read",
+            replacementText: "[extract-distill output]\n\nDistilled:\nshort",
+            originalTokens: 100,
+            replacementTokens: 10,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-other"],
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        const { result } = await runCompress(state, messages, config, undefined, [
+            "msg0001-read01",
+            "msg0001-otherr",
+        ])
+
+        assert.match(result, /preserved: queued extract-distill output for msg0001-read01 rides alongside the summary/)
+        assert.match(result, /preserved ref msg0001-otherr is queued for prune — it will render as a removal stub/)
+    })
+
+    it("rejects overlapping staged compress ranges with queue-clear guidance", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = compressMessages()
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a1",
+            expandedSummary: "prior summary",
+            consumedBlockIds: [],
+            manageableToolIds: [],
+            manageableMessageIds: ["a1"],
+            preserveCallIds: [],
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        await assert.rejects(
+            () => runCompress(state, messages, config),
+            /Overlaps a queued compress range.*icm queue-clear compress/,
+        )
+        assert.equal(state.stagedOps.length, 1, "overlap rejection does not stage a new op")
+    })
+
+    it("surfaces compress validation failures at queue time", async () => {
+        const state = makeState("call-task", "msg0001-task01", "task")
+        const config = makeConfig()
+        const protectedMessages = compressMessages(toolPart("call-task", "task", "protected"))
+        await assert.rejects(
+            () =>
+                runCompress(state, protectedMessages, config, {
+                    topic: "Protected Range",
+                    content: { startId: "msg0001", endId: "msg0001", summary: "summary" },
+                }),
+            /Nothing to compress in range/,
+        )
+
+        const badPlaceholderState = makeState()
+        const messages = compressMessages()
+        await assert.rejects(
+            () =>
+                runCompress(badPlaceholderState, messages, config, {
+                    topic: "Bad Placeholder",
+                    content: { startId: "msg0001", endId: "msg0002", summary: "bad (b99)" },
+                }),
+            /Unknown block placeholders|Invalid block placeholders/,
+        )
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(badPlaceholderState.stagedOps.length, 0)
     })
 })

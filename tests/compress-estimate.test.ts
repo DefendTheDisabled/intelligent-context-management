@@ -11,6 +11,7 @@ import { sendCompressNotification, sendDistillNotification } from "../lib/ui/not
 import { formatTokenCount, truncateMiddle } from "../lib/ui/utils.js"
 import { createSessionState } from "../lib/state/state.js"
 import { Logger } from "../lib/logger.js"
+import { stageOperation } from "../lib/state/staged-queue.js"
 
 // ================================================================
 // Fixtures (loose `any` — mirrors post-management-baseline.test.ts)
@@ -103,6 +104,40 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         assert.ok(
             r!.liveRemoved < countTokens(bigOutput),
             "original output not counted — distilled item valued as its replacement",
+        )
+    })
+
+    it("staged distill in range is valued through the staged overlay without mutating live state", () => {
+        const state = createSessionState()
+        const bigOutput = "ORIGINAL OUTPUT CONTENT ".repeat(80)
+        const replacement = "[extract-distill output]\n\nDistilled:\nshort"
+        const msgs = [
+            msg("m1", "assistant", 1000, [
+                toolPart("t1", "read", "completed", { filePath: "x" }, bigOutput),
+            ]),
+        ]
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "t1",
+            replacementText: replacement,
+            originalTokens: countTokens(bigOutput),
+            replacementTokens: countTokens(replacement),
+            plannedDelta: countTokens(bigOutput) - countTokens(replacement),
+            origins: new Map(),
+        })
+
+        const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
+
+        assert.ok(r)
+        assert.ok(
+            r!.liveRemoved < countTokens(bigOutput),
+            "staged replacement is counted instead of raw output",
+        )
+        assert.equal(state.manage.toolIds.has("t1"), false, "estimate does not mutate manage.toolIds")
+        assert.equal(
+            state.extractDistillReplacements.has("t1"),
+            false,
+            "estimate does not mutate extractDistillReplacements",
         )
     })
 
@@ -406,9 +441,9 @@ describe("sendDistillNotification (queued planned-savings phrasing)", () => {
 })
 
 // ================================================================
-// sendCompressNotification (output metrics — output token count + preserved count)
+// sendCompressNotification (queued planned-savings phrasing)
 // ================================================================
-describe("sendCompressNotification (output metrics)", () => {
+describe("sendCompressNotification (queued planned-savings phrasing)", () => {
     const baseCfg = {
         manageNotification: "detailed",
         manageNotificationType: "chat",
@@ -445,7 +480,7 @@ describe("sendCompressNotification (output metrics)", () => {
         assert.equal(called, false)
     })
 
-    it("detailed + chat → before→after header, Items counts, and preserved clause", async () => {
+    it("detailed + chat → queued before→after header, Items counts, and preserved clause", async () => {
         const state = createSessionState()
         const cap = { sent: "" }
         const r = await sendCompressNotification(
@@ -456,12 +491,13 @@ describe("sendCompressNotification (output metrics)", () => {
         assert.equal(r, true)
         assert.match(
             cap.sent,
-            /Compressing \(~2\.8K → ~1\.3K tokens\)/,
+            /Queued compress \(~2\.8K → ~1\.3K tokens planned\)/,
             "header shows before→after footprint",
         )
-        assert.match(cap.sent, /47 messages and 101 tools condensed/, "Items line with condensed counts")
+        assert.match(cap.sent, /47 messages and 101 tools queued/, "Items line with queued counts")
         assert.match(cap.sent, /; 3 tools preserved/, "preserved clause when > 0")
         assert.ok(!/→ Output:/.test(cap.sent), "redundant Output line removed")
+        assert.doesNotMatch(cap.sent, /Compressing|saved total|tokens saved|condensed/)
     })
 
     it("preservedCount 0 → no preserved clause; 1 → singular 'tool'", async () => {
@@ -493,7 +529,7 @@ describe("sendCompressNotification (output metrics)", () => {
         assert.match(capOn.sent, /→ Compression: THE_SUMMARY_BODY/, "summary shown when showCompression true")
         assert.match(
             capOn.sent,
-            /Compressing \(~1\.6K → ~800 tokens\)/,
+            /Queued compress \(~1\.6K → ~800 tokens planned\)/,
             "before→after header present with showCompression true",
         )
         assert.ok(!/→ Output:/.test(capOn.sent), "Output line removed with showCompression true")
@@ -506,7 +542,7 @@ describe("sendCompressNotification (output metrics)", () => {
         assert.ok(!/THE_SUMMARY_BODY/.test(capOff.sent), "summary text omitted when showCompression false")
         assert.match(
             capOff.sent,
-            /Compressing \(~1\.6K → ~800 tokens\)/,
+            /Queued compress \(~1\.6K → ~800 tokens planned\)/,
             "before→after header present without showCompression",
         )
         assert.ok(!/→ Output:/.test(capOff.sent), "Output line removed without showCompression")
@@ -521,7 +557,7 @@ describe("sendCompressNotification (output metrics)", () => {
         )
         assert.match(
             cap.sent,
-            /Compressing \(~800 tokens\)/,
+            /Queued compress \(~800 tokens planned\)/,
             "unknown before value falls back to after-only footprint",
         )
         assert.ok(!/→ ~800 tokens/.test(cap.sent), "fallback does not render a before→after arrow")

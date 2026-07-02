@@ -13,6 +13,9 @@ export interface QueueResultTarget {
 
 export type PrimaryQueueTool = "prune" | "extract-distill"
 
+const STAGED_COMPRESS_OVERLAP_GUIDANCE =
+    "Overlaps a queued compress range. Execute the queue first and compress the combined region referencing (bN), or re-queue one compress covering the union; to correct a staged compress, run `icm queue-clear compress` then re-queue."
+
 export function formatInlineManagedTargets(
     callIDs: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
@@ -57,6 +60,62 @@ export function formatQueuedCompressSubsumptionNotes(
     return notes
 }
 
+export function validateNoStagedCompressOverlap(
+    state: SessionState,
+    manageableMessageIds: string[],
+): void {
+    const current = new Set(manageableMessageIds)
+    if (current.size === 0) {
+        return
+    }
+    for (const op of state.stagedOps) {
+        if (op.tool !== "compress") {
+            continue
+        }
+        if (op.manageableMessageIds.some((messageId) => current.has(messageId))) {
+            throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+        }
+    }
+}
+
+export function formatCompressCompositionNotes(
+    state: SessionState,
+    manageableToolIds: string[],
+    preserveCallIds: Set<string>,
+): string[] {
+    const notes: string[] = []
+    const candidateIds = new Set([...manageableToolIds, ...preserveCallIds])
+    for (const callID of candidateIds) {
+        if (!state.stagedPrimaryTargets.has(callID)) {
+            continue
+        }
+        const ref = refForCallID(state, callID)
+        const tool = stagedPrimaryToolFor(state, callID)
+        if (tool === null) {
+            continue
+        }
+
+        if (tool === "extract-distill" && preserveCallIds.has(callID)) {
+            notes.push(`preserved: queued extract-distill output for ${ref} rides alongside the summary.`)
+            continue
+        }
+        if (tool === "prune" && preserveCallIds.has(callID)) {
+            notes.push(`preserved ref ${ref} is queued for prune — it will render as a removal stub.`)
+            continue
+        }
+        if (tool === "extract-distill") {
+            notes.push(
+                `Note: ${ref} is queued for extract-distill and falls inside this range — the range removal will subsume it; add it to preserve to keep the distilled output.`,
+            )
+        } else {
+            notes.push(
+                `Note: ${ref} is queued for prune and falls inside this range — the range removes it anyway; the prune is redundant within the range.`,
+            )
+        }
+    }
+    return notes
+}
+
 export function buildQueuedProjectionLines(
     state: SessionState,
     config: PluginConfig,
@@ -94,6 +153,30 @@ export function buildQueuedProjectionLines(
 
 function isInsideStagedCompressRange(ops: StagedOperation[], callID: string): boolean {
     return ops.some((op) => op.tool === "compress" && op.manageableToolIds.includes(callID))
+}
+
+function stagedPrimaryToolFor(
+    state: SessionState,
+    callID: string,
+): PrimaryQueueTool | null {
+    for (const op of state.stagedOps) {
+        if (op.tool === "prune" && op.callIDs.includes(callID)) {
+            return "prune"
+        }
+        if (op.tool === "extract-distill" && op.callID === callID) {
+            return "extract-distill"
+        }
+    }
+    return null
+}
+
+function refForCallID(state: SessionState, callID: string): string {
+    for (const [ref, mappedCallID] of state.manageableIdMap) {
+        if (mappedCallID === callID) {
+            return ref
+        }
+    }
+    return callID
 }
 
 function getOverManagementFloorTokens(

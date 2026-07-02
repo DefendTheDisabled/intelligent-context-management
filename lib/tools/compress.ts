@@ -5,18 +5,22 @@ import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
 import { saveSessionState } from "../state/persistence"
-import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
-import { getDisplayCeiling, getEffectiveInputBoundary, isMessageCompacted } from "../shared-utils"
+import { isMessageCompacted } from "../shared-utils"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
 import { Logger } from "../logger"
+import { stageOperation } from "../state/staged-queue"
+import {
+    buildQueuedProjectionLines,
+    formatCompressCompositionNotes,
+    validateNoStagedCompressOverlap,
+} from "./queue-result"
 import {
     addCompressedBlockHeader,
-    allocateBlockId,
     buildSearchContext,
     fetchSessionMessages,
     injectBlockPlaceholders,
@@ -24,10 +28,11 @@ import {
     resolveAnchorMessageId,
     resolveBoundaryIds,
     resolveRange,
-    upsertCompressedSummary,
     validateCompressArgs,
     validateSummaryPlaceholders,
 } from "./compress-utils"
+
+const PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE = 999999
 
 /**
  * Finds the tool name for a given callID within a message range.
@@ -244,20 +249,19 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 range.endReference,
             )
 
-            // 12. Allocate block ID
-            const blockId = allocateBlockId(state.compressSummaries)
-
-            // 13. Build final summary with header
-            const storedSummary = addCompressedBlockHeader(blockId, injected.expandedSummary)
+            validateNoStagedCompressOverlap(state, manageableMessageIds)
 
             // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
-            // This block runs BEFORE the state mutations (upsertCompressedSummary below, state.manage
-            // adds further down). All reads therefore precede mutation: consumed (bN) summaries are
-            // still present to count (HIGH-1), and the removed-message clone reflects pre-this-compress
-            // state. `lastTokens` is the last real API count — ICM's true current size — so only the
-            // removed-message delta is estimated (the dominant unchanged context lives in lastTokens).
+            // This block runs before staging. The staged summary stores expandedSummary only;
+            // execution allocates the real blockId and header/footer. Queue-time telemetry uses a
+            // placeholder blockId solely to approximate header/footer token overhead (D3).
             const lastTokens = state.contextAwareness.lastTokenCount
-            const newSummaryTokens = countTokens(storedSummary)
+            const newSummaryTokens = countTokens(
+                addCompressedBlockHeader(
+                    PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE,
+                    injected.expandedSummary,
+                ),
+            )
             const estimate = computeLiveRemoved(
                 state,
                 ctx.config,
@@ -286,33 +290,32 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     manageableTools: manageableToolIds.length,
                 })
             }
-
-            // 14. Upsert compressed summary
-            state.compressSummaries = upsertCompressedSummary(
-                state.compressSummaries,
-                blockId,
-                anchorMessageId,
-                storedSummary,
-                injected.consumedBlockIds,
+            const plannedDelta = liveRemoved === null ? 0 : liveRemoved - newSummaryTokens
+            const compositionNotes = formatCompressCompositionNotes(
+                state,
+                manageableToolIds,
+                preserveCallIds,
             )
-
-            // 15. Apply message/tool ID tracking to manage state (Set-based).
-            // Adding already-present IDs to a Set is idempotent. The estimate (computeLiveRemoved,
-            // above) already valued the live reduction via the real transform on a clone, so no
-            // de-dup id-filter is needed here — the transform reflects prior ops' stubs/removals.
-            for (const id of manageableToolIds) {
-                state.manage.toolIds.add(id)
-            }
-            for (const id of manageableMessageIds) {
-                state.manage.messageIds.add(id)
-            }
-
-            // Lifetime "tokens saved" total (clamped): a cumulative savings total should not tick
-            // negative on a growth op (summary > removed). The signed post-op estimate below still
-            // surfaces growth (HIGH-4). Skipped on the degradation rung (liveRemoved === null).
-            if (liveRemoved !== null) {
-                state.stats.manageTokenCounter += computeLifetimeCredit(liveRemoved, newSummaryTokens)
-            }
+            const staged = stageOperation(state, {
+                tool: "compress",
+                anchorMessageId,
+                expandedSummary: injected.expandedSummary,
+                consumedBlockIds: injected.consumedBlockIds,
+                manageableToolIds,
+                manageableMessageIds,
+                preserveCallIds: [...preserveCallIds],
+                newSummaryTokens,
+                liveRemoved,
+                plannedDelta,
+                origins: new Map(),
+            })
+            logger.debug("Operation staged", {
+                tool: "compress",
+                seq: staged.operation.seq,
+                messages: manageableMessageIds.length,
+                tools: manageableToolIds.length,
+                plannedTokens: plannedDelta,
+            })
 
             // Construct raw-index result objects for notification
             const rawStartResult = {
@@ -344,12 +347,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 currentParams,
             )
 
-            state.stats.totalManageTokens += state.stats.manageTokenCounter
-            state.stats.manageTokenCounter = 0
             state.contextAwareness.lastManagementTimestamp = Date.now()
             state.lastManagementSucceeded = true
             state.turnHadSuccessfulManagement = true
-            state.phaseHadManagementTool = true // H6: track for §3.6 cycle count
             logger.debug("compress: turnHadSuccessfulManagement set", {
                 lastUserMessageId: state.lastUserMessageId,
             })
@@ -358,38 +358,17 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
             // what was removed when the range contains protected/preserved/user messages.
             const messagesCompressed = manageableMessageIds.length
-            let compressResult = `Compressed ${messagesCompressed} messages (${manageableToolIds.length} tool calls) into summary. The content will be replaced with your summary.`
+            let compressResult = `Queued compress for message range ${compressArgs.content.startId} to ${compressArgs.content.endId}: ${messagesCompressed} message(s) (${manageableToolIds.length} tool call(s)) planned for summary replacement.`
             if (protectedToolIds.size > 0) {
                 compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
             }
-
-            // 16-17. ICM: Post-operation utilization feedback + turn-lag writeback.
-            // `lastTokens` was captured above (single capture block). Gated on liveRemoved !== null
-            // so the degradation rung skips the estimate + baseline entirely (next reading self-corrects).
-            const contextLimit = state.modelContextLimit
-            if (liveRemoved !== null && lastTokens !== null && contextLimit && contextLimit > 0) {
-                // Signed: when the new summary exceeds what it replaced, liveRemoved − newSummaryTokens
-                // < 0 ⇒ approxNewTokens > lastTokens (growth shown — HIGH-4). The max(0,…) floor guards
-                // only impossible over-removal (the removed-message delta ≤ the conversation).
-                const approxNewTokens = computeApproxNewTokens(lastTokens, liveRemoved, newSummaryTokens)
-                // Display ceiling (limit.input || contextLimit) — must match updateContextUsage so the
-                // post-management % does not flip denominators vs a clean step (CP-ICM-displaypct-input-ceiling).
-                const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
-                const prevPct = state.contextAwareness.lastUsagePct ?? 0
-                // Estimate remaining before the effective input boundary after this operation.
-                const boundary = getEffectiveInputBoundary(state, ctx.config) ?? contextLimit
-                const approxRemaining = Math.max(0, boundary - approxNewTokens)
-                compressResult += `\n\nContext: ~${approxNewPct}% (~${formatTokenCount(approxRemaining)} before model input limit) — was ~${prevPct}%`
-
-                // Arm the sticky post-management baseline (CP-ICM-sticky-baseline-accounting):
-                // sets lastTokenCount/lastUsagePct (preserving the immediate post-op estimate)
-                // AND records the management-step assistant as the provenance anchor. Uses
-                // rawMessages (the fetched live array in this scope), NOT the transform param.
-                armPostManagementBaseline(state, rawMessages, approxNewTokens, approxNewPct)
+            compressResult += `\nPlanned reduction: ~${formatTokenCount(plannedDelta)}.`
+            compressResult += `\n${buildQueuedProjectionLines(state, ctx.config).join("\n")}`
+            if (compositionNotes.length > 0) {
+                compressResult += `\n${compositionNotes.join("\n")}`
             }
 
-            // Persist AFTER arming (HIGH-1 atomicity, §2.6): one direct save snapshots both
-            // the compress decision and the baseline.
+            // Persist the staging mutation directly; staged records themselves are process-local and not serialized.
             saveSessionState(state, logger).catch((err) =>
                 logger.error("Failed to persist state", { error: err.message }),
             )
@@ -496,11 +475,45 @@ export function computeLiveRemoved(
             // Fallback: JSON round-trip (drops functions/undefined — fine for token counting).
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
-        applyManagement(state, new Logger(false), config, removedCopy)
-        const liveRemoved = sumRemovedMessages(state, removedIds, removedCopy) + consumedSummaryTokens
+        const estimateState = buildStagedEstimateState(state)
+        applyManagement(estimateState, new Logger(false), config, removedCopy)
+        const liveRemoved = sumRemovedMessages(estimateState, removedIds, removedCopy) + consumedSummaryTokens
         return { liveRemoved, consumedSummaryTokens }
     } catch {
         return null
+    }
+}
+
+function buildStagedEstimateState(state: SessionState): SessionState {
+    const manage = {
+        toolIds: new Set(state.manage.toolIds),
+        messageIds: new Set(state.manage.messageIds),
+        origins: new Map(state.manage.origins),
+    }
+    const extractDistillReplacements = new Map(state.extractDistillReplacements)
+
+    for (const op of state.stagedOps) {
+        if (op.tool === "prune") {
+            for (const callID of op.callIDs) {
+                manage.toolIds.add(callID)
+            }
+        } else if (op.tool === "extract-distill") {
+            manage.toolIds.add(op.callID)
+            extractDistillReplacements.set(op.callID, op.replacementText)
+        } else {
+            for (const callID of op.manageableToolIds) {
+                manage.toolIds.add(callID)
+            }
+            for (const messageId of op.manageableMessageIds) {
+                manage.messageIds.add(messageId)
+            }
+        }
+    }
+
+    return {
+        ...state,
+        manage,
+        extractDistillReplacements,
     }
 }
 
