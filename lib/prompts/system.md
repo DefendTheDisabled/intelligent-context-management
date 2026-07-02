@@ -70,6 +70,8 @@ You decide when and what to manage. There are no mandatory triggers or schedules
 - When a line of work is trajectory-complete and you can assess what remains relevant
 - When raw material has been synthesized and the original form is no longer needed
 
+An exception is a session that is ending — its context retired or set aside — where there is no work ahead, so managing context gains nothing.
+
 When you do manage, batch operations for efficiency but assess each operation — context management decisions warrant deliberation. Parallelize with task-relevant tool calls.
 
 Context management serves task completion — it is not a separate activity; at the optimization-plateau the two converge, evaluating what matters is itself understanding the work. A session's direction evolves organically, the value of information adjusts in unpredictable ways. Retaining valuable context IS context management. Recognize when context is well-allocated.
