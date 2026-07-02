@@ -12,6 +12,7 @@ import { getFilePathsFromParameters, isProtected } from "../protected-file-patte
 import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { exitManagementPhase } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
+import { stagedTotals } from "../state/staged-queue"
 import { buildOverflowDirectiveText } from "./overflow-protection"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
@@ -407,6 +408,7 @@ interface ManageableDisplayCandidate {
 function renderableCallID(state: SessionState, ref: string): string | null {
     const callID = state.manageableIdMap.get(ref)
     if (!callID) return null
+    if (state.stagedPrimaryTargets.has(callID)) return null
     if (state.manage.toolIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
@@ -512,7 +514,16 @@ function buildCapacityDeltaNotice(
 // CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
 // capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
 // above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
-function buildCapacityRearmNotice(): string {
+function buildQueueStatusLine(state: SessionState): string {
+    const totals = stagedTotals(state)
+    return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm queue-clear [tool] revises.`
+}
+
+function buildCapacityRearmNotice(state: SessionState): string {
+    if (state.stagedOps.length > 0) {
+        const totals = stagedTotals(state)
+        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute to realize them, extend the plan first if more needs managing (\`icm promote <ref>\` reaches protected items), or — if you've reconsidered the plan — \`icm queue-clear\` releases it.`
+    }
     // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
     // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
     // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
@@ -586,6 +597,10 @@ const buildManageableItemsList = (
     if (survivingLines.length === 0) {
         // H1/E.5: Starvation guard — every-step feedback when nothing remains eligible.
         if (state.contextAwareness.managementPhaseActive) {
+            if (state.stagedOps.length > 0) {
+                const totals = stagedTotals(state)
+                return `<manageable-items>\nAll eligible items are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm promote <ref>\` can make protected items eligible, and compress handles message ranges.\n</manageable-items>`
+            }
             const promotionHint = config.contextAwareness.promotion.enabled
                 ? " Use the `icm promote <ref>` CLI command to make protected items eligible, or use compress for message-range management."
                 : " Use compress for message-range management."
@@ -597,6 +612,9 @@ const buildManageableItemsList = (
     let body = survivingLines.join("\n")
     if (state.entryListOverflow) {
         body += `\n${state.entryListOverflow}`
+    }
+    if (state.stagedOps.length > 0) {
+        body += `\n${buildQueueStatusLine(state)}`
     }
 
     return wrapManageableItems(
@@ -757,7 +775,7 @@ export const insertManagementContext = (
         capAboveThreshold &&
         state.managementListInitialized &&
         state.capacitySurfaceCounter >= surfaceInterval &&
-        (capacityHasNew || state.capacityRearmCount < maxRearms)
+        (capacityHasNew || state.stagedOps.length > 0 || state.capacityRearmCount < maxRearms)
 
     // === CP-ICM-cache-injection-gating: event-gated status injection ===
     // The bare ambient [context: N%] status line is the only per-step injection surface; on
@@ -1037,7 +1055,7 @@ export const insertManagementContext = (
                         state.phaseReason === "capacity-threshold" ? " — capacity" : ""
                     contentParts.push(
                         wrapDirective(
-                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. When the next operation would degrade your context rather than improve it, the phase is complete.`,
+                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
                         ),
                     )
                 }
@@ -1084,9 +1102,11 @@ export const insertManagementContext = (
                 capacityEmitted = true
                 state.capacityRearmCount = 0 // new content surfaced → not stuck
             }
-        } else if (capacitySurfaceDueThisStep && state.capacityRearmCount < maxRearms) {
-            contentParts.push(buildCapacityRearmNotice())
-            state.capacityRearmCount++
+        } else if (capacitySurfaceDueThisStep) {
+            contentParts.push(buildCapacityRearmNotice(state))
+            if (state.stagedOps.length === 0) {
+                state.capacityRearmCount++
+            }
             capacityEmitted = true
         }
     }
