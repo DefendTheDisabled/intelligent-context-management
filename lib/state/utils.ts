@@ -1,4 +1,5 @@
 import type { SessionState, WithParts } from "./types"
+import type { Logger } from "../logger"
 import { isMessageCompacted } from "../shared-utils"
 
 export async function isSubAgentSession(client: any, sessionID: string): Promise<boolean> {
@@ -41,7 +42,16 @@ export function countSteps(state: SessionState, messages: WithParts[]): number {
     return turnCount
 }
 
-export function resetOnCompaction(state: SessionState): void {
+export function resetOnCompaction(state: SessionState, logger?: Logger): void {
+    const discardedCount = state.stagedOps.length
+    const discardedPlanned = state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0)
+    if (discardedCount > 0) {
+        logger?.debug("Queue discarded on compaction", {
+            count: discardedCount,
+            plannedTokens: discardedPlanned,
+        })
+    }
+
     // Reset management state (messages renumbered after compaction)
     state.toolParameters.clear()
     state.manage.toolIds = new Set<string>()
@@ -52,6 +62,9 @@ export function resetOnCompaction(state: SessionState): void {
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
     state.extractDistillReplacements = new Map<string, string>()
+    state.stagedOps = []
+    state.stagedPrimaryTargets = new Set<string>()
+    state.executeCompletedPendingExit = false
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
     state.overflowEventThisStep = false

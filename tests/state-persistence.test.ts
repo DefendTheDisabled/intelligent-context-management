@@ -284,6 +284,53 @@ describe("messageRefs derive (DD-5/B6)", () => {
 })
 
 // ================================================================
+// CP-ICM-management-batch-queue — staged queue is NOT persisted
+// ================================================================
+describe("staged queue non-persistence", () => {
+    it("does not serialize staged fields and restore yields an empty queue by construction", async () => {
+        const s = createSessionState()
+        s.sessionId = "staged-nonpersist"
+        s.contextAwareness.activated = true
+        s.stagedOps = [
+            {
+                seq: 1,
+                tool: "prune",
+                callIDs: ["call-staged"],
+                plannedDelta: 1234,
+                origins: new Map([
+                    ["call-staged", { source: "prune", originMessageId: "u1" }],
+                ]),
+            },
+        ]
+        s.stagedPrimaryTargets.add("call-staged")
+        s.executeCompletedPendingExit = true
+        assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "staged-nonpersist.json"), "utf-8"))
+        assert.equal("stagedOps" in raw, false, "stagedOps not written to disk")
+        assert.equal(
+            "stagedPrimaryTargets" in raw,
+            false,
+            "stagedPrimaryTargets not written to disk",
+        )
+        assert.equal(
+            "executeCompletedPendingExit" in raw,
+            false,
+            "executeCompletedPendingExit not written to disk",
+        )
+
+        const r = createSessionState()
+        r.stagedOps = [s.stagedOps[0]]
+        r.stagedPrimaryTargets.add("dirty-before-restore")
+        r.executeCompletedPendingExit = true
+        await restoreFromPersistence(r, "staged-nonpersist", noopLogger)
+        assert.equal(r.stagedOps.length, 0, "restore clears process-local staged ops")
+        assert.equal(r.stagedPrimaryTargets.size, 0, "restore clears staged target gate")
+        assert.equal(r.executeCompletedPendingExit, false, "restore clears execute latch")
+    })
+})
+
+// ================================================================
 // DD-6 — atomic + ordered write
 // ================================================================
 describe("atomic + ordered write (DD-6)", () => {

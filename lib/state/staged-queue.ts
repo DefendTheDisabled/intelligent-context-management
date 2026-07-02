@@ -1,0 +1,310 @@
+import type {
+    ManageOrigin,
+    SessionState,
+    StagedManagementTool,
+    StagedOperation,
+    StagedOperationDraft,
+    WithParts,
+} from "./types"
+import type { Logger } from "../logger"
+import {
+    addCompressedBlockHeader,
+    allocateBlockId,
+    upsertCompressedSummary,
+} from "../tools/compress-utils"
+import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
+
+export interface SupersededTarget {
+    callID: string
+    tool: "prune" | "extract-distill"
+    seq: number
+    removedOperation: boolean
+}
+
+export interface StageOperationResult {
+    operation: StagedOperation
+    superseded: SupersededTarget[]
+    opCount: number
+    plannedTotal: number
+}
+
+export interface AppliedStagedOperationSummary {
+    seq: number
+    tool: StagedManagementTool
+    plannedDelta: number
+    targetCount: number
+    blockId?: number
+}
+
+export interface ApplyStagedQueueResult {
+    opCount: number
+    totalDelta: number
+    preAnchorDelta: number
+    postAnchorDelta: number
+    perOpSummaries: AppliedStagedOperationSummary[]
+}
+
+/**
+ * Stage a validated management operation. Prune/extract-distill primary targets obey
+ * per-target last-write-wins; staged compress ranges are deliberately not primary targets.
+ */
+export function stageOperation(
+    state: SessionState,
+    draft: StagedOperationDraft,
+): StageOperationResult {
+    const normalized = normalizeDraft(draft)
+    const superseded: SupersededTarget[] = []
+    const seq = nextSeq(state)
+
+    for (const callID of primaryTargetsFor(normalized)) {
+        superseded.push(...removeSupersededTarget(state, callID))
+    }
+
+    rebuildStagedPrimaryTargets(state)
+    const operation = { ...normalized, seq } as StagedOperation
+    state.stagedOps.push(operation)
+    for (const callID of primaryTargetsFor(operation)) {
+        state.stagedPrimaryTargets.add(callID)
+    }
+    state.executeCompletedPendingExit = false
+
+    return {
+        operation,
+        superseded,
+        ...stagedTotals(state),
+    }
+}
+
+/** Clear the whole staged queue, or only one tool's staged operations, then rebuild target gates. */
+export function clearStagedOps(state: SessionState, tool?: StagedManagementTool): void {
+    if (tool === undefined) {
+        state.stagedOps = []
+    } else {
+        state.stagedOps = state.stagedOps.filter((op) => op.tool !== tool)
+    }
+    rebuildStagedPrimaryTargets(state)
+}
+
+/**
+ * Commit the staged queue to the existing management record stores. The messages array is used
+ * only to compute the overflow preflight's pre/post-anchor split via
+ * findLastTokenizedAssistantIndex; baseline arming is intentionally NOT performed here.
+ */
+export function applyStagedQueue(
+    state: SessionState,
+    messages: WithParts[],
+    logger?: Pick<Logger, "debug" | "info">,
+): ApplyStagedQueueResult {
+    const ops = [...state.stagedOps].sort((a, b) => a.seq - b.seq)
+    const anchorIndex = findLastTokenizedAssistantIndex(messages)
+    const perOpSummaries: AppliedStagedOperationSummary[] = []
+    let totalDelta = 0
+    let preAnchorDelta = 0
+    let postAnchorDelta = 0
+
+    for (const op of ops) {
+        totalDelta += op.plannedDelta
+        if (isPreAnchorOperation(op, messages, anchorIndex)) {
+            preAnchorDelta += op.plannedDelta
+        } else {
+            postAnchorDelta += op.plannedDelta
+        }
+
+        if (op.tool === "prune") {
+            for (const callID of op.callIDs) {
+                state.manage.toolIds.add(callID)
+                applyOrigin(state, callID, op.origins.get(callID))
+            }
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: op.callIDs.length,
+            })
+        } else if (op.tool === "extract-distill") {
+            state.extractDistillReplacements.set(op.callID, op.replacementText)
+            state.manage.toolIds.add(op.callID)
+            applyOrigin(state, op.callID, op.origins.get(op.callID))
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: 1,
+            })
+        } else {
+            const blockId = allocateBlockId(state.compressSummaries)
+            const storedSummary = addCompressedBlockHeader(blockId, op.expandedSummary)
+            state.compressSummaries = upsertCompressedSummary(
+                state.compressSummaries,
+                blockId,
+                op.anchorMessageId,
+                storedSummary,
+                op.consumedBlockIds,
+            )
+            for (const callID of op.manageableToolIds) {
+                state.manage.toolIds.add(callID)
+            }
+            for (const messageId of op.manageableMessageIds) {
+                state.manage.messageIds.add(messageId)
+            }
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: op.manageableMessageIds.length,
+                blockId,
+            })
+        }
+
+        state.stats.manageTokenCounter += Math.max(0, op.plannedDelta)
+    }
+
+    if (ops.length > 0) {
+        state.stats.totalManageTokens += state.stats.manageTokenCounter
+        state.stats.manageTokenCounter = 0
+        state.phaseHadManagementTool = true
+    }
+
+    clearStagedOps(state)
+    logger?.debug("Queue executed", {
+        count: ops.length,
+        plannedTokens: totalDelta,
+        preAnchorDelta,
+        postAnchorDelta,
+    })
+
+    return {
+        opCount: ops.length,
+        totalDelta,
+        preAnchorDelta,
+        postAnchorDelta,
+        perOpSummaries,
+    }
+}
+
+export function stagedTotals(state: SessionState): { opCount: number; plannedTotal: number } {
+    return {
+        opCount: state.stagedOps.length,
+        plannedTotal: state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0),
+    }
+}
+
+function normalizeDraft(draft: StagedOperationDraft): StagedOperationDraft {
+    if (draft.tool !== "prune") {
+        return draft
+    }
+    const callIDs = [...new Set(draft.callIDs)]
+    if (callIDs.length === 0) {
+        throw new Error("Cannot stage a prune operation with no call IDs")
+    }
+    return { ...draft, callIDs }
+}
+
+function nextSeq(state: SessionState): number {
+    return state.stagedOps.reduce((max, op) => Math.max(max, op.seq), 0) + 1
+}
+
+function primaryTargetsFor(op: StagedOperation | StagedOperationDraft): string[] {
+    if (op.tool === "prune") {
+        return op.callIDs
+    }
+    if (op.tool === "extract-distill") {
+        return [op.callID]
+    }
+    return []
+}
+
+function removeSupersededTarget(state: SessionState, callID: string): SupersededTarget[] {
+    const superseded: SupersededTarget[] = []
+    const remaining: StagedOperation[] = []
+
+    for (const op of state.stagedOps) {
+        if (op.tool === "prune" && op.callIDs.includes(callID)) {
+            const nextCallIDs = op.callIDs.filter((id) => id !== callID)
+            const removedOperation = nextCallIDs.length === 0
+            superseded.push({ callID, tool: op.tool, seq: op.seq, removedOperation })
+            if (!removedOperation) {
+                remaining.push({ ...op, callIDs: nextCallIDs })
+            }
+            continue
+        }
+
+        if (op.tool === "extract-distill" && op.callID === callID) {
+            superseded.push({ callID, tool: op.tool, seq: op.seq, removedOperation: true })
+            continue
+        }
+
+        remaining.push(op)
+    }
+
+    state.stagedOps = remaining
+    return superseded
+}
+
+function rebuildStagedPrimaryTargets(state: SessionState): void {
+    state.stagedPrimaryTargets.clear()
+    for (const op of state.stagedOps) {
+        for (const callID of primaryTargetsFor(op)) {
+            state.stagedPrimaryTargets.add(callID)
+        }
+    }
+}
+
+function applyOrigin(state: SessionState, callID: string, origin: ManageOrigin | undefined): void {
+    if (origin) {
+        state.manage.origins.set(callID, origin)
+    }
+}
+
+function isPreAnchorOperation(
+    op: StagedOperation,
+    messages: WithParts[],
+    anchorIndex: number,
+): boolean {
+    if (anchorIndex < 0) {
+        return false
+    }
+    const indexes = targetMessageIndexes(op, messages)
+    return indexes.length > 0 && indexes.every((index) => index <= anchorIndex)
+}
+
+function targetMessageIndexes(op: StagedOperation, messages: WithParts[]): number[] {
+    if (op.tool === "prune") {
+        return toolMessageIndexes(op.callIDs, messages)
+    }
+    if (op.tool === "extract-distill") {
+        return toolMessageIndexes([op.callID], messages)
+    }
+
+    const messageIds = op.manageableMessageIds.length > 0
+        ? op.manageableMessageIds
+        : [op.anchorMessageId]
+    const indexes = messageIndexes(messageIds, messages)
+    if (indexes.length > 0) {
+        return indexes
+    }
+    return toolMessageIndexes(op.manageableToolIds, messages)
+}
+
+function toolMessageIndexes(callIDs: string[], messages: WithParts[]): number[] {
+    const targets = new Set(callIDs)
+    const indexes: number[] = []
+    for (let index = 0; index < messages.length; index++) {
+        const parts = messages[index]?.parts ?? []
+        if (parts.some((part: any) => part.type === "tool" && targets.has(part.callID))) {
+            indexes.push(index)
+        }
+    }
+    return indexes
+}
+
+function messageIndexes(messageIds: string[], messages: WithParts[]): number[] {
+    const targets = new Set(messageIds)
+    const indexes: number[] = []
+    for (let index = 0; index < messages.length; index++) {
+        if (targets.has(messages[index]?.info.id)) {
+            indexes.push(index)
+        }
+    }
+    return indexes
+}

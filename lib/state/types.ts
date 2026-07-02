@@ -59,6 +59,55 @@ export interface Manage {
     origins: Map<string, ManageOrigin>
 }
 
+export type StagedManagementTool = "prune" | "extract-distill" | "compress"
+
+export interface StagedOperationBase {
+    /** Queue order, monotonic within a management-phase staging queue. */
+    seq: number
+    tool: StagedManagementTool
+    /** Signed net context change planned by this operation; savings are positive. */
+    plannedDelta: number
+    /** Manage-origin records captured at queue time, keyed by affected callID. */
+    origins: Map<string, ManageOrigin>
+}
+
+export interface StagedPruneOperation extends StagedOperationBase {
+    tool: "prune"
+    /** Target call IDs. Editable by last-write-wins supersession. */
+    callIDs: string[]
+}
+
+export interface StagedExtractDistillOperation extends StagedOperationBase {
+    tool: "extract-distill"
+    callID: string
+    replacementText: string
+    originalTokens: number
+    replacementTokens: number
+}
+
+export interface StagedCompressOperation extends StagedOperationBase {
+    tool: "compress"
+    anchorMessageId: string
+    /** Expanded summary body; block header/footer are built at execution after blockId allocation. */
+    expandedSummary: string
+    consumedBlockIds: number[]
+    manageableToolIds: string[]
+    manageableMessageIds: string[]
+    preserveCallIds: string[]
+    newSummaryTokens: number
+    liveRemoved: number | null
+}
+
+export type StagedOperation =
+    | StagedPruneOperation
+    | StagedExtractDistillOperation
+    | StagedCompressOperation
+
+export type StagedOperationDraft =
+    | Omit<StagedPruneOperation, "seq">
+    | Omit<StagedExtractDistillOperation, "seq">
+    | Omit<StagedCompressOperation, "seq">
+
 /**
  * Sticky post-management baseline for honest cross-turn context accounting
  * (CP-ICM-sticky-baseline-accounting). Armed when a management op writes its post-op
@@ -150,6 +199,14 @@ export interface SessionState {
      *  apply-management.ts. PERSISTED (DD-2/B1): a reconstruction overlay so a restart re-applies the
      *  distillation instead of downgrading the item to the removal stub — NOT a retrieval store. */
     extractDistillReplacements: Map<string, string>
+    /** Ordered management-operation queue. Process-local / phase-local; NOT persisted. */
+    stagedOps: StagedOperation[]
+    /** Prune + extract-distill target callIDs already staged. Process-local / phase-local;
+     *  NOT persisted. Compress range members are deliberately excluded. */
+    stagedPrimaryTargets: Set<string>
+    /** Execute-tool completion latch consumed by phase-exit evaluation. Process-local /
+     *  phase-local; NOT persisted. */
+    executeCompletedPendingExit: boolean
     messageRefs: MessageIdState
     lastManagementSucceeded: boolean
     lastStepHadManagementTool: boolean

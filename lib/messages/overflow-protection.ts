@@ -434,7 +434,7 @@ function estimateCurrentProjection(
     }
 }
 
-function findLastTokenizedAssistantIndex(messages: WithParts[]): number {
+export function findLastTokenizedAssistantIndex(messages: WithParts[]): number {
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
         const info = msg.info as any
