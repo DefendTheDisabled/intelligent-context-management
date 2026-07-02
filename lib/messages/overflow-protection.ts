@@ -231,7 +231,7 @@ export function applyOverflowProtection(
     }
 
     const candidates = collectCandidates(state, config, messages)
-    const attachmentStats = collectAttachmentOutputStats(state, messages)
+    const attachmentStats = collectAttachmentOutputStats(state, cfg, messages)
     const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
     if (selected.length === 0) {
         const outcome = projectedBefore <= effectiveBoundary ? "partial-success" : "prevention-failed"
@@ -503,12 +503,16 @@ interface AttachmentOutputStats {
     largestTokens: number
 }
 
-function collectAttachmentOutputStats(state: SessionState, messages: WithParts[]): AttachmentOutputStats {
-    const anchorIdx = findLastTokenizedAssistantIndex(messages)
+function collectAttachmentOutputStats(
+    state: SessionState,
+    overflowConfig: PluginConfig["contextAwareness"]["overflowProtection"],
+    messages: WithParts[],
+): AttachmentOutputStats {
+    const floorIdx = findReachFloorIndex(state, overflowConfig, messages)
     let count = 0
     let totalTokens = 0
     let largestTokens = 0
-    for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
+    for (let i = floorIdx; i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue
         for (const part of msg.parts ?? []) {
@@ -666,12 +670,17 @@ function selectCandidates(
         let groups = groupCandidates(candidates.filter((c) => c.tier === tier))
         while (groups.length > 0 && selected.length < max && saved < neededTokens) {
             const remainingNeed = neededTokens - saved
-            const next = chooseNextGroup(groups, remainingNeed)
+            const next = chooseNextGroup(groups, remainingNeed, cfg.deprioritizeBelowTokens)
             if (!next) break
             groups = groups.filter((g) => g !== next)
-            if (selected.length + next.candidates.length > max) continue
-            selected.push(...orderCandidatesInGroup(next.candidates))
-            saved += next.netSaved
+            const room = max - selected.length
+            const candidatesToWithhold =
+                next.candidates.length > room
+                    ? orderCandidatesByNetSaved(next.candidates).slice(0, room)
+                    : orderCandidatesInGroup(next.candidates)
+            if (candidatesToWithhold.length === 0) break
+            selected.push(...candidatesToWithhold)
+            saved += candidatesToWithhold.reduce((sum, c) => sum + c.netSaved, 0)
         }
         if (saved >= neededTokens || selected.length >= max) break
     }
@@ -703,11 +712,21 @@ function groupCandidates(candidates: OverflowCandidate[]): CandidateGroup[] {
     return [...groups.values()]
 }
 
-function chooseNextGroup(groups: CandidateGroup[], remainingNeed: number): CandidateGroup | null {
+function chooseNextGroup(
+    groups: CandidateGroup[],
+    remainingNeed: number,
+    deprioritizeBelowTokens: number,
+): CandidateGroup | null {
     if (groups.length === 0) return null
     const sufficient = groups.filter((g) => g.netSaved >= remainingNeed)
     const pool = sufficient.length > 0 ? sufficient : groups
     return [...pool].sort((a, b) => {
+        if (sufficient.length === 0) {
+            const trivialDiff =
+                Number(a.outputTokens < deprioritizeBelowTokens) -
+                Number(b.outputTokens < deprioritizeBelowTokens)
+            if (trivialDiff !== 0) return trivialDiff
+        }
         const recencyDiff = b.messageIndex - a.messageIndex
         if (recencyDiff !== 0) return recencyDiff
         return b.outputTokens - a.outputTokens
@@ -716,4 +735,12 @@ function chooseNextGroup(groups: CandidateGroup[], remainingNeed: number): Candi
 
 function orderCandidatesInGroup(candidates: OverflowCandidate[]): OverflowCandidate[] {
     return [...candidates].sort((a, b) => a.partIndex - b.partIndex)
+}
+
+function orderCandidatesByNetSaved(candidates: OverflowCandidate[]): OverflowCandidate[] {
+    return [...candidates].sort((a, b) => {
+        const savedDiff = b.netSaved - a.netSaved
+        if (savedDiff !== 0) return savedDiff
+        return a.partIndex - b.partIndex
+    })
 }
