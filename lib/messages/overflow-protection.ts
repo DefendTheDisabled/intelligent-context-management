@@ -1,4 +1,4 @@
-import type { PluginConfig } from "../config"
+import { resolveReachBackstopPct, type PluginConfig } from "../config"
 import type {
     OverflowOutcome,
     OverflowRecoveryTier,
@@ -33,8 +33,20 @@ interface OverflowCandidate {
     callID: string
     tool: string
     tier: OverflowRecoveryTier
+    groupId: string
+    messageIndex: number
+    partIndex: number
     outputTokens: number
     noticeTokens: number
+    netSaved: number
+}
+
+interface CandidateGroup {
+    tier: OverflowRecoveryTier
+    groupId: string
+    messageIndex: number
+    candidates: OverflowCandidate[]
+    outputTokens: number
     netSaved: number
 }
 
@@ -60,6 +72,8 @@ export interface OverflowProtectionResult {
 
 const getOverflowConfig = (config: PluginConfig) =>
     config.contextAwareness.overflowProtection ?? DEFAULT_OVERFLOW_PROTECTION_CONFIG
+
+const TIER_ORDER: OverflowRecoveryTier[] = ["rerun-safe", "caution", "storage-only"]
 
 const formatTokenCount = (tokens: number): string => {
     if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
@@ -551,11 +565,13 @@ function collectCandidates(
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
     const excluded = new Set(overflowConfig.excludedTools)
-    const anchorIdx = findLastTokenizedAssistantIndex(messages)
-    for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
+    const floorIdx = findReachFloorIndex(state, overflowConfig, messages)
+    for (let i = floorIdx; i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue
-        for (const part of msg.parts ?? []) {
+        const groupId = msg.info.id || `message-${i}`
+        for (let partIndex = 0; partIndex < (msg.parts ?? []).length; partIndex++) {
+            const part = msg.parts[partIndex]
             const p = part as any
             if (p.type !== "tool" || !p.callID || !p.tool) continue
             if (p.state?.status !== "completed" || typeof p.state.output !== "string") continue
@@ -578,6 +594,9 @@ function collectCandidates(
                 callID: p.callID,
                 tool: p.tool,
                 tier,
+                groupId,
+                messageIndex: i,
+                partIndex,
                 outputTokens,
                 noticeTokens,
                 netSaved,
@@ -585,6 +604,47 @@ function collectCandidates(
         }
     }
     return out
+}
+
+function findReachFloorIndex(
+    state: SessionState,
+    overflowConfig: PluginConfig["contextAwareness"]["overflowProtection"],
+    messages: WithParts[],
+): number {
+    const contextWindow = state.modelContextLimit ?? getDisplayCeiling(state)
+    if (!contextWindow || contextWindow <= 0) return 0
+    const reachBudget = contextWindow * resolveReachBackstopPct(overflowConfig, contextWindow)
+    let accumulated = 0
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i]
+        if (isMessageCompacted(state, msg)) continue
+        accumulated += estimateMessageTokensForReach(msg)
+        if (accumulated >= reachBudget) return i
+    }
+    return 0
+}
+
+function estimateMessageTokensForReach(msg: WithParts): number {
+    const contents: string[] = []
+    for (const part of msg.parts ?? []) {
+        const p = part as any
+        if (p.type === "step-start" || p.type === "step-finish") continue
+        if (p.type === "tool") {
+            contents.push(...extractToolContent(p))
+            continue
+        }
+        if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
+            contents.push(p.text)
+            continue
+        }
+        try {
+            contents.push(JSON.stringify(p))
+        } catch {
+            // Ignore non-serializable plugin metadata.
+        }
+    }
+    return estimateTokensBatch(contents) + PER_MESSAGE_OVERHEAD
 }
 
 function hasAttachmentOutput(part: any): boolean {
@@ -599,42 +659,61 @@ function selectCandidates(
 ): OverflowCandidate[] {
     const max = cfg.maxWithheldOutputs
     if (max <= 0) return []
+    const selected: OverflowCandidate[] = []
+    let saved = 0
 
-    const selectFrom = (pool: OverflowCandidate[]): { selected: OverflowCandidate[]; saved: number } => {
-        const selected: OverflowCandidate[] = []
-        let saved = 0
-        for (const c of pool) {
-            if (selected.length >= max || saved >= neededTokens) break
-            selected.push(c)
-            saved += c.netSaved
+    for (const tier of TIER_ORDER) {
+        let groups = groupCandidates(candidates.filter((c) => c.tier === tier))
+        while (groups.length > 0 && selected.length < max && saved < neededTokens) {
+            const remainingNeed = neededTokens - saved
+            const next = chooseNextGroup(groups, remainingNeed)
+            if (!next) break
+            groups = groups.filter((g) => g !== next)
+            if (selected.length + next.candidates.length > max) continue
+            selected.push(...orderCandidatesInGroup(next.candidates))
+            saved += next.netSaved
         }
-        return { selected, saved }
+        if (saved >= neededTokens || selected.length >= max) break
     }
 
-    const normal = candidates.filter((c) => c.tier !== "storage-only")
-    const normalPass = selectFrom(orderBySoftSizePriority(normal, cfg.deprioritizeBelowTokens))
-    if (normalPass.saved >= neededTokens) return normalPass.selected
-
-    return selectFrom(orderForLastResortPass(candidates)).selected
+    return selected
 }
 
-function orderForLastResortPass(candidates: OverflowCandidate[]): OverflowCandidate[] {
-    return [...candidates].sort((a, b) => {
-        const savedDiff = b.netSaved - a.netSaved
-        if (savedDiff !== 0) return savedDiff
-        const tierPriority = (c: OverflowCandidate) => (c.tier === "storage-only" ? 1 : 0)
-        return tierPriority(a) - tierPriority(b)
-    })
+function groupCandidates(candidates: OverflowCandidate[]): CandidateGroup[] {
+    const groups = new Map<string, CandidateGroup>()
+    for (const c of candidates) {
+        const key = `${c.tier}:${c.groupId}`
+        const group = groups.get(key)
+        if (group) {
+            group.candidates.push(c)
+            group.messageIndex = Math.min(group.messageIndex, c.messageIndex)
+            group.outputTokens += c.outputTokens
+            group.netSaved += c.netSaved
+        } else {
+            groups.set(key, {
+                tier: c.tier,
+                groupId: c.groupId,
+                messageIndex: c.messageIndex,
+                candidates: [c],
+                outputTokens: c.outputTokens,
+                netSaved: c.netSaved,
+            })
+        }
+    }
+    return [...groups.values()]
 }
 
-function orderBySoftSizePriority(
-    candidates: OverflowCandidate[],
-    deprioritizeBelowTokens: number,
-): OverflowCandidate[] {
-    const priority = (c: OverflowCandidate) => (c.outputTokens >= deprioritizeBelowTokens ? 0 : 1)
-    return [...candidates].sort((a, b) => {
-        const priorityDiff = priority(a) - priority(b)
-        if (priorityDiff !== 0) return priorityDiff
-        return b.netSaved - a.netSaved
-    })
+function chooseNextGroup(groups: CandidateGroup[], remainingNeed: number): CandidateGroup | null {
+    if (groups.length === 0) return null
+    const sufficient = groups.filter((g) => g.netSaved >= remainingNeed)
+    const pool = sufficient.length > 0 ? sufficient : groups
+    return [...pool].sort((a, b) => {
+        const recencyDiff = b.messageIndex - a.messageIndex
+        if (recencyDiff !== 0) return recencyDiff
+        return b.outputTokens - a.outputTokens
+    })[0]
+}
+
+function orderCandidatesInGroup(candidates: OverflowCandidate[]): OverflowCandidate[] {
+    return [...candidates].sort((a, b) => a.partIndex - b.partIndex)
 }

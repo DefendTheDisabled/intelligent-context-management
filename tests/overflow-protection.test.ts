@@ -113,6 +113,27 @@ function assistantMessage(id: string, parts: any[], tokens?: any): any {
     }
 }
 
+function assistantWithTokenReading(id: string, total: number, parts: any[] = []): any {
+    return assistantMessage(id, parts, {
+        input: total - 1_000,
+        output: 1_000,
+        cache: { read: 0, write: 0 },
+    })
+}
+
+function overflowConfig(overrides: any = {}): any {
+    return {
+        enabled: true,
+        safetyMargin: 2_000,
+        operationalRoom: 4_000,
+        deprioritizeBelowTokens: 100,
+        maxWithheldOutputs: 16,
+        reRunSafeTools: ["read", "grep", "glob", "list"],
+        excludedTools: [],
+        ...overrides,
+    }
+}
+
 function messages(parts: any[]): any[] {
     return [userMessage(), assistantWithTools(parts)]
 }
@@ -243,7 +264,7 @@ describe("applyOverflowProtection", () => {
         assert.doesNotMatch(msgs[1].parts[1].state.output, /ICM withheld/)
     })
 
-    it("scopes burst candidates to the post-anchor range", () => {
+    it("prefers cache-free post-anchor reads over older reads in the same tier", () => {
         const state = makeState(44_000, 50_000)
         const oldOutput = bigOutput(30_000)
         const newOutput = bigOutput(25_000)
@@ -266,6 +287,120 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.overflowWithheldCallIds.has("call-old"), false)
         assert.equal(oldPart.state.output, oldOutput)
         assert.match(newPart.state.output, /ICM withheld this tool output/)
+    })
+
+    it("F5 regression: reaches pre-anchor reproducible reads for accumulated overflow", () => {
+        const state = makeState(48_000, 50_000)
+        const oldRead = toolPart("call-old-read", "read", bigOutput(8_000))
+        const currentEdit = toolPart("call-current-edit", "edit", "tiny edit output")
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-read", [oldRead]),
+            assistantWithTokenReading("a-anchor", 48_000),
+            assistantMessage("a-current", [currentEdit, { type: "reasoning", text: "small thought" }]),
+        ]
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.notEqual(result.outcome, "prevention-failed")
+        assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-current-edit"), false)
+    })
+
+    it("orders by reproducibility before recency, withholding a pre-anchor read before a post-anchor edit", () => {
+        const state = makeState(48_000, 50_000)
+        const oldRead = toolPart("call-old-read", "read", bigOutput(20_000))
+        const currentEdit = toolPart("call-current-edit", "edit", bigOutput(12_000))
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-read", [oldRead]),
+            assistantWithTokenReading("a-anchor", 48_000),
+            assistantMessage("a-current", [currentEdit]),
+        ]
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-current-edit"), false)
+    })
+
+    it("treats parallel calls as one group when the group is needed", () => {
+        const state = makeState(48_000, 50_000)
+        const burst = Array.from({ length: 4 }, (_, i) =>
+            toolPart(`call-burst-${i}`, "read", bigOutput(2_500)),
+        )
+        const lone = toolPart("call-lone", "read", bigOutput(3_000))
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-burst", burst),
+            assistantMessage("a-lone", [lone]),
+            assistantWithTokenReading("a-anchor", 48_000),
+        ]
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-lone"), false)
+        for (let i = 0; i < burst.length; i++) {
+            assert.equal(state.overflowWithheldCallIds.has(`call-burst-${i}`), true)
+        }
+    })
+
+    it("leaves an older parallel group untouched when a newer single read suffices", () => {
+        const state = makeState(45_500, 50_000)
+        const burst = Array.from({ length: 4 }, (_, i) =>
+            toolPart(`call-burst-${i}`, "read", bigOutput(2_500)),
+        )
+        const lone = toolPart("call-lone", "read", bigOutput(3_000))
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-burst", burst),
+            assistantMessage("a-lone", [lone]),
+            assistantWithTokenReading("a-anchor", 45_500),
+        ]
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-lone"), true)
+        for (let i = 0; i < burst.length; i++) {
+            assert.equal(state.overflowWithheldCallIds.has(`call-burst-${i}`), false)
+        }
+    })
+
+    it("withholds newest pre-anchor reads first within the reproducible tier", () => {
+        const state = makeState(48_000, 50_000)
+        const older = toolPart("call-older", "read", bigOutput(8_000))
+        const newer = toolPart("call-newer", "read", bigOutput(8_000))
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-older", [older]),
+            assistantMessage("a-newer", [newer]),
+            assistantWithTokenReading("a-anchor", 48_000),
+        ]
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.overflowWithheldCallIds.has("call-newer"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-older"), false)
+    })
+
+    it("does not reach beyond reachBackstopPct and fails when the reachable pool is insufficient", () => {
+        const state = makeState(48_000, 50_000)
+        const oldRead = toolPart("call-too-old", "read", bigOutput(8_000))
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-too-old", [oldRead]),
+            assistantMessage("a-filler", [{ type: "text", text: bigOutput(6_000) }]),
+            assistantWithTokenReading("a-anchor", 48_000),
+        ]
+        const cfg = makeConfig({ overflowProtection: overflowConfig({ reachBackstopPct: 0.2 }) })
+
+        const result = applyOverflowProtection(state, noopLogger, cfg, msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(result.outcome, "prevention-failed")
+        assert.equal(state.overflowWithheldCallIds.has("call-too-old"), false)
+        assert.deepEqual(result.warnings.map((w) => w.kind), ["prevention-failed"])
     })
 
     it("routes read-family and caution notices", () => {
@@ -300,37 +435,12 @@ describe("applyOverflowProtection", () => {
         assert.match(taskPart.state.output, /saved in your harness's session storage/)
     })
 
-    it("reselects from the combined pool so last-resort task can displace cap-filling normal outputs", () => {
-        const state = makeState(30_000, 50_000)
-        const readParts = Array.from({ length: 16 }, (_, i) =>
-            toolPart(`call-read-${i}`, "read", "small output ".repeat(250)),
-        )
-        const taskPart = toolPart("call-task", "task", bigOutput(20_000))
-        const msgs = messages([...readParts, taskPart])
-
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
-
-        assert.equal(result.triggered, true)
-        assert.equal(result.outcome, "full-success")
-        assert.equal(state.overflowWithheldCallIds.has("call-task"), true)
-        assert.equal(state.overflowWithheldOutputs.get("call-task")?.tier, "storage-only")
-        assert.match(taskPart.state.output, /Do not re-run this to recover it/)
-    })
-
     it("respects excludedTools as an absolute never-withhold override", () => {
         const state = makeState(48_000, 50_000)
         const taskPart = toolPart("call-task", "task", bigOutput(8_000))
         const msgs = messages([taskPart])
         const cfg = makeConfig({
-            overflowProtection: {
-                enabled: true,
-                safetyMargin: 2_000,
-                operationalRoom: 4_000,
-                deprioritizeBelowTokens: 100,
-                maxWithheldOutputs: 16,
-                reRunSafeTools: ["read", "grep", "glob", "list"],
-                excludedTools: ["task"],
-            },
+            overflowProtection: overflowConfig({ excludedTools: ["task"] }),
         })
 
         const result = applyOverflowProtection(state, noopLogger, cfg, msgs)
@@ -386,15 +496,7 @@ describe("applyOverflowProtection", () => {
             },
         }
         const cfg = makeConfig({
-            overflowProtection: {
-                enabled: true,
-                safetyMargin: 50_000,
-                operationalRoom: 1,
-                deprioritizeBelowTokens: 100,
-                maxWithheldOutputs: 16,
-                reRunSafeTools: ["read", "grep", "glob", "list"],
-                excludedTools: [],
-            },
+            overflowProtection: overflowConfig({ safetyMargin: 50_000, operationalRoom: 1 }),
         })
         const msgs = [userMessage(), assistantMessage("a-after", [])]
 
@@ -445,15 +547,7 @@ describe("applyOverflowProtection", () => {
     it("can withhold a burst group even when individual outputs are below deprioritizeBelowTokens", () => {
         const state = makeState(17_000, 20_000)
         const cfg = makeConfig({
-            overflowProtection: {
-                enabled: true,
-                safetyMargin: 2_000,
-                operationalRoom: 4_000,
-                deprioritizeBelowTokens: 1_000_000,
-                maxWithheldOutputs: 16,
-                reRunSafeTools: ["read", "grep", "glob", "list"],
-                excludedTools: [],
-            },
+            overflowProtection: overflowConfig({ deprioritizeBelowTokens: 1_000_000 }),
         })
         const msgs = messages([
             toolPart("call-a", "read", bigOutput(2_000)),
