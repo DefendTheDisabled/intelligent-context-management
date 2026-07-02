@@ -50,12 +50,20 @@ interface CandidateGroup {
     netSaved: number
 }
 
-interface ProjectionComponents {
+export interface ProjectionComponents {
     baseTokens: number
     postReadingGrowth: number
     providerToolOverhead: number
     futureIcmInjection: number
     messageIdTags: number
+}
+
+export interface OverflowProjection {
+    projected: number
+    triggerThreshold: number
+    recoveryTarget: number
+    effectiveBoundary: number
+    components: ProjectionComponents
 }
 
 export interface OverflowProtectionResult {
@@ -145,8 +153,14 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
 
     const headroom = state.lastOverflowProjection?.headroomAfter ?? 0
     const hasWithheld = state.overflowWithheldCallIds.size > 0
+    const queueApplied = state.overflowQueueAppliedThisStep
+    const queueAppliedLine = queueApplied
+        ? `Your queued management (${queueApplied.opCount} operations, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first — your own planned recovery, realized early.`
+        : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below so the request goes through; each call ran and its full output is saved in your harness's session storage:"
+        : queueApplied
+          ? "ICM did not withhold text tool output after applying the queue:"
         : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
     const headroomLine =
         headroom >= 0
@@ -162,7 +176,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
 • Or keep working if the request is already under the model input limit.`
     return `OVERFLOW-THRESHOLD. Your next request would have exceeded the model input limit — the hard ceiling past which a request cannot be sent. ${opening}
 
-${lines.join("\n")}
+${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
 
 ${headroomLine} ${recoverLine}
 ${actionLines}
@@ -180,11 +194,12 @@ export function applyOverflowProtection(
     reapplyWithheldNotices(state, messages)
 
     const cfg = getOverflowConfig(config)
-    const effectiveBoundary = getEffectiveInputBoundary(state, config)
     const baseTokens = state.contextAwareness.lastTokenCount
-    if (!cfg.enabled || effectiveBoundary === null || baseTokens === null) {
-        return emptyResult(baseTokens ?? 0, effectiveBoundary ?? 0)
+    const projection = projectOverflow(state, config, messages)
+    if (projection === null) {
+        return emptyResult(baseTokens ?? 0, getEffectiveInputBoundary(state, config) ?? 0)
     }
+    const { projected: projectedBefore, triggerThreshold, recoveryTarget, effectiveBoundary } = projection
 
     if (
         !state.overflowMarginConfigWarned &&
@@ -199,25 +214,32 @@ export function applyOverflowProtection(
         })
     }
 
-    const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
-    const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
-    const projection = estimateCurrentProjection(state, messages, baseTokens)
-    const projectedBefore =
-        projection.baseTokens +
-        projection.postReadingGrowth +
-        projection.providerToolOverhead +
-        projection.futureIcmInjection +
-        projection.messageIdTags
-
     logger.debug("Overflow projection", {
         projected: projectedBefore,
         triggerThreshold,
         recoveryTarget,
         effectiveBoundary,
-        components: projection,
+        components: projection.components,
     })
 
     if (projectedBefore <= triggerThreshold) {
+        if (state.overflowQueueAppliedThisStep) {
+            const outcome: OverflowOutcome =
+                projectedBefore <= recoveryTarget ? "full-success" : "partial-success"
+            state.lastOverflowProjection = {
+                projectedTokens: projectedBefore,
+                triggerThreshold,
+                recoveryTarget,
+                effectiveBoundary,
+                withheldTokens: 0,
+                withheldCount: 0,
+                eligibleCount: 0,
+                withholdingCapped: false,
+                headroomAfter: effectiveBoundary - projectedBefore,
+                outcome,
+            }
+            state.overflowEventThisStep = true
+        }
         return {
             triggered: false,
             withheldCount: 0,
@@ -348,6 +370,29 @@ export function applyOverflowProtection(
         outcome,
         warnings,
     }
+}
+
+export function projectOverflow(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+): OverflowProjection | null {
+    const cfg = getOverflowConfig(config)
+    const effectiveBoundary = getEffectiveInputBoundary(state, config)
+    const baseTokens = state.contextAwareness.lastTokenCount
+    if (!cfg.enabled || effectiveBoundary === null || baseTokens === null) {
+        return null
+    }
+    const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
+    const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
+    const components = estimateCurrentProjection(state, messages, baseTokens)
+    const projected =
+        components.baseTokens +
+        components.postReadingGrowth +
+        components.providerToolOverhead +
+        components.futureIcmInjection +
+        components.messageIdTags
+    return { projected, triggerThreshold, recoveryTarget, effectiveBoundary, components }
 }
 
 function emptyResult(baseTokens: number, boundary: number): OverflowProtectionResult {

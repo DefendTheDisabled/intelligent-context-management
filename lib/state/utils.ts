@@ -68,6 +68,7 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
     state.overflowEventThisStep = false
+    state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.lastManagementSucceeded = false
@@ -115,6 +116,7 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
     state.overflowEventThisStep = false
+    state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     // CP-ICM-capacity-list-refresh: phase-local surfacing state (must-fix 9)
     state.manageableListSurfacedRefs = new Set<string>()

@@ -115,6 +115,7 @@ export function createSessionState(): SessionState {
         overflowWithheldCallIds: new Set<string>(),
         overflowWithheldOutputs: new Map(),
         overflowEventThisStep: false,
+        overflowQueueAppliedThisStep: undefined,
         lastOverflowProjection: undefined,
         compactionMisconfigWarned: false,
         overflowMarginConfigWarned: false,
@@ -213,6 +214,7 @@ export function resetSessionState(state: SessionState): void {
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
     state.overflowEventThisStep = false
+    state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     state.compactionMisconfigWarned = false
     state.overflowMarginConfigWarned = false
@@ -354,6 +356,7 @@ export async function restoreFromPersistence(
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()
     state.executeCompletedPendingExit = false
+    state.overflowQueueAppliedThisStep = undefined
     // messageRefs is NOT restored (DD-5/B6) — assignMessageRefs rebuilds it
     // deterministically from the current messages each transform; nothing persisted
     // references the msgNNNN labels, so re-deriving avoids stale-alias accumulation.

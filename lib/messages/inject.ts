@@ -960,8 +960,11 @@ export const insertManagementContext = (
 
                 if (wasOverflowPhase) {
                     contentParts.push(
-                        wrapDirective(
-                            "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
+                        appendDiscardNotice(
+                            wrapDirective(
+                                "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
+                            ),
+                            discardedQueue,
                         ),
                     )
                     logger.info("Overflow phase exited", {

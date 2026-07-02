@@ -1,9 +1,12 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { applyOverflowProtection } from "../lib/messages/overflow-protection.js"
+import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { applyManagement } from "../lib/messages/apply-management.js"
+import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { getEffectiveInputBoundary } from "../lib/shared-utils.js"
+import { stageOperation } from "../lib/state/staged-queue.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
@@ -151,6 +154,15 @@ function injectedText(messages: any[]): string {
 
 const bigOutput = (words: number) => "overflow output ".repeat(words)
 
+function stagePrune(state: any, callID: string, plannedDelta: number): void {
+    stageOperation(state, {
+        tool: "prune",
+        callIDs: [callID],
+        plannedDelta,
+        origins: new Map(),
+    })
+}
+
 describe("getEffectiveInputBoundary", () => {
     it("targets the model input limit only when OpenCode auto-compaction is explicitly off", () => {
         const state = makeInputLimitedState()
@@ -178,6 +190,23 @@ describe("getEffectiveInputBoundary", () => {
 })
 
 describe("applyOverflowProtection", () => {
+    it("projectOverflow shares projection and trigger math with applyOverflowProtection", () => {
+        const stateForProject = makeState(40_000, 50_000)
+        const stateForApply = makeState(40_000, 50_000)
+        const msgsForProject = messages([toolPart("call-read", "read", bigOutput(8_000))])
+        const msgsForApply = structuredClone(msgsForProject)
+        const cfg = makeConfig()
+
+        const projection = projectOverflow(stateForProject, cfg, msgsForProject)
+        const result = applyOverflowProtection(stateForApply, noopLogger, cfg, msgsForApply)
+
+        assert.ok(projection)
+        assert.equal(result.projectedBefore, projection!.projected)
+        assert.equal(result.triggerThreshold, projection!.triggerThreshold)
+        assert.equal(result.recoveryTarget, projection!.recoveryTarget)
+        assert.equal(result.effectiveBoundary, projection!.effectiveBoundary)
+    })
+
     it("withholds a below-threshold burst and opens an overflow management phase", () => {
         const state = makeState(40_000, 50_000)
         const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
@@ -670,6 +699,141 @@ describe("applyOverflowProtection", () => {
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
         assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
         assert.equal(state.overflowWithheldOutputs.has("call-read"), false)
+    })
+})
+
+describe("queue-first overflow preflight", () => {
+    it("applies a sufficient queue before withholding and still emits the queue-applied directive", () => {
+        const state = makeState(49_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "capacity-threshold"
+        const target = toolPart("call-old", "read", bigOutput(500))
+        const msgs = [userMessage(), assistantMessage("a-old", [target]), assistantWithTokenReading("a-anchor", 49_000)]
+        stagePrune(state, "call-old", 5_000)
+
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        applyManagement(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+
+        assert.equal(applied?.opCount, 1)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.manage.toolIds.has("call-old"), true)
+        assert.equal(result.triggered, false)
+        assert.equal(state.overflowWithheldCallIds.size, 0)
+        assert.equal(state.overflowEventThisStep, true, "D1: directive event survives under-trigger return")
+        assert.match(text, /OVERFLOW-THRESHOLD/)
+        assert.match(
+            text,
+            /Your queued management \(1 operations, ~5K\) was applied first — your own planned recovery, realized early\./,
+        )
+        assert.match(text, /No text tool output was withheld/)
+        assert.equal(state.persistPending, true)
+        assert.equal(state.persistPendingReason, "overflow-queue-apply")
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+    })
+
+    it("adjusts lastTokenCount by preAnchorDelta only", () => {
+        const state = makeState(49_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        const oldPart = toolPart("call-old", "read", bigOutput(500))
+        const newPart = toolPart("call-new", "read", bigOutput(500))
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-old", [oldPart]),
+            assistantWithTokenReading("a-anchor", 49_000),
+            assistantMessage("a-new", [newPart]),
+        ]
+        stagePrune(state, "call-old", 1_000)
+        stagePrune(state, "call-new", 2_000)
+
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+
+        assert.equal(applied?.preAnchorDelta, 1_000)
+        assert.equal(applied?.postAnchorDelta, 2_000)
+        assert.equal(state.contextAwareness.lastTokenCount, 48_000)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+    })
+
+    it("runs withholding selection against the post-queue managed view", () => {
+        const state = makeState(49_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        const queued = toolPart("call-queued", "read", bigOutput(8_000))
+        const stillRaw = toolPart("call-raw", "read", bigOutput(8_000))
+        const msgs = messages([queued, stillRaw])
+        stagePrune(state, "call-queued", 500)
+
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        applyManagement(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(state.manage.toolIds.has("call-queued"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-queued"), false)
+        assert.equal(state.overflowWithheldCallIds.has("call-raw"), true)
+    })
+
+    it("does not duplicate already-injected compress summaries", () => {
+        const state = makeState(49_000, 50_000)
+        state.manage.messageIds.add("a-anchor")
+        state.compressSummaries.push({
+            blockId: 1,
+            anchorMessageId: "a-anchor",
+            summary: "summary text <icm-id>b1</icm-id>",
+        })
+        const base = [userMessage(), assistantMessage("a-anchor", [toolPart("call-a", "read", "raw")])]
+        applyManagement(state, noopLogger, makeConfig(), base)
+        const synthetic = base.find((m) => m.info.id !== "u1")!
+        const withDuplicateRisk = [
+            userMessage(),
+            synthetic,
+            assistantMessage("a-anchor", [toolPart("call-a", "read", "raw")]),
+        ]
+
+        applyManagement(state, noopLogger, makeConfig(), withDuplicateRisk)
+
+        const summaryMessages = withDuplicateRisk.filter((m) =>
+            (m.parts ?? []).some((p: any) => typeof p.text === "string" && p.text.includes("summary text")),
+        )
+        assert.equal(summaryMessages.length, 1)
+        assert.equal(withDuplicateRisk.some((m) => m.info.id === "a-anchor"), false)
+    })
+
+    it("renders a consumed-block compress cleanly in the same preflight step", () => {
+        const state = makeState(49_000, 50_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.compressSummaries.push({
+            blockId: 1,
+            anchorMessageId: "a-old",
+            summary: "old summary <icm-id>b1</icm-id>",
+        })
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a-new",
+            expandedSummary: "new summary with (b1)",
+            consumedBlockIds: [1],
+            manageableToolIds: ["call-new"],
+            manageableMessageIds: ["a-new"],
+            preserveCallIds: [],
+            newSummaryTokens: 10,
+            liveRemoved: 5_000,
+            plannedDelta: 4_990,
+            origins: new Map(),
+        })
+        const msgs = [
+            userMessage(),
+            assistantMessage("a-old", [toolPart("call-old", "read", "old")]),
+            assistantMessage("a-new", [toolPart("call-new", "read", "new")]),
+            assistantWithTokenReading("a-anchor", 49_000),
+        ]
+
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        applyManagement(state, noopLogger, makeConfig(), msgs)
+        const text = injectedText(msgs)
+
+        assert.equal(state.compressSummaries.some((s: any) => s.blockId === 1), false)
+        assert.match(text, /new summary with \(b1\)/)
+        assert.doesNotMatch(text, /old summary/)
     })
 })
 

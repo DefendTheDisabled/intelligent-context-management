@@ -19,12 +19,14 @@ let saveSessionState: any
 let restoreFromPersistence: any
 let createSessionState: any
 let updateContextUsage: any
+let applyQueueOnOverflowPreflight: any
 let markPersistPending: any
 let flushPendingPersistence: any
 let applyManagement: any
 let resetOnCompaction: any
 let insertManagementContext: any
 let handleInitManagement: any
+let stageOperation: any
 let setPhysicalWriteForTests: any
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
@@ -79,7 +81,8 @@ before(async () => {
     } = await import("../lib/state/persistence.js"))
     ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
     ;({ resetOnCompaction } = await import("../lib/state/utils.js"))
-    ;({ updateContextUsage } = await import("../lib/hooks.js"))
+    ;({ updateContextUsage, applyQueueOnOverflowPreflight } = await import("../lib/hooks.js"))
+    ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
     ;({ applyManagement } = await import("../lib/messages/index.js"))
     ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
     ;({ handleInitManagement } = await import("../lib/commands/init-management.js"))
@@ -1183,6 +1186,69 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(r.contextAwareness.activated, true)
         assert.equal(r.accumulationAnchor, 950_000)
         assert.equal(r.contextAwareness.managementPhaseActive, false, "PT not restored (S38)")
+    })
+
+    it("overflow queue preflight arms the flush; activated records survive restore", async () => {
+        const state = createSessionState()
+        state.sessionId = "overflow-queue-integration"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "capacity-threshold"
+        state.modelContextLimit = 50_000
+        state.modelInputLimit = 50_000
+        state.contextAwareness.usableCapacity = 50_000
+        state.contextAwareness.lastTokenCount = 49_000
+        state.contextAwareness.lastUsagePct = 98
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-preflight"],
+            plannedDelta: 5_000,
+            origins: new Map(),
+        })
+        const messages = [
+            {
+                info: { id: "u1", sessionID: state.sessionId, role: "user", time: { created: 1 } },
+                parts: [{ type: "text", text: "user" }],
+            },
+            {
+                info: { id: "a1", sessionID: state.sessionId, role: "assistant", time: { created: 2 } },
+                parts: [
+                    {
+                        type: "tool",
+                        callID: "call-preflight",
+                        tool: "read",
+                        state: {
+                            status: "completed",
+                            input: { path: "/tmp/file" },
+                            output: "overflow output ".repeat(500),
+                        },
+                    },
+                ],
+            },
+            {
+                info: {
+                    id: "a2",
+                    sessionID: state.sessionId,
+                    role: "assistant",
+                    time: { created: 3 },
+                    tokens: { input: 48_000, output: 1_000, cache: { read: 0, write: 0 } },
+                },
+                parts: [],
+            },
+        ]
+
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
+
+        assert.equal(applied?.opCount, 1)
+        assert.equal(state.manage.toolIds.has("call-preflight"), true)
+        assert.equal(state.persistPending, true, "preflight armed the flush")
+        assert.equal(state.persistPendingReason, "overflow-queue-apply")
+        await flushPendingPersistence(state, noopLogger)
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "overflow-queue-integration", noopLogger)
+        assert.equal(r.manage.toolIds.has("call-preflight"), true)
+        assert.equal(r.stagedOps.length, 0, "queue remains process-local after restore")
     })
 
     it("init-management persists initManagementUsedThisEpoch on the IPC path (A2)", async () => {

@@ -3,6 +3,7 @@ import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import { syncToolCache } from "./state/tool-cache"
 import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
+import { projectOverflow } from "./messages/overflow-protection"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
 import { checkSession } from "./state"
@@ -14,6 +15,7 @@ import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
+import { applyStagedQueue, type ApplyStagedQueueResult } from "./state/staged-queue"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import {
     estimatePostAnchorGrowth,
@@ -28,6 +30,47 @@ import { getCurrentParams } from "./token-utils"
 
 const COMPACTION_AUTO_ON_WARNING =
     "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
+
+export function applyQueueOnOverflowPreflight(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+): ApplyStagedQueueResult | null {
+    if (config.contextAwareness.overflowProtection?.enabled === false) {
+        return null
+    }
+    if (state.stagedOps.length === 0) {
+        return null
+    }
+
+    const projection = projectOverflow(state, config, messages)
+    if (projection === null || projection.projected <= projection.triggerThreshold) {
+        return null
+    }
+
+    const applied = applyStagedQueue(state, messages, logger)
+    const baseTokens = state.contextAwareness.lastTokenCount
+    if (baseTokens !== null) {
+        const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
+        state.contextAwareness.lastTokenCount = adjusted
+        const displayCeiling = getDisplayCeiling(state)
+        if (displayCeiling > 0) {
+            state.contextAwareness.lastUsagePct = Math.round((adjusted / displayCeiling) * 100)
+        }
+    }
+    state.overflowQueueAppliedThisStep = {
+        opCount: applied.opCount,
+        totalDelta: applied.totalDelta,
+    }
+    markPersistPending(state, "overflow-queue-apply")
+    logger.info("Overflow queue-execution applied", {
+        opCount: applied.opCount,
+        totalDelta: applied.totalDelta,
+        preAnchorDelta: applied.preAnchorDelta,
+    })
+    return applied
+}
 
 async function emitUserFacingWarnings(
     client: any,
@@ -819,6 +862,7 @@ export function createChatMessageTransformHandler(
         }
 
         await checkSession(state, slog, output.messages)
+        state.overflowQueueAppliedThisStep = undefined
 
         // MED-2 (CP-ICM-sticky-baseline-accounting): a restore rehydrated a baseline without a
         // message array, so the anchor-presence check is deferred to here — the first transform
@@ -913,6 +957,8 @@ export function createChatMessageTransformHandler(
         buildToolIdList(state, output.messages, slog)
 
         syncToolOrigins(state, slog, output.messages)
+
+        applyQueueOnOverflowPreflight(state, config, slog, output.messages)
 
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to

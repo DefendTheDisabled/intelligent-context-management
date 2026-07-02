@@ -296,6 +296,9 @@ export interface SessionState {
     overflowWithheldOutputs: Map<string, OverflowWithheldEntry>
     /** True on a step where overflow withholding happened under an already-active management phase. */
     overflowEventThisStep: boolean
+    /** Queue-first overflow preflight applied staged management on this transform step. Transient;
+     *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
+    overflowQueueAppliedThisStep?: { opCount: number; totalDelta: number }
     /** Last overflow projection snapshot for logging and one-shot directive rendering. */
     lastOverflowProjection?: OverflowProjectionSnapshot
     /** Session one-shot: OpenCode auto-compaction is on, so ICM targets usableCapacity. */
