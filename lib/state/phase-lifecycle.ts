@@ -40,6 +40,9 @@ export function exitManagementPhase(state: SessionState): void {
     state.managementListInitialized = false
     state.entryListLines = []
     state.entryListOverflow = ""
+    state.stagedOps = []
+    state.stagedPrimaryTargets.clear()
+    state.executeCompletedPendingExit = false
     state.cliManagementOccurredLastStep = false
     state.overflowEventThisStep = false
     state.lastOverflowProjection = undefined

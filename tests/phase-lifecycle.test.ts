@@ -3,9 +3,8 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 
-// The 16 fields exitManagementPhase canonicalizes (D2 shared cleanup; +3 from
-// CP-ICM-capacity-list-refresh: surfaced refs / surface counter / rearm count).
-function read16(state: any) {
+// Phase-local fields exitManagementPhase canonicalizes.
+function readPhaseFields(state: any) {
     return {
         cooldownPending: state.cooldownPending,
         managementPhaseActive: state.contextAwareness.managementPhaseActive,
@@ -24,6 +23,9 @@ function read16(state: any) {
         manageableListSurfacedRefsSize: state.manageableListSurfacedRefs.size,
         capacitySurfaceCounter: state.capacitySurfaceCounter,
         capacityRearmCount: state.capacityRearmCount,
+        stagedOpsLen: state.stagedOps.length,
+        stagedPrimaryTargetsSize: state.stagedPrimaryTargets.size,
+        executeCompletedPendingExit: state.executeCompletedPendingExit,
     }
 }
 
@@ -45,9 +47,12 @@ const CANONICAL = {
     manageableListSurfacedRefsSize: 0,
     capacitySurfaceCounter: 0,
     capacityRearmCount: 0,
+    stagedOpsLen: 0,
+    stagedPrimaryTargetsSize: 0,
+    executeCompletedPendingExit: false,
 }
 
-// A state with every one of the 16 shared fields set to a non-canonical value.
+// A state with every shared phase-exit field set to a non-canonical value.
 function dirtyState(): any {
     const state = createSessionState()
     state.cooldownPending = true
@@ -67,6 +72,11 @@ function dirtyState(): any {
     state.manageableListSurfacedRefs.add("msg0001-aaaaaa")
     state.capacitySurfaceCounter = 7
     state.capacityRearmCount = 2
+    state.stagedOps = [
+        { tool: "prune", seq: 1, callIDs: ["toolu_x"], plannedDelta: 10, origins: new Map() },
+    ]
+    state.stagedPrimaryTargets.add("toolu_x")
+    state.executeCompletedPendingExit = true
     return state
 }
 
@@ -74,7 +84,7 @@ describe("exitManagementPhase (D2 shared cleanup)", () => {
     it("canonicalizes all phase-exit fields (incl. B6 entryListLines/entryListOverflow)", () => {
         const state = dirtyState()
         exitManagementPhase(state)
-        assert.deepEqual(read16(state), CANONICAL)
+        assert.deepEqual(readPhaseFields(state), CANONICAL)
     })
 
     it("does NOT touch reset-specific, cycle-count, or per-turn fields", () => {

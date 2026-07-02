@@ -1,5 +1,5 @@
 import type { Logger } from "../logger"
-import type { SessionState } from "../state"
+import type { ApplyStagedQueueResult, SessionState } from "../state"
 import {
     countDistillationTokens,
     formatDistilledItemsList,
@@ -11,6 +11,7 @@ import {
 } from "./utils"
 import { ToolParameterEntry } from "../state"
 import { PluginConfig } from "../config"
+import { formatGroupedExecutionLines } from "../tools/queue-result"
 
 export type PruneReason = "completion" | "noise" | "extraction"
 export const PRUNE_REASON_LABELS: Record<PruneReason, string> = {
@@ -297,6 +298,45 @@ export async function sendDistillNotification(
             body: {
                 title: "ICM: Extract-Distill Notification",
                 message: toastMessage,
+                variant: "info",
+                duration: 5000,
+            },
+        })
+        return true
+    }
+
+    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    return true
+}
+
+export async function sendExecuteNotification(
+    client: any,
+    logger: Logger,
+    config: PluginConfig,
+    _state: SessionState,
+    sessionId: string,
+    applied: ApplyStagedQueueResult,
+    params: any,
+): Promise<boolean> {
+    if (config.manageNotification === "off") {
+        return false
+    }
+
+    const groups = ["prune", "extract-distill", "compress"].flatMap((toolName) => {
+        const group = applied.perOpSummaries.filter((summary) => summary.tool === toolName)
+        if (group.length === 0) return []
+        const before = group.reduce((sum, summary) => sum + (summary.beforeTokens ?? 0), 0)
+        const after = group.reduce((sum, summary) => sum + summary.afterTokens, 0)
+        return [`${toolName} ${group.length} (~${formatTokenCount(before, false)}→~${formatTokenCount(after, false)})`]
+    })
+    const totalFreed = Math.max(0, applied.totalDelta)
+    const message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — total ~${formatTokenCount(totalFreed, false)} freed.`
+
+    if (config.manageNotificationType === "toast") {
+        await client.tui.showToast({
+            body: {
+                title: "ICM: Execute Management Notification",
+                message,
                 variant: "info",
                 duration: 5000,
             },

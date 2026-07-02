@@ -4,6 +4,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createCompressTool } from "../lib/tools/compress.js"
+import { createExecuteTool } from "../lib/tools/execute.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
@@ -195,6 +196,14 @@ async function runCompress(
         preserve === undefined ? args : { ...args, preserve },
         { sessionID: null as any, ask: async () => {} },
     )
+    return { result, capture }
+}
+
+async function runExecute(state: any, messages: any[], config = makeConfig()) {
+    const capture = { prompts: [] as string[] }
+    const client = makeClient(messages, capture)
+    const tool = createExecuteTool(context(state, client, config)) as any
+    const result = await tool.execute({}, { sessionID: null as any })
     return { result, capture }
 }
 
@@ -585,5 +594,113 @@ describe("compress tool staging", () => {
         )
         assert.equal(state.stagedOps.length, 0)
         assert.equal(badPlaceholderState.stagedOps.length, 0)
+    })
+})
+
+describe("execute-management tool", () => {
+    function stagedExecuteFixture(): { state: any; messages: any[]; config: any } {
+        const state = makeState("call-prune", "msg0001-prune", "read")
+        addManageable(state, "call-distill", "msg0001-distl", "read")
+        addManageable(state, "call-compress", "msg0001-compr", "read")
+        state.contextAwareness.lastTokenCount = 1_000
+        state.contextAwareness.lastUsagePct = 50
+        state.modelContextLimit = 2_000
+        state.modelInputLimit = 2_000
+        state.contextAwareness.usableCapacity = 2_000
+        state.stats.totalManageTokens = 5
+        state.stats.manageTokenCounter = 7
+        state.compressSummaries = [
+            { blockId: 2, anchorMessageId: "old-anchor", summary: "old summary" },
+        ]
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-prune"],
+            plannedDelta: 100,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-distill",
+            replacementText: "distilled replacement",
+            originalTokens: 200,
+            replacementTokens: 20,
+            plannedDelta: 180,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a-range",
+            expandedSummary: "compressed summary",
+            consumedBlockIds: [],
+            manageableToolIds: ["call-compress"],
+            manageableMessageIds: ["a-range"],
+            preserveCallIds: [],
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        const messages = [
+            userMessage(),
+            assistantMessage(
+                [
+                    toolPart("call-prune", "read", "PRUNE OUTPUT ".repeat(120)),
+                    toolPart("call-distill", "read", "DISTILL OUTPUT ".repeat(120)),
+                    toolPart("call-compress", "read", "COMPRESS OUTPUT ".repeat(120)),
+                ],
+                "a-range",
+                200,
+            ),
+            assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400),
+        ]
+        return { state, messages, config: makeConfig() }
+    }
+
+    it("applies the queued records, folds stats once, arms the execute-step baseline, and sets pending exit", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+
+        const { result, capture } = await runExecute(state, messages, config)
+
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.stagedPrimaryTargets.size, 0)
+        assert.equal(state.manage.toolIds.has("call-prune"), true)
+        assert.equal(state.manage.toolIds.has("call-distill"), true)
+        assert.equal(state.manage.toolIds.has("call-compress"), true)
+        assert.equal(state.extractDistillReplacements.get("call-distill"), "distilled replacement")
+        assert.equal(state.compressSummaries.at(-1)?.blockId, 3, "block ID allocated at execution time")
+        assert.match(state.compressSummaries.at(-1)?.summary ?? "", /<icm-id>b3<\/icm-id>/)
+        assert.equal(state.stats.manageTokenCounter, 0)
+        assert.equal(state.stats.totalManageTokens, 382, "initial 5 + folded (7 + 370)")
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.equal(state.executeCompletedPendingExit, true)
+        assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "execute-step")
+        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 630)
+        assert.equal(state.contextAwareness.lastTokenCount, 630)
+        assert.match(result, /^Executed management queue — 3 operations applied as one transformation:/)
+        assert.match(result, /- prune ×1:/)
+        assert.match(result, /- extract-distill ×1:/)
+        assert.match(result, /- compress ×1: .*\(block b3\)/)
+        assert.match(result, /Context: ~32% .* — was ~50%\./)
+        assert.match(capture.prompts[0], /Executed management queue — 3 ops:/)
+        assert.match(capture.prompts[0], /prune 1 \(~100→~0\)/)
+        assert.match(capture.prompts[0], /extract-distill 1 \(~200→~20\)/)
+        assert.match(capture.prompts[0], /compress 1 \(~100→~10\)/)
+    })
+
+    it("empty queue is a no-op with no flags, baseline, notification, or record changes", async () => {
+        const state = makeState()
+        const messages = [userMessage(), assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400)]
+
+        const { result, capture } = await runExecute(state, messages)
+
+        assert.equal(result, "Queue is empty — nothing to execute.")
+        assert.equal(capture.prompts.length, 0)
+        assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.manage.toolIds.size, 0)
+        assert.equal(state.compressSummaries.length, 0)
     })
 })

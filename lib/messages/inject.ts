@@ -181,6 +181,36 @@ export const wrapCooldownMessage = (_cycleCount: number): string => {
     )
 }
 
+interface DiscardedQueueInfo {
+    count: number
+    plannedTokens: number
+    hadDistill: boolean
+}
+
+function captureDiscardedQueue(state: SessionState): DiscardedQueueInfo {
+    return {
+        count: state.stagedOps.length,
+        plannedTokens: state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0),
+        hadDistill: state.stagedOps.some((op) => op.tool === "extract-distill"),
+    }
+}
+
+function appendDiscardNotice(text: string, discarded: DiscardedQueueInfo): string {
+    if (discarded.count === 0) {
+        return text
+    }
+    const line = `${discarded.count} queued operation(s) were discarded unexecuted — queued work applies only when you execute it.`
+    const distillLine = discarded.hadDistill
+        ? " Discarded extract-distill text remains in your transcript at its queue step if you want to re-stage it."
+        : ""
+    const addition = `\n${line}${distillLine}`
+    const closing = "\n</system-reminder>"
+    if (text.endsWith(closing)) {
+        return text.slice(0, -closing.length) + addition + closing
+    }
+    return text + addition
+}
+
 // getCooldownMessage removed — wrapCooldownMessage now takes cycleCount directly
 
 function getItemHint(tool: string, tokenCount?: number): string | null {
@@ -854,6 +884,14 @@ export const insertManagementContext = (
                 // Full reset completion (§13.5.5)
                 const cycleCount = state.contextAwareness.managementCycleCount
                 const exitPct = getThresholdPct(state)
+                const discardedQueue = captureDiscardedQueue(state)
+                if (discardedQueue.count > 0) {
+                    logger.debug("Queue discarded at phase close", {
+                        count: discardedQueue.count,
+                        plannedTokens: discardedQueue.plannedTokens,
+                        hadDistill: discardedQueue.hadDistill,
+                    })
+                }
 
                 // Reset-specific cleanup
                 state.allPromoted = false
@@ -880,7 +918,7 @@ export const insertManagementContext = (
                 exitManagementPhase(state)
 
                 // E.4: Management complete notice (uses pre-reset cycle count)
-                contentParts.push(wrapCooldownMessage(cycleCount))
+                contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
                 logger.info("Reset complete", {
                     resetCount: state.resetCount,
                     cycleCount,
@@ -892,6 +930,14 @@ export const insertManagementContext = (
                 // Capture before any reset — drives both cycle accounting and the C2 notice.
                 const hadManagementTool = state.phaseHadManagementTool
                 const wasOverflowPhase = state.phaseReason === "overflow"
+                const discardedQueue = captureDiscardedQueue(state)
+                if (discardedQueue.count > 0) {
+                    logger.debug("Queue discarded at phase close", {
+                        count: discardedQueue.count,
+                        plannedTokens: discardedQueue.plannedTokens,
+                        hadDistill: discardedQueue.hadDistill,
+                    })
+                }
 
                 // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
                 if (hadManagementTool) {
@@ -930,8 +976,11 @@ export const insertManagementContext = (
                     contentParts.push(
                         // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
                         // (system-forced, not the agent's choice — reads as a rebuke otherwise).
-                        wrapDirective(
-                            "WORK PHASE. Management phase reached its per-cycle retention floor.",
+                        appendDiscardNotice(
+                            wrapDirective(
+                                "WORK PHASE. Management phase reached its per-cycle retention floor.",
+                            ),
+                            discardedQueue,
                         ),
                     )
                 } else if (!hadManagementTool) {
@@ -942,13 +991,16 @@ export const insertManagementContext = (
                         // A7/B3 (E.4b): management phase entered but no tool ran. Phase-truthful —
                         // NOT variant (a) "Management complete" (nothing managed), NOT variant (b)
                         // "ASSESSMENT CHECKPOINT CLOSED" (a management phase was entered and left).
-                        wrapDirective(
-                            "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                        appendDiscardNotice(
+                            wrapDirective(
+                                "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                            ),
+                            discardedQueue,
                         ),
                     )
                 } else {
                     // E.4: Normal management complete notice
-                    contentParts.push(wrapCooldownMessage(cycleCount))
+                    contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
                 }
                 logger.info("Management cycle complete", {
                     cycleCount,

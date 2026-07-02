@@ -411,6 +411,8 @@ export function updateContextUsage(
                     stepsSinceManagement: state.stepsSinceManagement,
                     sunsetTurns: config.contextAwareness.sunsetSteps,
                     cliManagementOccurred: cliManaged,
+                    executeCompleted: state.executeCompletedPendingExit,
+                    stagedOpsEmpty: state.stagedOps.length === 0,
                 })
 
                 // Apply exit result to state
@@ -418,11 +420,16 @@ export function updateContextUsage(
                 if (exitResult.turnBoundaryConsumed) {
                     state.turnBoundaryExit = false
                 }
+                if (exitResult.executeCompletedConsumed) {
+                    state.executeCompletedPendingExit = false
+                }
                 if (exitResult.shouldExit) {
                     state.cooldownPending = true
                     state.lastExitTier = exitResult.exitTier // H2: track for E.7 notice
                     const tierName =
-                        exitResult.exitTier === 1
+                        exitResult.exitTier === 0
+                            ? "execute-management completion"
+                            : exitResult.exitTier === 1
                             ? "over-management floor"
                             : exitResult.exitTier === 2
                               ? "turn-end closure"
@@ -885,7 +892,10 @@ export function createChatMessageTransformHandler(
             lastAssistant?.parts?.some(
                 (p: any) =>
                     p.type === "tool" &&
-                    (p.tool === "prune" || p.tool === "extract-distill" || p.tool === "compress"),
+                    (p.tool === "prune" ||
+                        p.tool === "extract-distill" ||
+                        p.tool === "compress" ||
+                        p.tool === "execute-management"),
             ) ?? false
 
         updateContextUsage(state, config, slog, output.messages, isNewTurn)

@@ -33,6 +33,8 @@ export interface AppliedStagedOperationSummary {
     tool: StagedManagementTool
     plannedDelta: number
     targetCount: number
+    beforeTokens: number | null
+    afterTokens: number
     blockId?: number
 }
 
@@ -120,6 +122,8 @@ export function applyStagedQueue(
                 tool: op.tool,
                 plannedDelta: op.plannedDelta,
                 targetCount: op.callIDs.length,
+                beforeTokens: Math.max(0, op.plannedDelta),
+                afterTokens: 0,
             })
         } else if (op.tool === "extract-distill") {
             state.extractDistillReplacements.set(op.callID, op.replacementText)
@@ -130,6 +134,8 @@ export function applyStagedQueue(
                 tool: op.tool,
                 plannedDelta: op.plannedDelta,
                 targetCount: 1,
+                beforeTokens: op.originalTokens,
+                afterTokens: op.replacementTokens,
             })
         } else {
             const blockId = allocateBlockId(state.compressSummaries)
@@ -152,6 +158,8 @@ export function applyStagedQueue(
                 tool: op.tool,
                 plannedDelta: op.plannedDelta,
                 targetCount: op.manageableMessageIds.length,
+                beforeTokens: op.liveRemoved,
+                afterTokens: op.newSummaryTokens,
                 blockId,
             })
         }

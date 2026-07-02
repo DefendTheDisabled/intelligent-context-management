@@ -16,6 +16,8 @@ const defaults: ExitEvaluationInput = {
     stepsSinceManagement: 0,
     sunsetTurns: 6,
     cliManagementOccurred: false,
+    executeCompleted: false,
+    stagedOpsEmpty: true,
 }
 
 function input(overrides: Partial<ExitEvaluationInput>): ExitEvaluationInput {
@@ -155,6 +157,58 @@ describe("evaluateExitCondition", () => {
             )
             assert.equal(result.turnBoundaryConsumed, false)
             assert.equal(result.shouldExit, false)
+        })
+
+        it("consumes execute-management completion without closing while threshold authority pins", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 92, executeCompleted: true }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
+            assert.equal(result.executeCompletedConsumed, true)
+        })
+    })
+
+    // ================================================================
+    // Path B: Below threshold — Tier 0 (execute-management completion)
+    // ================================================================
+    describe("Tier 0: execute-management completion", () => {
+        it("exits below threshold when execute completed and queue is empty", () => {
+            const result = evaluateExitCondition(input({ executeCompleted: true }))
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, 0)
+            assert.equal(result.turnBoundaryConsumed, true)
+            assert.equal(result.executeCompletedConsumed, true)
+        })
+
+        it("runs before Tier 1 hard floor once PATH A is not active", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 20, overManagementFloor: 40, executeCompleted: true }),
+            )
+            assert.equal(result.exitTier, 0)
+            assert.equal(result.shouldExit, true)
+        })
+
+        it("does not close when a new op was staged after execution", () => {
+            const result = evaluateExitCondition(
+                input({ executeCompleted: true, stagedOpsEmpty: false }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
+            assert.equal(result.executeCompletedConsumed, false)
+        })
+
+        it("can close on a later execute after PATH A consumed an earlier completion flag", () => {
+            const pinned = evaluateExitCondition(
+                input({ thresholdPct: 92, executeCompleted: true }),
+            )
+            assert.equal(pinned.shouldExit, false)
+            assert.equal(pinned.executeCompletedConsumed, true)
+
+            const later = evaluateExitCondition(input({ thresholdPct: 70, executeCompleted: true }))
+            assert.equal(later.shouldExit, true)
+            assert.equal(later.exitTier, 0)
+            assert.equal(later.executeCompletedConsumed, true)
         })
     })
 
@@ -569,5 +623,20 @@ describe("C3 hooks-level: exit runs for an active phase when managementPhaseThre
         // thresholdPct = 95 >= 90 → entry no-op (already active) + PATH A → no exit.
         assert.equal(state.cooldownPending, false, "PATH A pins above threshold")
         assert.equal(state.lastExitTier, null)
+    })
+
+    it("PATH A consumes execute completion without closing; a later execute can close", () => {
+        const state = activePhaseState(950_000)
+        state.executeCompletedPendingExit = true
+        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), false)
+        assert.equal(state.cooldownPending, false, "PATH A still pins")
+        assert.equal(state.executeCompletedPendingExit, false, "PATH A consumed the completion flag")
+
+        state.contextAwareness.lastTokenCount = 500_000
+        state.executeCompletedPendingExit = true
+        updateContextUsage(state, cfg(90), noopLogger, msgs(500_000), false)
+        assert.equal(state.cooldownPending, true, "later execute below threshold closes")
+        assert.equal(state.lastExitTier, 0)
+        assert.equal(state.executeCompletedPendingExit, false)
     })
 })

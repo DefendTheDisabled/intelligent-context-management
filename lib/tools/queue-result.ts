@@ -1,10 +1,10 @@
 import type { PluginConfig } from "../config"
 import type { SessionState, StagedOperation, ToolParameterEntry } from "../state"
-import type { SupersededTarget } from "../state/staged-queue"
+import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
 import { stagedTotals } from "../state/staged-queue"
 import { formatTokenCount } from "../messages/inject"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
-import { formatManagedItemsList } from "../ui/utils"
+import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 
 export interface QueueResultTarget {
     ref: string
@@ -149,6 +149,27 @@ export function buildQueuedProjectionLines(
     }
 
     return lines
+}
+
+export function formatGroupedExecutionLines(summaries: AppliedStagedOperationSummary[]): string[] {
+    return ["prune", "extract-distill", "compress"].flatMap((toolName) => {
+        const group = summaries.filter((summary) => summary.tool === toolName)
+        if (group.length === 0) return []
+        const before = group.reduce((sum, summary) => sum + (summary.beforeTokens ?? 0), 0)
+        const after = group.reduce((sum, summary) => sum + summary.afterTokens, 0)
+        const blockIds = group
+            .map((summary) => summary.blockId)
+            .filter((blockId): blockId is number => blockId !== undefined)
+        const blockSuffix =
+            blockIds.length === 0
+                ? ""
+                : blockIds.length === 1
+                  ? ` (block b${blockIds[0]})`
+                  : ` (blocks ${blockIds.map((blockId) => `b${blockId}`).join(", ")})`
+        return [
+            `- ${toolName} ×${group.length}: ~${formatTokenCountUi(before, false)} → ~${formatTokenCountUi(after, false)}${blockSuffix}`,
+        ]
+    })
 }
 
 function isInsideStagedCompressRange(ops: StagedOperation[], callID: string): boolean {

@@ -145,6 +145,7 @@ function normalizedRendered(messages: any[]): string {
 describe("stageOperation", () => {
     it("appends operations, assigns monotonic seq values, and tracks primary targets", () => {
         const state = createSessionState()
+        state.executeCompletedPendingExit = true
         const first = stageOperation(state, pruneDraft(["tool-a"], 10))
         const second = stageOperation(state, distillDraft("tool-b", 20))
 
@@ -153,6 +154,7 @@ describe("stageOperation", () => {
         assert.deepEqual(state.stagedOps.map((op) => op.seq), [1, 2])
         assert.deepEqual([...state.stagedPrimaryTargets].sort(), ["tool-a", "tool-b"])
         assert.deepEqual(stagedTotals(state), { opCount: 2, plannedTotal: 30 })
+        assert.equal(state.executeCompletedPendingExit, false, "new staged intent clears pending execute close")
     })
 
     it("single-target supersession replaces the earlier operation for that target", () => {
