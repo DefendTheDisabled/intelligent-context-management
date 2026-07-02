@@ -5,6 +5,7 @@ import {
     validateConfigTypes,
     defaultConfig,
     deepCloneConfig,
+    getDefaultReachBackstopPct,
     migrateConfigData,
 } from "../lib/config.js"
 
@@ -82,6 +83,7 @@ describe("overflowProtection config", () => {
                     maxWithheldOutputs: 4,
                     reRunSafeTools: ["read"],
                     excludedTools: ["task", "custom"],
+                    reachBackstopPct: 0.65,
                 },
             },
         })
@@ -131,6 +133,7 @@ describe("overflowProtection config", () => {
                     maxWithheldOutputs: -2,
                     reRunSafeTools: ["read", 7],
                     excludedTools: "task",
+                    reachBackstopPct: 0,
                 },
             },
         })
@@ -142,5 +145,21 @@ describe("overflowProtection config", () => {
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.maxWithheldOutputs"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.reRunSafeTools"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.excludedTools"))
+        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.reachBackstopPct"))
+
+        const highPctErrs = validateConfigTypes({
+            contextAwareness: { overflowProtection: { reachBackstopPct: 1.1 } },
+        })
+        assert.ok(
+            highPctErrs.some(
+                (e) => e.key === "contextAwareness.overflowProtection.reachBackstopPct",
+            ),
+        )
+    })
+
+    it("applies window-tiered reachBackstopPct defaults", () => {
+        assert.equal(getDefaultReachBackstopPct(400_000), 0.55)
+        assert.equal(getDefaultReachBackstopPct(450_000), 0.65)
+        assert.equal(getDefaultReachBackstopPct(500_000), 0.75)
     })
 })

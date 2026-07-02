@@ -74,6 +74,22 @@ export interface OverflowProtectionConfig {
     maxWithheldOutputs: number
     reRunSafeTools: string[]
     excludedTools: string[]
+    reachBackstopPct?: number
+}
+
+// A fixed token depth does not scale — revisit these tiers as model context windows grow.
+export function getDefaultReachBackstopPct(modelContextWindow: number | null | undefined): number {
+    const window = modelContextWindow ?? 0
+    if (window >= 500_000) return 0.75
+    if (window > 400_000) return 0.65
+    return 0.55
+}
+
+export function resolveReachBackstopPct(
+    overflowConfig: OverflowProtectionConfig,
+    modelContextWindow: number | null | undefined,
+): number {
+    return overflowConfig.reachBackstopPct ?? getDefaultReachBackstopPct(modelContextWindow)
 }
 
 export interface ContextAwarenessThresholds {
@@ -233,6 +249,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.overflowProtection.maxWithheldOutputs",
     "contextAwareness.overflowProtection.reRunSafeTools",
     "contextAwareness.overflowProtection.excludedTools",
+    "contextAwareness.overflowProtection.reachBackstopPct",
     "contextAwareness.sunsetSteps",
     "contextAwareness.stepProtection",
     "contextAwareness.turnProtection", // deprecated alias
@@ -630,7 +647,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             if (typeof op !== "object" || Array.isArray(op) || op === null) {
                 errors.push({
                     key: "contextAwareness.overflowProtection",
-                    expected: "{ enabled, safetyMargin, operationalRoom, deprioritizeBelowTokens, maxWithheldOutputs, reRunSafeTools, excludedTools }",
+                    expected: "{ enabled, safetyMargin, operationalRoom, deprioritizeBelowTokens, maxWithheldOutputs, reRunSafeTools, excludedTools, reachBackstopPct }",
                     actual: typeof op,
                 })
             } else {
@@ -657,6 +674,18 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                             actual: String(op[key]),
                         })
                     }
+                }
+                if (
+                    op.reachBackstopPct !== undefined &&
+                    (typeof op.reachBackstopPct !== "number" ||
+                        op.reachBackstopPct <= 0 ||
+                        op.reachBackstopPct > 1)
+                ) {
+                    errors.push({
+                        key: "contextAwareness.overflowProtection.reachBackstopPct",
+                        expected: "number > 0 and <= 1",
+                        actual: String(op.reachBackstopPct),
+                    })
                 }
                 for (const key of ["reRunSafeTools", "excludedTools"] as const) {
                     if (op[key] !== undefined) {
@@ -1268,6 +1297,9 @@ function mergeContextAwareness(
                 base.overflowProtection.reRunSafeTools,
             excludedTools:
                 override.overflowProtection?.excludedTools ?? base.overflowProtection.excludedTools,
+            reachBackstopPct:
+                override.overflowProtection?.reachBackstopPct ??
+                base.overflowProtection.reachBackstopPct,
         },
         sunsetSteps: override.sunsetSteps ?? base.sunsetSteps,
         stepProtection:

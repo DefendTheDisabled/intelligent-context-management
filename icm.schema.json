@@ -330,6 +330,12 @@
                             "items": { "type": "string" },
                             "default": [],
                             "description": "User's hard never-withhold list; respected even at last-resort. Setting this forgoes the last-resort survival guarantee for those tools. Media/attachment-bearing outputs are also excluded by detection."
+                        },
+                        "reachBackstopPct": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "maximum": 1,
+                            "description": "Maximum context-window fraction overflow withholding may scan backward for recoverable outputs. Omit for window-tiered default: <=400k -> 0.55, 400-500k -> 0.65, >=500k -> 0.75."
                         }
                     }
                 },
