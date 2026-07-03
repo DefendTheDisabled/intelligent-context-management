@@ -4,6 +4,7 @@ import type { Logger } from "./logger"
 import type { SessionState, WithParts } from "./state"
 import { handleInitManagement } from "./commands/init-management"
 import { handlePromote } from "./commands/promote"
+import { handleQueueClear } from "./commands/queue-clear"
 import { handleReset } from "./commands/reset"
 import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
 
@@ -177,6 +178,8 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         sessionId: payload.sessionId,
                         messages,
                     })
+                } else if (payload.command === "queue-clear") {
+                    result = handleQueueClear(state, payload.args, slog)
                 } else {
                     return reject(`Unknown ICM CLI command: ${payload.command}`)
                 }

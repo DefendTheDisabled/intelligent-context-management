@@ -21,6 +21,7 @@ import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers called from IPC server (F46).
 // Feedback via IPC JSON response + hook injection on next step.
 import type { CommandResult } from "./types"
+import { clearStagedOps } from "../state/staged-queue"
 
 export interface ResetContext {
     client: any
@@ -98,6 +99,13 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
 
+    const clearedQueue = state.stagedOps.length
+    const clearedPlanned = state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0)
+    clearStagedOps(state)
+    if (clearedQueue > 0) {
+        logger.info("Reset cleared pre-reset staged queue", { clearedQueue, clearedPlanned })
+    }
+
     // CP-ICM-sticky-baseline-accounting (MED-3): clear any PRE-EXISTING baseline at reset
     // INITIATION (a stale hold from prior management must not survive into the reset). NOT
     // cleared at reset completion — that would erase the reset op's own fresh post-op baseline.
@@ -132,6 +140,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     })
 
     const message =
-        "In-session reset initiated. All content eligible for management. Hard floor suspended. Review context, plan management in batches, execute in close sequence."
+        "In-session reset initiated. All content eligible for management. Hard floor suspended. Review context, plan management in batches, execute in close sequence." +
+        (clearedQueue > 0 ? ` Cleared ${clearedQueue} pre-reset queued operation(s).` : "")
     return { success: true, message }
 }

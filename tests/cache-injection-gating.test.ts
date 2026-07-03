@@ -4,6 +4,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { handleReset } from "../lib/commands/reset.js"
+import { stageOperation } from "../lib/state/staged-queue.js"
 import { isIgnoredUserMessage } from "../lib/messages/utils.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 
@@ -174,6 +175,19 @@ const WARNING_COMPACTION_ON =
     "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
 const bigOutput = (words: number) => "overflow output ".repeat(words)
 
+function captureLogger(): any {
+    const entries: { level: string; message: string; data?: any }[] = []
+    const l: any = {
+        entries,
+        debug(message: string, data?: any) { entries.push({ level: "debug", message, data }) },
+        info(message: string, data?: any) { entries.push({ level: "info", message, data }) },
+        warn(message: string, data?: any) { entries.push({ level: "warn", message, data }) },
+        error(message: string, data?: any) { entries.push({ level: "error", message, data }) },
+    }
+    l.forSession = () => l
+    return l
+}
+
 // ================================================================
 // (a) plain in-loop post-activation step → NO injection (the fix)
 // ================================================================
@@ -307,6 +321,115 @@ describe("event-gated: status accompanies separate notices (c)", () => {
             "E.12 no longer disclaims the directive vehicle it rides",
         )
         assert.equal(state.resetNoticeShown, true, "E.12 one-shot latch set")
+    })
+})
+
+describe("discard-on-close notices for queued-but-unexecuted management", () => {
+    function queuedCooldownState(exitTier: 1 | 2 | 3, op: "prune" | "extract-distill" = "prune"): any {
+        const state = makeActivatedState(200_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.cooldownPending = true
+        state.phaseHadManagementTool = false
+        state.lastExitTier = exitTier
+        state.phaseReason = "optimization-checkpoint"
+        stageOperation(
+            state,
+            op === "prune"
+                ? { tool: "prune", callIDs: ["call-queued"], plannedDelta: 123, origins: new Map() }
+                : {
+                      tool: "extract-distill",
+                      callID: "call-queued",
+                      replacementText: "queued text",
+                      originalTokens: 200,
+                      replacementTokens: 77,
+                      plannedDelta: 123,
+                      origins: new Map(),
+                  },
+        )
+        return state
+    }
+
+    function assertDiscarded(state: any, injected: string, logger: any): void {
+        assert.equal(state.stagedOps.length, 0, "queue cleared at phase close")
+        assert.equal(state.stagedPrimaryTargets.size, 0, "staged targets cleared")
+        assert.equal(state.executeCompletedPendingExit, false, "execute close flag cleared")
+        assert.equal(state.manage.toolIds.has("call-queued"), false, "queued records were not applied")
+        assert.match(
+            injected,
+            /1 queued operation\(s\) were discarded unexecuted — queued work applies only when you execute it\./,
+        )
+        assert.ok(
+            logger.entries.some(
+                (entry: any) =>
+                    entry.message === "Queue discarded at phase close" &&
+                    entry.data?.count === 1 &&
+                    entry.data?.plannedTokens === 123,
+            ),
+            "debug log captures count and planned tokens",
+        )
+    }
+
+    it("Tier 2 turn-end close discards queue with E.4b and no cycle increment", () => {
+        const state = queuedCooldownState(2, "prune")
+        const logger = captureLogger()
+        const messages = inLoopMessages()
+
+        insertManagementContext(state, makeConfig("event-gated"), logger, messages)
+        const injected = collectInjectedText(messages)
+
+        assert.match(injected, /Management phase closed — no management this cycle/)
+        assert.equal(state.contextAwareness.managementCycleCount, 0)
+        assertDiscarded(state, injected, logger)
+        assert.doesNotMatch(injected, /Discarded extract-distill text remains/)
+    })
+
+    it("Tier 3 sunset close includes the extract-distill recovery clause", () => {
+        const state = queuedCooldownState(3, "extract-distill")
+        const logger = captureLogger()
+        const messages = inLoopMessages()
+
+        insertManagementContext(state, makeConfig("event-gated"), logger, messages)
+        const injected = collectInjectedText(messages)
+
+        assert.match(injected, /Management phase closed — no management this cycle/)
+        assertDiscarded(state, injected, logger)
+        assert.match(injected, /Discarded extract-distill text remains in your transcript/)
+        assert.ok(
+            logger.entries.some(
+                (entry: any) =>
+                    entry.message === "Queue discarded at phase close" && entry.data?.hadDistill === true,
+            ),
+            "debug log captures hadDistill",
+        )
+    })
+
+    it("Tier 1 hard-floor close discards queue on the hard-floor notice", () => {
+        const state = queuedCooldownState(1, "prune")
+        const logger = captureLogger()
+        const messages = inLoopMessages()
+
+        insertManagementContext(state, makeConfig("event-gated"), logger, messages)
+        const injected = collectInjectedText(messages)
+
+        assert.match(injected, /Management phase reached its per-cycle retention floor/)
+        assertDiscarded(state, injected, logger)
+    })
+
+    it("reset-completion close discards a pre-reset queue", () => {
+        const state = queuedCooldownState(2, "extract-distill")
+        state.resetActive = true
+        state.contextAwareness.managementCycleCount = 3
+        const logger = captureLogger()
+        const messages = inLoopMessages()
+
+        insertManagementContext(state, makeConfig("event-gated"), logger, messages)
+        const injected = collectInjectedText(messages)
+
+        assert.match(injected, /Management complete/)
+        assert.equal(state.resetCount, 1)
+        assert.equal(state.contextAwareness.managementCycleCount, 0)
+        assertDiscarded(state, injected, logger)
+        assert.match(injected, /Discarded extract-distill text remains in your transcript/)
     })
 })
 
@@ -677,6 +800,28 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a1")] })
         assert.equal(state.managementPhaseEntryThisStep, false, "work phase → no entry flag")
         assert.equal(state.managementPhaseActiveLastStep, false, "last-step memory stays false")
+    })
+
+    it("detects execute-management as a management tool step", async () => {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        const handler = driver(state)
+
+        await handler(
+            {},
+            {
+                messages: [
+                    makeUserMessage("u1"),
+                    makeAssistantMessage("a1", [
+                        makeToolPart("call-exec", "execute-management", "done"),
+                    ]),
+                ],
+            },
+        )
+
+        assert.equal(state.lastStepHadManagementTool, true)
     })
 })
 

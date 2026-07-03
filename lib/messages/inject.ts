@@ -12,6 +12,7 @@ import { getFilePathsFromParameters, isProtected } from "../protected-file-patte
 import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { exitManagementPhase } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
+import { stagedTotals } from "../state/staged-queue"
 import { buildOverflowDirectiveText } from "./overflow-protection"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
@@ -179,6 +180,36 @@ export const wrapCooldownMessage = (_cycleCount: number): string => {
     return wrapDirective(
         "WORK PHASE. Management complete. Return your full attention to the work — respect phase boundaries.",
     )
+}
+
+interface DiscardedQueueInfo {
+    count: number
+    plannedTokens: number
+    hadDistill: boolean
+}
+
+function captureDiscardedQueue(state: SessionState): DiscardedQueueInfo {
+    return {
+        count: state.stagedOps.length,
+        plannedTokens: state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0),
+        hadDistill: state.stagedOps.some((op) => op.tool === "extract-distill"),
+    }
+}
+
+function appendDiscardNotice(text: string, discarded: DiscardedQueueInfo): string {
+    if (discarded.count === 0) {
+        return text
+    }
+    const line = `${discarded.count} queued operation(s) were discarded unexecuted — queued work applies only when you execute it.`
+    const distillLine = discarded.hadDistill
+        ? " Discarded extract-distill text remains in your transcript at its queue step if you want to re-stage it."
+        : ""
+    const addition = `\n${line}${distillLine}`
+    const closing = "\n</system-reminder>"
+    if (text.endsWith(closing)) {
+        return text.slice(0, -closing.length) + addition + closing
+    }
+    return text + addition
 }
 
 // getCooldownMessage removed — wrapCooldownMessage now takes cycleCount directly
@@ -377,6 +408,7 @@ interface ManageableDisplayCandidate {
 function renderableCallID(state: SessionState, ref: string): string | null {
     const callID = state.manageableIdMap.get(ref)
     if (!callID) return null
+    if (state.stagedPrimaryTargets.has(callID)) return null
     if (state.manage.toolIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
@@ -482,7 +514,16 @@ function buildCapacityDeltaNotice(
 // CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
 // capacity threshold. Split from the content-bearing delta: it does NOT claim new items ("the items
 // above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
-function buildCapacityRearmNotice(): string {
+function buildQueueStatusLine(state: SessionState): string {
+    const totals = stagedTotals(state)
+    return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm queue-clear [tool] revises.`
+}
+
+function buildCapacityRearmNotice(state: SessionState): string {
+    if (state.stagedOps.length > 0) {
+        const totals = stagedTotals(state)
+        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute to realize them, extend the plan first if more needs managing (\`icm promote <ref>\` reaches protected items), or — if you've reconsidered the plan — \`icm queue-clear\` releases it.`
+    }
     // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
     // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
     // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
@@ -556,6 +597,10 @@ const buildManageableItemsList = (
     if (survivingLines.length === 0) {
         // H1/E.5: Starvation guard — every-step feedback when nothing remains eligible.
         if (state.contextAwareness.managementPhaseActive) {
+            if (state.stagedOps.length > 0) {
+                const totals = stagedTotals(state)
+                return `<manageable-items>\nAll eligible items are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm promote <ref>\` can make protected items eligible, and compress handles message ranges.\n</manageable-items>`
+            }
             const promotionHint = config.contextAwareness.promotion.enabled
                 ? " Use the `icm promote <ref>` CLI command to make protected items eligible, or use compress for message-range management."
                 : " Use compress for message-range management."
@@ -567,6 +612,9 @@ const buildManageableItemsList = (
     let body = survivingLines.join("\n")
     if (state.entryListOverflow) {
         body += `\n${state.entryListOverflow}`
+    }
+    if (state.stagedOps.length > 0) {
+        body += `\n${buildQueueStatusLine(state)}`
     }
 
     return wrapManageableItems(
@@ -727,7 +775,7 @@ export const insertManagementContext = (
         capAboveThreshold &&
         state.managementListInitialized &&
         state.capacitySurfaceCounter >= surfaceInterval &&
-        (capacityHasNew || state.capacityRearmCount < maxRearms)
+        (capacityHasNew || state.stagedOps.length > 0 || state.capacityRearmCount < maxRearms)
 
     // === CP-ICM-cache-injection-gating: event-gated status injection ===
     // The bare ambient [context: N%] status line is the only per-step injection surface; on
@@ -854,6 +902,14 @@ export const insertManagementContext = (
                 // Full reset completion (§13.5.5)
                 const cycleCount = state.contextAwareness.managementCycleCount
                 const exitPct = getThresholdPct(state)
+                const discardedQueue = captureDiscardedQueue(state)
+                if (discardedQueue.count > 0) {
+                    logger.debug("Queue discarded at phase close", {
+                        count: discardedQueue.count,
+                        plannedTokens: discardedQueue.plannedTokens,
+                        hadDistill: discardedQueue.hadDistill,
+                    })
+                }
 
                 // Reset-specific cleanup
                 state.allPromoted = false
@@ -880,7 +936,7 @@ export const insertManagementContext = (
                 exitManagementPhase(state)
 
                 // E.4: Management complete notice (uses pre-reset cycle count)
-                contentParts.push(wrapCooldownMessage(cycleCount))
+                contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
                 logger.info("Reset complete", {
                     resetCount: state.resetCount,
                     cycleCount,
@@ -892,6 +948,14 @@ export const insertManagementContext = (
                 // Capture before any reset — drives both cycle accounting and the C2 notice.
                 const hadManagementTool = state.phaseHadManagementTool
                 const wasOverflowPhase = state.phaseReason === "overflow"
+                const discardedQueue = captureDiscardedQueue(state)
+                if (discardedQueue.count > 0) {
+                    logger.debug("Queue discarded at phase close", {
+                        count: discardedQueue.count,
+                        plannedTokens: discardedQueue.plannedTokens,
+                        hadDistill: discardedQueue.hadDistill,
+                    })
+                }
 
                 // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
                 if (hadManagementTool) {
@@ -914,8 +978,11 @@ export const insertManagementContext = (
 
                 if (wasOverflowPhase) {
                     contentParts.push(
-                        wrapDirective(
-                            "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
+                        appendDiscardNotice(
+                            wrapDirective(
+                                "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
+                            ),
+                            discardedQueue,
                         ),
                     )
                     logger.info("Overflow phase exited", {
@@ -930,8 +997,11 @@ export const insertManagementContext = (
                     contentParts.push(
                         // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
                         // (system-forced, not the agent's choice — reads as a rebuke otherwise).
-                        wrapDirective(
-                            "WORK PHASE. Management phase reached its per-cycle retention floor.",
+                        appendDiscardNotice(
+                            wrapDirective(
+                                "WORK PHASE. Management phase reached its per-cycle retention floor.",
+                            ),
+                            discardedQueue,
                         ),
                     )
                 } else if (!hadManagementTool) {
@@ -942,13 +1012,16 @@ export const insertManagementContext = (
                         // A7/B3 (E.4b): management phase entered but no tool ran. Phase-truthful —
                         // NOT variant (a) "Management complete" (nothing managed), NOT variant (b)
                         // "ASSESSMENT CHECKPOINT CLOSED" (a management phase was entered and left).
-                        wrapDirective(
-                            "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                        appendDiscardNotice(
+                            wrapDirective(
+                                "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                            ),
+                            discardedQueue,
                         ),
                     )
                 } else {
                     // E.4: Normal management complete notice
-                    contentParts.push(wrapCooldownMessage(cycleCount))
+                    contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
                 }
                 logger.info("Management cycle complete", {
                     cycleCount,
@@ -982,7 +1055,7 @@ export const insertManagementContext = (
                         state.phaseReason === "capacity-threshold" ? " — capacity" : ""
                     contentParts.push(
                         wrapDirective(
-                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. When the next operation would degrade your context rather than improve it, the phase is complete.`,
+                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
                         ),
                     )
                 }
@@ -1029,9 +1102,11 @@ export const insertManagementContext = (
                 capacityEmitted = true
                 state.capacityRearmCount = 0 // new content surfaced → not stuck
             }
-        } else if (capacitySurfaceDueThisStep && state.capacityRearmCount < maxRearms) {
-            contentParts.push(buildCapacityRearmNotice())
-            state.capacityRearmCount++
+        } else if (capacitySurfaceDueThisStep) {
+            contentParts.push(buildCapacityRearmNotice(state))
+            if (state.stagedOps.length === 0) {
+                state.capacityRearmCount++
+            }
             capacityEmitted = true
         }
     }

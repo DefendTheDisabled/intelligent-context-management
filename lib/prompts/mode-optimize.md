@@ -1,4 +1,4 @@
-**Respect phase boundaries.** ICM's management tools — extract-distill, compress, prune — are licensed *only* during a management phase; see **Phase Discipline**.
+**Respect phase boundaries.** ICM's management tools — extract-distill, compress, prune, and execute-management — are licensed *only* during a management phase; see **Phase Discipline**.
 
 In this mode, context management operates through **assessment**: periodic checkpoints to assess what you have accumulated and judge whether refining it would strengthen your reasoning. Between checkpoints, focus entirely on problem-solving — context accumulation is by design, the working material from which insight emerges.
 

@@ -25,7 +25,7 @@ export const checkSession = async (
     const lastCompactionTimestamp = findLastCompactionTimestamp(messages)
     if (lastCompactionTimestamp > state.lastCompaction) {
         state.lastCompaction = lastCompactionTimestamp
-        resetOnCompaction(state)
+        resetOnCompaction(state, logger)
         logger.info("Detected compaction - reset stale state", {
             timestamp: lastCompactionTimestamp,
         })
@@ -59,6 +59,9 @@ export function createSessionState(): SessionState {
         manageableIdMap: new Map<string, string>(),
         manageableIdMapFrozen: false,
         extractDistillReplacements: new Map<string, string>(),
+        stagedOps: [],
+        stagedPrimaryTargets: new Set<string>(),
+        executeCompletedPendingExit: false,
         messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
         lastManagementSucceeded: false,
         lastStepHadManagementTool: false,
@@ -112,6 +115,7 @@ export function createSessionState(): SessionState {
         overflowWithheldCallIds: new Set<string>(),
         overflowWithheldOutputs: new Map(),
         overflowEventThisStep: false,
+        overflowQueueAppliedThisStep: undefined,
         lastOverflowProjection: undefined,
         compactionMisconfigWarned: false,
         overflowMarginConfigWarned: false,
@@ -153,6 +157,9 @@ export function resetSessionState(state: SessionState): void {
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
     state.extractDistillReplacements = new Map<string, string>()
+    state.stagedOps = []
+    state.stagedPrimaryTargets = new Set<string>()
+    state.executeCompletedPendingExit = false
     state.messageRefs = { byRawId: new Map(), byRef: new Map(), nextRef: 0 }
     state.lastManagementSucceeded = false
 
@@ -207,6 +214,7 @@ export function resetSessionState(state: SessionState): void {
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
     state.overflowEventThisStep = false
+    state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     state.compactionMisconfigWarned = false
     state.overflowMarginConfigWarned = false
@@ -343,6 +351,12 @@ export async function restoreFromPersistence(
     state.overflowWithheldOutputs = new Map(
         Object.entries(persisted.overflowWithheldOutputs ?? {}),
     )
+    // The staged management queue is process-local/phase-local and is never persisted.
+    // A restored process always starts with an empty queue by construction.
+    state.stagedOps = []
+    state.stagedPrimaryTargets = new Set<string>()
+    state.executeCompletedPendingExit = false
+    state.overflowQueueAppliedThisStep = undefined
     // messageRefs is NOT restored (DD-5/B6) — assignMessageRefs rebuilds it
     // deterministically from the current messages each transform; nothing persisted
     // references the msgNNNN labels, so re-deriving avoids stale-alias accumulation.

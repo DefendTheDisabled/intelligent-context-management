@@ -1,4 +1,4 @@
-The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing all messages in the range. Unlike `prune` and `extract-distill` which target individual tool outputs by compound ref, `compress` operates on conversation ranges identified by message IDs. Each message is tagged with `<icm-id>msg0000</icm-id>` — use these IDs to specify the start and end of the range you want to compress.
+The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing all messages in the range. Unlike `prune` and `extract-distill` which target individual tool outputs by compound ref, `compress` operates on conversation ranges identified by message IDs. Each message is tagged with `<icm-id>` — use these IDs to specify the start and end of the range you want to compress.
 
 ## When to Compress
 
@@ -44,7 +44,7 @@ Task returns within any compress range are preserved by default (`compress.prote
 
 ### How IDs Work
 
-- **Message IDs**: `msg0000`, `msg0001`, etc. — sequential, assigned to every message. Find them in `<icm-id>msg0000</icm-id>` tags.
+- **Message IDs**: `msg0000`, `msg0001`, etc. — sequential, assigned to every message. Find them in `<icm-id>` tags.
 - **Block IDs**: `b1`, `b2`, etc. — assigned to compressed blocks (previous compress summaries). Use these to re-compress or extend prior compressions.
 - IDs are stable within a session — the same message always has the same ID.
 

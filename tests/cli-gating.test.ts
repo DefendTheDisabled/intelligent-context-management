@@ -1,11 +1,15 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { createSessionState } from "../lib/state/state.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { handlePromote } from "../lib/commands/promote.js"
+import { handleQueueClear } from "../lib/commands/queue-clear.js"
+import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { extractFragment } from "../lib/messages/utils.js"
+import { stageOperation } from "../lib/state/staged-queue.js"
 
 // --- Test Helpers ---
 
@@ -101,6 +105,40 @@ const cmdCtx = (state: any, config: any, messages: any[] = [], args?: string[]):
     messages,
     ...(args !== undefined ? { args } : {}),
 })
+
+function stageQueueFixture(state = createSessionState()): any {
+    stageOperation(state, {
+        tool: "prune",
+        callIDs: ["call-prune-a", "call-prune-b"],
+        plannedDelta: 100,
+        origins: new Map(),
+    })
+    stageOperation(state, {
+        tool: "extract-distill",
+        callID: "call-distill",
+        replacementText: "distilled text",
+        originalTokens: 200,
+        replacementTokens: 20,
+        plannedDelta: 180,
+        origins: new Map(),
+    })
+    stageOperation(state, {
+        tool: "compress",
+        anchorMessageId: "a1",
+        expandedSummary: "summary",
+        consumedBlockIds: [],
+        manageableToolIds: ["call-compress"],
+        manageableMessageIds: ["a1"],
+        preserveCallIds: [],
+        newSummaryTokens: 10,
+        liveRemoved: 100,
+        plannedDelta: 90,
+        origins: new Map(),
+    })
+    state.cliManagementOccurredLastStep = false
+    state.managementStatusDueThisStep = false
+    return state
+}
 
 // ================================================================
 // B2: init-management activation precondition (§8.3)
@@ -219,6 +257,22 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         assert.equal(state.turnHadSuccessfulManagement, false)
         assert.equal(state.managementListInitialized, false)
         assert.equal(state.cliManagementOccurredLastStep, false)
+    })
+
+    it("clears any pre-reset staged queue and notes the cleared count", async () => {
+        const state = stageQueueFixture()
+        state.resetNoticeShown = true
+        assert.equal(state.stagedOps.length, 3)
+        assert.equal(state.stagedPrimaryTargets.size, 3)
+
+        const result = await handleReset(cmdCtx(state, makeConfig()))
+
+        assert.equal(result.success, true)
+        assert.match(result.message, /Cleared 3 pre-reset queued operation\(s\)\./)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.stagedPrimaryTargets.size, 0)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.phaseReason, "in-session-reset")
     })
 
     it("rejected when reset disabled in config", async () => {
@@ -344,6 +398,121 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, makeConfig(), [], ["msg9999-zzzzzz"]))
         assert.equal(result.success, false)
         assert.equal(state.cliManagementOccurredLastStep, false)
+    })
+})
+
+// ================================================================
+// Queue-clear CLI command
+// ================================================================
+describe("queue-clear CLI command", () => {
+    it("is registered for IPC and CLI/slash validation", () => {
+        assert.ok(ICM_CLI_COMMANDS.includes("queue-clear"))
+    })
+
+    it("CLI usage text includes queue-clear", () => {
+        const cliSource = readFileSync(new URL("../lib/cli.ts", import.meta.url), "utf8")
+        assert.match(cliSource, /queue-clear \[tool\]\s+Clear queued management operations/)
+    })
+
+    it("fails outside management phase", () => {
+        const state = stageQueueFixture()
+        state.contextAwareness.managementPhaseActive = false
+
+        const result = handleQueueClear(state, [], noopLogger)
+
+        assert.equal(result.success, false)
+        assert.match(result.message, /requires active management phase/)
+        assert.equal(state.stagedOps.length, 3)
+    })
+
+    it("rejects invalid tool arguments with usage guidance", () => {
+        const state = stageQueueFixture()
+        state.contextAwareness.managementPhaseActive = true
+
+        const result = handleQueueClear(state, ["distill"], noopLogger)
+
+        assert.equal(result.success, false)
+        assert.match(result.message, /Usage: icm queue-clear \[prune\|extract-distill\|compress\]/)
+        assert.equal(state.stagedOps.length, 3)
+    })
+
+    it("handles an already-empty queue without setting the status rider", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+
+        const result = handleQueueClear(state, [], noopLogger)
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "Queue is already empty.")
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.cliManagementOccurredLastStep, false)
+        assert.equal(state.managementStatusDueThisStep, false)
+    })
+
+    it("scoped no-op clear does not set the status rider", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-prune-only"],
+            plannedDelta: 100,
+            origins: new Map(),
+        })
+        state.cliManagementOccurredLastStep = false
+        state.managementStatusDueThisStep = false
+
+        const result = handleQueueClear(state, ["compress"], noopLogger)
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "No staged compress operations to clear.")
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.stagedPrimaryTargets.has("call-prune-only"), true)
+        assert.equal(state.cliManagementOccurredLastStep, false)
+        assert.equal(state.managementStatusDueThisStep, false)
+    })
+
+    it("bare clear removes all staged ops and clears primary targets", () => {
+        const state = stageQueueFixture()
+        state.contextAwareness.managementPhaseActive = true
+
+        const result = handleQueueClear(state, [], noopLogger)
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "Cleared 3 staged operation(s).")
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.stagedPrimaryTargets.size, 0)
+        assert.equal(state.cliManagementOccurredLastStep, true)
+        assert.equal(state.managementStatusDueThisStep, true)
+    })
+
+    it("per-tool clear removes prune ops only and rebuilds stagedPrimaryTargets", () => {
+        const state = stageQueueFixture()
+        state.contextAwareness.managementPhaseActive = true
+
+        const result = handleQueueClear(state, ["prune"], noopLogger)
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "Cleared 1 staged prune operation(s).")
+        assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["extract-distill", "compress"])
+        assert.deepEqual([...state.stagedPrimaryTargets], ["call-distill"])
+        assert.equal(state.cliManagementOccurredLastStep, true)
+        assert.equal(state.managementStatusDueThisStep, true)
+    })
+
+    it("per-tool clear removes compress ops only and preserves primary targets", () => {
+        const state = stageQueueFixture()
+        state.contextAwareness.managementPhaseActive = true
+
+        const result = handleQueueClear(state, ["compress"], noopLogger)
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "Cleared 1 staged compress operation(s).")
+        assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["prune", "extract-distill"])
+        assert.deepEqual([...state.stagedPrimaryTargets].sort(), [
+            "call-distill",
+            "call-prune-a",
+            "call-prune-b",
+        ])
     })
 })
 

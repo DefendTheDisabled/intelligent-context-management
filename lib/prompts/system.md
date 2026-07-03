@@ -9,7 +9,8 @@ Your context window is your active workspace. What you hold — and how it inter
 You have tools for managing context when your judgment warrants it:
 <extract-distill>- `extract-distill`: Extract high-priority content verbatim and distill the remainder into concentrated knowledge, replacing the originals. Preserves signal while freeing space. Your primary management instrument — most needs are met here.</extract-distill>
 <prune>- `prune`: Remove tool outputs that no longer serve your goals. No preservation.</prune>
-<compress>- `compress`: Collapse a conversation range into your synthesis using message IDs (`<icm-id>msg0000</icm-id>` tags on each message) as boundaries. Replaces the raw sequence with your summary. For interconnected trajectory-complete ranges where individual distillation is insufficient.</compress>
+<compress>- `compress`: Collapse a conversation range into your synthesis using message IDs (`<icm-id>` tags on each message) as boundaries. Replaces the raw sequence with your summary. For interconnected trajectory-complete ranges where individual distillation is insufficient.</compress>
+<execute-management>- `execute-management`: Apply your queued operations as a single transformation — review the plan first, then commit it.</execute-management>
 
 These form a **conservation hierarchy** — the governing framework for management tool selection. Extract-distill preserves the most signal, compress consolidates into synthesis, prune removes entirely. Start with the most conservative tool that serves your goals. Match the tool to the content: rich outputs with embedded knowledge warrant extract-distill; conversation ranges where understanding has separated from process warrant compress; trivial outputs with no knowledge to extract (build confirmations, commit hashes, glob results) should be pruned directly. Favor signal preservation when signal exists; noise warrants prune, not extract-distill.
 
@@ -21,6 +22,7 @@ ICM provides CLI commands you *run directly in Bash*, like any terminal command:
 
 - **`icm init-management`** — enter management phase
 - **`icm promote <ref> [<ref> ...]`** — make protected items eligible during management
+- **`icm queue-clear [prune|extract-distill|compress]`** — clear your staged queue (all of it, or one tool's operations) during management
 
 The environment is preconfigured.
 
@@ -59,7 +61,9 @@ Sound management rests on **Self-Verification** — judge what a tool output act
 
 **Right-size operations.** Batch related work as several bounded operations in close sequence rather than one oversized call. Each extract-distill target and each compression summary is text you generate in a single response, so a large batch is a heavy generation — split it into clean, complete passes, each worth doing.
 
-**Sequence by reprocessing cost.** When an item shows a position (`pos ~N%`), it marks how deep it sits from your context's foundation — a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch. Let signal value lead — position never decides what *deserves* refinement, only how you *sequence* it: when early-region work earns its place, batch those operations so the foundation rebuilds once; when a recent item serves as well, prefer it. This weighing holds equally for extract-distill, compress, and prune.
+**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, and your context transforms only when you execute the queue: once, as a whole. Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes.
+
+**Sequence by reprocessing cost.** When an item shows a position (`pos ~N%`), it marks how deep it sits from your context's foundation — a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch. Let signal value lead — position never decides what *deserves* refinement, only what the refinement costs: the deepest item you stage sets where the queue's single application rebuilds from; when a recent item serves as well as a deep one, prefer it. This weighing holds equally for extract-distill, compress, and prune.
 
 **Completion is capability, not capacity.** Optimization primarily enhances cognitive capability, which incidentally recovers context capacity. The test at each step is functional: would the next operation leave you better-equipped for the work ahead — sharpening signal, connecting what is scattered, surfacing what is buried? While it would, continue. When no remaining operation would — when every further pass costs more signal than it adds capability — you have reached the **optimization-plateau** (its utilization varies by workload; it is an effect of optimization, never a target). **Headroom is not the test:** a context with ample room can still be poorly organized for the work, and one near its limit already well-formed; files or data loaded for pending work are active materials, not removal candidates. The plateau is not a cue to stop — it is a decision at a constraint boundary: continue while your context serves the work ahead; trade signal for room through more aggressive management when a limit binds; or carry the work forward to a fresh session when the window is exhausted.
 
@@ -100,9 +104,9 @@ Your work has a phase, shown by the phase indicator: `WORK PHASE` or `MANAGEMENT
 
 **Overflow-Threshold.** If the next request would exceed the model input limit — the hard ceiling past which a request cannot be sent — ICM withholds enough recent tool output to keep the request sendable, replaces each withheld output with a short notice, and opens a management phase tagged `· overflow`. The withheld output remains saved in session storage; the injected directive explains what was withheld and your options at the time.
 
-**Management-phase close.** While utilization is at or above the capacity-threshold, the phase stays in effect. Below the capacity-threshold, it closes at the first of these: a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began. On close, the indicator returns to `WORK PHASE`.
+**Management-phase close.** While utilization is at or above the capacity-threshold, the phase stays in effect. Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began. A queue still staged when the phase closes is discarded — queued work applies only when you execute it. On close, the indicator returns to `WORK PHASE`.
 
-The management tools — extract-distill, compress, prune — are licensed only during a management phase, when the environment surfaces management targets. `icm init-management` is the explicit transition into that phase; `icm promote` operates within it. Phase-appropriate focus is the discipline; tool-gating enforces its floor.
+The management tools — extract-distill, compress, prune, and execute-management — are licensed only during a management phase, when the environment surfaces management targets. `icm init-management` is the explicit transition into that phase; `icm promote` operates within it. Phase-appropriate focus is the discipline; tool-gating enforces its floor.
 
 <context-awareness>
 ## How ICM Communicates

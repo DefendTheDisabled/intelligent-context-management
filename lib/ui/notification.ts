@@ -1,5 +1,5 @@
 import type { Logger } from "../logger"
-import type { SessionState } from "../state"
+import type { ApplyStagedQueueResult, SessionState } from "../state"
 import {
     countDistillationTokens,
     formatDistilledItemsList,
@@ -11,6 +11,7 @@ import {
 } from "./utils"
 import { ToolParameterEntry } from "../state"
 import { PluginConfig } from "../config"
+import { formatGroupedExecutionLines } from "../tools/queue-result"
 
 export type PruneReason = "completion" | "noise" | "extraction"
 export const PRUNE_REASON_LABELS: Record<PruneReason, string> = {
@@ -20,7 +21,8 @@ export const PRUNE_REASON_LABELS: Record<PruneReason, string> = {
 }
 
 function buildMinimalMessage(
-    state: SessionState,
+    outputCount: number,
+    plannedTokens: number,
     reason: PruneReason | undefined,
     distillation: string[] | undefined,
     showDistillation: boolean,
@@ -30,7 +32,7 @@ function buildMinimalMessage(
         extractedTokens > 0 ? ` (distilled ${formatTokenCount(extractedTokens)})` : ""
     const reasonSuffix = reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
     let message =
-        formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter) +
+        `▣ ICM | Queued prune (${outputCount} ${outputCount === 1 ? "output" : "outputs"}, ~${formatTokenCount(plannedTokens)} planned)` +
         reasonSuffix +
         extractedSuffix
 
@@ -38,7 +40,7 @@ function buildMinimalMessage(
 }
 
 function buildDetailedMessage(
-    state: SessionState,
+    plannedTokens: number,
     reason: PruneReason | undefined,
     prunedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
@@ -46,16 +48,16 @@ function buildDetailedMessage(
     distillation: string[] | undefined,
     showDistillation: boolean,
 ): string {
-    let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+    const outputLabel = `${prunedToolIds.length} ${prunedToolIds.length === 1 ? "output" : "outputs"}`
+    let message = `▣ ICM | Queued prune (${outputLabel}, ~${formatTokenCount(plannedTokens)} planned)`
 
     if (prunedToolIds.length > 0) {
-        const manageTokenCounterStr = `~${formatTokenCount(state.stats.manageTokenCounter)}`
         const extractedTokens = countDistillationTokens(distillation)
         const extractedSuffix =
             extractedTokens > 0 ? `, distilled ${formatTokenCount(extractedTokens)}` : ""
         const reasonLabel =
             reason && extractedTokens === 0 ? ` — ${PRUNE_REASON_LABELS[reason]}` : ""
-        message += `\n\n▣ Pruning (${manageTokenCounterStr}${extractedSuffix})${reasonLabel}`
+        message += `\n\n▣ Queued prune (${outputLabel}, ~${formatTokenCount(plannedTokens)} planned${extractedSuffix})${reasonLabel}`
 
         const itemLines = formatManagedItemsList(prunedToolIds, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")
@@ -108,6 +110,7 @@ export async function sendPruneNotification(
     sessionId: string,
     prunedToolIds: string[],
     toolMetadata: Map<string, ToolParameterEntry>,
+    plannedTokens: number,
     reason: PruneReason | undefined,
     params: any,
     workingDirectory: string,
@@ -126,9 +129,15 @@ export async function sendPruneNotification(
 
     const message =
         config.manageNotification === "minimal"
-            ? buildMinimalMessage(state, reason, distillation, showDistillation)
+            ? buildMinimalMessage(
+                  prunedToolIds.length,
+                  plannedTokens,
+                  reason,
+                  distillation,
+                  showDistillation,
+              )
             : buildDetailedMessage(
-                  state,
+                  plannedTokens,
                   reason,
                   prunedToolIds,
                   toolMetadata,
@@ -180,11 +189,14 @@ export async function sendCompressNotification(
     }
 
     let message: string
+    const plannedTokens =
+        removedTokens === null ? summaryTokens : Math.max(0, removedTokens - summaryTokens)
+    const itemLabel = `${messageIds.length} ${messageIds.length === 1 ? "message" : "messages"}`
 
     if (config.manageNotification === "minimal") {
-        message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+        message = `▣ ICM | Queued compress (${itemLabel}, ~${formatTokenCount(plannedTokens)} planned)`
     } else {
-        message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+        message = `▣ ICM | Queued compress (${itemLabel}, ~${formatTokenCount(plannedTokens)} planned)`
 
         const progressBar = formatProgressBar(
             totalMessages,
@@ -196,13 +208,13 @@ export async function sendCompressNotification(
             removedTokens === null
                 ? `~${formatTokenCount(summaryTokens)}`
                 : `~${formatTokenCount(removedTokens, false)} → ~${formatTokenCount(summaryTokens)}`
-        message += `\n\n▣ Compressing (${headerTokens}) ${progressBar}`
+        message += `\n\n▣ Queued compress (${headerTokens} planned) ${progressBar}`
         message += `\n→ Topic: ${topic}`
         message += `\n→ Items: ${messageIds.length} messages`
         if (toolIds.length > 0) {
-            message += ` and ${toolIds.length} tools condensed`
+            message += ` and ${toolIds.length} tools queued`
         } else {
-            message += ` condensed`
+            message += ` queued`
         }
         if (preservedCount > 0) {
             message += `; ${preservedCount} ${preservedCount === 1 ? "tool" : "tools"} preserved`
@@ -266,15 +278,15 @@ export async function sendDistillNotification(
         return false
     }
 
-    // The caller fires this before folding manageTokenCounter into totalManageTokens, so the
-    // top line still includes this operation's saved delta while the section shows before→after.
-    let message = formatStatsHeader(state.stats.totalManageTokens, state.stats.manageTokenCounter)
+    const plannedTokens = successes.reduce((sum, s) => sum + s.tokensSaved, 0)
+    const targetLabel = `${successes.length} ${successes.length === 1 ? "target" : "targets"}`
+    let message = `▣ ICM | Queued extract-distill (${targetLabel}, ~${formatTokenCount(plannedTokens)} planned)`
 
     if (config.manageNotification !== "minimal") {
         const beforeTotal = successes.reduce((sum, s) => sum + s.originalTokens, 0)
         const afterTotal = successes.reduce((sum, s) => sum + s.replacementTokens, 0)
         const distilledStr = `~${formatTokenCount(beforeTotal, false)} → ~${formatTokenCount(afterTotal)}`
-        message += `\n\n▣ Extract-distilling (${distilledStr})`
+        message += `\n\n▣ Queued extract-distill (${distilledStr} planned)`
         const itemLines = formatDistilledItemsList(successes, toolMetadata, workingDirectory)
         message += "\n" + itemLines.join("\n")
     }
@@ -286,6 +298,45 @@ export async function sendDistillNotification(
             body: {
                 title: "ICM: Extract-Distill Notification",
                 message: toastMessage,
+                variant: "info",
+                duration: 5000,
+            },
+        })
+        return true
+    }
+
+    await sendIgnoredMessage(client, sessionId, message, params, logger)
+    return true
+}
+
+export async function sendExecuteNotification(
+    client: any,
+    logger: Logger,
+    config: PluginConfig,
+    _state: SessionState,
+    sessionId: string,
+    applied: ApplyStagedQueueResult,
+    params: any,
+): Promise<boolean> {
+    if (config.manageNotification === "off") {
+        return false
+    }
+
+    const groups = ["prune", "extract-distill", "compress"].flatMap((toolName) => {
+        const group = applied.perOpSummaries.filter((summary) => summary.tool === toolName)
+        if (group.length === 0) return []
+        const before = group.reduce((sum, summary) => sum + (summary.beforeTokens ?? 0), 0)
+        const after = group.reduce((sum, summary) => sum + summary.afterTokens, 0)
+        return [`${toolName} ${group.length} (~${formatTokenCount(before, false)}→~${formatTokenCount(after, false)})`]
+    })
+    const totalFreed = Math.max(0, applied.totalDelta)
+    const message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — total ~${formatTokenCount(totalFreed, false)} freed.`
+
+    if (config.manageNotificationType === "toast") {
+        await client.tui.showToast({
+            body: {
+                title: "ICM: Execute Management Notification",
+                message,
                 variant: "info",
                 duration: 5000,
             },

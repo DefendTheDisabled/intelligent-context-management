@@ -41,11 +41,7 @@ plan thoroughly, then execute concentrated:
 2. **Write your plan**: Document your batch plan in your text output. This persists in context
    for reference during execution.
 
-3. **Execute batches in close sequence**: Plan first, then execute all batches without
-   interruption. All management within one management phase results in a single cache
-   invalidation regardless of how many operations you perform. A typical batch: extract-distill
-   select outputs → compress the batch's message range with preserve filter for items worth
-   keeping → move to next batch.
+3. **Queue batches in close sequence**: Plan first, then queue all batches without interruption. A typical batch: extract-distill select outputs → compress the batch's message range with preserve filter for items worth keeping → move to the next batch. When every batch is queued, review the whole plan, then execute.
 
 4. **Handle errors inline**: If an operation fails (boundary not found, invalid ref), correct
    and retry, then continue the sequence.

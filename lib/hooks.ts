@@ -3,6 +3,7 @@ import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import { syncToolCache } from "./state/tool-cache"
 import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
+import { projectOverflow } from "./messages/overflow-protection"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
 import { checkSession } from "./state"
@@ -14,6 +15,7 @@ import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
+import { applyStagedQueue, type ApplyStagedQueueResult } from "./state/staged-queue"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import {
     estimatePostAnchorGrowth,
@@ -28,6 +30,47 @@ import { getCurrentParams } from "./token-utils"
 
 const COMPACTION_AUTO_ON_WARNING =
     "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
+
+export function applyQueueOnOverflowPreflight(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+): ApplyStagedQueueResult | null {
+    if (config.contextAwareness.overflowProtection?.enabled === false) {
+        return null
+    }
+    if (state.stagedOps.length === 0) {
+        return null
+    }
+
+    const projection = projectOverflow(state, config, messages)
+    if (projection === null || projection.projected <= projection.triggerThreshold) {
+        return null
+    }
+
+    const applied = applyStagedQueue(state, messages, logger)
+    const baseTokens = state.contextAwareness.lastTokenCount
+    if (baseTokens !== null) {
+        const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
+        state.contextAwareness.lastTokenCount = adjusted
+        const displayCeiling = getDisplayCeiling(state)
+        if (displayCeiling > 0) {
+            state.contextAwareness.lastUsagePct = Math.round((adjusted / displayCeiling) * 100)
+        }
+    }
+    state.overflowQueueAppliedThisStep = {
+        opCount: applied.opCount,
+        totalDelta: applied.totalDelta,
+    }
+    markPersistPending(state, "overflow-queue-apply")
+    logger.info("Overflow queue-execution applied", {
+        opCount: applied.opCount,
+        totalDelta: applied.totalDelta,
+        preAnchorDelta: applied.preAnchorDelta,
+    })
+    return applied
+}
 
 async function emitUserFacingWarnings(
     client: any,
@@ -411,6 +454,8 @@ export function updateContextUsage(
                     stepsSinceManagement: state.stepsSinceManagement,
                     sunsetTurns: config.contextAwareness.sunsetSteps,
                     cliManagementOccurred: cliManaged,
+                    executeCompleted: state.executeCompletedPendingExit,
+                    stagedOpsEmpty: state.stagedOps.length === 0,
                 })
 
                 // Apply exit result to state
@@ -418,11 +463,16 @@ export function updateContextUsage(
                 if (exitResult.turnBoundaryConsumed) {
                     state.turnBoundaryExit = false
                 }
+                if (exitResult.executeCompletedConsumed) {
+                    state.executeCompletedPendingExit = false
+                }
                 if (exitResult.shouldExit) {
                     state.cooldownPending = true
                     state.lastExitTier = exitResult.exitTier // H2: track for E.7 notice
                     const tierName =
-                        exitResult.exitTier === 1
+                        exitResult.exitTier === 0
+                            ? "execute-management completion"
+                            : exitResult.exitTier === 1
                             ? "over-management floor"
                             : exitResult.exitTier === 2
                               ? "turn-end closure"
@@ -757,14 +807,16 @@ export function createSystemPromptHandler(
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
         }
 
-        if (!flags.prune && !flags.distill && !flags.compress) {
+        const executeManagement = flags.prune || flags.distill || flags.compress
+
+        if (!executeManagement) {
             return
         }
 
         // System prompt is ALWAYS present from turn 1 when ICM is enabled.
         // No activation gate. Modes of Management section orients the model.
         // This is part of the static cached prefix — identical every turn.
-        output.system.push(renderSystemPrompt(flags))
+        output.system.push(renderSystemPrompt({ ...flags, executeManagement }))
 
         // §13.5.1: Inject reset protocol prompt during active reset.
         // reset.md provides batch processing guidance — only present while resetActive.
@@ -812,6 +864,7 @@ export function createChatMessageTransformHandler(
         }
 
         await checkSession(state, slog, output.messages)
+        state.overflowQueueAppliedThisStep = undefined
 
         // MED-2 (CP-ICM-sticky-baseline-accounting): a restore rehydrated a baseline without a
         // message array, so the anchor-presence check is deferred to here — the first transform
@@ -885,7 +938,10 @@ export function createChatMessageTransformHandler(
             lastAssistant?.parts?.some(
                 (p: any) =>
                     p.type === "tool" &&
-                    (p.tool === "prune" || p.tool === "extract-distill" || p.tool === "compress"),
+                    (p.tool === "prune" ||
+                        p.tool === "extract-distill" ||
+                        p.tool === "compress" ||
+                        p.tool === "execute-management"),
             ) ?? false
 
         updateContextUsage(state, config, slog, output.messages, isNewTurn)
@@ -903,6 +959,8 @@ export function createChatMessageTransformHandler(
         buildToolIdList(state, output.messages, slog)
 
         syncToolOrigins(state, slog, output.messages)
+
+        applyQueueOnOverflowPreflight(state, config, slog, output.messages)
 
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to

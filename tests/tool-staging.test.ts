@@ -1,0 +1,706 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState } from "../lib/state/state.js"
+import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { createDistillTool } from "../lib/tools/distill.js"
+import { createCompressTool } from "../lib/tools/compress.js"
+import { createExecuteTool } from "../lib/tools/execute.js"
+import { stageOperation } from "../lib/state/staged-queue.js"
+import { applyManagement } from "../lib/messages/apply-management.js"
+import { countTokens } from "../lib/token-utils.js"
+
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return noopLogger
+    },
+}
+
+function makeConfig(overrides: any = {}): any {
+    return {
+        manageNotification: "detailed",
+        manageNotificationType: "chat",
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        compactionAuto: false,
+        contextAwareness: {
+            enabled: true,
+            hardFloor: { enabled: true, retentionPct: 0.5 },
+            stepProtection: 0,
+            ...overrides.contextAwareness,
+        },
+        tools: {
+            settings: { protectedTools: ["task", "write", "edit", "question"] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            prune: { permission: "allow" },
+            ...overrides.tools,
+        },
+        stepProtection: { enabled: false, steps: 4 },
+        commands: { enabled: true, protectedTools: [] },
+        ...overrides,
+    }
+}
+
+function text(value: string): any {
+    return { type: "text", text: value }
+}
+
+function toolPart(
+    callID: string,
+    tool = "read",
+    output = "TOOL OUTPUT ".repeat(120),
+    input: any = { filePath: `${callID}.txt` },
+): any {
+    return {
+        type: "tool",
+        callID,
+        tool,
+        state: { status: "completed", input, output },
+    }
+}
+
+function userMessage(): any {
+    return {
+        info: {
+            id: "u1",
+            sessionID: "ses_tool_staging",
+            role: "user",
+            agent: "test-agent",
+            model: { providerID: "test", modelID: "test-model" },
+            time: { created: 100 },
+            variant: "test",
+        },
+        parts: [text("manage this")],
+    }
+}
+
+function assistantMessage(parts: any[], id = "a1", created = 200): any {
+    return {
+        info: {
+            id,
+            sessionID: "ses_tool_staging",
+            role: "assistant",
+            time: { created },
+        },
+        parts,
+    }
+}
+
+function makeState(callID = "call-read", ref = "msg0001-read01", tool = "read"): any {
+    const state = createSessionState()
+    state.contextAwareness.managementPhaseActive = true
+    state.contextAwareness.lastTokenCount = 800
+    state.contextAwareness.lastUsagePct = 80
+    state.contextAwareness.usableCapacity = 1_000
+    state.modelContextLimit = 1_000
+    state.modelInputLimit = 1_000
+    state.managementEntryTokenCount = 800
+    state.manageableIdMap.set(ref, callID)
+    state.manageableIdMapFrozen = true
+    state.toolParameters.set(callID, {
+        tool,
+        parameters: { filePath: `${callID}.txt` },
+        status: "completed",
+        step: 0,
+        tokenCount: 200,
+    })
+    return state
+}
+
+function addManageable(state: any, callID: string, ref: string, tool = "read"): void {
+    state.manageableIdMap.set(ref, callID)
+    state.toolParameters.set(callID, {
+        tool,
+        parameters: { filePath: `${callID}.txt` },
+        status: "completed",
+        step: 0,
+        tokenCount: 200,
+    })
+}
+
+function makeClient(messages: any[], capture: { prompts: string[] }): any {
+    return {
+        session: {
+            messages: async () => ({ data: messages }),
+            prompt: async (req: any) => {
+                capture.prompts.push(req.body.parts[0].text)
+            },
+        },
+        tui: { showToast: async () => {} },
+    }
+}
+
+function context(state: any, client: any, config: any): any {
+    return {
+        client,
+        config,
+        workingDirectory: "",
+        logger: noopLogger,
+        getState: () => state,
+    }
+}
+
+function rendered(state: any, messages: any[], config: any): string {
+    const copy = structuredClone(messages)
+    applyManagement(state, noopLogger, config, copy)
+    return JSON.stringify(copy)
+}
+
+async function runPrune(state: any, messages: any[], config = makeConfig(), ref = "msg0001-read01") {
+    const capture = { prompts: [] as string[] }
+    const client = makeClient(messages, capture)
+    const result = await executePruneOperation(
+        context(state, client, config),
+        { sessionID: null as any },
+        [ref],
+        "noise",
+        "Prune",
+    )
+    return { result, capture }
+}
+
+async function runDistill(
+    state: any,
+    messages: any[],
+    config = makeConfig(),
+    ref = "msg0001-read01",
+) {
+    const capture = { prompts: [] as string[] }
+    const client = makeClient(messages, capture)
+    const tool = createDistillTool(context(state, client, config)) as any
+    const result = await tool.execute(
+        { targets: [{ id: ref, distillation: "short core" }] },
+        { sessionID: null as any },
+    )
+    return { result, capture }
+}
+
+async function runCompress(
+    state: any,
+    messages: any[],
+    config = makeConfig(),
+    args: any = {
+        topic: "Range Summary",
+        content: { startId: "msg0001", endId: "msg0002", summary: "short summary" },
+    },
+    preserve?: string[],
+) {
+    const capture = { prompts: [] as string[] }
+    const client = makeClient(messages, capture)
+    const tool = createCompressTool(context(state, client, config)) as any
+    const result = await tool.execute(
+        preserve === undefined ? args : { ...args, preserve },
+        { sessionID: null as any, ask: async () => {} },
+    )
+    return { result, capture }
+}
+
+async function runExecute(state: any, messages: any[], config = makeConfig()) {
+    const capture = { prompts: [] as string[] }
+    const client = makeClient(messages, capture)
+    const tool = createExecuteTool(context(state, client, config)) as any
+    const result = await tool.execute({}, { sessionID: null as any })
+    return { result, capture }
+}
+
+function compressMessages(
+    firstTools: any | any[] = toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
+): any[] {
+    const toolParts = Array.isArray(firstTools) ? firstTools : [firstTools]
+    return [
+        userMessage(),
+        assistantMessage([text("first range message"), ...toolParts], "a1", 200),
+        assistantMessage([text("second range message")], "a2", 300),
+    ]
+}
+
+describe("prune tool staging", () => {
+    it("queues validated prune decisions without changing rendered context or arming baselines", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+        const before = rendered(state, messages, config)
+
+        const { result, capture } = await runPrune(state, messages, config)
+
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.stagedOps[0].tool, "prune")
+        assert.deepEqual((state.stagedOps[0] as any).callIDs, ["call-read"])
+        assert.equal(state.manage.toolIds.has("call-read"), false)
+        assert.equal(rendered(state, messages, config), before)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.match(result, /^Queued prune for 1 tool output\(s\):/)
+        assert.match(result, /Queue: 1 operations, ~\d+ planned\./)
+        assert.match(result, /Projected after execution:/)
+        assert.doesNotMatch(result, /Pruned 1|tokens saved|Context management complete/)
+        assert.match(capture.prompts[0], /Queued prune/)
+        assert.doesNotMatch(capture.prompts[0], /Pruning|saved total|tokens saved/)
+    })
+
+    it("surfaces last-write-wins and staged-compress subsumption notes", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-read",
+            replacementText: "prior",
+            originalTokens: 100,
+            replacementTokens: 10,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a1",
+            expandedSummary: "summary",
+            consumedBlockIds: [],
+            manageableToolIds: ["call-read"],
+            manageableMessageIds: ["a1"],
+            preserveCallIds: [],
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        const { result } = await runPrune(state, messages, config)
+
+        assert.match(result, /Replaced the previously queued extract-distill operation for msg0001-read01\./)
+        assert.match(result, /falls inside a queued compress range .* prune is redundant within the range\./)
+        assert.equal(state.stagedOps.some((op: any) => op.tool === "extract-distill"), false)
+        assert.equal(state.stagedOps.some((op: any) => op.tool === "compress"), true)
+        assert.equal(state.stagedOps.some((op: any) => op.tool === "prune"), true)
+    })
+
+    it("rejects invalid, protected, and empty prune requests at queue time", async () => {
+        const state = makeState("call-task", "msg0001-task01", "task")
+        const config = makeConfig()
+        const messages = [userMessage(), assistantMessage([toolPart("call-task", "task")])]
+
+        await assert.rejects(() => runPrune(state, messages, config, "missing-ref"), /Invalid refs/)
+        await assert.rejects(() => runPrune(state, messages, config, "msg0001-task01"), /Invalid refs/)
+        await assert.rejects(
+            () =>
+                executePruneOperation(
+                    context(state, makeClient(messages, { prompts: [] }), config),
+                    { sessionID: null as any },
+                    [],
+                    "noise",
+                    "Prune",
+                ),
+            /No IDs provided/,
+        )
+        assert.equal(state.stagedOps.length, 0)
+    })
+})
+
+describe("extract-distill tool staging", () => {
+    it("queues one operation per successful target without changing rendered context", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = [
+            userMessage(),
+            assistantMessage([toolPart("call-read", "read", "ORIGINAL CONTENT ".repeat(200))]),
+        ]
+        const before = rendered(state, messages, config)
+
+        const { result, capture } = await runDistill(state, messages, config)
+
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.stagedOps[0].tool, "extract-distill")
+        assert.equal((state.stagedOps[0] as any).callID, "call-read")
+        assert.match((state.stagedOps[0] as any).replacementText, /\[extract-distill output\]/)
+        assert.equal(state.manage.toolIds.has("call-read"), false)
+        assert.equal(state.extractDistillReplacements.has("call-read"), false)
+        assert.equal(rendered(state, messages, config), before)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.match(result, /^Queued extract-distill for 1 target\(s\):/)
+        assert.match(result, /Queue: 1 operations, ~\d+ planned\./)
+        assert.match(result, /Projected after execution:/)
+        assert.doesNotMatch(result, /Extract-distill applied|Applied:|Context:/)
+        assert.match(capture.prompts[0], /Queued extract-distill/)
+        assert.doesNotMatch(capture.prompts[0], /Extract-distilling|saved total|tokens saved/)
+    })
+
+    it("surfaces last-write-wins and staged-compress subsumption notes", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = [
+            userMessage(),
+            assistantMessage([toolPart("call-read", "read", "ORIGINAL CONTENT ".repeat(200))]),
+        ]
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-read"],
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a1",
+            expandedSummary: "summary",
+            consumedBlockIds: [],
+            manageableToolIds: ["call-read"],
+            manageableMessageIds: ["a1"],
+            preserveCallIds: [],
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        const { result } = await runDistill(state, messages, config)
+
+        assert.match(result, /Replaced the previously queued prune operation for msg0001-read01\./)
+        assert.match(result, /falls inside a queued compress range .* add it to the compress's preserve/)
+        assert.equal(state.stagedOps.some((op: any) => op.tool === "prune"), false)
+        assert.equal(state.stagedOps.some((op: any) => op.tool === "compress"), true)
+        assert.equal(state.stagedOps.some((op: any) => op.tool === "extract-distill"), true)
+    })
+
+    it("reports floor advisory from the entry-relative over-management floor", async () => {
+        const state = makeState()
+        state.contextAwareness.lastTokenCount = 800
+        state.managementEntryTokenCount = 1_000
+        const config = makeConfig({
+            contextAwareness: { hardFloor: { enabled: true, retentionPct: 0.9 } },
+        })
+        const messages = [
+            userMessage(),
+            assistantMessage([toolPart("call-read", "read", "ORIGINAL CONTENT ".repeat(200))]),
+        ]
+
+        const { result } = await runDistill(state, messages, config)
+
+        assert.match(result, /below this cycle's over-management floor \(~90%\)/)
+    })
+
+    it("surfaces extract-distill validation failures at queue time", async () => {
+        const state = makeState("call-task", "msg0001-task01", "task")
+        const config = makeConfig()
+        const messages = [userMessage(), assistantMessage([toolPart("call-task", "task")])]
+        const capture = { prompts: [] as string[] }
+        const tool = createDistillTool(context(state, makeClient(messages, capture), config)) as any
+
+        const invalid = await tool.execute(
+            { targets: [{ id: "missing-ref", distillation: "short" }] },
+            { sessionID: null as any },
+        )
+        assert.match(invalid, /Extract-distill failed for all targets:/)
+        assert.equal(state.stagedOps.length, 0)
+
+        await assert.rejects(
+            () => tool.execute({ targets: [] }, { sessionID: null as any }),
+            /Missing targets/,
+        )
+
+        const { result } = await runDistill(state, messages, config, "msg0001-task01")
+
+        assert.match(result, /Extract-distill failed for all targets:/)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.extractDistillReplacements.size, 0)
+        assert.equal(state.manage.toolIds.size, 0)
+    })
+})
+
+describe("compress tool staging", () => {
+    it("queues validated compress decisions without changing rendered context or arming baselines", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = compressMessages()
+        const before = rendered(state, messages, config)
+
+        const { result, capture } = await runCompress(state, messages, config)
+
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.stagedOps[0].tool, "compress")
+        const op = state.stagedOps[0] as any
+        assert.equal(op.anchorMessageId, "a1")
+        assert.equal(op.expandedSummary, "short summary")
+        assert.deepEqual(op.consumedBlockIds, [])
+        assert.deepEqual(op.manageableToolIds, ["call-read"])
+        assert.deepEqual(op.manageableMessageIds, ["a1", "a2"])
+        assert.equal(op.newSummaryTokens > countTokens(op.expandedSummary), true)
+        assert.equal(op.plannedDelta, op.liveRemoved - op.newSummaryTokens)
+        assert.equal(state.compressSummaries.length, 0)
+        assert.equal(state.manage.toolIds.has("call-read"), false)
+        assert.equal(state.manage.messageIds.size, 0)
+        assert.equal(rendered(state, messages, config), before)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.match(result, /^Queued compress for message range msg0001 to msg0002:/)
+        assert.match(result, /Planned reduction: ~\d+/)
+        assert.match(result, /Queue: 1 operations, ~\d+ planned\./)
+        assert.match(result, /Projected after execution:/)
+        assert.doesNotMatch(result, /Compressed \d+ messages|Context:/)
+        assert.match(capture.prompts[0], /Queued compress/)
+        assert.doesNotMatch(capture.prompts[0], /Compressing|saved total|tokens saved|condensed/)
+    })
+
+    it("uses staged-aware estimates for staged distill in range without mutating live state", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const rawOutput = "ORIGINAL OUTPUT ".repeat(200)
+        const messages = compressMessages(toolPart("call-read", "read", rawOutput))
+        const replacement = "[extract-distill output]\n\nDistilled:\nshort"
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-read",
+            replacementText: replacement,
+            originalTokens: countTokens(rawOutput),
+            replacementTokens: countTokens(replacement),
+            plannedDelta: countTokens(rawOutput) - countTokens(replacement),
+            origins: new Map(),
+        })
+
+        await runCompress(state, messages, config)
+
+        const compressOp = state.stagedOps.find((op: any) => op.tool === "compress") as any
+        assert.ok(compressOp)
+        assert.ok(
+            compressOp.liveRemoved < countTokens(rawOutput),
+            "staged distill replacement valued below raw output weight",
+        )
+        assert.equal(state.manage.toolIds.has("call-read"), false, "estimate does not mutate manage.toolIds")
+        assert.equal(
+            state.extractDistillReplacements.has("call-read"),
+            false,
+            "estimate does not mutate extractDistillReplacements",
+        )
+    })
+
+    it("surfaces rule 2 staged prune/distill subsumption notes", async () => {
+        const state = makeState()
+        addManageable(state, "call-other", "msg0001-otherr")
+        const config = makeConfig()
+        const messages = compressMessages([
+            toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
+            toolPart("call-other", "read", "OTHER OUTPUT ".repeat(200)),
+        ] as any)
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-read",
+            replacementText: "[extract-distill output]\n\nDistilled:\nshort",
+            originalTokens: 100,
+            replacementTokens: 10,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-other"],
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        const { result } = await runCompress(state, messages, config)
+
+        assert.match(result, /msg0001-read01 is queued for extract-distill and falls inside this range/)
+        assert.match(result, /msg0001-otherr is queued for prune and falls inside this range/)
+        assert.match(result, /the prune is redundant within the range/)
+    })
+
+    it("surfaces rule 3 concert and rule 8 preserved-prune notes", async () => {
+        const state = makeState()
+        addManageable(state, "call-other", "msg0001-otherr")
+        const config = makeConfig()
+        const messages = compressMessages([
+            toolPart("call-read", "read", "ORIGINAL OUTPUT ".repeat(200)),
+            toolPart("call-other", "read", "OTHER OUTPUT ".repeat(200)),
+        ] as any)
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-read",
+            replacementText: "[extract-distill output]\n\nDistilled:\nshort",
+            originalTokens: 100,
+            replacementTokens: 10,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-other"],
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        const { result } = await runCompress(state, messages, config, undefined, [
+            "msg0001-read01",
+            "msg0001-otherr",
+        ])
+
+        assert.match(result, /preserved: queued extract-distill output for msg0001-read01 rides alongside the summary/)
+        assert.match(result, /preserved ref msg0001-otherr is queued for prune — it will render as a removal stub/)
+    })
+
+    it("rejects overlapping staged compress ranges with queue-clear guidance", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = compressMessages()
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a1",
+            expandedSummary: "prior summary",
+            consumedBlockIds: [],
+            manageableToolIds: [],
+            manageableMessageIds: ["a1"],
+            preserveCallIds: [],
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+
+        await assert.rejects(
+            () => runCompress(state, messages, config),
+            /Overlaps a queued compress range.*icm queue-clear compress/,
+        )
+        assert.equal(state.stagedOps.length, 1, "overlap rejection does not stage a new op")
+    })
+
+    it("surfaces compress validation failures at queue time", async () => {
+        const state = makeState("call-task", "msg0001-task01", "task")
+        const config = makeConfig()
+        const protectedMessages = compressMessages(toolPart("call-task", "task", "protected"))
+        await assert.rejects(
+            () =>
+                runCompress(state, protectedMessages, config, {
+                    topic: "Protected Range",
+                    content: { startId: "msg0001", endId: "msg0001", summary: "summary" },
+                }),
+            /Nothing to compress in range/,
+        )
+
+        const badPlaceholderState = makeState()
+        const messages = compressMessages()
+        await assert.rejects(
+            () =>
+                runCompress(badPlaceholderState, messages, config, {
+                    topic: "Bad Placeholder",
+                    content: { startId: "msg0001", endId: "msg0002", summary: "bad (b99)" },
+                }),
+            /Unknown block placeholders|Invalid block placeholders/,
+        )
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(badPlaceholderState.stagedOps.length, 0)
+    })
+})
+
+describe("execute-management tool", () => {
+    function stagedExecuteFixture(): { state: any; messages: any[]; config: any } {
+        const state = makeState("call-prune", "msg0001-prune", "read")
+        addManageable(state, "call-distill", "msg0001-distl", "read")
+        addManageable(state, "call-compress", "msg0001-compr", "read")
+        state.contextAwareness.lastTokenCount = 1_000
+        state.contextAwareness.lastUsagePct = 50
+        state.modelContextLimit = 2_000
+        state.modelInputLimit = 2_000
+        state.contextAwareness.usableCapacity = 2_000
+        state.stats.totalManageTokens = 5
+        state.stats.manageTokenCounter = 7
+        state.compressSummaries = [
+            { blockId: 2, anchorMessageId: "old-anchor", summary: "old summary" },
+        ]
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-prune"],
+            plannedDelta: 100,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "extract-distill",
+            callID: "call-distill",
+            replacementText: "distilled replacement",
+            originalTokens: 200,
+            replacementTokens: 20,
+            plannedDelta: 180,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a-range",
+            expandedSummary: "compressed summary",
+            consumedBlockIds: [],
+            manageableToolIds: ["call-compress"],
+            manageableMessageIds: ["a-range"],
+            preserveCallIds: [],
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+        })
+        const messages = [
+            userMessage(),
+            assistantMessage(
+                [
+                    toolPart("call-prune", "read", "PRUNE OUTPUT ".repeat(120)),
+                    toolPart("call-distill", "read", "DISTILL OUTPUT ".repeat(120)),
+                    toolPart("call-compress", "read", "COMPRESS OUTPUT ".repeat(120)),
+                ],
+                "a-range",
+                200,
+            ),
+            assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400),
+        ]
+        return { state, messages, config: makeConfig() }
+    }
+
+    it("applies the queued records, folds stats once, arms the execute-step baseline, and sets pending exit", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+
+        const { result, capture } = await runExecute(state, messages, config)
+
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.stagedPrimaryTargets.size, 0)
+        assert.equal(state.manage.toolIds.has("call-prune"), true)
+        assert.equal(state.manage.toolIds.has("call-distill"), true)
+        assert.equal(state.manage.toolIds.has("call-compress"), true)
+        assert.equal(state.extractDistillReplacements.get("call-distill"), "distilled replacement")
+        assert.equal(state.compressSummaries.at(-1)?.blockId, 3, "block ID allocated at execution time")
+        assert.match(state.compressSummaries.at(-1)?.summary ?? "", /<icm-id>b3<\/icm-id>/)
+        assert.equal(state.stats.manageTokenCounter, 0)
+        assert.equal(state.stats.totalManageTokens, 382, "initial 5 + folded (7 + 370)")
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.equal(state.executeCompletedPendingExit, true)
+        assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "execute-step")
+        assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 630)
+        assert.equal(state.contextAwareness.lastTokenCount, 630)
+        assert.match(result, /^Executed management queue — 3 operations applied as one transformation:/)
+        assert.match(result, /- prune ×1:/)
+        assert.match(result, /- extract-distill ×1:/)
+        assert.match(result, /- compress ×1: .*\(block b3\)/)
+        assert.match(result, /Context: ~32% .* — was ~50%\./)
+        assert.match(capture.prompts[0], /Executed management queue — 3 ops:/)
+        assert.match(capture.prompts[0], /prune 1 \(~100→~0\)/)
+        assert.match(capture.prompts[0], /extract-distill 1 \(~200→~20\)/)
+        assert.match(capture.prompts[0], /compress 1 \(~100→~10\)/)
+    })
+
+    it("empty queue is a no-op with no flags, baseline, notification, or record changes", async () => {
+        const state = makeState()
+        const messages = [userMessage(), assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400)]
+
+        const { result, capture } = await runExecute(state, messages)
+
+        assert.equal(result, "Queue is empty — nothing to execute.")
+        assert.equal(capture.prompts.length, 0)
+        assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.manage.toolIds.size, 0)
+        assert.equal(state.compressSummaries.length, 0)
+    })
+})

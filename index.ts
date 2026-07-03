@@ -5,7 +5,7 @@ import { getConfig } from "./lib/config"
 import { Logger } from "./lib/logger"
 import { createSessionState, isSubAgentSession, restoreFromPersistence } from "./lib/state"
 import type { SessionState } from "./lib/state"
-import { createPruneTool, createDistillTool, createCompressTool } from "./lib/tools"
+import { createPruneTool, createDistillTool, createCompressTool, createExecuteTool } from "./lib/tools"
 import {
     createChatMessageTransformHandler,
     createCommandExecuteHandler,
@@ -214,6 +214,17 @@ const plugin: Plugin = (async (ctx) => {
                     workingDirectory: ctx.directory,
                 }),
             }),
+            ...((config.tools.distill.permission !== "deny" ||
+                config.tools.compress.permission !== "deny" ||
+                config.tools.prune.permission !== "deny") && {
+                "execute-management": createExecuteTool({
+                    client: ctx.client,
+                    getState,
+                    logger,
+                    config,
+                    workingDirectory: ctx.directory,
+                }),
+            }),
         },
 
         config: async (opencodeConfig: any) => {
@@ -242,11 +253,16 @@ const plugin: Plugin = (async (ctx) => {
 
             // Set tool permissions from ICM config
             const permission = opencodeConfig.permission ?? {}
+            const executeEnabled =
+                config.tools.distill.permission !== "deny" ||
+                config.tools.compress.permission !== "deny" ||
+                config.tools.prune.permission !== "deny"
             opencodeConfig.permission = {
                 ...permission,
                 "extract-distill": config.tools.distill.permission,
                 compress: config.tools.compress.permission,
                 prune: config.tools.prune.permission,
+                ...(executeEnabled ? { "execute-management": "allow" } : {}),
             } as typeof permission
         },
     } satisfies PluginHooksWithShellEnv

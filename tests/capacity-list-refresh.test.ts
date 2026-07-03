@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
+import { clearStagedOps, stageOperation } from "../lib/state/staged-queue.js"
 
 // ================================================================
 // CP-ICM-capacity-list-refresh: capacity-scoped append-only manageable-list growth,
@@ -143,7 +144,46 @@ function setup(opts: {
 
 const DELTA = /become manageable since this phase began/
 const REARM = /Context remains above the capacity threshold/
+const QUEUE_STATUS = /Queued: \d+ operations \(~\d+K? planned\) — execute-management applies; icm queue-clear \[tool\] revises\./
+const QUEUE_REARM = /Your queue holds \d+ operations \(~\d+K? planned\) — execute to realize them/
 const STATUS = /\[context:/
+
+function stagePrune(state: any, i: number, plannedDelta = 1000): void {
+    stageOperation(state, {
+        tool: "prune",
+        callIDs: [cidOf(i)],
+        plannedDelta,
+        origins: new Map(),
+    })
+}
+
+function stageDistill(state: any, i: number, plannedDelta = 1000): void {
+    stageOperation(state, {
+        tool: "extract-distill",
+        callID: cidOf(i),
+        replacementText: "distilled text",
+        originalTokens: plannedDelta + 10,
+        replacementTokens: 10,
+        plannedDelta,
+        origins: new Map(),
+    })
+}
+
+function stageCompressMember(state: any, i: number, plannedDelta = 1000): void {
+    stageOperation(state, {
+        tool: "compress",
+        anchorMessageId: RAW,
+        expandedSummary: "summary",
+        consumedBlockIds: [],
+        manageableToolIds: [cidOf(i)],
+        manageableMessageIds: [RAW],
+        preserveCallIds: [],
+        newSummaryTokens: 10,
+        liveRemoved: plannedDelta + 10,
+        plannedDelta,
+        origins: new Map(),
+    })
+}
 
 // (a) append-only growth: a cooled post-entry tool not yet in the map is appended.
 describe("(a) capacity phase grows the map append-only", () => {
@@ -263,6 +303,141 @@ describe("(h) content-less re-arm bounded by maxRearms", () => {
         const m3 = messagesFor([1])
         insertManagementContext(state, cfg, noopLogger, m3)
         assert.doesNotMatch(injectedText(m3), REARM, "no re-arm past maxRearms")
+    })
+})
+
+// Step 6: queued operations reshape the durable list and capacity re-arm surfaces.
+describe("batch queue injection surfaces", () => {
+    it("queue-status line renders while non-empty, is byte-stable between mutations, and disappears when cleared", () => {
+        const { state, messages } = setup({
+            listInjected: false,
+            toolIndices: [1, 2],
+            tokenById: { 1: 200, 2: 100 },
+        })
+        state.managementPhaseEntryThisStep = true
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        assert.doesNotMatch(injectedText(messages), QUEUE_STATUS, "no queue line before staging")
+
+        state.managementPhaseEntryThisStep = false
+        stagePrune(state, 1, 1000)
+        const m2 = messagesFor([1, 2])
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
+        const first = injectedText(m2).match(QUEUE_STATUS)?.[0]
+        assert.ok(first, "queue status renders")
+        assert.doesNotMatch(injectedText(m2), new RegExp(refOf(1)), "staged prune target drops")
+        assert.match(injectedText(m2), new RegExp(refOf(2)), "unstaged item remains")
+
+        const m3 = messagesFor([1, 2])
+        insertManagementContext(state, makeConfig(), noopLogger, m3)
+        const second = injectedText(m3).match(QUEUE_STATUS)?.[0]
+        assert.equal(second, first, "line is byte-stable while the queue is unchanged")
+
+        clearStagedOps(state)
+        const m4 = messagesFor([1, 2])
+        insertManagementContext(state, makeConfig(), noopLogger, m4)
+        assert.doesNotMatch(injectedText(m4), QUEUE_STATUS, "queue line disappears after clear")
+    })
+
+    it("all-queued starvation variant replaces the standard E.5 notice", () => {
+        const { state, messages } = setup({
+            listInjected: false,
+            toolIndices: [1, 2],
+            tokenById: { 1: 200, 2: 100 },
+        })
+        state.managementPhaseEntryThisStep = true
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        state.managementPhaseEntryThisStep = false
+
+        stagePrune(state, 1, 1000)
+        stageDistill(state, 2, 1000)
+        const m2 = messagesFor([1, 2])
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
+        const t = injectedText(m2)
+
+        assert.match(
+            t,
+            /All eligible items are queued \(2 operations, ~2K planned\)\. Execute to apply them; `icm promote <ref>` can make protected items eligible, and compress handles message ranges\./,
+        )
+        assert.doesNotMatch(t, /No unprotected items currently eligible/)
+        assert.doesNotMatch(t, QUEUE_STATUS, "empty-list companion replaces the normal queue line")
+    })
+
+    it("staged primary targets are excluded from capacity unsurfaced accounting", () => {
+        const { state, messages } = setup({ listInjected: false, toolIndices: [1] })
+        state.managementPhaseEntryThisStep = true
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        state.managementPhaseEntryThisStep = false
+
+        state.toolParameters.set(cidOf(2), {
+            tool: "read",
+            parameters: { filePath: "/f/2" },
+            step: 0,
+            tokenCount: 100,
+        })
+        state.toolIdList.push(cidOf(2))
+        stageDistill(state, 2, 1000)
+        state.capacitySurfaceCounter = 6
+
+        const m2 = messagesFor([1, 2])
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
+        const t = injectedText(m2)
+
+        assert.doesNotMatch(t, DELTA, "staged distill target does not create a capacity delta")
+        assert.doesNotMatch(t, new RegExp(refOf(2)), "staged distill target is not rendered")
+        assert.match(t, QUEUE_REARM, "queue-aware re-arm still surfaces the pending queue")
+    })
+
+    it("staged compress range members remain independently renderable before execution", () => {
+        const { state, messages } = setup({
+            listInjected: false,
+            toolIndices: [1, 2],
+            tokenById: { 1: 200, 2: 100 },
+        })
+        state.managementPhaseEntryThisStep = true
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        state.managementPhaseEntryThisStep = false
+
+        stageCompressMember(state, 1, 1000)
+        const m2 = messagesFor([1, 2])
+        insertManagementContext(state, makeConfig(), noopLogger, m2)
+        const t = injectedText(m2)
+
+        assert.match(t, new RegExp(refOf(1)), "compress range member remains renderable")
+        assert.match(t, QUEUE_STATUS, "compress staging still contributes to queue status")
+    })
+
+    it("queue-aware capacity re-arm bypasses maxRearms but remains surface-interval limited", () => {
+        const { state } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
+        const cfg = makeConfig({ maxRearms: 1 })
+        state.capacityRearmCount = 99
+        stageCompressMember(state, 1, 1000)
+
+        state.capacitySurfaceCounter = 6
+        const m1 = messagesFor([1])
+        insertManagementContext(state, cfg, noopLogger, m1)
+        assert.match(injectedText(m1), QUEUE_REARM, "queue-aware re-arm fires past maxRearms")
+        assert.equal(state.capacityRearmCount, 99, "queue-aware re-arm does not consume generic count")
+        assert.equal(state.capacitySurfaceCounter, 0, "surface interval resets after queue-aware re-arm")
+
+        const m2 = messagesFor([1])
+        insertManagementContext(state, cfg, noopLogger, m2)
+        assert.doesNotMatch(injectedText(m2), QUEUE_REARM, "still rate-limited before interval refills")
+
+        state.capacitySurfaceCounter = 6
+        const m3 = messagesFor([1])
+        insertManagementContext(state, cfg, noopLogger, m3)
+        assert.match(injectedText(m3), QUEUE_REARM, "fires again once the interval refills")
+    })
+
+    it("management entry directive carries queue execution language", () => {
+        const { state, messages } = setup({ listInjected: false, toolIndices: [1] })
+        state.managementPhaseEntryThisStep = true
+
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        const t = injectedText(messages)
+
+        assert.match(t, /Your operations stage into a queue — decisions now, transformation at execution\./)
+        assert.match(t, /your plan is complete: review what you have queued, then execute\./)
     })
 })
 

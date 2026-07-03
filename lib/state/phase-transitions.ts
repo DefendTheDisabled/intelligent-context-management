@@ -1,15 +1,16 @@
 /**
  * Pure functions for management phase transition evaluation.
  * Extracted from hooks.ts for testability (deterministic scenario tests
- * for the three-tier exit hierarchy).
+ * for the four-tier exit hierarchy).
  *
- * Three-tier exit hierarchy:
+ * Four-tier exit hierarchy:
+ *   Tier 0: execute-management completion signal (after PATH A authority)
  *   Tier 1: Hard floor (thresholdPct < overManagementFloor)
  *   Tier 2: Turn-end closure (turnBoundaryExit signal)
  *   Tier 3: Within-turn sunset (steps since last management >= sunsetTurns)
  */
 
-export type ExitTier = 1 | 2 | 3 | null
+export type ExitTier = 0 | 1 | 2 | 3 | null
 
 export interface ExitEvaluationInput {
     thresholdPct: number
@@ -24,6 +25,10 @@ export interface ExitEvaluationInput {
      *  sunset counter ONLY — distinct from lastStepHadManagementTool so it does not touch the
      *  post-management token writeback or managementCycleCount. */
     cliManagementOccurred: boolean
+    /** True after execute-management applied the queue; consumed by PATH A or Tier 0. */
+    executeCompleted: boolean
+    /** Tier 0 can close only if no new queue entries were staged after execution. */
+    stagedOpsEmpty: boolean
 }
 
 export interface ExitEvaluationResult {
@@ -33,6 +38,8 @@ export interface ExitEvaluationResult {
     turnBoundaryConsumed: boolean
     /** Updated stepsSinceManagement value */
     newStepsSinceManagement: number
+    /** Whether executeCompleted was consumed and should be cleared by caller */
+    executeCompletedConsumed: boolean
 }
 
 /**
@@ -52,6 +59,8 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         stepsSinceManagement,
         sunsetTurns,
         cliManagementOccurred,
+        executeCompleted,
+        stagedOpsEmpty,
     } = input
 
     // In-session reset: hard floor (Tier 1) is SUSPENDED by the caller passing
@@ -70,10 +79,23 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
             shouldExit: false,
             turnBoundaryConsumed: false,
             newStepsSinceManagement: 0,
+            executeCompletedConsumed: executeCompleted,
         }
     }
 
-    // PATH B: Below threshold — three-tier exit evaluation
+    // PATH B: Below threshold — four-tier exit evaluation
+
+    // TIER 0: execute-management completion. PATH A above outranks this signal; the queue-empty
+    // guard prevents an execute-then-requeue same step from closing and discarding new intent.
+    if (executeCompleted && stagedOpsEmpty) {
+        return {
+            exitTier: 0,
+            shouldExit: true,
+            turnBoundaryConsumed: true,
+            newStepsSinceManagement: stepsSinceManagement,
+            executeCompletedConsumed: true,
+        }
+    }
 
     // TIER 1: Hard floor (highest priority)
     if (thresholdPct < overManagementFloor) {
@@ -82,6 +104,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
             shouldExit: true,
             turnBoundaryConsumed: true, // consume stale signal if present
             newStepsSinceManagement: stepsSinceManagement,
+            executeCompletedConsumed: false,
         }
     }
 
@@ -92,6 +115,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
             shouldExit: true,
             turnBoundaryConsumed: true,
             newStepsSinceManagement: stepsSinceManagement,
+            executeCompletedConsumed: false,
         }
     }
 
@@ -123,5 +147,6 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         shouldExit: shouldSunset,
         turnBoundaryConsumed: false,
         newStepsSinceManagement: newSteps,
+        executeCompletedConsumed: false,
     }
 }

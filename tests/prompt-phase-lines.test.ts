@@ -1,6 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { renderSystemPrompt } from "../lib/prompts/index.js"
+import { readFileSync } from "node:fs"
+import { renderSystemPrompt, renderResetPrompt, loadPrompt } from "../lib/prompts/index.js"
 
 // ================================================================
 // Pass 3 (CP-ICM-injection-redesign §9 Stage B step 6): the static
@@ -81,5 +82,124 @@ describe("Stage B audit-remediation: mode-prompt three-surface coherence", () =>
             /\*\*Assessment-Checkpoint Protocol\.\*\* An assessment checkpoint asks you to stop and assess/,
             "mode-optimize defines the titled Protocol that system.md invokes",
         )
+    })
+})
+
+describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
+    const allTools = {
+        distill: true,
+        compress: true,
+        prune: true,
+        contextAwareness: true,
+        modeOptimize: true,
+    }
+
+    it("renders the queue mental model, execute-management surfaces, and queue-clear CLI line", () => {
+        const rendered = renderSystemPrompt(allTools)
+
+        assert.match(
+            rendered,
+            /\*\*Decisions stage; execution transforms\.\*\* During a management phase your operations queue rather than apply — each is validated fully when you make it, and your context transforms only when you execute the queue: once, as a whole\. Plan in bounded operations as ever\. A queue you never execute is discarded when the phase closes\./,
+        )
+        assert.match(
+            rendered,
+            /The management tools — extract-distill, compress, prune, and execute-management — are licensed only during a management phase/,
+        )
+        assert.match(
+            rendered,
+            /- `execute-management`: Apply your queued operations as a single transformation — review the plan first, then commit it\./,
+        )
+        assert.match(
+            rendered,
+            /- \*\*`icm queue-clear \[prune\|extract-distill\|compress\]`\*\* — clear your staged queue \(all of it, or one tool's operations\) during management/,
+        )
+    })
+
+    it("gates the execute-management tools-list line with the derived management-tool flag", () => {
+        const withoutTools = renderSystemPrompt({
+            distill: false,
+            compress: false,
+            prune: false,
+            contextAwareness: true,
+            modeOptimize: true,
+        })
+        assert.doesNotMatch(withoutTools, /`execute-management`:/)
+
+        const withPrune = renderSystemPrompt({
+            distill: false,
+            compress: false,
+            prune: true,
+            contextAwareness: true,
+            modeOptimize: true,
+        })
+        assert.match(withPrune, /`execute-management`:/)
+    })
+
+    it("renders the updated sequencing, close, mode, and reset wording", () => {
+        const optimize = renderSystemPrompt(allTools)
+        const cyclic = renderSystemPrompt({ ...allTools, modeOptimize: false })
+        const reset = renderResetPrompt()
+
+        assert.match(
+            optimize,
+            /Let signal value lead — position never decides what \*deserves\* refinement, only what the refinement costs: the deepest item you stage sets where the queue's single application rebuilds from; when a recent item serves as well as a deep one, prefer it\./,
+        )
+        assert.match(
+            optimize,
+            /Below the capacity-threshold, it closes at the first of these: you execute your management queue; a turn ends in which you used a management tool; six consecutive steps pass with neither management-tool use nor promotion; or your context falls below half of what it held when the phase began\. A queue still staged when the phase closes is discarded — queued work applies only when you execute it\./,
+        )
+        assert.match(
+            cyclic,
+            /Plan and queue your management within a single turn\. After each queued operation, note the planned-savings feedback and decide whether more is warranted; when the plan is complete, review the queue and execute\./,
+        )
+        assert.match(
+            optimize,
+            /ICM's management tools — extract-distill, compress, prune, and execute-management — are licensed \*only\* during a management phase/,
+        )
+        assert.match(
+            reset,
+            /3\. \*\*Queue batches in close sequence\*\*: Plan first, then queue all batches without interruption\. A typical batch: extract-distill select outputs → compress the batch's message range with preserve filter for items worth keeping → move to the next batch\. When every batch is queued, review the whole plan, then execute\./,
+        )
+        assert.doesNotMatch(reset, /single cache invalidation regardless of how many operations/)
+    })
+
+    it("compiled prompt strings preserve the literal <icm-id> marker", () => {
+        const system = renderSystemPrompt(allTools)
+        const compress = loadPrompt("compress-tool-spec")
+        const systemGenerated = readFileSync(
+            new URL("../lib/prompts/_codegen/system.generated.ts", import.meta.url),
+            "utf8",
+        )
+        const compressGenerated = readFileSync(
+            new URL("../lib/prompts/_codegen/compress.generated.ts", import.meta.url),
+            "utf8",
+        )
+
+        assert.match(system, /`<icm-id>` tags on each message/)
+        assert.match(compress, /tagged with `<icm-id>`/)
+        assert.match(compress, /Find them in `<icm-id>` tags/)
+        assert.match(systemGenerated, /<icm-id>/)
+        assert.match(compressGenerated, /<icm-id>/)
+    })
+})
+
+describe("CP-ICM-management-batch-queue staged-path wording guards", () => {
+    const source = (relativePath: string) =>
+        readFileSync(new URL(`../${relativePath}`, import.meta.url), "utf8")
+
+    it("queue-time result and notification paths do not use applied-management claims", () => {
+        const prune = source("lib/tools/prune-shared.ts")
+        const distill = source("lib/tools/distill.ts")
+        const notification = source("lib/ui/notification.ts")
+        const compressFull = source("lib/tools/compress.ts")
+        const compressQueuePath = compressFull.slice(
+            compressFull.indexOf("export function createCompressTool"),
+            compressFull.indexOf("function computeLiveRemoved"),
+        )
+
+        assert.doesNotMatch(prune, /Pruned \d|tokens saved|Context management complete/)
+        assert.doesNotMatch(distill, /Extract-distill applied|Applied:|tokens saved/)
+        assert.doesNotMatch(compressQueuePath, /Compressed \d+ messages|Compressing|tokens saved/)
+        assert.doesNotMatch(notification, /Extract-distilling|Compressing|saved total|tokens saved/)
     })
 })

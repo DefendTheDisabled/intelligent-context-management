@@ -1,0 +1,1 @@
+Apply your queued management operations as a single transformation. Before executing, review the plan your queue holds: does it match your assessment — and is anything else worth managing this phase? On execution the management phase closes, unless context still stands above the capacity-threshold — then it stays open for further management.

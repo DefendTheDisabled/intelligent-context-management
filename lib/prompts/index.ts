@@ -6,22 +6,32 @@ import { RESET } from "./_codegen/reset.generated"
 import { PRUNE as PRUNE_TOOL_SPEC } from "./_codegen/prune.generated"
 import { EXTRACT_DISTILL as EXTRACT_DISTILL_TOOL_SPEC } from "./_codegen/extract-distill.generated"
 import { COMPRESS as COMPRESS_TOOL_SPEC } from "./_codegen/compress.generated"
+import { EXECUTE_MANAGEMENT as EXECUTE_MANAGEMENT_TOOL_SPEC } from "./_codegen/execute-management.generated"
 
 export interface ToolFlags {
     distill: boolean
     compress: boolean
     prune: boolean
+    executeManagement?: boolean
     contextAwareness?: boolean
     modeOptimize?: boolean
     modeCyclic?: boolean
 }
 
 function processConditionals(template: string, flags: ToolFlags): string {
-    const conditionalTags = ["extract-distill", "compress", "prune", "context-awareness"] as const
+    const conditionalTags = [
+        "extract-distill",
+        "compress",
+        "prune",
+        "execute-management",
+        "context-awareness",
+    ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
         compress: flags.compress,
         prune: flags.prune,
+        "execute-management":
+            flags.executeManagement ?? (flags.distill || flags.compress || flags.prune),
         "context-awareness": flags.contextAwareness ?? true,
     }
     let result = template
@@ -48,6 +58,7 @@ const PROMPTS: Record<string, string> = {
     "prune-tool-spec": PRUNE_TOOL_SPEC,
     "extract-distill-tool-spec": EXTRACT_DISTILL_TOOL_SPEC,
     "compress-tool-spec": COMPRESS_TOOL_SPEC,
+    "execute-management-tool-spec": EXECUTE_MANAGEMENT_TOOL_SPEC,
 }
 
 export function renderResetPrompt(): string {
