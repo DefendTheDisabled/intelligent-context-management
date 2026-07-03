@@ -3,9 +3,8 @@ import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
-import { createSyntheticUserMessage } from "./utils"
+import { createSyntheticUserMessage, generateStableId } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
-import { createHash } from "node:crypto"
 
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
@@ -217,7 +216,7 @@ const filterCompressedRanges = (
         // Check if there's a summary to inject at this anchor point
         const summary = state.compressSummaries?.find((s) => s.anchorMessageId === msgId)
         if (summary && typeof summary.summary === "string" && summary.summary.length > 0) {
-            const syntheticId = syntheticSummaryMessageId(summary.anchorMessageId)
+            const syntheticId = generateStableId("msg_icm_summary", summary.anchorMessageId)
             const alreadyInjected = messages.some((m) => m.info.id === syntheticId)
             if (alreadyInjected) {
                 if (!state.manage.messageIds.has(msgId)) {
@@ -265,9 +264,4 @@ const filterCompressedRanges = (
     // Replace messages array contents
     messages.length = 0
     messages.push(...result)
-}
-
-const syntheticSummaryMessageId = (seed: string): string => {
-    const hash = createHash("sha256").update(seed).digest("hex").slice(0, 16)
-    return `msg_icm_summary_${hash}`
 }

@@ -44,9 +44,6 @@ export function handleQueueClear(
     const targetOps = tool === undefined ? beforeOps : beforeOps.filter((op) => op.tool === tool)
     const plannedTokens = targetOps.reduce((sum, op) => sum + op.plannedDelta, 0)
 
-    state.cliManagementOccurredLastStep = true
-    state.managementStatusDueThisStep = true
-
     if (targetOps.length === 0) {
         const message = tool === undefined ? "Queue is already empty." : `No staged ${tool} operations to clear.`
         logger.info("queue-clear completed — nothing to clear", { tool: tool ?? "all" })
@@ -54,6 +51,8 @@ export function handleQueueClear(
     }
 
     clearStagedOps(state, tool)
+    state.cliManagementOccurredLastStep = true
+    state.managementStatusDueThisStep = true
 
     logger.info("Queue cleared", {
         tool: tool ?? "all",

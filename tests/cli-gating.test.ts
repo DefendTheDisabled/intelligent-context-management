@@ -259,6 +259,22 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         assert.equal(state.cliManagementOccurredLastStep, false)
     })
 
+    it("clears any pre-reset staged queue and notes the cleared count", async () => {
+        const state = stageQueueFixture()
+        state.resetNoticeShown = true
+        assert.equal(state.stagedOps.length, 3)
+        assert.equal(state.stagedPrimaryTargets.size, 3)
+
+        const result = await handleReset(cmdCtx(state, makeConfig()))
+
+        assert.equal(result.success, true)
+        assert.match(result.message, /Cleared 3 pre-reset queued operation\(s\)\./)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.stagedPrimaryTargets.size, 0)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.phaseReason, "in-session-reset")
+    })
+
     it("rejected when reset disabled in config", async () => {
         const state = createSessionState()
         state.resetNoticeShown = true
@@ -429,8 +445,30 @@ describe("queue-clear CLI command", () => {
         assert.equal(result.success, true)
         assert.equal(result.message, "Queue is already empty.")
         assert.equal(state.stagedOps.length, 0)
-        assert.equal(state.cliManagementOccurredLastStep, true)
-        assert.equal(state.managementStatusDueThisStep, true)
+        assert.equal(state.cliManagementOccurredLastStep, false)
+        assert.equal(state.managementStatusDueThisStep, false)
+    })
+
+    it("scoped no-op clear does not set the status rider", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-prune-only"],
+            plannedDelta: 100,
+            origins: new Map(),
+        })
+        state.cliManagementOccurredLastStep = false
+        state.managementStatusDueThisStep = false
+
+        const result = handleQueueClear(state, ["compress"], noopLogger)
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "No staged compress operations to clear.")
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.stagedPrimaryTargets.has("call-prune-only"), true)
+        assert.equal(state.cliManagementOccurredLastStep, false)
+        assert.equal(state.managementStatusDueThisStep, false)
     })
 
     it("bare clear removes all staged ops and clears primary targets", () => {

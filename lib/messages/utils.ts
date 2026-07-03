@@ -10,7 +10,7 @@ export const COMPRESS_SUMMARY_PREFIX = "[Compressed conversation block]\n\n"
 const STABLE_ID_HASH_LENGTH = 16
 const ICM_MESSAGE_ID_TAG_REGEX = /<icm-id>(?:msg\d{4}|b\d+)<\/icm-id>/g
 
-const generateStableId = (prefix: string, seed: string): string => {
+export const generateStableId = (prefix: string, seed: string): string => {
     const hash = createHash("sha256").update(seed).digest("hex").slice(0, STABLE_ID_HASH_LENGTH)
     return `${prefix}_${hash}`
 }
