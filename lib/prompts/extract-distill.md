@@ -79,9 +79,7 @@ specificity that makes context actionable. Preserve epistemic integrity:
   without them
 
 Batch straightforward outputs for efficiency. Complex outputs with dense or intricate material
-warrant focused individual attention — prioritize the quality of each management operation. When
-the list shows a position hint (`pos ~N%`), it marks context depth: refining early-region outputs
-re-processes more, so batch them together; a recent output of comparable value costs less.
+warrant focused individual attention — prioritize the quality of each management operation.
 
 ## The Format of Extract-Distill
 

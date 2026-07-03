@@ -807,14 +807,16 @@ export function createSystemPromptHandler(
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
         }
 
-        if (!flags.prune && !flags.distill && !flags.compress) {
+        const executeManagement = flags.prune || flags.distill || flags.compress
+
+        if (!executeManagement) {
             return
         }
 
         // System prompt is ALWAYS present from turn 1 when ICM is enabled.
         // No activation gate. Modes of Management section orients the model.
         // This is part of the static cached prefix — identical every turn.
-        output.system.push(renderSystemPrompt(flags))
+        output.system.push(renderSystemPrompt({ ...flags, executeManagement }))
 
         // §13.5.1: Inject reset protocol prompt during active reset.
         // reset.md provides batch processing guidance — only present while resetActive.

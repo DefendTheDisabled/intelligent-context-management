@@ -12,17 +12,26 @@ export interface ToolFlags {
     distill: boolean
     compress: boolean
     prune: boolean
+    executeManagement?: boolean
     contextAwareness?: boolean
     modeOptimize?: boolean
     modeCyclic?: boolean
 }
 
 function processConditionals(template: string, flags: ToolFlags): string {
-    const conditionalTags = ["extract-distill", "compress", "prune", "context-awareness"] as const
+    const conditionalTags = [
+        "extract-distill",
+        "compress",
+        "prune",
+        "execute-management",
+        "context-awareness",
+    ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
         compress: flags.compress,
         prune: flags.prune,
+        "execute-management":
+            flags.executeManagement ?? (flags.distill || flags.compress || flags.prune),
         "context-awareness": flags.contextAwareness ?? true,
     }
     let result = template
