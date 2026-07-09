@@ -9,7 +9,7 @@ import * as fs from "fs/promises"
 import { existsSync } from "fs"
 import { randomUUID } from "crypto"
 import { homedir } from "os"
-import { join } from "path"
+import { dirname, join } from "path"
 import type { SessionState, SessionStats, CompressSummary, OverflowWithheldEntry } from "./types"
 import type { Logger } from "../logger"
 
@@ -271,6 +271,55 @@ export async function savePersistedSessionState(
         })
         return false
     }
+}
+
+/**
+ * CP-008 §14 (session-deletion cleanup): remove a session's persisted sidecar(s) when
+ * OpenCode deletes the session (plugin `event` hook, event type "session.deleted"). Best-effort —
+ * `force: true` makes an already-absent file a clean no-op, and no path throws to the caller.
+ *
+ * Removes BOTH the current `icm/{id}.json` and the legacy `dcp/{id}.json` sidecar (independently,
+ * so one failing does not skip the other) to clean pre-rename orphans in the same pass.
+ *
+ * Robustness for a destructive op:
+ *   - Path confinement: refuses any sessionId whose sidecar would resolve outside its storage dir
+ *     (real OpenCode `ses_...` ids never do; this blocks path separators / `..` before any unlink).
+ *   - Queue drain: waits out a write ALREADY queued for this session, then forgets its queue entry.
+ *     This covers an in-flight queued write; it does NOT cover a save ENQUEUED concurrently during
+ *     the await (see CP-008 §14.5 DD-A5) — that rare case degrades to the pre-existing orphan, not
+ *     data loss. Session deletion happens on inactive sessions, so no save is normally in flight.
+ */
+export async function deleteSessionState(sessionId: string, logger: Logger): Promise<boolean> {
+    const primaryPath = getSessionFilePath(sessionId)
+    const legacyPath = getLegacySessionFilePath(sessionId)
+    if (dirname(primaryPath) !== STORAGE_DIR || dirname(legacyPath) !== LEGACY_STORAGE_DIR) {
+        logger.warn("Refusing to delete ICM state for a non-path-safe session ID", { sessionId })
+        return false
+    }
+
+    const pending = saveQueues.get(sessionId)
+    if (pending) {
+        await pending.catch(() => undefined)
+        saveQueues.delete(sessionId)
+    }
+
+    const existed = existsSync(primaryPath) || existsSync(legacyPath)
+    const results = await Promise.allSettled([
+        fs.rm(primaryPath, { force: true }),
+        fs.rm(legacyPath, { force: true }),
+    ])
+    const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+    if (failures.length > 0) {
+        logger.error("Failed to delete persisted session state", {
+            sessionId,
+            errors: failures.map((f) => f.reason?.message ?? String(f.reason)),
+        })
+        return false
+    }
+    if (existed) {
+        logger.info("Deleted ICM session state after session deletion", { sessionId })
+    }
+    return true
 }
 
 export async function saveSessionState(

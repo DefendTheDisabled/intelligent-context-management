@@ -14,6 +14,7 @@ import {
 } from "./lib/hooks"
 import { createSessionForkedHandler } from "./lib/fork"
 import type { SessionForkInfo } from "./lib/fork"
+import { createSessionDeletedHandler } from "./lib/session-delete"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
 
@@ -165,6 +166,10 @@ const plugin: Plugin = (async (ctx) => {
         "experimental.text.complete": createTextCompleteHandler(),
 
         "experimental.session.forked": createSessionForkedHandler(ctx.client, sessions, logger),
+
+        // CP-008 §14: clean up ICM's per-session sidecar when OpenCode deletes a session.
+        // Generic bus-event hook; returns immediately for every non-"session.deleted" event.
+        event: createSessionDeletedHandler(sessions, logger),
 
         "command.execute.before": createCommandExecuteHandler(
             ctx.client,
