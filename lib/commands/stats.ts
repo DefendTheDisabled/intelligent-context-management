@@ -43,7 +43,7 @@ function formatStatsMessage(
     lines.push("")
     lines.push("All-time:")
     lines.push("─".repeat(60))
-    lines.push(`  Tokens saved:    ~${formatTokenCount(allTime.totalTokens)}`)
+    lines.push(`  Tokens managed:  ~${formatTokenCount(allTime.totalTokens)}`)
     lines.push(`  Tools managed:    ${allTime.totalTools}`)
     lines.push(`  Messages managed: ${allTime.totalMessages}`)
     lines.push(`  Sessions:         ${allTime.sessionCount}`)

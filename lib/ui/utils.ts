@@ -18,9 +18,9 @@ export function formatExtracted(distillation?: string[]): string {
     return result
 }
 
-export function formatStatsHeader(totalTokensSaved: number, manageTokenCounter: number): string {
-    const totalTokensSavedStr = `~${formatTokenCount(totalTokensSaved + manageTokenCounter)}`
-    return [`▣ ICM | ${totalTokensSavedStr} saved total`].join("\n")
+export function formatStatsHeader(totalTokensManaged: number, manageTokenCounter: number): string {
+    const totalTokensManagedStr = `~${formatTokenCount(totalTokensManaged + manageTokenCounter)}`
+    return [`▣ ICM | ${totalTokensManagedStr} managed total`].join("\n")
 }
 
 export function formatTokenCount(tokens: number, includeSuffix: boolean = true): string {

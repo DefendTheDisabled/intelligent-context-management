@@ -73,7 +73,7 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         state.manage.toolIds.add("t1")
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
         assert.ok(r)
-        // The whole message is removed by compress → its still-live INPUT is freed and MUST be
+        // The whole message is removed by compress → its still-live INPUT is recovered and MUST be
         // counted. The OLD de-dup filter excluded the entire tool (callID in manage.toolIds),
         // dropping this input — the core regression.
         assert.ok(

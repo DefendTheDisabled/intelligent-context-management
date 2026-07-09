@@ -109,7 +109,7 @@ function formatSweepMessage(
         } else {
             lines.push(`Swept the last ${toolCount} tool(s).`)
         }
-        lines.push(`Tokens saved: ~${tokensSaved.toLocaleString()}`)
+        lines.push(`Tokens managed: ~${tokensSaved.toLocaleString()}`)
         if (skippedProtected && skippedProtected > 0) {
             lines.push(`(${skippedProtected} protected tool(s) skipped)`)
         }
@@ -221,7 +221,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         }
     }
 
-    // Calculate tokens saved
+    // Calculate tokens managed
     const tokensSaved = calculateTokensSaved(state, messages, newToolIds)
     state.stats.manageTokenCounter += tokensSaved
     state.stats.totalManageTokens += state.stats.manageTokenCounter

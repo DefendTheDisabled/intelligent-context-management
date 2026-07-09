@@ -8,6 +8,7 @@ import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { formatTokenCount } from "../messages/inject"
 import { sendExecuteNotification } from "../ui/notification"
+import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { formatGroupedExecutionLines } from "./queue-result"
 
@@ -62,7 +63,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 getCurrentParams(state, messages, logger),
             )
 
-            return buildExecuteResult(applied, beforePct, approx)
+            return buildExecuteResult(applied, beforePct, approx, state.stats.totalManageTokens)
         },
     })
 }
@@ -91,10 +92,12 @@ function buildExecuteResult(
     applied: ApplyStagedQueueResult,
     beforePct: number,
     approx: { approxNewPct: number; remaining: number } | null,
+    sessionTotalManaged: number,
 ): string {
     const lines = [
         `Executed management queue — ${applied.opCount} operations applied as one transformation:`,
         ...formatGroupedExecutionLines(applied.perOpSummaries),
+        `Session total managed: ~${formatTokenCountUi(Math.max(0, sessionTotalManaged))}.`,
     ]
     if (approx !== null) {
         lines.push(

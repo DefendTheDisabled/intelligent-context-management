@@ -134,7 +134,7 @@ export const calculateTokensSaved = (
         const questionStubTokens = countTokens(REMOVED_QUESTION_INPUT_REPLACEMENT)
         const errorStubTokens = countTokens(REMOVED_TOOL_ERROR_INPUT_REPLACEMENT)
         // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and
-        // content block markers not in text content. Only freed when the whole part is removed.
+        // content block markers not in text content. Only recovered when the whole part is removed.
         const TOOL_OVERHEAD = 65
         let saved = 0
         for (const msg of messages) {

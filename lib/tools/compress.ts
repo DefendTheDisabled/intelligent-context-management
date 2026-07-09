@@ -446,7 +446,7 @@ export function sumRemovedMessages(
  *   (1) consumed (bN) summaries are still present to count (HIGH-1), and
  *       (2) the removed-message clone runs through applyManagement() with PRE-this-compress state — applying
  *       only prior ops' stubs / distill replacements / edit-write removals, never this op's own
- *       (the removed messages are freed at their full current weight by the wholesale removal).
+ *       (the removed messages are recovered at their full current weight by the wholesale removal).
  * RAM-only and transient: clones just the removed messages, runs the real transform on the clone
  * (logger disabled so the estimate pass emits nothing — MED-a), discards it. Returns null on any
  * clone/transform failure (degradation rung DD-5: caller skips the estimate + baseline this op).
@@ -531,7 +531,7 @@ export function computeApproxNewTokens(
 }
 
 /**
- * Lifetime "tokens saved" credit (clamped): a cumulative savings total should never tick negative
+ * Lifetime managed-token credit (clamped): a cumulative managed total should never tick negative
  * on a growth op. (The post-op estimate stays signed so growth is still surfaced.)
  */
 export function computeLifetimeCredit(liveRemoved: number, newSummaryTokens: number): number {

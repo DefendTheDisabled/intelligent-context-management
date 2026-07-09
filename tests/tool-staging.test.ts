@@ -682,11 +682,13 @@ describe("execute-management tool", () => {
         assert.match(result, /- prune ×1:/)
         assert.match(result, /- extract-distill ×1:/)
         assert.match(result, /- compress ×1: .*\(block b3\)/)
+        assert.match(result, /Session total managed: ~382 tokens\./)
         assert.match(result, /Context: ~32% .* — was ~50%\./)
         assert.match(capture.prompts[0], /Executed management queue — 3 ops:/)
         assert.match(capture.prompts[0], /prune 1 \(~100→~0\)/)
         assert.match(capture.prompts[0], /extract-distill 1 \(~200→~20\)/)
         assert.match(capture.prompts[0], /compress 1 \(~100→~10\)/)
+        assert.match(capture.prompts[0], /total ~370 recovered; session total ~382 tokens managed\./)
     })
 
     it("empty queue is a no-op with no flags, baseline, notification, or record changes", async () => {

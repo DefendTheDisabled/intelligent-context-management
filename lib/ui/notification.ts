@@ -313,7 +313,7 @@ export async function sendExecuteNotification(
     client: any,
     logger: Logger,
     config: PluginConfig,
-    _state: SessionState,
+    state: SessionState,
     sessionId: string,
     applied: ApplyStagedQueueResult,
     params: any,
@@ -329,8 +329,9 @@ export async function sendExecuteNotification(
         const after = group.reduce((sum, summary) => sum + summary.afterTokens, 0)
         return [`${toolName} ${group.length} (~${formatTokenCount(before, false)}→~${formatTokenCount(after, false)})`]
     })
-    const totalFreed = Math.max(0, applied.totalDelta)
-    const message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — total ~${formatTokenCount(totalFreed, false)} freed.`
+    const totalRecovered = Math.max(0, applied.totalDelta)
+    const sessionTotalManaged = Math.max(0, state.stats.totalManageTokens)
+    const message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — total ~${formatTokenCount(totalRecovered, false)} recovered; session total ~${formatTokenCount(sessionTotalManaged)} managed.`
 
     if (config.manageNotificationType === "toast") {
         await client.tui.showToast({
