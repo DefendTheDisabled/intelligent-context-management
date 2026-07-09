@@ -12,7 +12,7 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
             ids: tool.schema
                 .array(tool.schema.string())
                 .describe(
-                    'Compound refs from the <manageable-items> list to prune (e.g., "msg0005-01NFqK")',
+                    'Compound refs from the <manageable-outputs> list to prune (e.g., "msg0005-01NFqK")',
                 ),
         },
         async execute(args, toolCtx) {
@@ -33,7 +33,7 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
             if (!args.ids.every((id) => typeof id === "string" && id.trim() !== "")) {
                 slog.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
                 throw new Error(
-                    'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") from the <manageable-items> list.',
+                    'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") from the <manageable-outputs> list.',
                 )
             }
 

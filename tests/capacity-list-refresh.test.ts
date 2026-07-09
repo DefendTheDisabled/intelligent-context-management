@@ -145,7 +145,7 @@ function setup(opts: {
 const DELTA = /become manageable since this phase began/
 const REARM = /Context remains above the capacity threshold/
 const QUEUE_STATUS = /Queued: \d+ operations \(~\d+K? planned\) — execute-management applies; icm queue-clear \[tool\] revises\./
-const QUEUE_REARM = /Your queue holds \d+ operations \(~\d+K? planned\) — execute to realize them/
+const QUEUE_REARM = /Your queue holds \d+ operations \(~\d+K? planned\) — would executing recover enough capacity for the work to proceed\? Execute to realize them/
 const STATUS = /\[context:/
 
 function stagePrune(state: any, i: number, plannedDelta = 1000): void {
@@ -356,9 +356,9 @@ describe("batch queue injection surfaces", () => {
 
         assert.match(
             t,
-            /All eligible items are queued \(2 operations, ~2K planned\)\. Execute to apply them; `icm promote <ref>` can make protected items eligible, and compress handles message ranges\./,
+            /All eligible outputs are queued \(2 operations, ~2K planned\)\. Execute to apply them; `icm promote <ref>` can make protected outputs eligible, and compress handles message ranges\./,
         )
-        assert.doesNotMatch(t, /No unprotected items currently eligible/)
+        assert.doesNotMatch(t, /No unprotected tool outputs currently eligible/)
         assert.doesNotMatch(t, QUEUE_STATUS, "empty-list companion replaces the normal queue line")
     })
 
@@ -453,7 +453,7 @@ describe("(i) display cap is display-only; map stays complete", () => {
         const cfg = makeConfig({ manageableListCap: 3 })
         insertManagementContext(state, cfg, noopLogger, messages)
         const t = injectedText(messages)
-        assert.match(t, /<manageable-items>/, "entry list injected")
+        assert.match(t, /<manageable-outputs>/, "entry list injected")
         assert.equal(state.manageableIdMap.size, 5, "map is complete (all 5 eligible items)")
         // largest-token items shown (n1/n2/n3); n4/n5 capped out
         assert.match(t, new RegExp(refOf(1)), "largest item shown")
@@ -677,18 +677,18 @@ describe("(cap boundary) cap-1 / cap / cap+1", () => {
 })
 
 // ================================================================
-// B4b (CP-ICM-injection-redesign): capacity delta = <manageable-items> growth
+// B4b (CP-ICM-injection-redesign): capacity delta = <manageable-outputs> growth
 // framing; capacity re-arm = plain informational annotation. Neither is a
 // <system-reminder> directive.
 // ================================================================
 describe("B4b: capacity delta/re-arm framing (not directives)", () => {
-    it("capacity delta rides <manageable-items> growth framing, not a directive", () => {
+    it("capacity delta rides <manageable-outputs> growth framing, not a directive", () => {
         const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
         state.capacitySurfaceCounter = 6
         insertManagementContext(state, makeConfig(), noopLogger, messages)
         const injected = injectedText(messages)
         assert.match(injected, DELTA, "delta content present")
-        assert.match(injected, /<manageable-items>/, "delta uses <manageable-items> growth framing")
+        assert.match(injected, /<manageable-outputs>/, "delta uses <manageable-outputs> growth framing")
         assert.doesNotMatch(injected, /<system-reminder>/, "delta is NOT a directive")
     })
 
@@ -701,6 +701,13 @@ describe("B4b: capacity delta/re-arm framing (not directives)", () => {
         assert.match(injected, REARM, "re-arm content present")
         assert.doesNotMatch(injected, /<system-reminder>/, "re-arm is NOT a directive")
         assert.doesNotMatch(injected, /ICM ·/, "re-arm has no ICM · prefix")
+        // CP-capacity-viability (Change 10): the no-queue re-arm names the full option space —
+        // message ranges reachable only by compress — not just the output-level list.
+        assert.match(
+            injected,
+            /message ranges \(compress\)/,
+            "no-queue re-arm names the compress boundary (reach)",
+        )
     })
 })
 

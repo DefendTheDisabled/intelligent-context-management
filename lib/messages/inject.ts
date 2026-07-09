@@ -155,12 +155,12 @@ export const wrapManageableItems = (
     if (inManagementCycle) {
         header =
             phaseReason === "in-session-reset"
-                ? `Manageable items — in-session reset: all context eligible, hard floor suspended.`
-                : `Manageable items — extract-distill or prune by ref; compress handles ranges.`
+                ? `Manageable outputs — in-session reset: all context eligible, hard floor suspended.`
+                : `Manageable outputs — extract-distill or prune by ref; compress targets message ranges (by icm-id), not listed here.`
     } else {
         header = `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
     }
-    return `<manageable-items>\n${header}\n${content}\n</manageable-items>`
+    return `<manageable-outputs>\n${header}\n${content}\n</manageable-outputs>`
 }
 
 // CP-ICM-injection-redesign (B3): wrap an imperative directive in the <system-reminder>
@@ -498,7 +498,7 @@ function buildCapacityDeltaNotice(
     const lines = shown.map((c) => renderManageableLine(c, state, messages, config))
     for (const c of shown) state.manageableListSurfacedRefs.add(c.ref)
     const n = shown.length
-    const verb = n === 1 ? "item has" : "items have"
+    const verb = n === 1 ? "output has" : "outputs have"
     let body =
         `${n} ${verb} become manageable since this phase began:\n` +
         `${lines.join("\n")}\n` +
@@ -508,7 +508,7 @@ function buildCapacityDeltaNotice(
     }
     // B4b: the capacity delta carries NEW actionable refs → render under <manageable-items>
     // growth framing (self-labelling list content, consistent with the B6 base) — NOT a directive.
-    return `<manageable-items>\n${body}\n</manageable-items>`
+    return `<manageable-outputs>\n${body}\n</manageable-outputs>`
 }
 
 // CP-ICM-capacity-list-refresh (MF8): content-less re-arm — nothing new to surface, still above the
@@ -522,15 +522,13 @@ function buildQueueStatusLine(state: SessionState): string {
 function buildCapacityRearmNotice(state: SessionState): string {
     if (state.stagedOps.length > 0) {
         const totals = stagedTotals(state)
-        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute to realize them, extend the plan first if more needs managing (\`icm promote <ref>\` reaches protected items), or — if you've reconsidered the plan — \`icm queue-clear\` releases it.`
+        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (\`icm promote <ref>\` for protected outputs, compress for message ranges); or \`icm queue-clear\` releases it if you've reconsidered.`
     }
     // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
     // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
     // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
     return (
-        `Context remains above the capacity threshold. The items in your manageable list — and any ` +
-        `protected content via \`icm promote <ref>\` — can be refined with extract-distill / prune to ` +
-        `bring context down, or continue if the current context serves the work ahead.`
+        `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (extract-distill / prune; \`icm promote <ref>\` reaches protected outputs) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
     )
 }
 
@@ -599,12 +597,12 @@ const buildManageableItemsList = (
         if (state.contextAwareness.managementPhaseActive) {
             if (state.stagedOps.length > 0) {
                 const totals = stagedTotals(state)
-                return `<manageable-items>\nAll eligible items are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm promote <ref>\` can make protected items eligible, and compress handles message ranges.\n</manageable-items>`
+                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm promote <ref>\` can make protected outputs eligible, and compress handles message ranges.\n</manageable-outputs>`
             }
             const promotionHint = config.contextAwareness.promotion.enabled
-                ? " Use the `icm promote <ref>` CLI command to make protected items eligible, or use compress for message-range management."
+                ? " Use the `icm promote <ref>` CLI command to make protected outputs eligible, or use compress for message-range management."
                 : " Use compress for message-range management."
-            return `<manageable-items>\nNo unprotected items currently eligible for extract-distill or prune.${promotionHint}\n</manageable-items>`
+            return `<manageable-outputs>\nNo unprotected tool outputs currently eligible for extract-distill or prune.${promotionHint}\n</manageable-outputs>`
         }
         return ""
     }
@@ -1055,7 +1053,7 @@ export const insertManagementContext = (
                         state.phaseReason === "capacity-threshold" ? " — capacity" : ""
                     contentParts.push(
                         wrapDirective(
-                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible items are now shown. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
                         ),
                     )
                 }

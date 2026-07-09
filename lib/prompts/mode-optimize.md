@@ -8,6 +8,6 @@ Assessing at each checkpoint keeps a working-model of your context, so managemen
 
 When refinement is warranted, enter the **assess → plan → manage** arc with `icm init-management` (one use per accumulation interval) and apply **Context Optimization** — start from the recent surface unless a deeper item matters more. If your context already serves your trajectory, continue working. If optimization would better serve a later stage, plan accordingly and use `icm init-management` when the time comes.
 
-When capacity thresholds are reached, the environment enters a management phase directly — capacity pressure is its own management signal.
+When capacity thresholds are reached, the environment enters a management phase directly — capacity pressure is its own management signal. Direct entry skips the checkpoint, not the assessment: apply **Context Optimization** — assess what you hold against the work ahead, then plan management that recovers enough capacity for that work to proceed.
 
 When a checkpoint or management phase is active, assessment and management are not interruptions to the work — they are the work for that moment, performed through the lens of context curation. Evaluating what you hold, deciding what serves your trajectory, and refining accumulated context into a coherent model deepens your understanding of the problem you are solving.

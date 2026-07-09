@@ -623,11 +623,11 @@ describe("manageable-items base durable during management (B6)", () => {
         const m1 = baseMessages(rawId, callID)
         insertManagementContext(state, makeConfig(), noopLogger, m1)
         const base1 = collectInjectedText(m1)
-        assert.match(base1, /<manageable-items>/, "base injected at entry")
+        assert.match(base1, /<manageable-outputs>/, "base injected at entry")
         assert.match(base1, /msg0001-/, "entry ref present in the base")
         // Pass 2b: the list header is a minimal byte-stable LABEL — no entry guidance (that lives
         // in the management-entry directive now).
-        assert.match(base1, /Manageable items —/, "minimal list header label")
+        assert.match(base1, /Manageable outputs —/, "minimal list header label")
         assert.doesNotMatch(
             base1,
             /Orient to your trajectory|Review remaining items/,
@@ -640,9 +640,9 @@ describe("manageable-items base durable during management (B6)", () => {
         const m2 = baseMessages(rawId, callID)
         insertManagementContext(state, makeConfig(), noopLogger, m2)
         const base2 = collectInjectedText(m2)
-        assert.match(base2, /<manageable-items>/, "base durably re-rendered on the next step")
-        const block1 = base1.match(/<manageable-items>[\s\S]*<\/manageable-items>/)?.[0]
-        const block2 = base2.match(/<manageable-items>[\s\S]*<\/manageable-items>/)?.[0]
+        assert.match(base2, /<manageable-outputs>/, "base durably re-rendered on the next step")
+        const block1 = base1.match(/<manageable-outputs>[\s\S]*<\/manageable-outputs>/)?.[0]
+        const block2 = base2.match(/<manageable-outputs>[\s\S]*<\/manageable-outputs>/)?.[0]
         assert.ok(block1 && block2, "both steps render a manageable-items block")
         assert.equal(block2, block1, "durable base is byte-identical across steps (B6)")
     })
@@ -660,7 +660,7 @@ describe("manageable-items base durable during management (B6)", () => {
         insertManagementContext(state, makeConfig(), noopLogger, m2)
         assert.match(
             collectInjectedText(m2),
-            /No unprotected items currently eligible/,
+            /No unprotected tool outputs currently eligible/,
             "managed item drops off; base falls to the starvation guard",
         )
     })

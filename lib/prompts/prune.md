@@ -14,4 +14,4 @@ Use `prune` when content no longer serves your goals:
 - **Re-acquisition cost**: Pruning only to re-read the same file is a net loss
 - **Upcoming use**: If you'll edit a file or reference this output for implementation, keep it
 
-Batch for impact — accumulate several candidates rather than pruning one at a time.
+Batch for impact — accumulate several candidates rather than pruning one at a time. A content-bearing output joins a prune batch only when assessment finds it is not worth extract-distilling.

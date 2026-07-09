@@ -234,7 +234,7 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
         // since entryListLines is empty in this fixture.
         assert.match(
             collectInjectedText(messages),
-            /<manageable-items>/,
+            /<manageable-outputs>/,
             "durable base persists every management step (B6)",
         )
     })
@@ -696,7 +696,7 @@ describe("management entry: status accompanies the manageable-items list (g)", (
         insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies the list at entry")
-        assert.match(injected, /<manageable-items>/, "list injected at entry")
+        assert.match(injected, /<manageable-outputs>/, "list injected at entry")
     })
 })
 
@@ -1109,7 +1109,7 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         const injected = collectInjectedText(out.messages)
         assert.equal(state.managementPhaseEntryThisStep, false, "confirmed: not an entry step")
         assert.match(injected, STATUS, "status accompanies the reset list (the M2 fix)")
-        assert.match(injected, /<manageable-items>/, "reset manageable-items list injected")
+        assert.match(injected, /<manageable-outputs>/, "reset manageable-items list injected")
         assert.equal(state.managementStatusDueThisStep, false, "status flag consumed after inject")
     })
 })
@@ -1227,10 +1227,10 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         assert.equal(messages.length, 4, "U1 + U2 appended")
         const u1Text = collectInjectedText([messages[2]])
         assert.match(u1Text, /MANAGEMENT PHASE/, "U1 carries the phase indicator")
-        assert.match(u1Text, /<manageable-items>/, "U1 carries the manageable-items list surface")
+        assert.match(u1Text, /<manageable-outputs>/, "U1 carries the manageable-items list surface")
         const u2Text = collectInjectedText([messages[3]])
         assert.match(u2Text, STATUS, "U2 carries the status line")
-        assert.doesNotMatch(u2Text, /<manageable-items>/, "the list is NOT in U2")
+        assert.doesNotMatch(u2Text, /<manageable-outputs>/, "the list is NOT in U2")
     })
 })
 
@@ -1312,7 +1312,7 @@ describe("B6 boundary: no manageable-items at the assessment checkpoint", () => 
         insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         assert.doesNotMatch(
             collectInjectedText(messages),
-            /<manageable-items>/,
+            /<manageable-outputs>/,
             "no manageable-items list at the assessment checkpoint (merit-blinded, §6.4)",
         )
     })

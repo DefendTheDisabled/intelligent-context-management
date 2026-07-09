@@ -46,7 +46,7 @@ export async function executePruneOperation(
     if (!ids || ids.length === 0) {
         logger.debug(`${toolName} tool called but ids is empty or undefined`)
         throw new Error(
-            `No IDs provided. Check the <manageable-items> list for available compound refs to ${toolName.toLowerCase()}.`,
+            `No IDs provided. Check the <manageable-outputs> list for available compound refs to ${toolName.toLowerCase()}.`,
         )
     }
 
@@ -155,7 +155,7 @@ export async function executePruneOperation(
     if (validCallIds.length === 0) {
         const errorMsg =
             skippedIds.length > 0
-                ? `Invalid refs provided: [${skippedIds.join(", ")}]. Only use compound refs from the <manageable-items> list.`
+                ? `Invalid refs provided: [${skippedIds.join(", ")}]. Only use compound refs from the <manageable-outputs> list.`
                 : `No valid IDs provided to ${toolName.toLowerCase()}.`
         throw new Error(errorMsg)
     }

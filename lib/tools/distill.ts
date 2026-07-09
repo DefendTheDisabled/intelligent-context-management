@@ -191,7 +191,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         id: tool.schema
                             .string()
                             .describe(
-                                'Compound ref from the <manageable-items> list (e.g., "msg0005-01NFqK")',
+                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK")',
                             ),
                         extractions: tool.schema
                             .array(
@@ -286,7 +286,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 if (!callID) {
                     failures.push({
                         ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
                     })
                     continue
                 }
@@ -300,7 +300,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     )
                     failures.push({
                         ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
                     })
                     continue
                 }
@@ -319,7 +319,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     })
                     failures.push({
                         ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
                     })
                     continue
                 }
@@ -334,7 +334,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     })
                     failures.push({
                         ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
                     })
                     continue
                 }
@@ -353,7 +353,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         })
                         failures.push({
                             ref,
-                            message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                            message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
                         })
                         continue
                     }
@@ -368,7 +368,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     })
                     failures.push({
                         ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-items> list for valid compound refs.`,
+                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
                     })
                     continue
                 }

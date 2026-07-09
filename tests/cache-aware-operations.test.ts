@@ -168,7 +168,7 @@ describe("F3a: manageable-items list position hints", () => {
         const messages = buildSetup(state)
         insertManagementContext(state, makeConfig({ positionHints: false }), noopLogger, messages)
         const injected = collectInjectedText(messages)
-        assert.match(injected, /<manageable-items>/, "list still injected")
+        assert.match(injected, /<manageable-outputs>/, "list still injected")
         assert.doesNotMatch(injected, /\(pos ~/, "no position hint when toggled off")
     })
 })

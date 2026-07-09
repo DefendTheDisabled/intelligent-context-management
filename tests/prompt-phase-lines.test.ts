@@ -150,7 +150,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         )
         assert.match(
             cyclic,
-            /Plan and queue your management within a single turn\. After each queued operation, note the planned-savings feedback and decide whether more is warranted; when the plan is complete, review the queue and execute\./,
+            /Plan and queue your management within a single turn\. After each queued operation, note the planned-savings feedback and decide whether more is warranted: does the plan preserve what current and future work need and recover enough capacity to keep working effectively\? When the plan is complete, review the queue and execute\./,
         )
         assert.match(
             optimize,
@@ -201,5 +201,39 @@ describe("CP-ICM-management-batch-queue staged-path wording guards", () => {
         assert.doesNotMatch(distill, /Extract-distill applied|Applied:|tokens saved/)
         assert.doesNotMatch(compressQueuePath, /Compressed \d+ messages|Compressing|tokens saved/)
         assert.doesNotMatch(notification, /Extract-distilling|Compressing|saved total|tokens saved/)
+    })
+})
+
+describe("CP-capacity-viability: reach/viability & per-output gate wording", () => {
+    const allTools = {
+        distill: true,
+        compress: true,
+        prune: true,
+        contextAwareness: true,
+        modeOptimize: true,
+    }
+
+    it("system.md carries the per-output extract-vs-prune gate (Change 13) and no `icm reset` mention (DD-7)", () => {
+        const system = renderSystemPrompt(allTools)
+        assert.match(
+            system,
+            /Make this a per-output determination for content-bearing outputs — file reads especially/,
+            "line-15 per-output gate present",
+        )
+        assert.doesNotMatch(
+            system,
+            /icm reset/,
+            "reset stays E.12-gated — no standing system-prompt mention (DD-7)",
+        )
+    })
+
+    it("the manageable list is scoped to tool outputs and names the compress boundary (Change 1)", () => {
+        const system = renderSystemPrompt(allTools)
+        assert.match(system, /<manageable-outputs>/, "list tag renamed to manageable-outputs")
+        assert.match(
+            system,
+            /`compress` targets message \*ranges\*/,
+            "compress boundary stated in the list description",
+        )
     })
 })
