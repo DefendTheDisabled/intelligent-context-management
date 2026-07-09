@@ -100,7 +100,7 @@ export interface PersistedSessionState {
 
 /** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
  *  in a way that needs migration logic beyond per-field presence guards. */
-const PERSISTED_VERSION = 2
+export const PERSISTED_VERSION = 2
 
 const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
@@ -118,7 +118,7 @@ async function ensureStorageDir(): Promise<void> {
     }
 }
 
-function getSessionFilePath(sessionId: string): string {
+export function getSessionFilePath(sessionId: string): string {
     return join(STORAGE_DIR, `${sessionId}.json`)
 }
 
@@ -173,6 +173,106 @@ async function writeStateFile(
     })
 }
 
+export function snapshotPersistedSessionState(
+    sessionState: SessionState,
+    sessionName?: string,
+): PersistedSessionState {
+    return {
+        sessionName: sessionName,
+        isSubAgent: sessionState.isSubAgent,
+        agentName: sessionState.agentName,
+        manage: {
+            toolIds: [...sessionState.manage.toolIds],
+            messageIds: [...sessionState.manage.messageIds],
+            origins: Object.fromEntries(sessionState.manage.origins),
+        },
+        compressSummaries: sessionState.compressSummaries,
+        // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
+        // as manage.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
+        extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
+        // CP-ICM-overflow-protection: persist only call IDs + metadata needed to re-apply
+        // byte-stable in-place notices. Raw outputs remain in OpenCode session storage.
+        overflowWithheldCallIds: [...sessionState.overflowWithheldCallIds],
+        overflowWithheldOutputs: Object.fromEntries(sessionState.overflowWithheldOutputs),
+        stats: sessionState.stats,
+        contextAwareness: {
+            usableCapacity: sessionState.contextAwareness.usableCapacity,
+            activated: sessionState.contextAwareness.activated,
+            criticalActive: sessionState.contextAwareness.criticalActive,
+            // S83-A: this persisted managementPhaseActive is DIAGNOSTIC / inspection-only —
+            // written here but never read back by restoreFromPersistence (state.ts), so the
+            // on-disk value can CONTRADICT live runtime state. Readers and tools MUST treat
+            // live runtime state as authoritative; do not infer phase from this field.
+            managementPhaseActive: sessionState.contextAwareness.managementPhaseActive,
+            managementCycleCount: sessionState.contextAwareness.managementCycleCount,
+            lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
+            ...(sessionState.contextAwareness.postManagementBaseline?.active
+                ? {
+                      postManagementBaseline: {
+                          active: true,
+                          baselineCount:
+                              sessionState.contextAwareness.postManagementBaseline.baselineCount,
+                          baselineUsagePct:
+                              sessionState.contextAwareness.postManagementBaseline.baselineUsagePct,
+                          anchorMessageId:
+                              sessionState.contextAwareness.postManagementBaseline.anchorMessageId,
+                          anchorCreatedAt:
+                              sessionState.contextAwareness.postManagementBaseline.anchorCreatedAt,
+                      },
+                  }
+                : {}),
+        },
+        // messageRefs NOT persisted — re-derived by assignMessageRefs.
+        checkpointEpoch: sessionState.checkpointEpoch,
+        resetCount: sessionState.resetCount,
+        // accumulationCounter is DERIVED on resume — persist the anchor, not the counter.
+        accumulationAnchor: sessionState.accumulationAnchor,
+        capacityManagementOccurred: sessionState.capacityManagementOccurred,
+        // One-shot gates travel with their partner latch (restore is paired).
+        initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
+        resetNoticeShown: sessionState.resetNoticeShown,
+        // Stamp the current shape. Loading an older file then re-saving rewrites it in the
+        // current schema (legacy keys dropped, overflow metadata normalized).
+        persistedVersion: PERSISTED_VERSION,
+        lastUpdated: new Date().toISOString(),
+    }
+}
+
+export async function savePersistedSessionState(
+    sessionId: string,
+    state: PersistedSessionState,
+    logger: Logger,
+    options?: { backupExisting?: boolean },
+): Promise<boolean> {
+    try {
+        await ensureStorageDir()
+        const filePath = getSessionFilePath(sessionId)
+        if (options?.backupExisting && existsSync(filePath)) {
+            const backupPath = `${filePath}.${new Date().toISOString().replace(/[:.]/g, "-")}.${randomUUID()}.bak`
+            await fs.rename(filePath, backupPath)
+            logger.warn("Backed up existing session state before fork migration write", {
+                sessionId,
+                backupPath,
+            })
+        }
+        const content = JSON.stringify({ ...state, lastUpdated: new Date().toISOString() }, null, 2)
+        await writeStateFile(
+            sessionId,
+            content,
+            logger,
+            Buffer.byteLength(content, "utf-8"),
+            Object.keys(state.extractDistillReplacements ?? {}).length,
+        )
+        return true
+    } catch (error: any) {
+        logger.error("Failed to save persisted session state", {
+            sessionId,
+            error: error?.message,
+        })
+        return false
+    }
+}
+
 export async function saveSessionState(
     sessionState: SessionState,
     logger: Logger,
@@ -190,73 +290,7 @@ export async function saveSessionState(
     let byteLength: number
     let extractDistillEntries: number
     try {
-        const state: PersistedSessionState = {
-            sessionName: sessionName,
-            isSubAgent: sessionState.isSubAgent,
-            agentName: sessionState.agentName,
-            manage: {
-                toolIds: [...sessionState.manage.toolIds],
-                messageIds: [...sessionState.manage.messageIds],
-                origins: Object.fromEntries(sessionState.manage.origins),
-            },
-            compressSummaries: sessionState.compressSummaries,
-            // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
-            // as manage.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
-            extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
-            // CP-ICM-overflow-protection: persist only call IDs + metadata needed to re-apply
-            // byte-stable in-place notices. Raw outputs remain in OpenCode session storage.
-            overflowWithheldCallIds: [...sessionState.overflowWithheldCallIds],
-            overflowWithheldOutputs: Object.fromEntries(sessionState.overflowWithheldOutputs),
-            stats: sessionState.stats,
-            contextAwareness: {
-                usableCapacity: sessionState.contextAwareness.usableCapacity,
-                activated: sessionState.contextAwareness.activated,
-                criticalActive: sessionState.contextAwareness.criticalActive,
-                // S83-A: this persisted managementPhaseActive is DIAGNOSTIC / inspection-only —
-                // written here but never read back by restoreFromPersistence (state.ts), so the
-                // on-disk value can CONTRADICT live runtime state (e.g. disk `true` while the
-                // resumed session is in WORK PHASE). Readers and tools MUST treat live runtime
-                // state as authoritative; do not infer phase from this field.
-                managementPhaseActive: sessionState.contextAwareness.managementPhaseActive, // Written but NOT restored — see state.ts for rationale
-                managementCycleCount: sessionState.contextAwareness.managementCycleCount,
-                lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
-                // CP-ICM-sticky-baseline-accounting: presence-guarded — absent ⇒ no spurious
-                // persistedVersion bump (mirrors accumulationAnchor DD-1). staleRefDebug omitted.
-                ...(sessionState.contextAwareness.postManagementBaseline?.active
-                    ? {
-                          postManagementBaseline: {
-                              active: true,
-                              baselineCount:
-                                  sessionState.contextAwareness.postManagementBaseline.baselineCount,
-                              baselineUsagePct:
-                                  sessionState.contextAwareness.postManagementBaseline
-                                      .baselineUsagePct,
-                              anchorMessageId:
-                                  sessionState.contextAwareness.postManagementBaseline
-                                      .anchorMessageId,
-                              anchorCreatedAt:
-                                  sessionState.contextAwareness.postManagementBaseline
-                                      .anchorCreatedAt,
-                          },
-                      }
-                    : {}),
-            },
-            // messageRefs NOT persisted (DD-5/B6) — re-derived by assignMessageRefs.
-            // ICM v2.0 persisted fields
-            checkpointEpoch: sessionState.checkpointEpoch,
-            resetCount: sessionState.resetCount,
-            // accumulationCounter is DERIVED on resume (DD-1) — persist the anchor, not the counter.
-            accumulationAnchor: sessionState.accumulationAnchor,
-            capacityManagementOccurred: sessionState.capacityManagementOccurred,
-            // DD-3/B2: one-shot gates travel with their partner latch (restore is paired).
-            initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
-            resetNoticeShown: sessionState.resetNoticeShown,
-            // DD-4/B3 + CP-ICM-overflow-protection M-3: stamp the current shape. Loading an
-            // older file then re-saving rewrites it in the current schema (legacy keys dropped,
-            // overflow metadata present as empty arrays/objects when no withholding exists).
-            persistedVersion: PERSISTED_VERSION,
-            lastUpdated: new Date().toISOString(),
-        }
+        const state = snapshotPersistedSessionState(sessionState, sessionName)
         content = JSON.stringify(state, null, 2)
         byteLength = Buffer.byteLength(content, "utf-8")
         extractDistillEntries = sessionState.extractDistillReplacements.size

@@ -12,6 +12,8 @@ import {
     createSystemPromptHandler,
     createTextCompleteHandler,
 } from "./lib/hooks"
+import { createSessionForkedHandler } from "./lib/fork"
+import type { SessionForkInfo } from "./lib/fork"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
 
@@ -22,6 +24,7 @@ type ShellEnvHook = (
 
 type PluginHooksWithShellEnv = Awaited<ReturnType<Plugin>> & {
     "shell.env"?: ShellEnvHook
+    "experimental.session.forked"?: (input: SessionForkInfo) => Promise<void>
 }
 
 const plugin: Plugin = (async (ctx) => {
@@ -160,6 +163,8 @@ const plugin: Plugin = (async (ctx) => {
         },
 
         "experimental.text.complete": createTextCompleteHandler(),
+
+        "experimental.session.forked": createSessionForkedHandler(ctx.client, sessions, logger),
 
         "command.execute.before": createCommandExecuteHandler(
             ctx.client,

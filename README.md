@@ -195,13 +195,15 @@ ICM does not run automatic pruning strategies. All context management is deliber
 
 ### Hook Lifecycle
 
-ICM operates through three OpenCode plugin hooks:
+ICM operates through these OpenCode plugin hooks:
 
 1. **System Prompt Transform** (`experimental.chat.system.transform`): Injects the ICM system prompt into `output.system[]`. Present from turn 1 — no activation gate on the prompt itself. Part of the static cached prefix. Conditional sections render based on mode (cyclic vs. active) and enabled tools.
 
 2. **Message Transform** (`experimental.chat.messages.transform`): Runs on every turn. Updates context usage tracking, syncs the tool cache, re-applies existing prune/distill results to the outgoing messages, and gates operational injection.
 
 3. **Command Execute** (`command.execute.before`): Handles `/icm` slash commands.
+
+4. **Session Forked** (`experimental.session.forked`): When OpenCode exposes the CP-008 fork-coordination hook, copies and remaps ICM's per-session state file before the fork's first message. Stock OpenCode builds without this hook continue to fork with fresh ICM state; the ACF OpenCode fork includes the patch path for fork-state inheritance.
 
 ### Operational Injection Gating
 
