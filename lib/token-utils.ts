@@ -154,7 +154,19 @@ export function resolveOverflowTokenCounter(params: {
     modelId?: string
     anthropicTokenFactor?: number
 }): OverflowTokenCounter {
-    const factor = params.anthropicTokenFactor ?? DEFAULT_ANTHROPIC_TOKEN_FACTOR
+    // M1 (safety hardening): NORMALIZE the factor at the safety boundary — the config layer only
+    // *warns* on a bad value and getConfig() still merges it, so a parseable typo (0.5, 5, NaN,
+    // Infinity, "big") would otherwise reach the recovery arithmetic and silently disable the
+    // overflow guard (under-projection, or NaN/Infinity netSaved). `?? DEFAULT` only catches
+    // null/undefined, so guard type + finiteness + [1,4] range and fall back to 1.35 otherwise.
+    const rawFactor = params.anthropicTokenFactor
+    const factor =
+        typeof rawFactor === "number" &&
+        Number.isFinite(rawFactor) &&
+        rawFactor >= 1 &&
+        rawFactor <= 4
+            ? rawFactor
+            : DEFAULT_ANTHROPIC_TOKEN_FACTOR
     const model = (params.modelId ?? "").toLowerCase().trim()
 
     if (model === "") {
@@ -281,17 +293,14 @@ export const calculateTokensSaved = (
                     const questions = p.state?.input?.questions
                     if (questions !== undefined) {
                         const originalQ =
-                            typeof questions === "string"
-                                ? questions
-                                : JSON.stringify(questions)
+                            typeof questions === "string" ? questions : JSON.stringify(questions)
                         saved += Math.max(0, countTokens(originalQ) - questionStubTokens)
                     }
                 } else if (status === "completed") {
                     // Normal completed tool: removeManagedToolOutputs stubs the output; input survives.
                     const output = p.state?.output
                     if (output !== undefined && output !== null) {
-                        const outStr =
-                            typeof output === "string" ? output : JSON.stringify(output)
+                        const outStr = typeof output === "string" ? output : JSON.stringify(output)
                         saved += Math.max(0, countTokens(outStr) - stubTokens)
                     }
                 }
@@ -299,7 +308,7 @@ export const calculateTokensSaved = (
             }
         }
         return saved
-    } catch (error: any) {
+    } catch {
         return 0
     }
 }

@@ -300,9 +300,7 @@ describe("staged queue non-persistence", () => {
                 tool: "prune",
                 callIDs: ["call-staged"],
                 plannedDelta: 1234,
-                origins: new Map([
-                    ["call-staged", { source: "prune", originMessageId: "u1" }],
-                ]),
+                origins: new Map([["call-staged", { source: "prune", originMessageId: "u1" }]]),
             },
         ]
         s.stagedPrimaryTargets.add("call-staged")
@@ -858,7 +856,11 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
             0,
             "paired carry cleared to 0 (NOT a defaulted live carry that drops R_prev)",
         )
-        assert.equal(r.postManagementBaselineNeedsValidation, true, "uniform one-shot handling flag set")
+        assert.equal(
+            r.postManagementBaselineNeedsValidation,
+            true,
+            "uniform one-shot handling flag set",
+        )
         assert.equal(
             r.contextAwareness.lastTokenCount,
             null,
@@ -893,7 +895,10 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
         const r = createSessionState()
         await restoreFromPersistence(r, "pmb-atomic", noopLogger)
         assert.equal(r.manage.toolIds.has("call-pruned"), true, "prune decision restored")
-        assert.ok(r.contextAwareness.postManagementBaseline?.active, "baseline restored (atomic with it)")
+        assert.ok(
+            r.contextAwareness.postManagementBaseline?.active,
+            "baseline restored (atomic with it)",
+        )
         assert.equal(r.contextAwareness.postManagementBaseline!.anchorMessageId, "A2")
         // First post-restart transform will validate/reject the stale anchor (MED-2 flag set).
         assert.equal(r.postManagementBaselineNeedsValidation, true)
@@ -940,16 +945,38 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
 
         // Held step 1 (scan resurfaces the stale anchor; post-anchor growth accrues) → derive DEFERS
         // (count is the held estimate, not a clean API total).
-        updateContextUsage(state, cfg(0), noopLogger, [...mkAsst("A2", 1_000, 925_000), userPost], false)
+        updateContextUsage(
+            state,
+            cfg(0),
+            noopLogger,
+            [...mkAsst("A2", 1_000, 925_000), userPost],
+            false,
+        )
         assert.equal(state.accumulationNeedsDerive, true, "derive deferred through a held step")
         // Held step 2 → still pending.
-        updateContextUsage(state, cfg(0), noopLogger, [...mkAsst("A2", 1_000, 925_000), userPost], false)
+        updateContextUsage(
+            state,
+            cfg(0),
+            noopLogger,
+            [...mkAsst("A2", 1_000, 925_000), userPost],
+            false,
+        )
         assert.equal(state.accumulationNeedsDerive, true, "still pending across held steps")
 
         // First CLEAN step (a genuine post-anchor reading releases) → derive runs on the CLEAN count,
         // superseding any held-step deltas.
-        updateContextUsage(state, cfg(0), noopLogger, [...mkAsst("B1", 3_000, 200_000), userPost], false)
-        assert.equal(state.accumulationNeedsDerive, false, "derive consumed on the first clean step")
+        updateContextUsage(
+            state,
+            cfg(0),
+            noopLogger,
+            [...mkAsst("B1", 3_000, 200_000), userPost],
+            false,
+        )
+        assert.equal(
+            state.accumulationNeedsDerive,
+            false,
+            "derive consumed on the first clean step",
+        )
         // Derived from the CLEAN count (200K - 100K anchor = 100K), NOT the held estimate (~770K,
         // which would have crossed the 150K interval → checkpoint → 0) and NOT the held-step delta
         // (~12). Sub-interval on purpose so the derive is observable (no checkpoint reset).
@@ -1086,11 +1113,7 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         // Next clean step (baseline cleared) captures the clean count.
         state.contextAwareness.postManagementBaseline = null
         updateContextUsage(state, cfg(0), noopLogger, msgs(200_000), false)
-        assert.equal(
-            state.accumulationAnchorNeedsReset,
-            false,
-            "flag cleared on a clean step",
-        )
+        assert.equal(state.accumulationAnchorNeedsReset, false, "flag cleared on a clean step")
         assert.equal(state.accumulationAnchor, 200_000, "anchor captured = clean count")
     })
 
@@ -1266,7 +1289,12 @@ describe("save-side cadence integration (F5)", () => {
                 parts: [{ type: "text", text: "user" }],
             },
             {
-                info: { id: "a1", sessionID: state.sessionId, role: "assistant", time: { created: 2 } },
+                info: {
+                    id: "a1",
+                    sessionID: state.sessionId,
+                    role: "assistant",
+                    time: { created: 2 },
+                },
                 parts: [
                     {
                         type: "tool",

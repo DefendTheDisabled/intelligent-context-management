@@ -565,7 +565,9 @@ export async function loadAllSessionStats(logger: Logger): Promise<AggregatedSta
                     const filePath = join(dir, file)
                     const content = await fs.readFile(filePath, "utf-8")
                     // CP-ICM-schema-coherence: forward-migrate a legacy `prune`-keyed file.
-                    const state = normalizeLegacyPersisted(JSON.parse(content)) as PersistedSessionState
+                    const state = normalizeLegacyPersisted(
+                        JSON.parse(content),
+                    ) as PersistedSessionState
 
                     if (state?.stats?.totalManageTokens && state?.manage?.toolIds) {
                         result.totalTokens += state.stats.totalManageTokens

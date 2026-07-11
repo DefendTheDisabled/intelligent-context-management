@@ -370,9 +370,7 @@ export async function restoreFromPersistence(
         }
     }
     state.overflowWithheldCallIds = new Set(persisted.overflowWithheldCallIds ?? [])
-    state.overflowWithheldOutputs = new Map(
-        Object.entries(persisted.overflowWithheldOutputs ?? {}),
-    )
+    state.overflowWithheldOutputs = new Map(Object.entries(persisted.overflowWithheldOutputs ?? {}))
     // The staged management queue is process-local/phase-local and is never persisted.
     // A restored process always starts with an empty queue by construction.
     state.stagedOps = []

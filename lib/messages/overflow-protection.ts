@@ -36,7 +36,15 @@ const DEFAULT_OVERFLOW_PROTECTION_CONFIG: PluginConfig["contextAwareness"]["over
     excludedTools: [],
 }
 
-const STORAGE_ONLY_TOOLS = new Set(["task", "write", "edit", "multiedit", "apply_patch", "skill", "question"])
+const STORAGE_ONLY_TOOLS = new Set([
+    "task",
+    "write",
+    "edit",
+    "multiedit",
+    "apply_patch",
+    "skill",
+    "question",
+])
 
 interface OverflowCandidate {
     part: any
@@ -169,10 +177,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         lines.push(`Total withheld: ~${formatTokenCount(total)}`)
         lines.push(...veryLargeLines)
         const projection = state.lastOverflowProjection
-        if (
-            projection?.withholdingCapped &&
-            projection.eligibleCount > projection.withheldCount
-        ) {
+        if (projection?.withholdingCapped && projection.eligibleCount > projection.withheldCount) {
             lines.push(
                 `${projection.withheldCount} of ${projection.eligibleCount} recent outputs withheld; the remainder are still present and may keep the request near the model input limit.`,
             )
@@ -193,7 +198,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         ? "ICM withheld the output(s) below so the request goes through; each call ran and its full output is saved in your harness's session storage:"
         : queueApplied
           ? "ICM did not withhold text tool output after applying the queue:"
-        : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
+          : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
     const headroomLine =
         headroom >= 0
             ? `Your next request is now ~${formatTokenCount(headroom)} under the model input limit.`
@@ -235,7 +240,12 @@ export function applyOverflowProtection(
     if (projection === null) {
         return emptyResult(baseTokens ?? 0, getEffectiveInputBoundary(state, config) ?? 0)
     }
-    const { projected: projectedBefore, triggerThreshold, recoveryTarget, effectiveBoundary } = projection
+    const {
+        projected: projectedBefore,
+        triggerThreshold,
+        recoveryTarget,
+        effectiveBoundary,
+    } = projection
 
     if (
         !state.overflowMarginConfigWarned &&
@@ -243,11 +253,14 @@ export function applyOverflowProtection(
             cfg.safetyMargin + cfg.operationalRoom >= effectiveBoundary)
     ) {
         state.overflowMarginConfigWarned = true
-        logger.debug("[ICM] Overflow protection margin config exceeds effective boundary; thresholds are clamped", {
-            effectiveBoundary,
-            safetyMargin: cfg.safetyMargin,
-            operationalRoom: cfg.operationalRoom,
-        })
+        logger.debug(
+            "[ICM] Overflow protection margin config exceeds effective boundary; thresholds are clamped",
+            {
+                effectiveBoundary,
+                safetyMargin: cfg.safetyMargin,
+                operationalRoom: cfg.operationalRoom,
+            },
+        )
     }
 
     logger.debug("Overflow projection", {
@@ -298,7 +311,8 @@ export function applyOverflowProtection(
     const attachmentStats = collectAttachmentOutputStats(state, cfg, messages, counter)
     const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
     if (selected.length === 0) {
-        const outcome = projectedBefore <= effectiveBoundary ? "partial-success" : "prevention-failed"
+        const outcome =
+            projectedBefore <= effectiveBoundary ? "partial-success" : "prevention-failed"
         const warnings = buildOverflowWarnings(outcome, attachmentStats)
         state.lastOverflowProjection = {
             projectedTokens: projectedBefore,
@@ -318,18 +332,23 @@ export function applyOverflowProtection(
         // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
         // double-adding it. The next genuine API reading reconstructs D and R normally.
         state.contextAwareness.overflowReasoningCarry = 0
-        state.contextAwareness.lastUsagePct = Math.round((projectedBefore / getDisplayCeiling(state)) * 100)
+        state.contextAwareness.lastUsagePct = Math.round(
+            (projectedBefore / getDisplayCeiling(state)) * 100,
+        )
         if (!state.contextAwareness.managementPhaseActive) {
             enterOverflowPhase(state, projectedBefore, logger)
         }
-        logger.warn("Overflow projection exceeded recovery target but no withholdable outputs were available", {
-            projected: projectedBefore,
-            triggerThreshold,
-            recoveryTarget,
-            effectiveBoundary,
-            candidates: candidates.length,
-            warnings: warnings.map((w) => w.kind),
-        })
+        logger.warn(
+            "Overflow projection exceeded recovery target but no withholdable outputs were available",
+            {
+                projected: projectedBefore,
+                triggerThreshold,
+                recoveryTarget,
+                effectiveBoundary,
+                candidates: candidates.length,
+                warnings: warnings.map((w) => w.kind),
+            },
+        )
         return {
             triggered: true,
             withheldCount: 0,
@@ -397,11 +416,15 @@ export function applyOverflowProtection(
     // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step
     // must not add it twice. Next genuine API reading reconstructs D and R.
     state.contextAwareness.overflowReasoningCarry = 0
-    state.contextAwareness.lastUsagePct = Math.round((projectedAfter / getDisplayCeiling(state)) * 100)
+    state.contextAwareness.lastUsagePct = Math.round(
+        (projectedAfter / getDisplayCeiling(state)) * 100,
+    )
     if (config.contextAwareness.thresholds.critical > 0) {
-        const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary
+        const usable =
+            state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary
         state.contextAwareness.criticalActive =
-            Math.round((projectedAfter / usable) * 100) >= config.contextAwareness.thresholds.critical
+            Math.round((projectedAfter / usable) * 100) >=
+            config.contextAwareness.thresholds.critical
     }
     markPersistPending(state, "overflow-withholding")
 
@@ -494,7 +517,10 @@ function reapplyWithheldNotices(state: SessionState, messages: WithParts[]): voi
             const p = part as any
             if (p.type !== "tool" || p.state?.status !== "completed" || !p.callID) continue
             seen.add(p.callID)
-            if (state.manage.toolIds.has(p.callID) || state.extractDistillReplacements.has(p.callID)) {
+            if (
+                state.manage.toolIds.has(p.callID) ||
+                state.extractDistillReplacements.has(p.callID)
+            ) {
                 state.overflowWithheldCallIds.delete(p.callID)
                 state.overflowWithheldOutputs.delete(p.callID)
                 markPersistPending(state, "overflow-withholding-cleared")
@@ -600,7 +626,10 @@ function estimateMessageIdTagBudget(state: SessionState, messages: WithParts[]):
     let count = 0
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) continue
-        if (msg.info.role === "user" && (msg.parts ?? []).every((p: any) => p.synthetic || p.ignored)) {
+        if (
+            msg.info.role === "user" &&
+            (msg.parts ?? []).every((p: any) => p.synthetic || p.ignored)
+        ) {
             continue
         }
         count++
@@ -632,7 +661,11 @@ function collectAttachmentOutputStats(
             if (p.type !== "tool" || p.state?.status !== "completed") continue
             if (!hasAttachmentOutput(p)) continue
             if (state.overflowWithheldCallIds.has(p.callID)) continue
-            if (state.manage.toolIds.has(p.callID) || state.extractDistillReplacements.has(p.callID)) continue
+            if (
+                state.manage.toolIds.has(p.callID) ||
+                state.extractDistillReplacements.has(p.callID)
+            )
+                continue
             // §8 [DD-5c]: warnings-only stat; adopt the provider counter for consistency (safe on
             // Claude-2 too, but the counter is already resolved).
             const tokens = typeof p.state.output === "string" ? counter.count(p.state.output) : 0
@@ -695,7 +728,11 @@ function collectCandidates(
             if (p.type !== "tool" || !p.callID || !p.tool) continue
             if (p.state?.status !== "completed" || typeof p.state.output !== "string") continue
             if (state.overflowWithheldCallIds.has(p.callID)) continue
-            if (state.manage.toolIds.has(p.callID) || state.extractDistillReplacements.has(p.callID)) continue
+            if (
+                state.manage.toolIds.has(p.callID) ||
+                state.extractDistillReplacements.has(p.callID)
+            )
+                continue
             if (excluded.has(p.tool) || hasAttachmentOutput(p)) continue
             // §8 side (b): count BOTH the candidate output AND its replacement notice with the
             // SAME provider counter — they form netSaved = output − notice, subtracted directly from

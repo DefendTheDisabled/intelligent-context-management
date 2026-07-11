@@ -43,10 +43,7 @@ export interface MessageIdState {
     nextRef: number
 }
 
-export type ManageOriginSource =
-    | "prune"
-    | "extract-distill"
-    | "sweep"
+export type ManageOriginSource = "prune" | "extract-distill" | "sweep"
 
 export interface ManageOrigin {
     source: ManageOriginSource

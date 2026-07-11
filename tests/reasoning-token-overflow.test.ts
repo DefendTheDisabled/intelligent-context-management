@@ -2,7 +2,15 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
-import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
+import {
+    applyOverflowProtection,
+    projectOverflow,
+    buildOverflowReplacementNotice,
+    findLastTokenizedAssistantIndex,
+} from "../lib/messages/overflow-protection.js"
+import { armPostManagementBaseline } from "../lib/state/post-management-baseline.js"
+import { syncToolCache } from "../lib/state/tool-cache.js"
+import { stageOperation, applyStagedQueue } from "../lib/state/staged-queue.js"
 import {
     resolveOverflowTokenCounter,
     countTokens,
@@ -99,7 +107,13 @@ function userMessage(id = "u1", modelID?: string, providerID = "openai"): any {
 function assistant(
     id: string,
     created: number,
-    tokens: { input?: number; output?: number; reasoning?: number; cacheRead?: number; cacheWrite?: number },
+    tokens: {
+        input?: number
+        output?: number
+        reasoning?: number
+        cacheRead?: number
+        cacheWrite?: number
+    },
     parts: any[] = [],
 ): any {
     return {
@@ -129,10 +143,16 @@ function toolPart(callID: string, tool: string, output: string): any {
 }
 
 // A fixed-width numeric/tabular body: Claude-2 UNDER-counts this vs o200k (SAMS context-management:733).
-const tabular = (rows: number) => Array.from({ length: rows }, () => "12345 67890 11111 22222 33333").join("\n")
+const tabular = (rows: number) =>
+    Array.from({ length: rows }, () => "12345 67890 11111 22222 33333").join("\n")
 
 // Armed sticky baseline (post-arm condition) carrying R_prev.
-function armed(baselineCount: number, anchorId: string, anchorCreatedAt: number, rPrev: number): any {
+function armed(
+    baselineCount: number,
+    anchorId: string,
+    anchorCreatedAt: number,
+    rPrev: number,
+): any {
     const s = makeState(baselineCount, 1_000_000)
     s.contextAwareness.postManagementBaseline = {
         active: true,
@@ -150,18 +170,39 @@ function armed(baselineCount: number, anchorId: string, anchorCreatedAt: number,
 // ============================================================================
 describe("§8 resolveOverflowTokenCounter routing", () => {
     it("GPT-5.6 / codex / o-series route to o200k, counted directly", () => {
-        for (const modelId of ["gpt-5.6", "gpt-5", "openai/gpt-5.6-sol", "gpt-5-codex", "codex", "o1", "o3-mini"]) {
+        for (const modelId of [
+            "gpt-5.6",
+            "gpt-5",
+            "openai/gpt-5.6-sol",
+            "gpt-5-codex",
+            "codex",
+            "o1",
+            "o3-mini",
+        ]) {
             const c = resolveOverflowTokenCounter({ modelId })
             assert.equal(c.kind, "o200k", `${modelId} → o200k`)
             const txt = tabular(20)
-            assert.equal(c.count(txt), o200kEncode(txt).length, `${modelId} uses o200k encode length`)
+            assert.equal(
+                c.count(txt),
+                o200kEncode(txt).length,
+                `${modelId} uses o200k encode length`,
+            )
         }
     })
 
     it("claude routes to ceil(claude2 × factor); default 1.35; NEVER mis-matched to o200k", () => {
-        for (const modelId of ["claude-opus-4-1", "claude-sonnet-4-5", "claude-3-7-sonnet", "anthropic/claude-opus-4-1-20250805"]) {
+        for (const modelId of [
+            "claude-opus-4-1",
+            "claude-sonnet-4-5",
+            "claude-3-7-sonnet",
+            "anthropic/claude-opus-4-1-20250805",
+        ]) {
             const c = resolveOverflowTokenCounter({ modelId })
-            assert.equal(c.kind, `claude2x${DEFAULT_ANTHROPIC_TOKEN_FACTOR}`, `${modelId} → claude factor (not o200k)`)
+            assert.equal(
+                c.kind,
+                `claude2x${DEFAULT_ANTHROPIC_TOKEN_FACTOR}`,
+                `${modelId} → claude factor (not o200k)`,
+            )
             const txt = tabular(10)
             assert.equal(c.count(txt), Math.ceil(countTokens(txt) * DEFAULT_ANTHROPIC_TOKEN_FACTOR))
         }
@@ -169,7 +210,10 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
 
     it("T3: a configured anthropicTokenFactor scales the Claude count proportionally", () => {
         const txt = tabular(10)
-        const c2 = resolveOverflowTokenCounter({ modelId: "claude-opus-4-1", anthropicTokenFactor: 2 })
+        const c2 = resolveOverflowTokenCounter({
+            modelId: "claude-opus-4-1",
+            anthropicTokenFactor: 2,
+        })
         assert.equal(c2.count(txt), Math.ceil(countTokens(txt) * 2))
         assert.equal(c2.kind, "claude2x2")
     })
@@ -188,7 +232,11 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
             const c = resolveOverflowTokenCounter({ modelId })
             assert.equal(c.kind, "claude2")
             const txt = tabular(15)
-            assert.equal(c.count(txt), countTokens(txt), "absent model keeps the shared Claude-2 count")
+            assert.equal(
+                c.count(txt),
+                countTokens(txt),
+                "absent model keeps the shared Claude-2 count",
+            )
             assert.equal(c.countBatch([txt, txt]), estimateTokensBatch([txt, txt]))
         }
     })
@@ -205,7 +253,53 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
         const txt = tabular(200)
         const gpt = resolveOverflowTokenCounter({ modelId: "gpt-5.6" }).count(txt)
         const claude2 = countTokens(txt)
-        assert.ok(gpt > claude2, `o200k(${gpt}) should exceed Claude-2(${claude2}) for tabular content`)
+        assert.ok(
+            gpt > claude2,
+            `o200k(${gpt}) should exceed Claude-2(${claude2}) for tabular content`,
+        )
+    })
+
+    // M1 (safety hardening) — an invalid loaded factor is normalized at the resolver boundary; it
+    // can NEVER reach the projection/recovery arithmetic (no under-projection, no NaN/Infinity).
+    it("M1: an invalid anthropicTokenFactor is normalized to 1.35 (cannot reach projection arithmetic)", () => {
+        const txt = tabular(10)
+        const expected = Math.ceil(countTokens(txt) * DEFAULT_ANTHROPIC_TOKEN_FACTOR)
+        for (const bad of [
+            0.5,
+            0,
+            5,
+            -1,
+            NaN,
+            Infinity,
+            -Infinity,
+            "big" as any,
+            null as any,
+            undefined as any,
+        ]) {
+            const c = resolveOverflowTokenCounter({
+                modelId: "claude-opus-4-1",
+                anthropicTokenFactor: bad,
+            })
+            assert.equal(
+                c.kind,
+                `claude2x${DEFAULT_ANTHROPIC_TOKEN_FACTOR}`,
+                `${String(bad)} → falls back to 1.35`,
+            )
+            const n = c.count(txt)
+            const nb = c.countBatch([txt, txt])
+            assert.ok(
+                Number.isFinite(n) && Number.isFinite(nb),
+                `${String(bad)} → finite (no NaN/Infinity)`,
+            )
+            assert.equal(n, expected, "Claude counter stays over-projecting at the 1.35 default")
+        }
+        // a VALID factor in [1,4] is still honored (normalization does not clobber good values)
+        const good = resolveOverflowTokenCounter({
+            modelId: "claude-opus-4-1",
+            anthropicTokenFactor: 2,
+        })
+        assert.equal(good.kind, "claude2x2")
+        assert.equal(good.count(txt), Math.ceil(countTokens(txt) * 2))
     })
 })
 
@@ -215,7 +309,10 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
 describe("§2.5 reasoningCarry projection component", () => {
     // minimal 2-message set: anchor (output>0, no parts) → postReadingGrowth ~ 0, so the projection
     // is base + carry + FUTURE_ICM_INJECTION(3000) + messageIdTags(2*10) = base + carry + 3020.
-    const minimalMsgs = () => [userMessage(), assistant("A1", 200, { input: 39_000, output: 1_000 })]
+    const minimalMsgs = () => [
+        userMessage(),
+        assistant("A1", 200, { input: 39_000, output: 1_000 }),
+    ]
 
     it("reasoningCarry appears as its own component, summed EXACTLY ONCE", () => {
         const state = makeOverflowState(44_000, 50_000)
@@ -259,7 +356,11 @@ describe("§2.5 reasoningCarry projection component", () => {
         b.contextAwareness.overflowReasoningCarry = 13_337
         const pa = projectOverflow(a, cfg, minimalMsgs())!
         const pb = projectOverflow(b, cfg, minimalMsgs())!
-        assert.equal(pb.projected - pa.projected, 13_337, "delta is exactly tokens.reasoning, not a text estimate")
+        assert.equal(
+            pb.projected - pa.projected,
+            13_337,
+            "delta is exactly tokens.reasoning, not a text estimate",
+        )
     })
 
     it("C3: D below trigger but D+R above → the carry crosses the overflow trigger", () => {
@@ -286,17 +387,34 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
     it("C1 clean path: carry = the scan message's reasoning; lastTokenCount stays reasoning-EXCLUSIVE D", () => {
         const state = makeState(0, 1_000_000)
         state.contextAwareness.lastTokenCount = null
-        const msgs = [userMessage(), assistant("A1", 200, { input: 40_000, output: 1_000, reasoning: 12_000 })]
+        const msgs = [
+            userMessage(),
+            assistant("A1", 200, { input: 40_000, output: 1_000, reasoning: 12_000 }),
+        ]
         updateContextUsage(state, cfg(), noopLogger, msgs, false)
         // D = 40000 + 1000 + 0 + 0 = 41000 (reasoning NOT added — TUI/threshold parity, C1)
-        assert.equal(state.contextAwareness.lastTokenCount, 41_000, "lastTokenCount excludes reasoning (D)")
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 12_000, "carry = scan message reasoning")
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            41_000,
+            "lastTokenCount excludes reasoning (D)",
+        )
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            12_000,
+            "carry = scan message reasoning",
+        )
     })
 
     it("additional-1: reasoning=0 → carry 0 (non-reasoning model no-op)", () => {
         const state = makeState(0, 1_000_000)
         state.contextAwareness.lastTokenCount = null
-        updateContextUsage(state, cfg(), noopLogger, [userMessage(), assistant("A1", 200, { input: 30_000, output: 500 })], false)
+        updateContextUsage(
+            state,
+            cfg(),
+            noopLogger,
+            [userMessage(), assistant("A1", 200, { input: 30_000, output: 500 })],
+            false,
+        )
         assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
         assert.equal(state.contextAwareness.lastTokenCount, 30_500)
     })
@@ -304,9 +422,19 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
     it("C7 HOLD: carry = R_prev + R_anchor (exactly once), looked up by baseline anchor id", () => {
         const state = armed(770_000, "A2", 1_000, 5_000) // R_prev = 5000
         // scan resurfaces the anchor A2 (its own reasoning = R_anchor = 3000) → HOLD
-        updateContextUsage(state, cfg(), noopLogger, [assistant("A2", 1_000, { input: 924_000, output: 1_000, reasoning: 3_000 })], false)
+        updateContextUsage(
+            state,
+            cfg(),
+            noopLogger,
+            [assistant("A2", 1_000, { input: 924_000, output: 1_000, reasoning: 3_000 })],
+            false,
+        )
         assert.ok(state.contextAwareness.postManagementBaseline?.active, "held")
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 8_000, "R_prev(5000) + R_anchor(3000)")
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            8_000,
+            "R_prev(5000) + R_anchor(3000)",
+        )
     })
 
     it("C7 RELEASE: a strictly-post-anchor reading resets the carry to THAT message's reasoning", () => {
@@ -317,7 +445,11 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
         ]
         updateContextUsage(state, cfg(), noopLogger, msgs, false)
         assert.equal(state.contextAwareness.postManagementBaseline, null, "baseline released")
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 7_000, "carry = released message reasoning")
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            7_000,
+            "carry = released message reasoning",
+        )
     })
 
     it("C7 HOLD+R2: reconcile keeps the carry disjoint (R_prev + R_anchor), anchor id retained", () => {
@@ -337,17 +469,32 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
         assert.ok(b?.active, "still held after R2")
         assert.equal(b!.anchorMessageId, "A2", "anchor id retained")
         assert.equal(b!.overflowReasoningCarry, 5_000, "baseline carry (R_prev) unchanged by R2")
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 8_000, "live carry = R_prev + R_anchor")
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            8_000,
+            "live carry = R_prev + R_anchor",
+        )
     })
 
     it("C4 / additional-7: a reasoning-only step (output=0, reasoning>0) is SELECTED by the widened scan", () => {
         const state = makeState(0, 1_000_000)
         state.contextAwareness.lastTokenCount = null
         // output = outputTokens - reasoning = 0; reasoning > 0
-        const msgs = [userMessage(), assistant("A1", 200, { input: 50_000, output: 0, reasoning: 9_000 })]
+        const msgs = [
+            userMessage(),
+            assistant("A1", 200, { input: 50_000, output: 0, reasoning: 9_000 }),
+        ]
         updateContextUsage(state, cfg(), noopLogger, msgs, false)
-        assert.equal(state.contextAwareness.lastTokenCount, 50_000, "D = input + 0 (reasoning-only step still read)")
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 9_000, "reasoning-only carry captured")
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            50_000,
+            "D = input + 0 (reasoning-only step still read)",
+        )
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            9_000,
+            "reasoning-only carry captured",
+        )
     })
 
     it("C2 / C4 accumulation: only D deltas accumulate (reasoning excluded from the cadence)", () => {
@@ -356,7 +503,16 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
         state.accumulationCounter = 0
         state.accumulationAnchor = 40_000
         // next reading D = 45000 (+5000), reasoning 30000 must NOT inflate the delta
-        updateContextUsage(state, cfg(), noopLogger, [userMessage(), assistant("A1", 200, { input: 44_000, output: 1_000, reasoning: 30_000 })], false)
+        updateContextUsage(
+            state,
+            cfg(),
+            noopLogger,
+            [
+                userMessage(),
+                assistant("A1", 200, { input: 44_000, output: 1_000, reasoning: 30_000 }),
+            ],
+            false,
+        )
         assert.equal(state.contextAwareness.lastTokenCount, 45_000)
         assert.equal(state.accumulationCounter, 5_000, "delta is the D change (5000), not D+R")
     })
@@ -373,10 +529,17 @@ describe("§2.7 preflightOverflowAccounting carry (overflow-only mode)", () => {
         state.contextAwareness.lastTokenCount = null
         const cfg = makeConfig()
         cfg.contextAwareness.enabled = false
-        const msgs = [userMessage(), assistant("A1", 200, { input: 200_000, output: 1_000, reasoning: 15_000 })]
+        const msgs = [
+            userMessage(),
+            assistant("A1", 200, { input: 200_000, output: 1_000, reasoning: 15_000 }),
+        ]
         preflightOverflowAccounting(state, cfg, noopLogger, msgs)
         assert.equal(state.contextAwareness.lastTokenCount, 201_000, "D excludes reasoning")
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 15_000, "overflow-only mode still carries reasoning")
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            15_000,
+            "overflow-only mode still carries reasoning",
+        )
     })
 
     it("additional-7: reasoning-only step selected in the overflow-only preflight too", () => {
@@ -385,7 +548,10 @@ describe("§2.7 preflightOverflowAccounting carry (overflow-only mode)", () => {
         state.contextAwareness.lastTokenCount = null
         const cfg = makeConfig()
         cfg.contextAwareness.enabled = false
-        preflightOverflowAccounting(state, cfg, noopLogger, [userMessage(), assistant("A1", 200, { input: 100_000, output: 0, reasoning: 8_000 })])
+        preflightOverflowAccounting(state, cfg, noopLogger, [
+            userMessage(),
+            assistant("A1", 200, { input: 100_000, output: 0, reasoning: 8_000 }),
+        ])
         assert.equal(state.contextAwareness.lastTokenCount, 100_000)
         assert.equal(state.contextAwareness.overflowReasoningCarry, 8_000)
     })
@@ -398,11 +564,20 @@ describe("§2.4 overflow transient writeback zeroes the carry", () => {
     it("additional-6: after applyOverflowProtection writes the inclusive count, a re-projection can't re-add reasoning", () => {
         const state = makeOverflowState(40_000, 50_000)
         state.contextAwareness.overflowReasoningCarry = 6_000
-        const msgs = [userMessage("u1"), assistant("A1", 200, { input: 39_000, output: 1_000 }, [toolPart("call-read", "read", "overflow output ".repeat(8_000))])]
+        const msgs = [
+            userMessage("u1"),
+            assistant("A1", 200, { input: 39_000, output: 1_000 }, [
+                toolPart("call-read", "read", "overflow output ".repeat(8_000)),
+            ]),
+        ]
         const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
         assert.equal(result.triggered, true)
         // §2.4: the written lastTokenCount already contains reasoning → carry zeroed.
-        assert.equal(state.contextAwareness.overflowReasoningCarry, 0, "carry zeroed after the writeback")
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            0,
+            "carry zeroed after the writeback",
+        )
     })
 })
 
@@ -429,31 +604,120 @@ describe("§8 provider-accurate overflow projection", () => {
         )
     })
 
-    it("T2: withheld estimatedTokens reflect the o200k count on a GPT session (both sides same currency)", () => {
+    it("T2: projection AND recovery share the o200k currency (outputTokens + noticeTokens + netSaved + projectedAfter); mixed currency mis-stops", () => {
         const state = makeOverflowState(44_000, 50_000)
         const output = tabular(500)
         const msgs = [
             userMessage("u1", "gpt-5.6"),
-            assistant("a1", 200, { input: 29_000, output: 1_000 }, [toolPart("call-read", "read", output)]),
+            assistant("a1", 200, { input: 29_000, output: 1_000 }, [
+                toolPart("call-read", "read", output),
+            ]),
         ]
         const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
         assert.equal(result.triggered, true)
-        assert.equal(state.overflowWithheldCallIds.has("call-read"), true, "the GPT tabular read is withheld")
+        assert.equal(
+            state.overflowWithheldCallIds.has("call-read"),
+            true,
+            "the GPT tabular read is withheld",
+        )
+
+        // Reconstruct BOTH sides in o200k exactly as collectCandidates does.
+        const outputTokens = o200kEncode(output).length
+        const notice = buildOverflowReplacementNotice("call-read", {
+            tool: "read",
+            tier: "rerun-safe",
+            estimatedTokens: outputTokens,
+        })
+        const noticeTokens = o200kEncode(notice).length
+        const netSaved = Math.max(0, outputTokens - noticeTokens)
+
+        // (a) candidate outputTokens = o200k
         assert.equal(
             state.overflowWithheldOutputs.get("call-read")!.estimatedTokens,
-            o200kEncode(output).length,
-            "withheld token estimate is the o200k count, not Claude-2",
+            outputTokens,
+            "outputTokens = o200k",
+        )
+        // (b) noticeTokens are o200k too, so (c) projectedAfter = projectedBefore − o200k netSaved (unit-consistent)
+        assert.equal(
+            result.projectedAfter,
+            Math.max(0, result.projectedBefore - netSaved),
+            "projectedAfter = projectedBefore − o200k(output)−o200k(notice) (both sides same currency)",
+        )
+
+        // NEGATIVE CONTROL: a mixed tokenizer (o200k projection, Claude-2 recovery) computes a
+        // DIFFERENT netSaved for tabular content → a different projectedAfter → it mis-stops.
+        const claude2NetSaved = Math.max(0, countTokens(output) - countTokens(notice))
+        assert.notEqual(
+            claude2NetSaved,
+            netSaved,
+            "o200k and Claude-2 disagree on netSaved for tabular",
+        )
+        assert.notEqual(
+            Math.max(0, result.projectedBefore - claude2NetSaved),
+            result.projectedAfter,
+            "a mixed currency (Claude-2 recovery under an o200k projection) mis-stops",
         )
     })
 
-    it("T5: the shared countTokens / estimateTokensBatch are NEVER affected by §8 (blast radius = overflow only)", () => {
-        // §8 adds a SEPARATE counter; the shared functions stay Claude-2 for display/management/cache.
-        const txt = tabular(50)
-        assert.equal(countTokens(txt), countTokens(txt))
-        // The o200k route and the shared route produce DIFFERENT counts for tabular — proving they
-        // are distinct code paths (the shared one is untouched).
-        assert.notEqual(resolveOverflowTokenCounter({ modelId: "gpt-5.6" }).count(txt), countTokens(txt))
-        assert.equal(resolveOverflowTokenCounter({ modelId: "" }).count(txt), countTokens(txt))
+    it("T5: varying the overflow counter (GPT / Claude / present-unknown) leaves the SHARED surfaces byte-identical (blast radius = overflow only)", () => {
+        // Identical content + tokens; only the user-message MODEL differs → only the overflow
+        // counter selection changes. The shared surfaces (D / displayPct / accumulation via
+        // updateContextUsage; toolParameters.tokenCount via syncToolCache) call the unchanged
+        // Claude-2 countTokens/estimateTokensBatch, so they must be byte-identical.
+        const build = (modelID?: string) => {
+            const state = makeState(0, 1_000_000)
+            state.contextAwareness.lastTokenCount = 40_000
+            state.accumulationCounter = 0
+            state.accumulationAnchor = 40_000
+            state.currentStep = 10 // past stepProtection (4) so syncToolCache actually caches call-x
+            const msgs = [
+                userMessage("u1", modelID),
+                assistant("a1", 200, { input: 44_000, output: 1_000, reasoning: 12_000 }, [
+                    toolPart("call-x", "read", tabular(100)),
+                ]),
+            ]
+            updateContextUsage(state, makeConfig(), noopLogger, msgs, false)
+            syncToolCache(state, makeConfig(), noopLogger, msgs)
+            return { state, msgs }
+        }
+        const gpt = build("gpt-5.6")
+        const claude = build("claude-opus-4-1")
+        const unknown = build("mystery-model-x")
+
+        for (const other of [claude, unknown]) {
+            assert.equal(
+                gpt.state.contextAwareness.lastTokenCount,
+                other.state.contextAwareness.lastTokenCount,
+                "D identical",
+            )
+            assert.equal(
+                gpt.state.contextAwareness.lastUsagePct,
+                other.state.contextAwareness.lastUsagePct,
+                "displayPct identical",
+            )
+            assert.equal(
+                gpt.state.accumulationCounter,
+                other.state.accumulationCounter,
+                "accumulation identical",
+            )
+            assert.equal(
+                gpt.state.toolParameters.get("call-x")?.tokenCount,
+                other.state.toolParameters.get("call-x")?.tokenCount,
+                "toolParameters.tokenCount (shared Claude-2) identical",
+            )
+        }
+        // The toolParameters cache is genuinely populated (not a vacuous undefined===undefined).
+        assert.equal(typeof gpt.state.toolParameters.get("call-x")?.tokenCount, "number")
+
+        // ...while the overflow projection growth IS counter-sensitive (o200k ≠ claude2×1.35 ≠ bytelen).
+        const cfg = makeConfig({ compactionAuto: false })
+        const g = projectOverflow(gpt.state, cfg, gpt.msgs)!.components.postReadingGrowth
+        const c = projectOverflow(claude.state, cfg, claude.msgs)!.components.postReadingGrowth
+        const u = projectOverflow(unknown.state, cfg, unknown.msgs)!.components.postReadingGrowth
+        assert.ok(
+            g !== c && g !== u && c !== u,
+            `overflow growth differs by counter: o200k=${g} claudeFactor=${c} bytelen=${u}`,
+        )
     })
 
     it("T7: both entry paths (standalone projectOverflow + applyOverflowProtection) resolve the identical counter", () => {
@@ -462,12 +726,18 @@ describe("§8 provider-accurate overflow projection", () => {
         const forApply = makeOverflowState(40_000, 50_000)
         const msgs = () => [
             userMessage("u1", "gpt-5.6"),
-            assistant("a1", 200, { input: 39_000, output: 1_000 }, [toolPart("call-read", "read", tabular(400))]),
+            assistant("a1", 200, { input: 39_000, output: 1_000 }, [
+                toolPart("call-read", "read", tabular(400)),
+            ]),
         ]
         const projection = projectOverflow(forProject, cfg, msgs()) // no counter arg → resolves internally
         const result = applyOverflowProtection(forApply, noopLogger, cfg, msgs())
         assert.ok(projection)
-        assert.equal(result.projectedBefore, projection!.projected, "identical projection ⇒ identical counter")
+        assert.equal(
+            result.projectedBefore,
+            projection!.projected,
+            "identical projection ⇒ identical counter",
+        )
     })
 })
 
@@ -491,5 +761,231 @@ describe("hasTokenizedAssistantUsage / getAssistantReasoningTokens", () => {
         assert.equal(getAssistantReasoningTokens(msgs as any, "A2"), 3_000)
         assert.equal(getAssistantReasoningTokens(msgs as any, "U1"), 0, "not an assistant → 0")
         assert.equal(getAssistantReasoningTokens(msgs as any, "MISSING"), 0, "absent id → 0")
+    })
+})
+
+// ============================================================================
+// S2 audit-hardening: carry accumulation, reasoning-only anchors, staged queue,
+// reach-floor provider differential, encode-throw fallback
+// ============================================================================
+describe("carry accumulation across re-arm / overflow writeback (C8, Test 11)", () => {
+    const cfg = () => makeConfig()
+
+    it("C8: repeated management before RELEASE accumulates the carry (arm₂ = R_prev + R_anchor₁)", () => {
+        const state = makeState(760_000, 1_000_000)
+        state.contextAwareness.overflowReasoningCarry = 5_000 // R_prev
+        const msgs = [
+            userMessage(),
+            assistant("A1", 1_000, { input: 758_000, output: 1_000, reasoning: 3_000 }),
+        ] // R_anchor₁ = 3000
+        // arm₁ captures R_prev
+        armPostManagementBaseline(state, msgs as any, 758_000, 76)
+        assert.equal(
+            state.contextAwareness.postManagementBaseline!.overflowReasoningCarry,
+            5_000,
+            "arm₁ carry = R_prev",
+        )
+        // a HOLD step accumulates R_prev + R_anchor₁ onto the live carry
+        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            8_000,
+            "HOLD → R_prev + R_anchor₁",
+        )
+        // arm₂ (repeat management before release) COPIES the already-accumulated carry
+        armPostManagementBaseline(state, msgs as any, 700_000, 70)
+        assert.equal(
+            state.contextAwareness.postManagementBaseline!.overflowReasoningCarry,
+            8_000,
+            "arm₂ carry = R_prev + R_anchor₁ — reasoning cannot fall out across a re-arm",
+        )
+    })
+
+    it("Test 11: overflow writeback zeroes the carry → arm→HOLD reads it as 0 (no NaN), projection finite", () => {
+        const state = makeState(760_000, 1_000_000)
+        state.contextAwareness.overflowReasoningCarry = 0 // §2.4 post-overflow-writeback state
+        const msgs = [
+            userMessage(),
+            assistant("A1", 1_000, { input: 758_000, output: 1_000, reasoning: 4_000 }),
+        ]
+        // a management tool arms a baseline BEFORE another genuine API reading
+        armPostManagementBaseline(state, msgs as any, 758_000, 76)
+        assert.equal(
+            state.contextAwareness.postManagementBaseline!.overflowReasoningCarry,
+            0,
+            "arm captured the zeroed carry",
+        )
+        // next-step HOLD reads baseline.overflowReasoningCarry (=0) → 0 + R_anchor, no NaN
+        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        assert.equal(state.contextAwareness.overflowReasoningCarry, 4_000, "0 + R_anchor")
+        assert.ok(Number.isFinite(state.contextAwareness.overflowReasoningCarry))
+        const p = projectOverflow(state, makeConfig({ compactionAuto: false }), msgs)
+        assert.ok(p && Number.isFinite(p.projected), "projection stays finite")
+    })
+
+    it("Test 11b: HOLD tolerates a baseline whose carry is undefined (?? 0 guard, no NaN)", () => {
+        const state = armed(770_000, "A1", 1_000, 0)
+        ;(state.contextAwareness.postManagementBaseline as any).overflowReasoningCarry = undefined // legacy/unpopulated
+        updateContextUsage(
+            state,
+            cfg(),
+            noopLogger,
+            [assistant("A1", 1_000, { input: 924_000, output: 1_000, reasoning: 6_000 })],
+            false,
+        )
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            6_000,
+            "(undefined ?? 0) + R_anchor = 6000",
+        )
+    })
+})
+
+describe("reasoning-only step as MANAGEMENT ANCHOR (Tests 12–14)", () => {
+    const cfg = () => makeConfig()
+
+    it("Test 12: a reasoning-only management anchor HOLDs with carry = baseline.carry + anchor reasoning", () => {
+        const state = armed(770_000, "RA", 1_000, 5_000) // R_prev = 5000, anchor = reasoning-only "RA"
+        const msgs = [assistant("RA", 1_000, { input: 800_000, output: 0, reasoning: 4_000 })] // output=0, reasoning>0
+        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        assert.ok(
+            state.contextAwareness.postManagementBaseline?.active,
+            "held on the reasoning-only anchor",
+        )
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            9_000,
+            "R_prev(5000) + R_anchor(4000) via the widened scan",
+        )
+    })
+
+    it("Test 13: RELEASE after a strictly-post-anchor reasoning-only step resets carry to that message's reasoning", () => {
+        const state = armed(770_000, "RA", 1_000, 5_000)
+        const msgs = [
+            assistant("RA", 1_000, { input: 800_000, output: 0, reasoning: 4_000 }), // reasoning-only anchor
+            assistant("RB", 2_000, { input: 810_000, output: 0, reasoning: 7_000 }), // strictly-post-anchor reasoning-only
+        ]
+        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        assert.equal(state.contextAwareness.postManagementBaseline, null, "released")
+        assert.equal(
+            state.contextAwareness.overflowReasoningCarry,
+            7_000,
+            "carry = released reasoning-only message reasoning",
+        )
+    })
+
+    it("Test 14: staged-queue preAnchorDelta aligns with the widened predicate at a reasoning-only anchor", () => {
+        const state = makeOverflowState(48_000, 50_000)
+        const msgs = [
+            userMessage(), // 0
+            assistant("a-read", 100, { input: 10, output: 5 }, [
+                toolPart("call-old", "read", "some output"),
+            ]), // 1: pre-anchor read
+            assistant("a-anchor", 200, { input: 47_000, output: 0, reasoning: 5_000 }), // 2: reasoning-only ANCHOR (output=0)
+        ]
+        // The widened scan selects the reasoning-only step as the shared anchor (index 2), NOT the
+        // earlier output>0 read — so the queue's pre/post split uses the same anchor as the projection.
+        assert.equal(
+            findLastTokenizedAssistantIndex(msgs as any),
+            2,
+            "widened scan picks the reasoning-only anchor",
+        )
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-old"],
+            plannedDelta: 3_000,
+            origins: new Map(),
+        })
+        const applied = applyStagedQueue(state, msgs as any)
+        assert.equal(
+            applied.preAnchorDelta,
+            3_000,
+            "the pre-anchor read op is classified preAnchor against the reasoning-only anchor",
+        )
+        assert.equal(applied.postAnchorDelta, 0)
+    })
+})
+
+describe("§8 provider-differential reach floor + encode-throw fallback", () => {
+    // reachBackstopPct 0.3 × contextWindow 50k = 15k budget. A tab(1200) text filler is 17,999
+    // o200k tokens (≥ budget → floor stops AT the filler, the older read is OUT of reach) but only
+    // 11,999 Claude-2 tokens (< budget → the floor reaches PAST it to the older read).
+    const reachCfg = () =>
+        makeConfig({
+            overflowProtection: {
+                enabled: true,
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 100,
+                maxWithheldOutputs: 16,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: [],
+                reachBackstopPct: 0.3,
+            },
+        })
+
+    const reachMsgs = (modelID?: string) => [
+        userMessage("u1", modelID),
+        assistant("a-oldread", 100, { input: 10, output: 5 }, [
+            toolPart("call-old-read", "read", tabular(400)),
+        ]),
+        assistant("a-filler", 200, { input: 10, output: 5 }, [
+            { type: "text", text: tabular(1200) },
+        ]),
+        assistant("a-anchor", 300, { input: 47_000, output: 1_000 }),
+    ]
+
+    it("o200k shifts the reach floor vs Claude-2 (older read reachable under Claude-2, out of reach under o200k); tier logic preserved", () => {
+        // Present-unknown / absent → Claude-2-currency reach → the older read is within reach and withheld.
+        const claudeState = makeOverflowState(48_000, 50_000)
+        const claudeResult = applyOverflowProtection(
+            claudeState,
+            noopLogger,
+            reachCfg(),
+            reachMsgs(undefined),
+        )
+        assert.equal(claudeResult.triggered, true)
+        assert.equal(
+            claudeState.overflowWithheldCallIds.has("call-old-read"),
+            true,
+            "Claude-2 reach floor reaches the older read",
+        )
+        assert.equal(
+            claudeState.overflowWithheldOutputs.get("call-old-read")?.tier,
+            "rerun-safe",
+            "tier classification unchanged",
+        )
+
+        // GPT → o200k-currency reach is consumed faster → the older read falls OUT of reach.
+        const gptState = makeOverflowState(48_000, 50_000)
+        const gptResult = applyOverflowProtection(
+            gptState,
+            noopLogger,
+            reachCfg(),
+            reachMsgs("gpt-5.6"),
+        )
+        assert.equal(gptResult.triggered, true)
+        assert.equal(
+            gptState.overflowWithheldCallIds.has("call-old-read"),
+            false,
+            "o200k reach floor stops short of the older read",
+        )
+    })
+
+    it("encode-throw fallback: a disallowed special token → countO200k returns Buffer.byteLength (never throws)", () => {
+        const gpt = resolveOverflowTokenCounter({ modelId: "gpt-5.6" })
+        // o200k `encode` throws on a raw special token; the counter must fall back, not propagate.
+        const special = "<|endoftext|>"
+        assert.equal(
+            gpt.count(special),
+            Buffer.byteLength(special, "utf8"),
+            "falls back to byte length on encode throw",
+        )
+        assert.ok(Number.isFinite(gpt.count(special)))
+        // countBatch (joins then encodes) is also protected.
+        assert.equal(
+            gpt.countBatch([special, "<|fim_prefix|>"]),
+            Buffer.byteLength([special, "<|fim_prefix|>"].join(" "), "utf8"),
+        )
     })
 })

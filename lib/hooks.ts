@@ -507,10 +507,10 @@ export function updateContextUsage(
                         exitResult.exitTier === 0
                             ? "execute-management completion"
                             : exitResult.exitTier === 1
-                            ? "over-management floor"
-                            : exitResult.exitTier === 2
-                              ? "turn-end closure"
-                              : "within-turn sunset"
+                              ? "over-management floor"
+                              : exitResult.exitTier === 2
+                                ? "turn-end closure"
+                                : "within-turn sunset"
                     logger.info(`Management cycle ended — ${tierName}`, {
                         thresholdPct,
                         exitTier: exitResult.exitTier,
@@ -601,8 +601,7 @@ export function updateContextUsage(
                 // (count) plus the carry the overflow projection adds back — log both for
                 // verifiability. reasoningInclusiveTokens = O = D + R.
                 overflowReasoningCarry: state.contextAwareness.overflowReasoningCarry,
-                reasoningInclusiveTokens:
-                    count + state.contextAwareness.overflowReasoningCarry,
+                reasoningInclusiveTokens: count + state.contextAwareness.overflowReasoningCarry,
             })
             return
         }
@@ -925,9 +924,12 @@ export function createChatMessageTransformHandler(
         if (state.postManagementBaselineNeedsValidation) {
             const anchorId = state.contextAwareness.postManagementBaseline?.anchorMessageId
             if (validateRestoredBaseline(state, output.messages)) {
-                slog.debug("Post-management baseline cleared on resume — anchor absent from array", {
-                    anchorMessageId: anchorId,
-                })
+                slog.debug(
+                    "Post-management baseline cleared on resume — anchor absent from array",
+                    {
+                        anchorMessageId: anchorId,
+                    },
+                )
             }
         }
 

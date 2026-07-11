@@ -141,11 +141,19 @@ describe("overflowProtection config", () => {
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.enabled"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.safetyMargin"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.operationalRoom"))
-        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.deprioritizeBelowTokens"))
-        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.maxWithheldOutputs"))
+        assert.ok(
+            errs.some(
+                (e) => e.key === "contextAwareness.overflowProtection.deprioritizeBelowTokens",
+            ),
+        )
+        assert.ok(
+            errs.some((e) => e.key === "contextAwareness.overflowProtection.maxWithheldOutputs"),
+        )
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.reRunSafeTools"))
         assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.excludedTools"))
-        assert.ok(errs.some((e) => e.key === "contextAwareness.overflowProtection.reachBackstopPct"))
+        assert.ok(
+            errs.some((e) => e.key === "contextAwareness.overflowProtection.reachBackstopPct"),
+        )
 
         const highPctErrs = validateConfigTypes({
             contextAwareness: { overflowProtection: { reachBackstopPct: 1.1 } },
@@ -190,7 +198,9 @@ describe("overflowProtection config", () => {
                 contextAwareness: { overflowProtection: { anthropicTokenFactor: bad as any } },
             })
             assert.ok(
-                errs.some((e) => e.key === "contextAwareness.overflowProtection.anthropicTokenFactor"),
+                errs.some(
+                    (e) => e.key === "contextAwareness.overflowProtection.anthropicTokenFactor",
+                ),
                 `${String(bad)} rejected`,
             )
         }

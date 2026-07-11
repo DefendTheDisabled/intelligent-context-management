@@ -16,18 +16,22 @@ let remapForkedState: any
 let verifyRemappedState: any
 let createSessionForkedHandler: any
 
-const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {}, forSession() { return this } }
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return this
+    },
+}
 
 before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
     ;({ createSessionState } = await import("../lib/state/state.js"))
     ;({ loadSessionState, savePersistedSessionState } = await import("../lib/state/persistence.js"))
-    ;({
-        snapshotSourceState,
-        remapForkedState,
-        verifyRemappedState,
-        createSessionForkedHandler,
-    } = await import("../lib/fork.js"))
+    ;({ snapshotSourceState, remapForkedState, verifyRemappedState, createSessionForkedHandler } =
+        await import("../lib/fork.js"))
 })
 
 after(async () => {
@@ -48,7 +52,11 @@ function sourceState(): any {
             },
         },
         compressSummaries: [
-            { blockId: 1, anchorMessageId: "msg-source-1", summary: "keep source prose msg-source-1 verbatim" },
+            {
+                blockId: 1,
+                anchorMessageId: "msg-source-1",
+                summary: "keep source prose msg-source-1 verbatim",
+            },
             { blockId: 2, anchorMessageId: "msg-dropped", summary: "drop me" },
         ],
         extractDistillReplacements: {
@@ -123,7 +131,10 @@ describe("ICM fork state remapping", () => {
         assert.equal("sessionName" in remapped, false)
         assert.equal("accumulationAnchor" in remapped, false)
         assert.equal(remapped.contextAwareness.managementPhaseActive, false)
-        assert.equal(remapped.contextAwareness.postManagementBaseline.anchorMessageId, "msg-target-1")
+        assert.equal(
+            remapped.contextAwareness.postManagementBaseline.anchorMessageId,
+            "msg-target-1",
+        )
         assert.equal(remapped.contextAwareness.postManagementBaseline.anchorCreatedAt, 222)
         assert.deepEqual(verifyRemappedState(remapped, payload, targetMessages).hard, [])
     })
@@ -147,7 +158,11 @@ describe("ICM fork state remapping", () => {
         const client = { session: { messages: async () => ({ data: targetMessages }) } }
         const handler = createSessionForkedHandler(client, new Map(), noopLogger)
 
-        await handler({ ...payload, sourceSessionID: "source-handler", targetSessionID: "target-handler" })
+        await handler({
+            ...payload,
+            sourceSessionID: "source-handler",
+            targetSessionID: "target-handler",
+        })
 
         assert.equal(existsSync(join(ICM_DIR, "target-handler.json")), true)
         const restored = await loadSessionState("target-handler", noopLogger)
@@ -190,10 +205,16 @@ describe("ICM fork state remapping", () => {
 
     it("handler refuses to write when hard verification fails", async () => {
         await savePersistedSessionState("source-hard-fail", sourceState(), noopLogger)
-        const client = { session: { messages: async () => ({ data: [{ ...targetMessages[0], parts: [] }] }) } }
+        const client = {
+            session: { messages: async () => ({ data: [{ ...targetMessages[0], parts: [] }] }) },
+        }
         const handler = createSessionForkedHandler(client, new Map(), noopLogger)
 
-        await handler({ ...payload, sourceSessionID: "source-hard-fail", targetSessionID: "target-hard-fail" })
+        await handler({
+            ...payload,
+            sourceSessionID: "source-hard-fail",
+            targetSessionID: "target-hard-fail",
+        })
 
         assert.equal(existsSync(join(ICM_DIR, "target-hard-fail.json")), false)
     })
@@ -206,10 +227,16 @@ describe("ICM fork state remapping", () => {
         const client = { session: { messages: async () => ({ data: targetMessages }) } }
         const handler = createSessionForkedHandler(client, new Map(), noopLogger)
 
-        await handler({ ...payload, sourceSessionID: "source-backup", targetSessionID: "target-backup" })
+        await handler({
+            ...payload,
+            sourceSessionID: "source-backup",
+            targetSessionID: "target-backup",
+        })
 
         const files = await fs.readdir(ICM_DIR)
-        assert.ok(files.some((file) => file.startsWith("target-backup.json.") && file.endsWith(".bak")))
+        assert.ok(
+            files.some((file) => file.startsWith("target-backup.json.") && file.endsWith(".bak")),
+        )
         const restored = await loadSessionState("target-backup", noopLogger)
         assert.deepEqual(restored.manage.toolIds, ["call-copied"])
     })

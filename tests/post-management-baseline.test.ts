@@ -23,7 +23,12 @@ function assistant(id: string, created: number, tokensOutput = 0): any {
             id,
             role: "assistant",
             time: { created },
-            tokens: { input: 100, output: tokensOutput, cache: { read: 0, write: 0 }, reasoning: 0 },
+            tokens: {
+                input: 100,
+                output: tokensOutput,
+                cache: { read: 0, write: 0 },
+                reasoning: 0,
+            },
         },
         parts: [],
     }
@@ -155,7 +160,11 @@ describe("resolvePostManagementUsage", () => {
             assert.equal(r.effectiveCount, 781_257)
             assert.ok(r.newBaseline)
             assert.equal(r.newBaseline!.baselineCount, 781_257, "growth folded into baseline")
-            assert.equal(r.newBaseline!.anchorCreatedAt, 1500, "anchor advanced to max real createdAt")
+            assert.equal(
+                r.newBaseline!.anchorCreatedAt,
+                1500,
+                "anchor advanced to max real createdAt",
+            )
             assert.equal(r.newBaseline!.anchorMessageId, "msg_A2", "anchorMessageId retained")
         })
 
@@ -201,7 +210,11 @@ describe("armPostManagementBaseline", () => {
         const b = state.contextAwareness.postManagementBaseline
         assert.ok(b)
         assert.equal(b!.active, true)
-        assert.equal(b!.baselineCount, 771_257, "baselineCount is the estimate, NOT the message tokens")
+        assert.equal(
+            b!.baselineCount,
+            771_257,
+            "baselineCount is the estimate, NOT the message tokens",
+        )
         assert.equal(b!.baselineUsagePct, 77)
         assert.equal(b!.anchorMessageId, "msg_A2")
         assert.equal(b!.anchorCreatedAt, 200)
@@ -219,9 +232,17 @@ describe("armPostManagementBaseline", () => {
         const state = createSessionState()
         armPostManagementBaseline(state, [user("msg_u1", 100)] as any, 500_000, 50)
         assert.equal(state.contextAwareness.postManagementBaseline, null, "no anchor → no baseline")
-        assert.equal(state.contextAwareness.lastTokenCount, 500_000, "turn-lag estimate still written")
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            500_000,
+            "turn-lag estimate still written",
+        )
         assert.equal(state.contextAwareness.lastUsagePct, 50)
-        assert.equal(state.persistPending, false, "rung 4 does not persist a (nonexistent) baseline")
+        assert.equal(
+            state.persistPending,
+            false,
+            "rung 4 does not persist a (nonexistent) baseline",
+        )
     })
 
     it("rung-4 no-anchor path CLEARS a pre-existing stale baseline (Fix 2); estimate still written", () => {
@@ -256,7 +277,12 @@ describe("armPostManagementBaseline", () => {
         )
         armPostManagementBaseline(
             state,
-            [user("u1", 100), assistant("msg_A2", 200), user("u2", 300), assistant("msg_A4", 400)] as any,
+            [
+                user("u1", 100),
+                assistant("msg_A2", 200),
+                user("u2", 300),
+                assistant("msg_A4", 400),
+            ] as any,
             650_000,
             65,
         )
@@ -287,9 +313,11 @@ describe("armPostManagementBaseline", () => {
 
     it("findLastAssistantMessage: most recent assistant regardless of tokens; null when none", () => {
         assert.equal(findLastAssistantMessage([user("u1", 100)] as any), null)
-        const found = findLastAssistantMessage(
-            [user("u1", 100), assistant("msg_A2", 200, 0), user("u2", 300)] as any,
-        )
+        const found = findLastAssistantMessage([
+            user("u1", 100),
+            assistant("msg_A2", 200, 0),
+            user("u2", 300),
+        ] as any)
         assert.equal(found?.info.id, "msg_A2", "zero-token assistant still selected")
     })
 })
@@ -455,8 +483,16 @@ describe("updateContextUsage — sticky baseline wiring", () => {
     it("T3 R1 release: strictly-post-anchor reading adopted HIGHER and LOWER, baseline cleared", () => {
         const hi = armed(771_000, "A2", 1_000)
         updateContextUsage(hi, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 940_000)], false)
-        assert.equal(hi.contextAwareness.lastTokenCount, 940_000, "adopted higher post-anchor reading")
-        assert.equal(hi.contextAwareness.postManagementBaseline, null, "baseline cleared on release")
+        assert.equal(
+            hi.contextAwareness.lastTokenCount,
+            940_000,
+            "adopted higher post-anchor reading",
+        )
+        assert.equal(
+            hi.contextAwareness.postManagementBaseline,
+            null,
+            "baseline cleared on release",
+        )
 
         const lo = armed(771_000, "A2", 1_000)
         updateContextUsage(lo, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 600_000)], false)
@@ -510,7 +546,11 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             780_000,
             "released to the genuine post-anchor reading",
         )
-        assert.equal(s.contextAwareness.postManagementBaseline, null, "baseline cleared after release")
+        assert.equal(
+            s.contextAwareness.postManagementBaseline,
+            null,
+            "baseline cleared after release",
+        )
     })
 
     // T5 — accumulation counted once across held steps (no 154K stale jump).
@@ -550,7 +590,11 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         }
         // only a strictly-post-anchor source releases
         updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 800_000)], false)
-        assert.equal(s.contextAwareness.lastTokenCount, 800_000, "released only on a post-anchor source")
+        assert.equal(
+            s.contextAwareness.lastTokenCount,
+            800_000,
+            "released only on a post-anchor source",
+        )
         assert.equal(s.contextAwareness.postManagementBaseline, null)
     })
 
@@ -609,7 +653,11 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         s.turnBoundaryExit = true
         s.stepsSinceManagement = 1
         updateContextUsage(s, optimizeCfg(90), noopLogger, [asstMsg("A2", 1_000, 925_000)], false)
-        assert.equal(s.cooldownPending, false, "PATH A pins above threshold (the original bug, unfixed)")
+        assert.equal(
+            s.cooldownPending,
+            false,
+            "PATH A pins above threshold (the original bug, unfixed)",
+        )
         assert.equal(s.lastExitTier, null)
     })
 
@@ -627,7 +675,11 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         const acc1 = s.accumulationCounter
         // step 2 — identical messages (no new content): growth must NOT re-accumulate
         updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000), u1], false)
-        assert.equal(s.contextAwareness.lastTokenCount, c1, "effective count stable (growth not re-added)")
+        assert.equal(
+            s.contextAwareness.lastTokenCount,
+            c1,
+            "effective count stable (growth not re-added)",
+        )
         assert.equal(s.accumulationCounter, acc1, "accumulation delta 0 on the second held step")
     })
 })
@@ -652,7 +704,10 @@ describe("validateRestoredBaseline (MED-2 consume)", () => {
 
     it("anchor ABSENT from the array → clears the stale baseline; flag consumed", () => {
         const s = withBaseline("A2")
-        const cleared = validateRestoredBaseline(s, [user("u1", 100), assistant("OTHER", 200)] as any)
+        const cleared = validateRestoredBaseline(s, [
+            user("u1", 100),
+            assistant("OTHER", 200),
+        ] as any)
         assert.equal(cleared, true)
         assert.equal(s.contextAwareness.postManagementBaseline, null, "stale baseline cleared")
         assert.equal(s.postManagementBaselineNeedsValidation, false, "one-shot flag consumed")
@@ -662,7 +717,10 @@ describe("validateRestoredBaseline (MED-2 consume)", () => {
         const s = withBaseline("A2")
         const cleared = validateRestoredBaseline(s, [user("u1", 100), assistant("A2", 200)] as any)
         assert.equal(cleared, false)
-        assert.ok(s.contextAwareness.postManagementBaseline?.active, "retained — discriminator handles it")
+        assert.ok(
+            s.contextAwareness.postManagementBaseline?.active,
+            "retained — discriminator handles it",
+        )
         assert.equal(s.postManagementBaselineNeedsValidation, false, "flag consumed regardless")
     })
 
@@ -687,7 +745,11 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
         type: "tool",
         callID,
         tool: "read",
-        state: { status: "completed", input: { filePath: "x" }, output: "some swept output content" },
+        state: {
+            status: "completed",
+            input: { filePath: "x" },
+            output: "some swept output content",
+        },
     })
 
     it("arms the baseline (active, anchor=latest assistant) using getDisplayCeiling — not raw contextLimit", async () => {

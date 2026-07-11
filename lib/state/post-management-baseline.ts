@@ -120,6 +120,10 @@ export function armPostManagementBaseline(
         // let a stale prior baseline survive the new op. (Near-unreachable — tool ops run inside an
         // assistant message — but makes §2.9 rung-4 unambiguously correct.)
         state.contextAwareness.postManagementBaseline = null
+        // S1 (CP-ICM-reasoning-token-overflow-accounting M3): every baseline-null path clears the
+        // paired carry, so the invariant is universally true. Runtime impact is nil here (the carry
+        // is already 0 on this near-unreachable path), but it forecloses a future orphan.
+        state.contextAwareness.overflowReasoningCarry = 0
         return
     }
 

@@ -653,7 +653,8 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             if (typeof op !== "object" || Array.isArray(op) || op === null) {
                 errors.push({
                     key: "contextAwareness.overflowProtection",
-                    expected: "{ enabled, safetyMargin, operationalRoom, deprioritizeBelowTokens, maxWithheldOutputs, reRunSafeTools, excludedTools, reachBackstopPct }",
+                    expected:
+                        "{ enabled, safetyMargin, operationalRoom, deprioritizeBelowTokens, maxWithheldOutputs, reRunSafeTools, excludedTools, reachBackstopPct }",
                     actual: typeof op,
                 })
             } else {
