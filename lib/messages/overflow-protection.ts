@@ -8,8 +8,18 @@ import type {
     WithParts,
 } from "../state"
 import type { Logger } from "../logger"
-import { getDisplayCeiling, getEffectiveInputBoundary, isMessageCompacted } from "../shared-utils"
-import { countTokens, estimateTokensBatch, extractToolContent } from "../token-utils"
+import {
+    getDisplayCeiling,
+    getEffectiveInputBoundary,
+    getLastUserMessage,
+    isMessageCompacted,
+} from "../shared-utils"
+import {
+    extractToolContent,
+    hasTokenizedAssistantUsage,
+    resolveOverflowTokenCounter,
+    type OverflowTokenCounter,
+} from "../token-utils"
 import { markPersistPending } from "../state/persistence"
 
 const TOOL_RESULT_OVERHEAD = 65
@@ -52,6 +62,11 @@ interface CandidateGroup {
 
 export interface ProjectionComponents {
     baseTokens: number
+    /** CP-ICM-reasoning-token-overflow-accounting (§2.5): the EXACT reasoning (R) absent from
+     *  baseTokens (D), which IS replayed into the next request. Kept a distinct, logged component
+     *  (not folded into postReadingGrowth) to preserve the exact-vs-estimated distinction and
+     *  log-verifiability. Summed exactly once into the projection. */
+    reasoningCarry: number
     postReadingGrowth: number
     providerToolOverhead: number
     futureIcmInjection: number
@@ -80,6 +95,23 @@ export interface OverflowProtectionResult {
 
 const getOverflowConfig = (config: PluginConfig) =>
     config.contextAwareness.overflowProtection ?? DEFAULT_OVERFLOW_PROTECTION_CONFIG
+
+/**
+ * §8: resolve the OVERFLOW-ONLY provider-accurate token counter for the active model. Reads
+ * providerID/modelID from the last real user message (available in BOTH the `enabled` and
+ * `enabled=false` overflow paths — the same fields getCurrentParams reads) plus the configured
+ * anthropicTokenFactor. Deterministic from (model, factor): the two overflow entries resolve the
+ * identical counter, so threading it is for single-resolution/auditability (and the log `kind`),
+ * not correctness.
+ */
+function resolveOverflowCounter(config: PluginConfig, messages: WithParts[]): OverflowTokenCounter {
+    const model = (getLastUserMessage(messages)?.info as any)?.model
+    return resolveOverflowTokenCounter({
+        providerId: model?.providerID,
+        modelId: model?.modelID,
+        anthropicTokenFactor: getOverflowConfig(config).anthropicTokenFactor,
+    })
+}
 
 const TIER_ORDER: OverflowRecoveryTier[] = ["rerun-safe", "caution", "storage-only"]
 
@@ -174,7 +206,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
 • Or keep working without it.`
         : `• Recover capacity if possible with extract-distill, compress, or prune; non-withholdable content may require starting a new session or avoiding more context.
 • Or keep working if the request is already under the model input limit.`
-    return `OVERFLOW-THRESHOLD. Your next request would have exceeded the model input limit — the hard ceiling past which a request cannot be sent. ${opening}
+    return `OVERFLOW-THRESHOLD. Your next request would have entered the safety buffer below — and risked exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ${opening}
 
 ${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
 
@@ -194,8 +226,12 @@ export function applyOverflowProtection(
     reapplyWithheldNotices(state, messages)
 
     const cfg = getOverflowConfig(config)
+    // §8: resolve the provider-accurate overflow counter ONCE and thread it through the projection
+    // (side a), the recovery estimate (side b), and the reach floor (scan depth) — all in the same
+    // tokenizer currency so `projectedAfter = projectedBefore − netSaved` stays unit-consistent.
+    const counter = resolveOverflowCounter(config, messages)
     const baseTokens = state.contextAwareness.lastTokenCount
-    const projection = projectOverflow(state, config, messages)
+    const projection = projectOverflow(state, config, messages, counter)
     if (projection === null) {
         return emptyResult(baseTokens ?? 0, getEffectiveInputBoundary(state, config) ?? 0)
     }
@@ -219,6 +255,12 @@ export function applyOverflowProtection(
         triggerThreshold,
         recoveryTarget,
         effectiveBoundary,
+        // §2.5: surface the exact reasoning added back, distinct from components, for
+        // log-verifiability (anti-confabulation / feat-verify standard).
+        reasoningCarry: projection.components.reasoningCarry,
+        // §8: the resolved overflow tokenizer (o200k / claude2x<factor> / bytelen / claude2), so the
+        // tokenizer choice is log-verifiable in feat-verify.
+        overflowTokenizer: counter.kind,
         components: projection.components,
     })
 
@@ -252,8 +294,8 @@ export function applyOverflowProtection(
         }
     }
 
-    const candidates = collectCandidates(state, config, messages)
-    const attachmentStats = collectAttachmentOutputStats(state, cfg, messages)
+    const candidates = collectCandidates(state, config, messages, counter)
+    const attachmentStats = collectAttachmentOutputStats(state, cfg, messages, counter)
     const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
     if (selected.length === 0) {
         const outcome = projectedBefore <= effectiveBoundary ? "partial-success" : "prevention-failed"
@@ -272,6 +314,10 @@ export function applyOverflowProtection(
         }
         state.overflowEventThisStep = true
         state.contextAwareness.lastTokenCount = projectedBefore
+        // CP-ICM-reasoning-token-overflow-accounting (§2.4): the written count already contains
+        // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
+        // double-adding it. The next genuine API reading reconstructs D and R normally.
+        state.contextAwareness.overflowReasoningCarry = 0
         state.contextAwareness.lastUsagePct = Math.round((projectedBefore / getDisplayCeiling(state)) * 100)
         if (!state.contextAwareness.managementPhaseActive) {
             enterOverflowPhase(state, projectedBefore, logger)
@@ -347,6 +393,10 @@ export function applyOverflowProtection(
     // Intentional transient for this step's downstream injection: updateContextUsage
     // self-corrects next step from the genuine post-withholding API reading (no sticky baseline).
     state.contextAwareness.lastTokenCount = projectedAfter
+    // CP-ICM-reasoning-token-overflow-accounting (§2.4): projectedAfter already contains reasoning
+    // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step
+    // must not add it twice. Next genuine API reading reconstructs D and R.
+    state.contextAwareness.overflowReasoningCarry = 0
     state.contextAwareness.lastUsagePct = Math.round((projectedAfter / getDisplayCeiling(state)) * 100)
     if (config.contextAwareness.thresholds.critical > 0) {
         const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary
@@ -376,6 +426,7 @@ export function projectOverflow(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
+    counter?: OverflowTokenCounter,
 ): OverflowProjection | null {
     const cfg = getOverflowConfig(config)
     const effectiveBoundary = getEffectiveInputBoundary(state, config)
@@ -383,11 +434,15 @@ export function projectOverflow(
     if (!cfg.enabled || effectiveBoundary === null || baseTokens === null) {
         return null
     }
+    // §8: the standalone caller (hooks.ts applyQueueOnOverflowPreflight — display/preflight) passes
+    // no counter → resolve internally. Deterministic, so identical to applyOverflowProtection's.
+    const overflowCounter = counter ?? resolveOverflowCounter(config, messages)
     const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
     const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
-    const components = estimateCurrentProjection(state, messages, baseTokens)
+    const components = estimateCurrentProjection(state, messages, baseTokens, overflowCounter)
     const projected =
         components.baseTokens +
+        components.reasoningCarry + // §2.5: exact reasoning added back EXACTLY ONCE
         components.postReadingGrowth +
         components.providerToolOverhead +
         components.futureIcmInjection +
@@ -462,16 +517,21 @@ function estimateCurrentProjection(
     state: SessionState,
     messages: WithParts[],
     baseTokens: number,
+    counter: OverflowTokenCounter,
 ): ProjectionComponents {
     const anchorIdx = findLastTokenizedAssistantIndex(messages)
     const { tokens: postReadingGrowth, toolCount } = estimatePostReadingGrowthForOverflow(
         state,
         messages,
         anchorIdx,
+        counter,
     )
     const messageIdTags = estimateMessageIdTagBudget(state, messages)
     return {
         baseTokens,
+        // CP-ICM-reasoning-token-overflow-accounting (§2.5): exact reasoning absent from D, added
+        // back here only. `?? 0` guards a legacy/unpopulated carry (non-reasoning models → 0 no-op).
+        reasoningCarry: state.contextAwareness.overflowReasoningCarry ?? 0,
         postReadingGrowth,
         providerToolOverhead: toolCount * TOOL_RESULT_OVERHEAD,
         futureIcmInjection: FUTURE_ICM_INJECTION_BUDGET,
@@ -483,7 +543,10 @@ export function findLastTokenizedAssistantIndex(messages: WithParts[]): number {
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
         const info = msg.info as any
-        if (msg.info.role === "assistant" && info.tokens?.output != null && info.tokens.output > 0) {
+        // Widened predicate (§2.6): output > 0 OR reasoning > 0 — keep the anchor scan in lockstep
+        // with the producers so the carry (set from the scan message) and the growth (which skips
+        // this anchor's own reasoning) reference the same message.
+        if (msg.info.role === "assistant" && hasTokenizedAssistantUsage(info.tokens)) {
             return i
         }
     }
@@ -494,6 +557,7 @@ function estimatePostReadingGrowthForOverflow(
     state: SessionState,
     messages: WithParts[],
     anchorIdx: number,
+    counter: OverflowTokenCounter,
 ): { tokens: number; toolCount: number } {
     const contents: string[] = []
     let messageCount = 0
@@ -527,7 +591,9 @@ function estimatePostReadingGrowthForOverflow(
         }
         if (countedThisMessage) messageCount++
     }
-    return { tokens: estimateTokensBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD, toolCount }
+    // §8 side (a): count post-reading growth with the provider counter (o200k for GPT), not the
+    // shared Claude-2 estimateTokensBatch.
+    return { tokens: counter.countBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD, toolCount }
 }
 
 function estimateMessageIdTagBudget(state: SessionState, messages: WithParts[]): number {
@@ -552,8 +618,9 @@ function collectAttachmentOutputStats(
     state: SessionState,
     overflowConfig: PluginConfig["contextAwareness"]["overflowProtection"],
     messages: WithParts[],
+    counter: OverflowTokenCounter,
 ): AttachmentOutputStats {
-    const floorIdx = findReachFloorIndex(state, overflowConfig, messages)
+    const floorIdx = findReachFloorIndex(state, overflowConfig, messages, counter)
     let count = 0
     let totalTokens = 0
     let largestTokens = 0
@@ -566,7 +633,9 @@ function collectAttachmentOutputStats(
             if (!hasAttachmentOutput(p)) continue
             if (state.overflowWithheldCallIds.has(p.callID)) continue
             if (state.manage.toolIds.has(p.callID) || state.extractDistillReplacements.has(p.callID)) continue
-            const tokens = typeof p.state.output === "string" ? countTokens(p.state.output) : 0
+            // §8 [DD-5c]: warnings-only stat; adopt the provider counter for consistency (safe on
+            // Claude-2 too, but the counter is already resolved).
+            const tokens = typeof p.state.output === "string" ? counter.count(p.state.output) : 0
             count++
             totalTokens += tokens
             largestTokens = Math.max(largestTokens, tokens)
@@ -610,11 +679,12 @@ function collectCandidates(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
+    counter: OverflowTokenCounter,
 ): OverflowCandidate[] {
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
     const excluded = new Set(overflowConfig.excludedTools)
-    const floorIdx = findReachFloorIndex(state, overflowConfig, messages)
+    const floorIdx = findReachFloorIndex(state, overflowConfig, messages, counter)
     for (let i = floorIdx; i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue
@@ -627,9 +697,13 @@ function collectCandidates(
             if (state.overflowWithheldCallIds.has(p.callID)) continue
             if (state.manage.toolIds.has(p.callID) || state.extractDistillReplacements.has(p.callID)) continue
             if (excluded.has(p.tool) || hasAttachmentOutput(p)) continue
-            const outputTokens = countTokens(p.state.output)
+            // §8 side (b): count BOTH the candidate output AND its replacement notice with the
+            // SAME provider counter — they form netSaved = output − notice, subtracted directly from
+            // the projection (also provider-counted), so a tokenizer mismatch would make the
+            // subtraction a unit mismatch and stop withholding early/late.
+            const outputTokens = counter.count(p.state.output)
             const tier = classifyRecoveryTier(p.tool, overflowConfig)
-            const noticeTokens = countTokens(
+            const noticeTokens = counter.count(
                 buildOverflowReplacementNotice(p.callID, {
                     tool: p.tool,
                     tier,
@@ -659,6 +733,7 @@ function findReachFloorIndex(
     state: SessionState,
     overflowConfig: PluginConfig["contextAwareness"]["overflowProtection"],
     messages: WithParts[],
+    counter: OverflowTokenCounter,
 ): number {
     const contextWindow = state.modelContextLimit ?? getDisplayCeiling(state)
     if (!contextWindow || contextWindow <= 0) return 0
@@ -668,13 +743,15 @@ function findReachFloorIndex(
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue
-        accumulated += estimateMessageTokensForReach(msg)
+        // §8.2c: the reach floor must share the projection's tokenizer currency — Claude-2's
+        // over-count on GPT crosses the budget early → too-shallow floor → missed candidates.
+        accumulated += estimateMessageTokensForReach(msg, counter)
         if (accumulated >= reachBudget) return i
     }
     return 0
 }
 
-function estimateMessageTokensForReach(msg: WithParts): number {
+function estimateMessageTokensForReach(msg: WithParts, counter: OverflowTokenCounter): number {
     const contents: string[] = []
     for (const part of msg.parts ?? []) {
         const p = part as any
@@ -693,7 +770,7 @@ function estimateMessageTokensForReach(msg: WithParts): number {
             // Ignore non-serializable plugin metadata.
         }
     }
-    return estimateTokensBatch(contents) + PER_MESSAGE_OVERHEAD
+    return counter.countBatch(contents) + PER_MESSAGE_OVERHEAD
 }
 
 function hasAttachmentOutput(part: any): boolean {

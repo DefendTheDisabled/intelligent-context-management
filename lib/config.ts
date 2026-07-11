@@ -75,6 +75,11 @@ export interface OverflowProtectionConfig {
     reRunSafeTools: string[]
     excludedTools: string[]
     reachBackstopPct?: number
+    /** CP-ICM-reasoning-token-overflow-accounting §8/DD-5a: Claude-2→current-Claude correction
+     *  factor for the OVERFLOW tokenizer (Claude sessions only). Optional; resolved `?? 1.35` at
+     *  use (in resolveOverflowTokenCounter). Validated 1..4 (a bare >= 1 would accept Infinity →
+     *  NaN projection). Not in the base defaults object (mirrors reachBackstopPct). */
+    anthropicTokenFactor?: number
 }
 
 // A fixed token depth does not scale — revisit these tiers as model context windows grow.
@@ -250,6 +255,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.overflowProtection.reRunSafeTools",
     "contextAwareness.overflowProtection.excludedTools",
     "contextAwareness.overflowProtection.reachBackstopPct",
+    "contextAwareness.overflowProtection.anthropicTokenFactor",
     "contextAwareness.sunsetSteps",
     "contextAwareness.stepProtection",
     "contextAwareness.turnProtection", // deprecated alias
@@ -685,6 +691,20 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                         key: "contextAwareness.overflowProtection.reachBackstopPct",
                         expected: "number > 0 and <= 1",
                         actual: String(op.reachBackstopPct),
+                    })
+                }
+                // §8/DD-5a: stricter than reachBackstopPct — Number.isFinite rejects Infinity/NaN
+                // (a bare >= 1 would accept Infinity → NaN projection); range 1..4.
+                if (
+                    op.anthropicTokenFactor !== undefined &&
+                    (!Number.isFinite(op.anthropicTokenFactor) ||
+                        op.anthropicTokenFactor < 1 ||
+                        op.anthropicTokenFactor > 4)
+                ) {
+                    errors.push({
+                        key: "contextAwareness.overflowProtection.anthropicTokenFactor",
+                        expected: "number between 1 and 4",
+                        actual: String(op.anthropicTokenFactor),
                     })
                 }
                 for (const key of ["reRunSafeTools", "excludedTools"] as const) {
@@ -1300,6 +1320,9 @@ function mergeContextAwareness(
             reachBackstopPct:
                 override.overflowProtection?.reachBackstopPct ??
                 base.overflowProtection.reachBackstopPct,
+            anthropicTokenFactor:
+                override.overflowProtection?.anthropicTokenFactor ??
+                base.overflowProtection.anthropicTokenFactor,
         },
         sunsetSteps: override.sunsetSteps ?? base.sunsetSteps,
         stepProtection:

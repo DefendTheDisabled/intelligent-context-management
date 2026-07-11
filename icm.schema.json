@@ -336,6 +336,13 @@
                             "exclusiveMinimum": 0,
                             "maximum": 1,
                             "description": "Maximum context-window fraction overflow withholding may scan backward for recoverable outputs. Omit for window-tiered default: <=400k -> 0.55, 400-500k -> 0.65, >=500k -> 0.75."
+                        },
+                        "anthropicTokenFactor": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 4,
+                            "default": 1.35,
+                            "description": "Claude-2 -> current-Claude correction factor applied to the OVERFLOW-path tokenizer for Claude sessions (no accurate local Claude-3/4/5 tokenizer exists). Default 1.35 (upper bound -> conservative over-projection). Overflow projection only; does not affect display/threshold/management counts."
                         }
                     }
                 },

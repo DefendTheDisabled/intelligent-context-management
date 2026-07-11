@@ -164,6 +164,30 @@ describe("ICM fork state remapping", () => {
         assert.equal("postManagementBaseline" in remapped.contextAwareness, false)
     })
 
+    // CP-ICM-reasoning-token-overflow-accounting §3/§5 test 15 — fork-carry survival (no fork code
+    // change: the carry rides the {...baseline} spread in remapPostManagementBaseline).
+    it("carries overflowReasoningCarry through the remap (post-CP source); a legacy source yields a carry-less baseline (→ target fail-safes on load)", () => {
+        // Post-CP source: the baseline has the carry → it survives the {...baseline} spread.
+        const withCarry = sourceState()
+        withCarry.contextAwareness.postManagementBaseline.overflowReasoningCarry = 42
+        const remappedWith = remapForkedState(withCarry, payload, targetMessages)
+        assert.equal(
+            remappedWith.contextAwareness.postManagementBaseline.overflowReasoningCarry,
+            42,
+            "post-CP carry survives the fork remap",
+        )
+
+        // Legacy source: no carry field → the remapped baseline also lacks it, so the TARGET's
+        // restore fail-safe (C10 / §2.3) discards the stale baseline on load rather than defaulting
+        // R_prev to 0.
+        const remappedLegacy = remapForkedState(sourceState(), payload, targetMessages)
+        assert.equal(
+            "overflowReasoningCarry" in remappedLegacy.contextAwareness.postManagementBaseline,
+            false,
+            "legacy source produces a carry-less baseline → restore fail-safe territory",
+        )
+    })
+
     it("handler refuses to write when hard verification fails", async () => {
         await savePersistedSessionState("source-hard-fail", sourceState(), noopLogger)
         const client = { session: { messages: async () => ({ data: [{ ...targetMessages[0], parts: [] }] }) } }

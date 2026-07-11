@@ -26,7 +26,11 @@ import {
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
-import { getCurrentParams } from "./token-utils"
+import {
+    getCurrentParams,
+    getAssistantReasoningTokens,
+    hasTokenizedAssistantUsage,
+} from "./token-utils"
 
 const COMPACTION_AUTO_ON_WARNING =
     "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
@@ -109,11 +113,17 @@ async function emitUserFacingWarnings(
  * especially with ICM active (message modifications invalidate prefix caches,
  * shifting tokens from cache.read to cache.write).
  *
- * NOTE: reasoning tokens are NOT added separately. For Anthropic extended thinking,
- * outputTokens already includes reasoning (the AI SDK maps output_tokens which
- * covers both visible output and thinking tokens). Adding reasoning separately
- * would double-count. This matches OpenCode's own compaction formula
- * (session/compaction.ts isOverflow: input + output + cache.read + cache.write).
+ * NOTE (CP-ICM-reasoning-token-overflow-accounting): `count` here is deliberately the
+ * reasoning-EXCLUSIVE quantity D (= input + cache.read + cache.write + output). opencode's stored
+ * `tokens.output` is ALREADY reasoning-exclusive — getUsage() stores safe(outputTokens −
+ * reasoningTokens) and keeps `reasoning` separate (opencode PR #21047) — so D is what the TUI
+ * display and the management thresholds are calibrated on, and it must stay that way. The step's
+ * reasoning IS replayed into the next request, so it is captured separately in
+ * state.contextAwareness.overflowReasoningCarry and added back ONLY inside the overflow projection
+ * (overflow-protection.ts), the sole consumer that needs the true next-request size. (The earlier
+ * eecf68a rationale — "outputTokens already includes reasoning, so adding it double-counts" — was
+ * false: the stored value already has reasoning subtracted, so the prior `+ reasoning` was a
+ * correct compensation that eecf68a wrongly removed.)
  */
 export function updateContextUsage(
     state: SessionState,
@@ -136,17 +146,21 @@ export function updateContextUsage(
         if (msg.info.role !== "assistant") continue
 
         const assistantInfo = msg.info as any
-        // MUST use output > 0, NOT input > 0. Anthropic's input excludes cached tokens
-        // and can be 0 with efficient caching, causing scan to skip recent messages.
-        if (assistantInfo.tokens?.output != null && assistantInfo.tokens.output > 0) {
-            const inputTokens = assistantInfo.tokens.input
+        // Widened predicate (§2.6): select the last assistant with a genuine tokenized reading —
+        // output > 0 OR reasoning > 0. MUST NOT use input > 0 (Anthropic's input excludes cached
+        // tokens and can be 0 with efficient caching). A completed reasoning-only step (stored
+        // output = outputTokens − reasoning = 0, reasoning > 0) is a valid omitted-reasoning source
+        // and must not be skipped.
+        if (hasTokenizedAssistantUsage(assistantInfo.tokens)) {
+            const inputTokens = assistantInfo.tokens?.input ?? 0
             const cacheRead = assistantInfo.tokens?.cache?.read ?? 0
             const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0
             const outputTokens = assistantInfo.tokens?.output ?? 0
             const reasoning = assistantInfo.tokens?.reasoning ?? 0
-            // outputTokens already includes reasoning for Anthropic extended thinking
-            // (AI SDK: outputTokens = output_tokens which covers visible + thinking).
-            // Do NOT add reasoning separately — that double-counts.
+            // count is the reasoning-EXCLUSIVE base D (§2.1). opencode's stored tokens.output is
+            // already reasoning-exclusive (getUsage subtracts reasoning; PR #21047), so D matches
+            // the TUI + thresholds. The exact reasoning is captured in overflowReasoningCarry below
+            // and added back ONLY in the overflow projection — never here.
             let count = inputTokens + cacheRead + cacheWrite + outputTokens
 
             // Capture previous token count for accumulation delta (before writeback guard)
@@ -194,6 +208,23 @@ export function updateContextUsage(
                 state.contextAwareness.lastTokenCount = count // EFFECTIVE — never the stale raw
                 state.contextAwareness.lastUsagePct = displayPct
                 state.contextAwareness.postManagementBaseline = resolved.newBaseline
+                // CP-ICM-reasoning-token-overflow-accounting (§2.3): update the overflow carry with
+                // provenance. RELEASE adopts the strictly-post-anchor scan message as a genuine
+                // clean total, so the carry becomes THAT message's own reasoning (= `reasoning`).
+                // HOLD/RECONCILE keeps the base missing BOTH R_prev (the baseline's source reading)
+                // AND R_anchor (the management anchor's own reasoning), so carry = R_prev (the
+                // baseline's carry, read `?? 0` defensively for a legacy/unpopulated baseline — M2c)
+                // + the anchor's reasoning looked up BY ID (correct even after an R2 reconcile
+                // advances anchorCreatedAt while retaining anchorMessageId). R2 passes the carry
+                // through unchanged — post-anchor growth folds into baselineCount; the carry stays
+                // disjoint.
+                if (resolved.released) {
+                    state.contextAwareness.overflowReasoningCarry = reasoning
+                } else {
+                    state.contextAwareness.overflowReasoningCarry =
+                        (baseline.overflowReasoningCarry ?? 0) +
+                        getAssistantReasoningTokens(messages, baseline.anchorMessageId)
+                }
                 if (resolved.reconciled && resolved.newBaseline) {
                     // R2: refresh the paired display % on the rolled-forward baseline (the pure
                     // resolve cannot compute getDisplayCeiling) and persist the new anchor/count.
@@ -220,6 +251,9 @@ export function updateContextUsage(
                 // No active baseline — normal clean path (identical to the prior else branch).
                 state.contextAwareness.lastTokenCount = count
                 state.contextAwareness.lastUsagePct = displayPct // What the model sees
+                // CP-ICM-reasoning-token-overflow-accounting (§2.2 clean path): the carry is the
+                // selected assistant's own reasoning — exactly the reasoning absent from D.
+                state.contextAwareness.overflowReasoningCarry = reasoning
                 ranCleanTotal = true
             }
 
@@ -563,13 +597,19 @@ export function updateContextUsage(
                 tkCacheWrite: cacheWrite,
                 tkOutput: outputTokens,
                 tkReasoning: reasoning,
+                // CP-ICM-reasoning-token-overflow-accounting: the reasoning-exclusive D above
+                // (count) plus the carry the overflow projection adds back — log both for
+                // verifiability. reasoningInclusiveTokens = O = D + R.
+                overflowReasoningCarry: state.contextAwareness.overflowReasoningCarry,
+                reasoningInclusiveTokens:
+                    count + state.contextAwareness.overflowReasoningCarry,
             })
             return
         }
     }
 }
 
-function preflightOverflowAccounting(
+export function preflightOverflowAccounting(
     state: SessionState,
     config: PluginConfig,
     logger: Logger,
@@ -584,16 +624,23 @@ function preflightOverflowAccounting(
         if (msg.info.role !== "assistant") continue
 
         const assistantInfo = msg.info as any
-        if (assistantInfo.tokens?.output == null || assistantInfo.tokens.output <= 0) continue
+        // Widened predicate (§2.6/§2.7): output > 0 OR reasoning > 0 — the reasoning-only step is a
+        // valid omitted-reasoning source in overflow-only mode too.
+        if (!hasTokenizedAssistantUsage(assistantInfo.tokens)) continue
 
-        const inputTokens = assistantInfo.tokens.input ?? 0
+        const inputTokens = assistantInfo.tokens?.input ?? 0
         const cacheRead = assistantInfo.tokens?.cache?.read ?? 0
         const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0
         const outputTokens = assistantInfo.tokens?.output ?? 0
+        const reasoning = assistantInfo.tokens?.reasoning ?? 0
+        // Reasoning-EXCLUSIVE base D (§2.1). This overflow-only preflight has no sticky baseline
+        // (§2.7), so the carry is simply this reading's own reasoning (clean path); a one-site fix
+        // would silently leave overflow-only mode under-projecting reasoning.
         const count = inputTokens + cacheRead + cacheWrite + outputTokens
         const displayCeiling = getDisplayCeiling(state)
 
         state.contextAwareness.lastTokenCount = count
+        state.contextAwareness.overflowReasoningCarry = reasoning
         state.contextAwareness.lastUsagePct =
             displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null
         if (state.contextAwareness.usableCapacity == null) {
@@ -606,6 +653,8 @@ function preflightOverflowAccounting(
             count,
             usagePct: state.contextAwareness.lastUsagePct,
             usableCapacity: state.contextAwareness.usableCapacity,
+            overflowReasoningCarry: reasoning,
+            reasoningInclusiveTokens: count + reasoning,
         })
         return
     }

@@ -78,6 +78,7 @@ export function createSessionState(): SessionState {
         contextAwareness: {
             lastTokenCount: null,
             lastUsagePct: null,
+            overflowReasoningCarry: 0,
             activated: false,
             criticalActive: false,
             managementPhaseActive: false,
@@ -177,6 +178,7 @@ export function resetSessionState(state: SessionState): void {
     state.contextAwareness = {
         lastTokenCount: null,
         lastUsagePct: null,
+        overflowReasoningCarry: 0,
         activated: false,
         criticalActive: false,
         managementPhaseActive: false,
@@ -336,16 +338,36 @@ export async function restoreFromPersistence(
     // transform (MED-2 flag) since restore has no message array here.
     if (persisted.contextAwareness?.postManagementBaseline?.active) {
         const pb = persisted.contextAwareness.postManagementBaseline
-        state.contextAwareness.postManagementBaseline = {
-            active: true,
-            baselineCount: pb.baselineCount,
-            baselineUsagePct: pb.baselineUsagePct,
-            anchorMessageId: pb.anchorMessageId,
-            anchorCreatedAt: pb.anchorCreatedAt,
+        // CP-ICM-reasoning-token-overflow-accounting (§2.3 / C10): the baseline's
+        // overflowReasoningCarry is the ONLY provenance for R_prev (the reasoning absent from the
+        // baseline's source reading) across a resume/restart. A pre-CP baseline (PERSISTED_VERSION
+        // <= 2, or a fork of one) carries no such field, so R_prev is UNRECOVERABLE. Seeding the
+        // carry to 0 would supply only the anchor's later reasoning and silently drop R_prev
+        // (5-30K) → the first held request under-projects → crash. FAIL-SAFE: discard the stale
+        // baseline (do NOT default the carry to 0). The next clean scan then reads a raw —
+        // possibly stale-high but conservatively SAFE (over-projecting) — reading, and the
+        // discriminator re-arms a fresh, carry-bearing baseline on the next management op.
+        if (typeof pb.overflowReasoningCarry !== "number") {
+            state.contextAwareness.postManagementBaseline = null
+            state.contextAwareness.overflowReasoningCarry = 0
+            // Uniform one-shot handling/logging (baseline already null → validate is a no-op clear).
+            state.postManagementBaselineNeedsValidation = true
+        } else {
+            state.contextAwareness.postManagementBaseline = {
+                active: true,
+                baselineCount: pb.baselineCount,
+                baselineUsagePct: pb.baselineUsagePct,
+                anchorMessageId: pb.anchorMessageId,
+                anchorCreatedAt: pb.anchorCreatedAt,
+                overflowReasoningCarry: pb.overflowReasoningCarry,
+            }
+            state.contextAwareness.lastTokenCount = pb.baselineCount
+            state.contextAwareness.lastUsagePct = pb.baselineUsagePct
+            // Seed the live carry from the baseline's field (present — including a 0 written by
+            // this build), rehydrating the normal regime (lastTokenCount + carry = overflow base).
+            state.contextAwareness.overflowReasoningCarry = pb.overflowReasoningCarry
+            state.postManagementBaselineNeedsValidation = true
         }
-        state.contextAwareness.lastTokenCount = pb.baselineCount
-        state.contextAwareness.lastUsagePct = pb.baselineUsagePct
-        state.postManagementBaselineNeedsValidation = true
     }
     state.overflowWithheldCallIds = new Set(persisted.overflowWithheldCallIds ?? [])
     state.overflowWithheldOutputs = new Map(

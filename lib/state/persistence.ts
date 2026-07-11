@@ -39,6 +39,10 @@ export interface PersistedPostManagementBaseline {
     baselineUsagePct: number
     anchorMessageId: string
     anchorCreatedAt: number
+    /** CP-ICM-reasoning-token-overflow-accounting (§2.3): persisted R_prev provenance. OPTIONAL —
+     *  ABSENCE at restore is the legacy (PERSISTED_VERSION <= 2) signal that triggers the fail-safe
+     *  baseline discard (state.ts restore), NOT a `?? 0` default. */
+    overflowReasoningCarry?: number
 }
 
 export interface PersistedContextAwareness {
@@ -99,8 +103,11 @@ export interface PersistedSessionState {
 }
 
 /** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
- *  in a way that needs migration logic beyond per-field presence guards. */
-export const PERSISTED_VERSION = 2
+ *  in a way that needs migration logic beyond per-field presence guards.
+ *  v3 (CP-ICM-reasoning-token-overflow-accounting): adds
+ *  postManagementBaseline.overflowReasoningCarry; its ABSENCE in a v2 file drives the §2.3
+ *  fail-safe baseline discard on restore. */
+export const PERSISTED_VERSION = 3
 
 const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
@@ -218,6 +225,12 @@ export function snapshotPersistedSessionState(
                               sessionState.contextAwareness.postManagementBaseline.anchorMessageId,
                           anchorCreatedAt:
                               sessionState.contextAwareness.postManagementBaseline.anchorCreatedAt,
+                          // CP-ICM-reasoning-token-overflow-accounting (§2.3): persist R_prev with
+                          // the baseline (v3). A round-trip rehydrates it; its absence in a v2 file
+                          // is the legacy signal for the restore fail-safe.
+                          overflowReasoningCarry:
+                              sessionState.contextAwareness.postManagementBaseline
+                                  .overflowReasoningCarry,
                       },
                   }
                 : {}),

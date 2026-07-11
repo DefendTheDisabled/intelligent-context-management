@@ -2,6 +2,11 @@ import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
 import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
+// CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
+// ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
+// import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
+// NOT the encode-time try/catch below.
+import { encode as encodeO200k } from "gpt-tokenizer/encoding/o200k_base"
 import { getLastUserMessage, isMessageCompacted } from "./shared-utils"
 import {
     REMOVED_TOOL_OUTPUT_REPLACEMENT,
@@ -10,22 +15,34 @@ import {
 } from "./messages/apply-management"
 
 /**
- * Get current token usage from the last assistant message.
- * Returns total tokens (input + output + reasoning + cache).
+ * True when an assistant message carries a genuine tokenized reading — output tokens OR reasoning
+ * tokens (CP-ICM-reasoning-token-overflow-accounting §2.6). Widens the former `output > 0`-only
+ * backward-scan predicate so a completed REASONING-ONLY step (stored `output = outputTokens −
+ * reasoning = 0` while `reasoning > 0`) is still a selectable omitted-reasoning source. Shared by
+ * every backward assistant scan (updateContextUsage, preflightOverflowAccounting,
+ * findLastTokenizedAssistantIndex, and the /icm context diagnostic scan) so they stay in lockstep.
+ * Scoped to a one-invariant predicate — it owns NO arithmetic/provenance, so it does not broaden
+ * blast radius.
  */
-export function getCurrentTokenUsage(messages: WithParts[]): number {
+export function hasTokenizedAssistantUsage(
+    tokens: { output?: number | null; reasoning?: number | null } | undefined | null,
+): boolean {
+    return (tokens?.output ?? 0) > 0 || (tokens?.reasoning ?? 0) > 0
+}
+
+/**
+ * Return the exact reasoning tokens (R) opencode reported for the assistant message with the given
+ * id, or 0 if that id is absent / not an assistant / carries no reasoning
+ * (CP-ICM-reasoning-token-overflow-accounting §2.3). Used to resolve the sticky-baseline anchor's
+ * own reasoning (R_anchor) BY ID — correct even after an R2 reconcile advances anchorCreatedAt
+ * while retaining anchorMessageId.
+ */
+export function getAssistantReasoningTokens(messages: WithParts[], id: string): number {
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
-        if (msg.info.role === "assistant") {
-            const assistantInfo = msg.info as AssistantMessage
-            if (assistantInfo.tokens?.output > 0) {
-                const input = assistantInfo.tokens?.input || 0
-                const output = assistantInfo.tokens?.output || 0
-                const reasoning = assistantInfo.tokens?.reasoning || 0
-                const cacheRead = assistantInfo.tokens?.cache?.read || 0
-                const cacheWrite = assistantInfo.tokens?.cache?.write || 0
-                return input + output + reasoning + cacheRead + cacheWrite
-            }
+        if (msg.info.id === id && msg.info.role === "assistant") {
+            const tokens = (msg.info as AssistantMessage).tokens
+            return tokens?.reasoning ?? 0
         }
     }
     return 0
@@ -72,6 +89,98 @@ export function countTokens(text: string): number {
 export function estimateTokensBatch(texts: string[]): number {
     if (texts.length === 0) return 0
     return countTokens(texts.join(" "))
+}
+
+// ============================================================================
+// CP-ICM-reasoning-token-overflow-accounting §8 — provider-accurate tokenization
+// (OVERFLOW PATH ONLY). These NEVER touch the shared countTokens/estimateTokensBatch
+// above, which stay Claude-2 for display/management/the toolParameters cache — the
+// byte-identical-shared-counts guarantee (T5). The overflow path re-tokenizes live
+// content every step and reads no cache, so swapping the tokenizer here is cache-safe.
+// ============================================================================
+
+/** Overflow-scoped token counter. `kind` is a stable label recorded in the overflow log
+ *  (`o200k` / `claude2x<factor>` / `bytelen` / `claude2`) so the tokenizer choice is verifiable. */
+export interface OverflowTokenCounter {
+    count(text: string): number
+    countBatch(texts: string[]): number
+    kind: string
+}
+
+/** Default Claude-2→current-Claude correction factor (§8/DD-5a); resolved `?? 1.35` at use. */
+export const DEFAULT_ANTHROPIC_TOKEN_FACTOR = 1.35
+
+/**
+ * o200k token count with an ENCODE-time fallback to a conservative UTF-8 byte-length upper bound
+ * (§8.4). NOT `Math.round(len/4)`, which UNDER-counts dense/numeric text and would reintroduce the
+ * under-projection this CP removes. Byte length is a true upper bound on any BPE token count
+ * (every token consumes >= 1 UTF-8 byte), so the fallback can only over-project (early, recoverable
+ * withholding). Import-time subpath failure is covered separately by the smoke test.
+ */
+function countO200k(text: string): number {
+    if (!text) return 0
+    try {
+        return encodeO200k(text).length
+    } catch {
+        return Buffer.byteLength(text, "utf8")
+    }
+}
+
+const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "utf8") : 0)
+
+/**
+ * Resolve the OVERFLOW-ONLY token counter for the active model (§8.3). Deterministic from
+ * (modelId, anthropicTokenFactor), so independent resolution at the two overflow entries yields the
+ * identical counter. Routing prefers stable `modelId` patterns over `providerId` (which varies with
+ * the user's provider config):
+ *   - GPT-5.6 / codex / o-series  → o200k, used DIRECTLY (exactness is the goal — we deliberately
+ *                                   drop the accidental Claude-2 over-count cushion for GPT).
+ *   - `claude`                    → ceil(claude2 × factor). No accurate local Claude-3/4/5 tokenizer
+ *                                   exists, so a conservative over-count factor biases SAFE.
+ *   - present but UNRECOGNIZED    → Buffer.byteLength — a conservative upper bound that over-projects,
+ *                                   never under-projects (§8.3). Also the safe fail-open if a real
+ *                                   GPT/codex id ever fails the pattern match (the one live-pin residual).
+ *   - ABSENT modelId (undefined/"") → shared Claude-2 as-is (pre-§8 parity). A real session always
+ *                                   carries a model, so this is the test/pathological path only; it
+ *                                   keeps model-less callers byte-identical to pre-§8 (T4 parity).
+ *
+ * NOTE (spec resolution): CP §8.3/T5 say "unknown → bytelen" while T4 says "unknown → Claude-2 as-is,
+ * parity with pre-§8 counts" — a genuine contradiction. This splits the two readings by presence:
+ * a PRESENT-but-unrecognized model over-projects (bytelen, §8.3/T5 safety); an ABSENT model keeps
+ * Claude-2 parity (T4). No production impact (real sessions always have a model); flagged for review.
+ */
+export function resolveOverflowTokenCounter(params: {
+    providerId?: string
+    modelId?: string
+    anthropicTokenFactor?: number
+}): OverflowTokenCounter {
+    const factor = params.anthropicTokenFactor ?? DEFAULT_ANTHROPIC_TOKEN_FACTOR
+    const model = (params.modelId ?? "").toLowerCase().trim()
+
+    if (model === "") {
+        return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
+    }
+    // GPT-5.6 / codex / o-series. `o[0-9]` anchored to a non-letter boundary so it matches "o1"/
+    // "o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id collides).
+    if (/gpt-5|codex|(?:^|[^a-z])o[0-9]/.test(model)) {
+        return {
+            count: countO200k,
+            countBatch: (texts) => (texts.length === 0 ? 0 : countO200k(texts.join(" "))),
+            kind: "o200k",
+        }
+    }
+    if (model.includes("claude")) {
+        return {
+            count: (text) => Math.ceil(countTokens(text) * factor),
+            countBatch: (texts) => Math.ceil(estimateTokensBatch(texts) * factor),
+            kind: `claude2x${factor}`,
+        }
+    }
+    return {
+        count: byteLength,
+        countBatch: (texts) => (texts.length === 0 ? 0 : byteLength(texts.join(" "))),
+        kind: "bytelen",
+    }
 }
 
 export function extractToolContent(part: any): string[] {

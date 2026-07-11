@@ -55,6 +55,7 @@ describe("resolvePostManagementUsage", () => {
         baselineUsagePct: 77,
         anchorMessageId: "msg_A2",
         anchorCreatedAt: 1000,
+        overflowReasoningCarry: 0,
     }
 
     const defaults: ResolvePostManagementInput = {
@@ -232,6 +233,7 @@ describe("armPostManagementBaseline", () => {
             baselineUsagePct: 50,
             anchorMessageId: "OLD",
             anchorCreatedAt: 100,
+            overflowReasoningCarry: 0,
         }
         // new op with NO assistant message to anchor on (rung 4)
         armPostManagementBaseline(state, [user("msg_u1", 200)] as any, 120_000, 12)
@@ -302,6 +304,7 @@ describe("estimatePostAnchorGrowth", () => {
         baselineUsagePct: 50,
         anchorMessageId: "msg_anchor",
         anchorCreatedAt: 1000,
+        overflowReasoningCarry: 0,
     }
 
     it("counts strictly-post-anchor content, excludes at-or-before-anchor", () => {
@@ -430,6 +433,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             baselineUsagePct: Math.round((baselineCount / 1_000_000) * 100),
             anchorMessageId: anchorId,
             anchorCreatedAt,
+            overflowReasoningCarry: 0,
         }
         return s
     }
@@ -640,6 +644,7 @@ describe("validateRestoredBaseline (MED-2 consume)", () => {
             baselineUsagePct: 77,
             anchorMessageId: anchorId,
             anchorCreatedAt: 1_000,
+            overflowReasoningCarry: 0,
         }
         s.postManagementBaselineNeedsValidation = true
         return s

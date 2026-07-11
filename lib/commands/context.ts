@@ -30,7 +30,10 @@
  *               - Any estimation errors
  *
  *   TOTAL  = input + output + reasoning + cache.read + cache.write
- *            Matches opencode's UI display.
+ *            Provider total (incl. reasoning); OpenCode TUI excludes current-response reasoning.
+ *            (This diagnostic is intentionally reasoning-INCLUSIVE; the model-facing status line
+ *            and management thresholds use the reasoning-EXCLUSIVE D — CP-ICM-reasoning-token-
+ *            overflow-accounting §2.9.)
  *
  * WHY ASSISTANT IS THE RESIDUAL:
  *   If reasoning tokens persist in context (model-dependent), they semantically
@@ -43,7 +46,7 @@ import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageCompacted } from "../shared-utils"
 import { isIgnoredUserMessage } from "../messages/utils"
-import { countTokens, getCurrentParams } from "../token-utils"
+import { countTokens, getCurrentParams, hasTokenizedAssistantUsage } from "../token-utils"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
 export interface ContextCommandContext {
@@ -95,7 +98,9 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
         const msg = messages[i]
         if (msg.info.role === "assistant") {
             const assistantInfo = msg.info as AssistantMessage
-            if (assistantInfo.tokens?.output > 0) {
+            // M4: adopt the shared widened predicate (output > 0 OR reasoning > 0) so this
+            // diagnostic scan stays consistent with the producers/projection (diagnostic-only).
+            if (hasTokenizedAssistantUsage(assistantInfo.tokens)) {
                 lastAssistant = assistantInfo
                 break
             }

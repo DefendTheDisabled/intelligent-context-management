@@ -111,6 +111,9 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // cleared at reset completion — that would erase the reset op's own fresh post-op baseline.
     state.contextAwareness.postManagementBaseline = null
     state.postManagementBaselineNeedsValidation = false // uniform with resetOnCompaction (clears both)
+    // CP-ICM-reasoning-token-overflow-accounting (M3): clear the paired carry alongside the nulled
+    // baseline, else the live carry orphans and leaks into the next projection as phantom reasoning.
+    state.contextAwareness.overflowReasoningCarry = 0
 
     // Step 3: Close assessment if active
     if (state.assessmentCheckpointActive) {

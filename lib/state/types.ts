@@ -127,6 +127,11 @@ export interface PostManagementBaseline {
     anchorMessageId: string
     /** Its time.created — primary recency discriminator (§2.2) + growth filter (§2.3). */
     anchorCreatedAt: number
+    /** CP-ICM-reasoning-token-overflow-accounting (§2.3): the exact reasoning (R_prev) absent
+     *  from the baseline's SOURCE reading, captured at arm from state.overflowReasoningCarry.
+     *  Provenance-carried so a HOLD can restore R_prev + the anchor's own R_anchor (which the
+     *  sticky-baseline growth math structurally cannot recover). Persisted with the baseline. */
+    overflowReasoningCarry: number
     /** OPTIONAL telemetry: raw mgmt-step tokens seen while holding; never a discriminator. */
     staleRefDebug?: number
 }
@@ -162,8 +167,17 @@ export interface OverflowWarning {
 }
 
 export interface ContextAwareness {
+    /** Reasoning-EXCLUSIVE authoritative base (D = input+output+cache.read+cache.write). Pairs
+     *  with overflowReasoningCarry (CP-ICM-reasoning-token-overflow-accounting): the overflow
+     *  projection base is lastTokenCount + overflowReasoningCarry. Display/thresholds/accumulation
+     *  consume lastTokenCount alone (reasoning-exclusive, TUI-compatible). */
     lastTokenCount: number | null
     lastUsagePct: number | null
+    /** CP-ICM-reasoning-token-overflow-accounting (§2.1/§2.3): EXACTLY the reasoning (R) absent
+     *  from lastTokenCount — no more, no less. Consumed ONLY by the overflow projection (added as
+     *  its own component). Normal regime: R for the current reading. Post-overflow-writeback
+     *  transient: 0 (the written count already includes reasoning — §2.4). */
+    overflowReasoningCarry: number
     activated: boolean
     criticalActive: boolean
     managementPhaseActive: boolean

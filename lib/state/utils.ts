@@ -77,6 +77,10 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // are invalid. Clear the baseline + its (now-moot) deferred-validation flag.
     state.contextAwareness.postManagementBaseline = null
     state.postManagementBaselineNeedsValidation = false
+    // CP-ICM-reasoning-token-overflow-accounting (M3): every baseline-null path clears the paired
+    // carry, else a live carry orphans against the nulled baseline and leaks into the next
+    // projection as phantom reasoning. The next clean scan re-establishes it from the reading.
+    state.contextAwareness.overflowReasoningCarry = 0
     state.stepsSinceManagement = 0
     state.cooldownPending = false
     state.lastUserMessageId = null

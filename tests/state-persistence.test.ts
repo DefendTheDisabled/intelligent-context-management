@@ -528,7 +528,7 @@ describe("overflow withholding persistence (CP-ICM-overflow-protection M-3)", ()
         assert.equal(await saveSessionState(s, noopLogger), true)
 
         const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "overflow-roundtrip.json"), "utf-8"))
-        assert.equal(raw.persistedVersion, 2)
+        assert.equal(raw.persistedVersion, 3)
         assert.deepEqual(raw.overflowWithheldCallIds, ["call-read", "call-bash"])
         assert.equal(raw.overflowWithheldOutputs["call-read"].tool, "read")
         assert.equal(
@@ -716,7 +716,7 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         assert.equal(await saveSessionState(r, noopLogger), true)
 
         const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "v0-migrate.json"), "utf-8"))
-        assert.equal(raw.persistedVersion, 2, "stamped v2")
+        assert.equal(raw.persistedVersion, 3, "stamped v3")
         assert.equal("accumulationCounter" in raw, false, "legacy accumulationCounter dropped")
         assert.equal("messageRefs" in raw, false, "legacy messageRefs dropped")
         assert.equal(raw.accumulationAnchor, 7_000, "anchor written")
@@ -779,6 +779,7 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
             baselineUsagePct: 77,
             anchorMessageId: "A2",
             anchorCreatedAt: 12_345,
+            overflowReasoningCarry: 18_500,
         }
         assert.equal(await saveSessionState(s, noopLogger), true)
 
@@ -791,6 +792,14 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
         assert.equal(b.baselineUsagePct, 77)
         assert.equal(b.anchorMessageId, "A2")
         assert.equal(b.anchorCreatedAt, 12_345)
+        // C10 (CP-ICM-reasoning-token-overflow-accounting §2.3): the carry round-trips on the
+        // baseline AND seeds the live carry, rehydrating the normal regime after resume.
+        assert.equal(b.overflowReasoningCarry, 18_500, "carry round-trips on the baseline")
+        assert.equal(
+            r.contextAwareness.overflowReasoningCarry,
+            18_500,
+            "live carry seeded from the restored baseline",
+        )
         // provisional seed so a resume mid-hold doesn't momentarily expose a stale scan
         assert.equal(r.contextAwareness.lastTokenCount, 771_000)
         assert.equal(r.contextAwareness.lastUsagePct, 77)
@@ -810,6 +819,51 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
         await restoreFromPersistence(r, "pmb-absent", noopLogger)
         assert.equal(r.contextAwareness.postManagementBaseline, null)
         assert.equal(r.postManagementBaselineNeedsValidation, false)
+    })
+
+    // C10 negative half (CP-ICM-reasoning-token-overflow-accounting §2.3): a PRE-CP (v2) active
+    // baseline carries no overflowReasoningCarry, so R_prev is unrecoverable. Seeding 0 would drop
+    // R_prev (5-30K) → first held request under-projects → crash. FAIL-SAFE: discard the baseline,
+    // clear the paired carry, flag one-shot validation. Do NOT seed lastTokenCount from it.
+    it("legacy baseline WITHOUT overflowReasoningCarry → FAIL-SAFE discarded (carry not defaulted)", async () => {
+        await writeRawSessionFile("pmb-legacy-nocarry", {
+            manage: { toolIds: [], messageIds: [] },
+            compressSummaries: [],
+            stats: { manageTokenCounter: 0, totalManageTokens: 0 },
+            contextAwareness: {
+                activated: true,
+                managementCycleCount: 0,
+                postManagementBaseline: {
+                    active: true,
+                    baselineCount: 771_000,
+                    baselineUsagePct: 77,
+                    anchorMessageId: "A2",
+                    anchorCreatedAt: 12_345,
+                    // NO overflowReasoningCarry — the legacy v2 shape
+                },
+            },
+            persistedVersion: 2,
+            lastUpdated: new Date().toISOString(),
+        })
+
+        const r = createSessionState()
+        await restoreFromPersistence(r, "pmb-legacy-nocarry", noopLogger)
+        assert.equal(
+            r.contextAwareness.postManagementBaseline,
+            null,
+            "legacy baseline without the field is discarded, not rehydrated",
+        )
+        assert.equal(
+            r.contextAwareness.overflowReasoningCarry,
+            0,
+            "paired carry cleared to 0 (NOT a defaulted live carry that drops R_prev)",
+        )
+        assert.equal(r.postManagementBaselineNeedsValidation, true, "uniform one-shot handling flag set")
+        assert.equal(
+            r.contextAwareness.lastTokenCount,
+            null,
+            "the discarded baseline is NOT seeded into lastTokenCount — next clean scan reads raw (safe)",
+        )
     })
 })
 
@@ -831,6 +885,7 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             baselineUsagePct: 77,
             anchorMessageId: "A2",
             anchorCreatedAt: 5_000,
+            overflowReasoningCarry: 0,
         }
         // The tool's relocated direct save (now AFTER arming) — one snapshot of both.
         assert.equal(await saveSessionState(s, noopLogger), true)

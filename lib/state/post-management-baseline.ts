@@ -78,6 +78,12 @@ export function validateRestoredBaseline(state: SessionState, messages: WithPart
     let cleared = false
     if (pmb && pmb.active && findMessageIndex(messages, pmb.anchorMessageId) === -1) {
         state.contextAwareness.postManagementBaseline = null
+        // CP-ICM-reasoning-token-overflow-accounting (M3): clear the paired carry so it does not
+        // orphan against the nulled baseline, and mark persist-pending so the flush writes the
+        // nulled baseline + zeroed carry to disk — else a subsequent resume re-rehydrates the stale
+        // on-disk baseline (this anchor-absent path did not previously flush).
+        state.contextAwareness.overflowReasoningCarry = 0
+        markPersistPending(state, "baseline-restore-invalidated")
         cleared = true
     }
     state.postManagementBaselineNeedsValidation = false
@@ -123,6 +129,11 @@ export function armPostManagementBaseline(
         baselineUsagePct: approxNewPct,
         anchorMessageId: anchor.info.id,
         anchorCreatedAt: anchor.info.time.created,
+        // CP-ICM-reasoning-token-overflow-accounting (§2.3 Arm): capture R_prev — the reasoning
+        // absent from this baseline's SOURCE reading — from the live carry. It travels WITH the
+        // baseline so a HOLD can restore R_prev (the sticky-baseline growth math cannot). A repeat
+        // management before RELEASE copies the already-accumulated carry, so reasoning can't fall out.
+        overflowReasoningCarry: state.contextAwareness.overflowReasoningCarry,
     }
     markPersistPending(state, "post-management-baseline")
 }
@@ -132,7 +143,8 @@ export function armPostManagementBaseline(
  * Post-anchor content is un-managed by construction (any management re-arms the baseline with a
  * fresh anchor), so summing it raw is correct even though updateContextUsage runs before
  * applyManagement() in the transform. Excludes ICM synthetic / ignored user messages and compacted
- * messages. MUST NOT call getCurrentTokenUsage() (the same fragile `output > 0` scan).
+ * messages. Growth is RANGE-derived (strictly-post-anchor content summed directly), deliberately
+ * independent of any backward `output > 0` token scan.
  */
 export function estimatePostAnchorGrowth(
     state: SessionState,

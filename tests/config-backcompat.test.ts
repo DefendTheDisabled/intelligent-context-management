@@ -162,4 +162,46 @@ describe("overflowProtection config", () => {
         assert.equal(getDefaultReachBackstopPct(450_000), 0.65)
         assert.equal(getDefaultReachBackstopPct(500_000), 0.75)
     })
+
+    // CP-ICM-reasoning-token-overflow-accounting §8/DD-5a — anthropicTokenFactor config knob.
+    it("accepts anthropicTokenFactor as a valid config key", () => {
+        const invalid = getInvalidConfigKeys({
+            contextAwareness: { overflowProtection: { anthropicTokenFactor: 1.5 } },
+        })
+        assert.deepEqual(invalid, [])
+    })
+
+    it("accepts valid anthropicTokenFactor values in [1, 4]", () => {
+        for (const anthropicTokenFactor of [1, 1.35, 2, 4]) {
+            const errs = validateConfigTypes({
+                contextAwareness: { overflowProtection: { anthropicTokenFactor } },
+            })
+            assert.equal(
+                errs.filter((e) => e.key.includes("anthropicTokenFactor")).length,
+                0,
+                `${anthropicTokenFactor} accepted`,
+            )
+        }
+    })
+
+    it("rejects anthropicTokenFactor < 1, > 4, non-finite, or non-number (stricter than reachBackstopPct)", () => {
+        for (const bad of [0.5, 0, 5, Infinity, NaN, "big"]) {
+            const errs = validateConfigTypes({
+                contextAwareness: { overflowProtection: { anthropicTokenFactor: bad as any } },
+            })
+            assert.ok(
+                errs.some((e) => e.key === "contextAwareness.overflowProtection.anthropicTokenFactor"),
+                `${String(bad)} rejected`,
+            )
+        }
+    })
+
+    it("does not add anthropicTokenFactor to the default config (optional, resolved ?? 1.35 at use)", () => {
+        const cfg = deepCloneConfig(defaultConfig)
+        assert.equal(
+            "anthropicTokenFactor" in cfg.contextAwareness.overflowProtection,
+            false,
+            "not present in defaults — mirrors reachBackstopPct",
+        )
+    })
 })
