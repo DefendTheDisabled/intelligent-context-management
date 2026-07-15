@@ -159,7 +159,7 @@ export interface OverflowProjectionSnapshot {
 }
 
 export interface OverflowWarning {
-    kind: "prevention-failed" | "attachment-overflow"
+    kind: "prevention-failed"
     message: string
 }
 

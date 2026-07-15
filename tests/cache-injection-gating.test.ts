@@ -170,7 +170,7 @@ function inLoopMessages(): any[] {
 
 const STATUS = /\[context:/
 const WARNING_PREVENTION_FAILED =
-    "[ICM] Overflow protection could not reduce this request below the model input limit; the non-withholdable content alone exceeds it."
+    "[ICM] Overflow protection still projects this request above the model input limit after available withholding; the next request may fail."
 const WARNING_COMPACTION_ON =
     "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
 const bigOutput = (words: number) => "overflow output ".repeat(words)
@@ -893,6 +893,26 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
             makeAssistantWithTokens("a1", 20_000),
         ])
         assert.deepEqual(quietPrompts, [], "non-prevention-failed/no-overflow emits no warning")
+    })
+
+    it("does not emit a false overflow warning for a huge PNG data URL in an otherwise-safe request", async () => {
+        const state = warningState(32_000)
+        const config = quietConfig()
+        const imageUser = makeUserMessage("u-image")
+        imageUser.parts.push({
+            type: "file",
+            mime: "image/png",
+            filename: "large.png",
+            url: `data:image/png;base64,${"QUJD".repeat(125_000)}`,
+        })
+        const prompts = await runTransform(state, config, [
+            makeUserMessage("u-old"),
+            makeAssistantWithTokens("a-anchor", 32_000),
+            imageUser,
+        ])
+
+        assert.deepEqual(prompts, [])
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
 
     it("emits the compaction-on warning once per session, and never when compactionAuto is false", async () => {

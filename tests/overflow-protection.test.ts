@@ -3,7 +3,10 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
-import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
+import {
+    applyOverflowProtection,
+    projectOverflow,
+} from "../lib/messages/overflow-protection.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { getEffectiveInputBoundary } from "../lib/shared-utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
@@ -86,6 +89,22 @@ function userMessage(id = "u1"): any {
     }
 }
 
+function userMessageWithParts(id: string, parts: any[]): any {
+    const message = userMessage(id)
+    message.info.model = { providerID: "openai", modelID: "gpt-5.6" }
+    message.parts = parts
+    return message
+}
+
+function imageFilePart(base64: string, filename = "image.png"): any {
+    return {
+        type: "file",
+        mime: "image/png",
+        filename,
+        url: `data:image/png;base64,${base64}`,
+    }
+}
+
 function toolPart(callID: string, tool: string, output: string, extraState: any = {}): any {
     return {
         type: "tool",
@@ -153,6 +172,7 @@ function injectedText(messages: any[]): string {
 }
 
 const bigOutput = (words: number) => "overflow output ".repeat(words)
+const IMAGE_MEDIA_TOKEN_ALLOWANCE = 16_000
 
 function stagePrune(state: any, callID: string, plannedDelta: number): void {
     stageOperation(state, {
@@ -538,60 +558,354 @@ describe("applyOverflowProtection", () => {
         assert.equal(state.overflowWithheldCallIds.has("call-task"), false)
         assert.doesNotMatch(taskPart.state.output, /ICM withheld/)
         assert.deepEqual(result.warnings.map((w) => w.kind), ["prevention-failed"])
+        assert.equal(
+            result.warnings[0]?.message,
+            "[ICM] Overflow protection still projects this request above the model input limit after available withholding; the next request may fail.",
+        )
+        assert.doesNotMatch(result.warnings[0]?.message ?? "", /non-withholdable content alone/)
     })
 
-    it("returns an attachment-overflow warning when an un-withholdable attachment dominates the breach", () => {
-        const state = makeState(48_000, 50_000)
-        const attachmentPart = toolPart("call-attachment", "read", bigOutput(8_000), {
-            attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
-        })
-        const msgs = messages([attachmentPart])
-
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
-
-        assert.equal(result.outcome, "prevention-failed")
-        assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
-        assert.deepEqual(result.warnings.map((w) => w.kind), [
-            "prevention-failed",
-            "attachment-overflow",
-        ])
-    })
-
-    it("returns an attachment-overflow warning for real media attachments with little text output", () => {
-        const state = makeState(48_000, 50_000)
-        const attachmentPart = toolPart("call-attachment", "read", "", {
-            attachments: [{ type: "file", mime: "image/png", url: "file://image.png" }],
-        })
-        const msgs = messages([attachmentPart])
-
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
-
-        assert.equal(result.outcome, "prevention-failed")
-        assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
-        assert.deepEqual(result.warnings.map((w) => w.kind), [
-            "prevention-failed",
-            "attachment-overflow",
-        ])
-    })
-
-    it("returns an attachment-overflow warning for pre-anchor attachments within reach", () => {
-        const state = makeState(50_500, 50_000)
-        const attachmentPart = toolPart("call-old-attachment", "read", "", {
-            attachments: [{ type: "file", mime: "image/png", url: "file://old-image.png" }],
-        })
+    it("uses a bounded image allowance instead of text-tokenizing a huge PNG data URL", () => {
+        const state = makeState(20_000, 50_000)
+        const hugeBase64 = "QUJD".repeat(125_000)
         const msgs = [
-            userMessage(),
-            assistantMessage("a-old-attachment", [attachmentPart]),
-            assistantWithTokenReading("a-anchor", 50_500),
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 20_000),
+            userMessageWithParts("u-image", [
+                { type: "text", text: "review this image" },
+                imageFilePart(hugeBase64),
+            ]),
+        ]
+
+        const projection = projectOverflow(state, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.ok(projection)
+        assert.equal(projection!.components.imageMediaTokens, IMAGE_MEDIA_TOKEN_ALLOWANCE)
+        assert.ok(projection!.components.postReadingGrowth < 100)
+        assert.ok(projection!.projected < projection!.triggerThreshold)
+        assert.equal(result.triggered, false)
+        assert.deepEqual(result.warnings, [])
+    })
+
+    it("silently ignores a no-action threshold crossing caused only by the image heuristic", () => {
+        const state = makeState(32_000, 50_000)
+        const debugEntries: { message: string; data?: any }[] = []
+        const logger = {
+            ...noopLogger,
+            debug(message: string, data?: any) {
+                debugEntries.push({ message, data })
+            },
+        }
+        const msgs = [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 32_000),
+            userMessageWithParts("u-image", [imageFilePart("QUJD".repeat(125_000))]),
+        ]
+        const projection = projectOverflow(state, makeConfig(), msgs)!
+        const beforeUsagePct = state.contextAwareness.lastUsagePct
+
+        const result = applyOverflowProtection(state, logger, makeConfig(), msgs)
+
+        assert.ok(projection.projected > projection.triggerThreshold)
+        assert.ok(
+            projection.projected - projection.components.imageMediaTokens <=
+                projection.triggerThreshold,
+        )
+        assert.equal(result.triggered, false)
+        assert.equal(result.projectedBefore, projection.projected)
+        assert.deepEqual(result.warnings, [])
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.contextAwareness.lastTokenCount, 32_000)
+        assert.equal(state.contextAwareness.lastUsagePct, beforeUsagePct)
+        assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
+        assert.equal(state.lastOverflowProjection, undefined)
+        assert.equal(state.overflowEventThisStep, false)
+        assert.equal(
+            debugEntries.some((entry) =>
+                entry.message.includes("image heuristic was the sole threshold-crossing component"),
+            ),
+            true,
+        )
+    })
+
+    it("preserves a queue-applied overflow event when image heuristic remains the residual crossing", () => {
+        const state = makeState(32_000, 50_000)
+        state.overflowQueueAppliedThisStep = { opCount: 1, totalDelta: 1_000 }
+        const msgs = [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 32_000),
+            userMessageWithParts("u-image", [imageFilePart("QUJD")]),
         ]
 
         const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
 
-        assert.equal(result.outcome, "prevention-failed")
-        assert.deepEqual(result.warnings.map((w) => w.kind), [
-            "prevention-failed",
-            "attachment-overflow",
+        assert.equal(result.triggered, true)
+        assert.equal(state.overflowEventThisStep, true)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.ok(state.lastOverflowProjection)
+
+        insertManagementContext(state, makeConfig(), noopLogger, msgs)
+        const text = injectedText(msgs)
+        assert.match(text, /Your queued management \(1 operations, ~1K\) was applied first/)
+        assert.match(text, /OVERFLOW-THRESHOLD/)
+    })
+
+    it("makes image projection invariant to base64 transport size", () => {
+        const project = (base64: string) => {
+            const state = makeState(10_000, 100_000)
+            return projectOverflow(state, makeConfig(), [
+                userMessage("u-old"),
+                assistantWithTokenReading("a-anchor", 10_000),
+                userMessageWithParts("u-image", [imageFilePart(base64, "same.png")]),
+            ])!
+        }
+
+        const small = project("QUJD")
+        const huge = project("QUJD".repeat(125_000))
+
+        assert.equal(small.components.imageMediaTokens, IMAGE_MEDIA_TOKEN_ALLOWANCE)
+        assert.equal(huge.components.imageMediaTokens, IMAGE_MEDIA_TOKEN_ALLOWANCE)
+        assert.equal(huge.components.postReadingGrowth, small.components.postReadingGrowth)
+        assert.equal(huge.projected, small.projected)
+
+        const multipleState = makeState(10_000, 100_000)
+        const multiple = projectOverflow(multipleState, makeConfig(), [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 10_000),
+            userMessageWithParts("u-images", [
+                imageFilePart("QUJD", "one.png"),
+                imageFilePart("QUJD", "two.png"),
+                imageFilePart("QUJD", "three.png"),
+            ]),
+        ])!
+        assert.equal(
+            multiple.components.imageMediaTokens,
+            3 * IMAGE_MEDIA_TOKEN_ALLOWANCE,
+        )
+    })
+
+    it("applies the same image allowance to user FileParts and tool-result attachments", () => {
+        const userState = makeState(10_000, 100_000)
+        const userProjection = projectOverflow(userState, makeConfig(), [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 10_000),
+            userMessageWithParts("u-image", [imageFilePart("QUJD", "same.png")]),
+        ])!
+
+        const projectToolImage = (base64: string) => {
+            const toolState = makeState(10_000, 100_000)
+            return projectOverflow(toolState, makeConfig(), [
+                userMessage("u-old"),
+                assistantWithTokenReading("a-anchor", 10_000),
+                assistantMessage("a-tool", [
+                    toolPart("call-image", "read", "Image Size: 1x1", {
+                        attachments: [imageFilePart(base64, "same.png")],
+                    }),
+                ]),
+            ])!
+        }
+        const smallToolProjection = projectToolImage("QUJD")
+        const hugeToolProjection = projectToolImage("QUJD".repeat(125_000))
+
+        assert.equal(
+            userProjection.components.imageMediaTokens,
+            IMAGE_MEDIA_TOKEN_ALLOWANCE,
+        )
+        assert.equal(
+            smallToolProjection.components.imageMediaTokens,
+            IMAGE_MEDIA_TOKEN_ALLOWANCE,
+        )
+        assert.equal(
+            hugeToolProjection.components.imageMediaTokens,
+            IMAGE_MEDIA_TOKEN_ALLOWANCE,
+        )
+        assert.equal(hugeToolProjection.projected, smallToolProjection.projected)
+    })
+
+    it("never sends user or tool image transport payloads through the projection batch counter", () => {
+        const state = makeState(10_000, 100_000)
+        const countedBatches: string[] = []
+        const counter = {
+            kind: "spy",
+            count: (text: string) => text.length,
+            countBatch: (texts: string[]) => {
+                countedBatches.push(...texts)
+                return texts.join(" ").length
+            },
+        }
+        const hugeBase64 = "QUJD".repeat(125_000)
+        const makeMessages = () => [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 10_000),
+            userMessageWithParts("u-image", [imageFilePart(hugeBase64, "user.png")]),
+            assistantMessage("a-tool", [
+                toolPart("call-image", "read", "Image Size: 1x1", {
+                    attachments: [imageFilePart(hugeBase64, "tool.png")],
+                }),
+            ]),
+        ]
+
+        const projection = projectOverflow(state, makeConfig(), makeMessages(), counter)!
+
+        assert.equal(
+            projection.components.imageMediaTokens,
+            2 * IMAGE_MEDIA_TOKEN_ALLOWANCE,
+        )
+        assert.ok(countedBatches.length > 0)
+        assert.equal(countedBatches.some((text) => text.includes("data:image")), false)
+        assert.equal(countedBatches.some((text) => text.includes(hugeBase64)), false)
+        assert.equal(
+            countedBatches.includes('{"type":"image","mime":"image/png","filename":"user.png"}'),
+            true,
+        )
+        assert.equal(
+            countedBatches.includes('{"type":"image","mime":"image/png","filename":"tool.png"}'),
+            true,
+        )
+    })
+
+    it("does not let a large image transport payload hide an older reproducible read from reach", () => {
+        const state = makeState(40_000, 50_000)
+        const oldRead = toolPart("call-old-read", "read", bigOutput(8_000))
+        const msgs = [
+            userMessage("u-old"),
+            assistantMessage("a-old-read", [oldRead]),
+            assistantWithTokenReading("a-anchor", 40_000),
+            userMessageWithParts("u-image", [
+                { type: "text", text: "review this image" },
+                imageFilePart("QUJD".repeat(125_000)),
+            ]),
+        ]
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
+        assert.match(oldRead.state.output, /ICM withheld this tool output/)
+    })
+
+    it("does not spend reach-backstop depth on many image heuristics", () => {
+        const state = makeState(20_000, 50_000)
+        const oldRead = toolPart("call-old-read", "read", bigOutput(8_000))
+        const manyImages = Array.from({ length: 12 }, (_, i) =>
+            imageFilePart("QUJD", `image-${i}.png`),
+        )
+        const msgs = [
+            userMessage("u-old"),
+            assistantMessage("a-old-read", [oldRead]),
+            assistantWithTokenReading("a-anchor", 20_000),
+            userMessageWithParts("u-images", manyImages),
+        ]
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
+        assert.match(oldRead.state.output, /ICM withheld this tool output/)
+    })
+
+    it("does not let a large tool-image transport payload hide an older reproducible read from reach", () => {
+        const state = makeState(40_000, 50_000)
+        const oldRead = toolPart("call-old-read", "read", bigOutput(8_000))
+        const currentImage = toolPart("call-image", "read", "Image Size: 1x1", {
+            attachments: [imageFilePart("QUJD".repeat(125_000))],
+        })
+        const msgs = [
+            userMessage("u-old"),
+            assistantMessage("a-old-read", [oldRead]),
+            assistantWithTokenReading("a-anchor", 40_000),
+            assistantMessage("a-image", [currentImage]),
+        ]
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
+        assert.equal(state.overflowWithheldCallIds.has("call-image"), false)
+        assert.match(oldRead.state.output, /ICM withheld this tool output/)
+    })
+
+    it("accounts for compacted image tools as input plus the serialized cleared-result stub only", () => {
+        const originalOutput = bigOutput(50_000)
+        const hugeBase64 = "QUJD".repeat(125_000)
+        const makeCompactedPart = () =>
+            toolPart("call-compacted", "read", originalOutput, {
+                time: { start: 1, end: 2, compacted: 3 },
+                attachments: [imageFilePart(hugeBase64)],
+            })
+        const msgs = [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 40_000),
+            assistantMessage("a-compacted", [makeCompactedPart()]),
+        ]
+        const countedBatches: string[] = []
+        const counter = {
+            kind: "spy",
+            count: (text: string) => text.length,
+            countBatch: (texts: string[]) => {
+                countedBatches.push(...texts)
+                return texts.join(" ").length
+            },
+        }
+        const projection = projectOverflow(makeState(40_000, 50_000), makeConfig(), msgs, counter)!
+
+        const result = applyOverflowProtection(
+            makeState(40_000, 50_000),
+            noopLogger,
+            makeConfig(),
+            msgs,
+        )
+
+        assert.equal(projection.components.imageMediaTokens, 0)
+        assert.ok(projection.projected < projection.triggerThreshold)
+        assert.equal(countedBatches.includes('{"path":"/tmp/file"}'), true)
+        assert.equal(countedBatches.includes("[Old tool result content cleared]"), true)
+        assert.equal(
+            countedBatches.some((text) => text.includes("overflow output")),
+            false,
+        )
+        assert.equal(
+            countedBatches.some((text) => text.includes("data:image")),
+            false,
+        )
+        assert.equal(result.triggered, false)
+        assert.equal(result.withheldCount, 0)
+        assert.equal(msgs[2].parts[0].state.output, originalOutput)
+
+        const highState = makeState(48_000, 50_000)
+        const highPart = makeCompactedPart()
+        const highResult = applyOverflowProtection(highState, noopLogger, makeConfig(), [
+            userMessage("u-old"),
+            assistantWithTokenReading("a-anchor", 48_000),
+            assistantMessage("a-compacted", [highPart]),
         ])
+        assert.equal(highResult.triggered, true)
+        assert.equal(highResult.withheldCount, 0)
+        assert.equal(highState.overflowWithheldCallIds.has("call-compacted"), false)
+        assert.equal(highPart.state.output, originalOutput)
+    })
+
+    it("emits no unsupported attachment blame when a tool image leaves the projection over the boundary", () => {
+        const state = makeState(48_000, 50_000)
+        const attachmentPart = toolPart("call-attachment", "read", "Image Size: 1x1", {
+            attachments: [imageFilePart("QUJD")],
+        })
+
+        const result = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig(),
+            messages([attachmentPart]),
+        )
+
+        assert.equal(result.outcome, "prevention-failed")
+        assert.equal(state.overflowWithheldCallIds.has("call-attachment"), false)
+        assert.deepEqual(
+            result.warnings.map((w) => w.kind),
+            ["prevention-failed"],
+        )
+        assert.doesNotMatch(result.warnings[0]?.message ?? "", /attachment|oversized/i)
     })
 
     it("logs impossible overflow margin configs once while using clamped thresholds", () => {
@@ -699,6 +1013,30 @@ describe("applyOverflowProtection", () => {
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
         assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
         assert.equal(state.overflowWithheldOutputs.has("call-read"), false)
+    })
+
+    it("clears stale withholding metadata when OpenCode later compacts the tool output", () => {
+        const state = makeState(20_000, 50_000)
+        state.overflowWithheldCallIds.add("call-read")
+        state.overflowWithheldOutputs.set("call-read", {
+            tool: "read",
+            tier: "rerun-safe",
+            estimatedTokens: 8_000,
+        })
+        const compactedPart = toolPart("call-read", "read", "stored raw output", {
+            time: { start: 1, end: 2, compacted: 3 },
+            attachments: [imageFilePart("QUJD")],
+        })
+        const msgs = messages([compactedPart])
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, false)
+        assert.equal(compactedPart.state.output, "stored raw output")
+        assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
+        assert.equal(state.overflowWithheldOutputs.has("call-read"), false)
+        assert.equal(state.persistPending, true)
+        assert.equal(state.persistPendingReason, "overflow-withholding-cleared")
     })
 })
 
@@ -906,6 +1244,14 @@ describe("overflow injection wiring", () => {
 
         assert.match(text, /OVERFLOW-THRESHOLD/)
         assert.match(text, /model input limit/)
+        assert.match(
+            text,
+            /ICM's preflight projection initially crossed the safety-buffer threshold/,
+        )
+        assert.match(
+            text,
+            /ICM's preflight projection places this request ~8K under the model input limit/,
+        )
     })
 
     it("keeps nested overflow directives under capacity phases", () => {
@@ -965,8 +1311,15 @@ describe("overflow injection wiring", () => {
 
         assert.match(text, /No text tool output was withheld/)
         assert.match(text, /What to do next is your call/)
-        assert.match(text, /still ~1K over the model input limit/)
+        assert.match(
+            text,
+            /ICM's preflight projection places this request ~1K over the model input limit/,
+        )
         assert.match(text, /Recover capacity if possible/)
+        assert.match(
+            text,
+            /keep working if ICM's preflight projection places the request under the model input limit/,
+        )
         assert.doesNotMatch(text, /What to do with the withheld output\(s\)/)
         assert.doesNotMatch(text, /To bring one back/)
     })

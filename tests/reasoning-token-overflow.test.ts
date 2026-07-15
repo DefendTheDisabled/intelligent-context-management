@@ -325,6 +325,7 @@ describe("§2.5 reasoningCarry projection component", () => {
             p!.components.baseTokens +
             p!.components.reasoningCarry +
             p!.components.postReadingGrowth +
+            p!.components.imageMediaTokens +
             p!.components.providerToolOverhead +
             p!.components.futureIcmInjection +
             p!.components.messageIdTags
@@ -342,6 +343,7 @@ describe("§2.5 reasoningCarry projection component", () => {
         const others =
             p0!.components.baseTokens +
             p0!.components.postReadingGrowth +
+            p0!.components.imageMediaTokens +
             p0!.components.providerToolOverhead +
             p0!.components.futureIcmInjection +
             p0!.components.messageIdTags

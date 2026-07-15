@@ -26,6 +26,14 @@ const TOOL_RESULT_OVERHEAD = 65
 const PER_MESSAGE_OVERHEAD = 4
 const FUTURE_ICM_INJECTION_BUDGET = 3_000
 const MESSAGE_ID_TAG_BUDGET = 10
+/**
+ * Bounded, provider-agnostic heuristic for one image input — not a universal upper bound on native
+ * media cost. Image data URLs are transport encodings rather than prompt text, so their base64
+ * bytes must never be sent through the text tokenizer. The 16K heuristic is additive per image;
+ * the next provider usage reading replaces this preflight estimate with the actual charged input.
+ */
+const HEURISTIC_IMAGE_MEDIA_TOKEN_ALLOWANCE = 16_000
+const COMPACTED_TOOL_OUTPUT_TEXT = "[Old tool result content cleared]"
 const DEFAULT_OVERFLOW_PROTECTION_CONFIG: PluginConfig["contextAwareness"]["overflowProtection"] = {
     enabled: true,
     safetyMargin: 4000,
@@ -76,6 +84,7 @@ export interface ProjectionComponents {
      *  log-verifiability. Summed exactly once into the projection. */
     reasoningCarry: number
     postReadingGrowth: number
+    imageMediaTokens: number
     providerToolOverhead: number
     futureIcmInjection: number
     messageIdTags: number
@@ -184,7 +193,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         }
     } else {
         lines.push(
-            "· No text tool output was withheld. Non-withholdable content may still be present; check any user-facing warning for the cause.",
+            "· No text tool output was withheld. Non-withholdable content may still be present; the preflight projection below shows the remaining margin or overage.",
         )
     }
 
@@ -195,14 +204,14 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         ? `Your queued management (${queueApplied.opCount} operations, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first — your own planned recovery, realized early.`
         : ""
     const opening = hasWithheld
-        ? "ICM withheld the output(s) below so the request goes through; each call ran and its full output is saved in your harness's session storage:"
+        ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
         : queueApplied
           ? "ICM did not withhold text tool output after applying the queue:"
           : "ICM could not withhold any text tool output from the recent active view. It opened this overflow management phase so you can recover capacity if possible:"
     const headroomLine =
         headroom >= 0
-            ? `Your next request is now ~${formatTokenCount(headroom)} under the model input limit.`
-            : `Your next request is still ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
+            ? `ICM's preflight projection places this request ~${formatTokenCount(headroom)} under the model input limit.`
+            : `ICM's preflight projection places this request ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
     const recoverLine = hasWithheld
         ? "What to do with the withheld output(s) is your call:"
         : "What to do next is your call:"
@@ -210,8 +219,8 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         ? `• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.
 • Or keep working without it.`
         : `• Recover capacity if possible with extract-distill, compress, or prune; non-withholdable content may require starting a new session or avoiding more context.
-• Or keep working if the request is already under the model input limit.`
-    return `OVERFLOW-THRESHOLD. Your next request would have entered the safety buffer below — and risked exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ${opening}
+• Or keep working if ICM's preflight projection places the request under the model input limit.`
+    return `OVERFLOW-THRESHOLD. ICM's preflight projection initially crossed the safety-buffer threshold below — and indicated risk of exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ${opening}
 
 ${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
 
@@ -308,12 +317,38 @@ export function applyOverflowProtection(
     }
 
     const candidates = collectCandidates(state, config, messages, counter)
-    const attachmentStats = collectAttachmentOutputStats(state, cfg, messages, counter)
     const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
     if (selected.length === 0) {
+        const projectedWithoutImageMedia = projectedBefore - projection.components.imageMediaTokens
+        if (
+            !state.overflowQueueAppliedThisStep &&
+            projection.components.imageMediaTokens > 0 &&
+            projectedWithoutImageMedia <= triggerThreshold
+        ) {
+            logger.debug(
+                "Overflow trigger suppressed — image heuristic was the sole threshold-crossing component",
+                {
+                    projected: projectedBefore,
+                    projectedWithoutImageMedia,
+                    imageMediaTokens: projection.components.imageMediaTokens,
+                    triggerThreshold,
+                    effectiveBoundary,
+                },
+            )
+            return {
+                triggered: false,
+                withheldCount: 0,
+                projectedBefore,
+                projectedAfter: projectedBefore,
+                triggerThreshold,
+                recoveryTarget,
+                effectiveBoundary,
+                warnings: [],
+            }
+        }
         const outcome =
             projectedBefore <= effectiveBoundary ? "partial-success" : "prevention-failed"
-        const warnings = buildOverflowWarnings(outcome, attachmentStats)
+        const warnings = buildOverflowWarnings(outcome)
         state.lastOverflowProjection = {
             projectedTokens: projectedBefore,
             triggerThreshold,
@@ -395,7 +430,7 @@ export function applyOverflowProtection(
             : projectedAfter <= effectiveBoundary
               ? "partial-success"
               : "prevention-failed"
-    const warnings = buildOverflowWarnings(outcome, attachmentStats)
+    const warnings = buildOverflowWarnings(outcome)
     state.lastOverflowProjection = {
         projectedTokens: projectedAfter,
         triggerThreshold,
@@ -467,6 +502,7 @@ export function projectOverflow(
         components.baseTokens +
         components.reasoningCarry + // §2.5: exact reasoning added back EXACTLY ONCE
         components.postReadingGrowth +
+        components.imageMediaTokens +
         components.providerToolOverhead +
         components.futureIcmInjection +
         components.messageIdTags
@@ -517,6 +553,14 @@ function reapplyWithheldNotices(state: SessionState, messages: WithParts[]): voi
             const p = part as any
             if (p.type !== "tool" || p.state?.status !== "completed" || !p.callID) continue
             seen.add(p.callID)
+            if (isCompactedToolPart(p)) {
+                const clearedCallId = state.overflowWithheldCallIds.delete(p.callID)
+                const clearedMetadata = state.overflowWithheldOutputs.delete(p.callID)
+                if (clearedCallId || clearedMetadata) {
+                    markPersistPending(state, "overflow-withholding-cleared")
+                }
+                continue
+            }
             if (
                 state.manage.toolIds.has(p.callID) ||
                 state.extractDistillReplacements.has(p.callID)
@@ -546,12 +590,11 @@ function estimateCurrentProjection(
     counter: OverflowTokenCounter,
 ): ProjectionComponents {
     const anchorIdx = findLastTokenizedAssistantIndex(messages)
-    const { tokens: postReadingGrowth, toolCount } = estimatePostReadingGrowthForOverflow(
-        state,
-        messages,
-        anchorIdx,
-        counter,
-    )
+    const {
+        tokens: postReadingGrowth,
+        imageMediaTokens,
+        toolCount,
+    } = estimatePostReadingGrowthForOverflow(state, messages, anchorIdx, counter)
     const messageIdTags = estimateMessageIdTagBudget(state, messages)
     return {
         baseTokens,
@@ -559,6 +602,7 @@ function estimateCurrentProjection(
         // back here only. `?? 0` guards a legacy/unpopulated carry (non-reasoning models → 0 no-op).
         reasoningCarry: state.contextAwareness.overflowReasoningCarry ?? 0,
         postReadingGrowth,
+        imageMediaTokens,
         providerToolOverhead: toolCount * TOOL_RESULT_OVERHEAD,
         futureIcmInjection: FUTURE_ICM_INJECTION_BUDGET,
         messageIdTags,
@@ -584,10 +628,11 @@ function estimatePostReadingGrowthForOverflow(
     messages: WithParts[],
     anchorIdx: number,
     counter: OverflowTokenCounter,
-): { tokens: number; toolCount: number } {
+): { tokens: number; imageMediaTokens: number; toolCount: number } {
     const contents: string[] = []
     let messageCount = 0
     let toolCount = 0
+    let imageMediaTokens = 0
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue
@@ -597,7 +642,10 @@ function estimatePostReadingGrowthForOverflow(
             const p = part as any
             if (p.type === "step-start" || p.type === "step-finish") continue
             if (p.type === "tool") {
-                contents.push(...extractToolContent(p))
+                contents.push(...extractOverflowToolContent(p))
+                for (const attachment of getToolAttachments(p)) {
+                    imageMediaTokens += appendImageMediaAccounting(attachment, contents)
+                }
                 toolCount++
                 countedThisMessage = true
                 continue
@@ -605,6 +653,12 @@ function estimatePostReadingGrowthForOverflow(
             if (!includeAllParts) continue
             if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
                 contents.push(p.text)
+                countedThisMessage = true
+                continue
+            }
+            const imageTokens = appendImageMediaAccounting(p, contents)
+            if (imageTokens > 0) {
+                imageMediaTokens += imageTokens
                 countedThisMessage = true
                 continue
             }
@@ -619,7 +673,11 @@ function estimatePostReadingGrowthForOverflow(
     }
     // §8 side (a): count post-reading growth with the provider counter (o200k for GPT), not the
     // shared Claude-2 estimateTokensBatch.
-    return { tokens: counter.countBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD, toolCount }
+    return {
+        tokens: counter.countBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD,
+        imageMediaTokens,
+        toolCount,
+    }
 }
 
 function estimateMessageIdTagBudget(state: SessionState, messages: WithParts[]): number {
@@ -637,66 +695,15 @@ function estimateMessageIdTagBudget(state: SessionState, messages: WithParts[]):
     return count * MESSAGE_ID_TAG_BUDGET
 }
 
-interface AttachmentOutputStats {
-    count: number
-    totalTokens: number
-    largestTokens: number
-}
-
-function collectAttachmentOutputStats(
-    state: SessionState,
-    overflowConfig: PluginConfig["contextAwareness"]["overflowProtection"],
-    messages: WithParts[],
-    counter: OverflowTokenCounter,
-): AttachmentOutputStats {
-    const floorIdx = findReachFloorIndex(state, overflowConfig, messages, counter)
-    let count = 0
-    let totalTokens = 0
-    let largestTokens = 0
-    for (let i = floorIdx; i < messages.length; i++) {
-        const msg = messages[i]
-        if (isMessageCompacted(state, msg)) continue
-        for (const part of msg.parts ?? []) {
-            const p = part as any
-            if (p.type !== "tool" || p.state?.status !== "completed") continue
-            if (!hasAttachmentOutput(p)) continue
-            if (state.overflowWithheldCallIds.has(p.callID)) continue
-            if (
-                state.manage.toolIds.has(p.callID) ||
-                state.extractDistillReplacements.has(p.callID)
-            )
-                continue
-            // §8 [DD-5c]: warnings-only stat; adopt the provider counter for consistency (safe on
-            // Claude-2 too, but the counter is already resolved).
-            const tokens = typeof p.state.output === "string" ? counter.count(p.state.output) : 0
-            count++
-            totalTokens += tokens
-            largestTokens = Math.max(largestTokens, tokens)
-        }
-    }
-    return { count, totalTokens, largestTokens }
-}
-
-function buildOverflowWarnings(
-    outcome: OverflowOutcome,
-    attachmentStats: AttachmentOutputStats,
-): OverflowWarning[] {
+function buildOverflowWarnings(outcome: OverflowOutcome): OverflowWarning[] {
     if (outcome !== "prevention-failed") return []
-    const warnings: OverflowWarning[] = [
+    return [
         {
             kind: "prevention-failed",
             message:
-                "[ICM] Overflow protection could not reduce this request below the model input limit; the non-withholdable content alone exceeds it.",
+                "[ICM] Overflow protection still projects this request above the model input limit after available withholding; the next request may fail.",
         },
     ]
-    if (attachmentStats.count > 0) {
-        warnings.push({
-            kind: "attachment-overflow",
-            message:
-                "[ICM] An oversized attachment output (image/PDF) is pushing this request toward the model input limit; attachments cannot be withheld, and may cause the model input limit to be exceeded.",
-        })
-    }
-    return warnings
 }
 
 function classifyRecoveryTier(
@@ -727,6 +734,7 @@ function collectCandidates(
             const p = part as any
             if (p.type !== "tool" || !p.callID || !p.tool) continue
             if (p.state?.status !== "completed" || typeof p.state.output !== "string") continue
+            if (isCompactedToolPart(p)) continue
             if (state.overflowWithheldCallIds.has(p.callID)) continue
             if (
                 state.manage.toolIds.has(p.callID) ||
@@ -794,25 +802,69 @@ function estimateMessageTokensForReach(msg: WithParts, counter: OverflowTokenCou
         const p = part as any
         if (p.type === "step-start" || p.type === "step-finish") continue
         if (p.type === "tool") {
-            contents.push(...extractToolContent(p))
+            contents.push(...extractOverflowToolContent(p))
+            for (const attachment of getToolAttachments(p)) {
+                appendImageMediaAccounting(attachment, contents)
+            }
             continue
         }
         if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
             contents.push(p.text)
             continue
         }
+        const imageTokens = appendImageMediaAccounting(p, contents)
+        if (imageTokens > 0) continue
         try {
             contents.push(JSON.stringify(p))
         } catch {
             // Ignore non-serializable plugin metadata.
         }
     }
+    // Reach is a search-depth policy, not request projection. Image heuristics do not consume the
+    // budget: scanning farther back only exposes recovery candidates. Sanitized metadata remains.
     return counter.countBatch(contents) + PER_MESSAGE_OVERHEAD
 }
 
+/**
+ * Add one image to overflow accounting without ever exposing its URL/data payload to a text
+ * tokenizer. Top-level user FileParts and tool-result state.attachments both pass through this
+ * function, which normalizes them to the same provider-relevant metadata and heuristic allowance.
+ */
+function appendImageMediaAccounting(media: any, contents: string[]): number {
+    if (media?.type !== "file" || typeof media.mime !== "string") return 0
+    const mime = media.mime.toLowerCase()
+    if (!mime.startsWith("image/")) return 0
+
+    const metadata = {
+        type: "image",
+        mime,
+        ...(typeof media.filename === "string" && media.filename
+            ? { filename: media.filename }
+            : {}),
+    }
+    contents.push(JSON.stringify(metadata))
+    return HEURISTIC_IMAGE_MEDIA_TOKEN_ALLOWANCE
+}
+
+function getToolAttachments(part: any): any[] {
+    if (isCompactedToolPart(part)) return []
+    return Array.isArray(part.state?.attachments) ? part.state.attachments : []
+}
+
+function extractOverflowToolContent(part: any): string[] {
+    if (!isCompactedToolPart(part)) return extractToolContent(part)
+    return extractToolContent({
+        ...part,
+        state: { ...part.state, output: COMPACTED_TOOL_OUTPUT_TEXT },
+    })
+}
+
+function isCompactedToolPart(part: any): boolean {
+    return part.state?.status === "completed" && Boolean(part.state?.time?.compacted)
+}
+
 function hasAttachmentOutput(part: any): boolean {
-    const attachments = part.state?.attachments
-    return Array.isArray(attachments) && attachments.length > 0
+    return getToolAttachments(part).length > 0
 }
 
 function selectCandidates(
