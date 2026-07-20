@@ -3,9 +3,18 @@ import { dirname, join, delimiter } from "path"
 import { fileURLToPath } from "url"
 import { getConfig } from "./lib/config"
 import { Logger } from "./lib/logger"
-import { createSessionState, isSubAgentSession, restoreFromPersistence } from "./lib/state"
 import type { SessionState } from "./lib/state"
-import { createPruneTool, createDistillTool, createCompressTool, createExecuteTool } from "./lib/tools"
+import {
+    createChatMessageEnrollmentHandler,
+    createDisabledAgentCompactionDiagnostic,
+    normalizeDisabledAgentNames,
+} from "./lib/enrollment"
+import {
+    createPruneTool,
+    createDistillTool,
+    createCompressTool,
+    createExecuteTool,
+} from "./lib/tools"
 import {
     createChatMessageTransformHandler,
     createCommandExecuteHandler,
@@ -45,7 +54,12 @@ const plugin: Plugin = (async (ctx) => {
     // replaces singleton state for multi-session support.
     // All agents managed by default. Subagents in disabledAgents are exempt.
     const sessions = new Map<string, SessionState>()
-    const disabledAgents = config.contextAwareness.disabledAgents ?? []
+    const disabledAgents = normalizeDisabledAgentNames(config.contextAwareness.disabledAgents)
+    const diagnoseDisabledAgentsWithoutCompaction = createDisabledAgentCompactionDiagnostic(
+        ctx.client,
+        logger,
+        disabledAgents,
+    )
 
     /**
      * State resolver for tool factories. Tools call this with the sessionID
@@ -57,10 +71,12 @@ const plugin: Plugin = (async (ctx) => {
     const getState = (sessionID: string): SessionState => {
         const state = sessions.get(sessionID)
         if (!state) {
-            logger.forSession(sessionID).error("getState called for unknown session — this indicates a bug", {
-                sessionID,
-                managedSessions: [...sessions.keys()],
-            })
+            logger
+                .forSession(sessionID)
+                .error("getState called for unknown session — this indicates a bug", {
+                    sessionID,
+                    managedSessions: [...sessions.keys()],
+                })
             throw new Error(
                 `ICM internal error: no session state for sessionID="${sessionID}". ` +
                     `Managed sessions: [${[...sessions.keys()].join(", ")}]`,
@@ -95,73 +111,13 @@ const plugin: Plugin = (async (ctx) => {
             config,
         ) as any,
 
-        "chat.message": async (
-            input: {
-                sessionID: string
-                agent?: string
-                model?: { providerID: string; modelID: string }
-                messageID?: string
-                variant?: string
-            },
-            output: any,
-        ) => {
-            const sessionID = input.sessionID
-
-            // Session-scoped logger (DD-1/R1): session-lifecycle logging lands in
-            // this session's per-session daily file.
-            const slog = logger.forSession(sessionID)
-
-            // Check if session already has a Map entry
-            const existing = sessions.get(sessionID)
-            if (existing) {
-                // Already managed — just update variant
-                existing.variant = input.variant
-                slog.debug("Cached variant from chat.message hook", {
-                    variant: input.variant,
-                    sessionID,
-                })
-                return
-            }
-
-            // New session — determine if it should be ICM-managed
-            // Agent detection (H1): prefer output.message.agent (resolved), fallback to input.agent
-            const agentName: string | undefined =
-                (output?.message?.agent as string) ?? input.agent ?? undefined
-
-            const isSubAgent = await isSubAgentSession(ctx.client, sessionID)
-
-            if (isSubAgent) {
-                // Subagent session — skip if agent is in disabledAgents (exempt)
-                if (agentName && disabledAgents.includes(agentName)) {
-                    slog.debug("Skipping exempt subagent session", {
-                        sessionID,
-                        agentName,
-                        disabledAgents,
-                    })
-                    return
-                }
-                slog.info("Creating managed session for subagent", {
-                    sessionID,
-                    agentName: agentName ?? "(unknown)",
-                })
-            } else {
-                slog.info("Creating managed session for primary agent", { sessionID })
-            }
-
-            // Create and initialize Map entry
-            const state = createSessionState()
-            state.sessionId = sessionID
-            state.isSubAgent = isSubAgent
-            state.agentName = agentName
-            state.modelId = input.model?.modelID
-            state.variant = input.variant
-
-            // Load persisted state (if process restarted mid-session).
-            // Called BEFORE sessions.set() so partial init doesn't leave
-            // a deficient entry in the Map on error.
-            await restoreFromPersistence(state, sessionID, slog)
-            sessions.set(sessionID, state)
-        },
+        "chat.message": createChatMessageEnrollmentHandler(
+            ctx.client,
+            sessions,
+            logger,
+            config.contextAwareness,
+            config.contextAwareness.disabledAgents,
+        ),
 
         "experimental.text.complete": createTextCompleteHandler(),
 
@@ -248,6 +204,7 @@ const plugin: Plugin = (async (ctx) => {
             config.compactionReserved = typeof reserved === "number" ? reserved : undefined
             const auto = opencodeConfig?.compaction?.auto
             config.compactionAuto = typeof auto === "boolean" ? auto : undefined
+            await diagnoseDisabledAgentsWithoutCompaction(config.compactionAuto)
 
             if (config.commands.enabled) {
                 opencodeConfig.command ??= {}

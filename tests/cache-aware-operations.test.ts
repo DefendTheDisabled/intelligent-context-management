@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
@@ -20,6 +20,11 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 // ================================================================
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 
 function makeConfig(opts?: { positionHints?: boolean }): any {
     return {

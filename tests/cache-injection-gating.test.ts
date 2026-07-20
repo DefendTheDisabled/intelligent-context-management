@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { handleReset } from "../lib/commands/reset.js"
@@ -20,6 +20,11 @@ import { getLastUserMessage } from "../lib/shared-utils.js"
 // ================================================================
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 
 // Full-ish config mirroring lib/config.ts defaultConfig (mirrors cli-gating.test.ts),
 // with the new statusInjection knob exposed. Fresh object per call.

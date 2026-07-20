@@ -1,4 +1,8 @@
-import { resolveReachBackstopPct, type PluginConfig } from "../config"
+import {
+    ensureEnrolledContextAwarenessPolicy,
+    resolveReachBackstopPct,
+    type PluginConfig,
+} from "../config"
 import type {
     OverflowOutcome,
     OverflowRecoveryTier,
@@ -454,12 +458,16 @@ export function applyOverflowProtection(
     state.contextAwareness.lastUsagePct = Math.round(
         (projectedAfter / getDisplayCeiling(state)) * 100,
     )
-    if (config.contextAwareness.thresholds.critical > 0) {
+    const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
+        state,
+        config.contextAwareness,
+        (message, details) => logger.warn(message, details),
+    )
+    if (enrolledPolicy && enrolledPolicy.thresholds.critical > 0) {
         const usable =
             state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? effectiveBoundary
         state.contextAwareness.criticalActive =
-            Math.round((projectedAfter / usable) * 100) >=
-            config.contextAwareness.thresholds.critical
+            Math.round((projectedAfter / usable) * 100) >= enrolledPolicy.thresholds.critical
     }
     markPersistPending(state, "overflow-withholding")
 

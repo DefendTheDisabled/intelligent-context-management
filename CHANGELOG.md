@@ -7,7 +7,22 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
-## [Unreleased] - 2026-03-08 — Phase 1: Subagent Context Management
+## [Unreleased] — CP-039 per-agent context overrides
+
+### Added
+- **Sparse `contextAwareness.agentOverrides`**: Exact agent names can override canonical mode, individual advisory/management/critical thresholds, and individual cyclic/optimize accumulation intervals. Config layers merge these values by agent and leaf; omitted leaves inherit the fully merged global policy. Dynamic JSONC maps are normalized through the real parser path with forbidden-key and prototype-pollution defenses. (`lib/config.ts`, `icm.schema.json`)
+- **Enrollment-time effective policy**: Each managed session receives one immutable policy for the life of the running process after authoritative agent identity and current model identity are established. Legacy `agentModes` and enrollment-model `modelModes` remain fallback mode sources; later messages do not reselect policy. A process restart reloads current config and re-derives the non-persisted policy during authoritative chat enrollment or cold recovery with persisted agent identity; cold recovery seeds the first observed model only when absent. (`index.ts`, `lib/enrollment.ts`, `lib/hooks.ts`, `lib/state/types.ts`, `lib/state/state.ts`)
+- **Disabled-subagent continuation diagnostic**: When `disabledAgents` is nonempty while OpenCode automatic compaction is explicitly disabled, ICM emits a one-shot error log and toast identifying the unprotected subagents. (`index.ts`)
+
+### Changed
+- Context usage, system-prompt mode, operational injection, overflow's post-withholding critical-state recomputation, and `init-management` now consume the shared enrolled policy rather than independently re-resolving agent/model/global precedence. Overflow projection and candidate selection remain global and unchanged.
+- `disabledAgents` remains a subagent-only hard-off list; all agents are managed by default, the primary remains managed, and an override cannot re-enable a listed subagent.
+- If normal enrollment or cold legacy recovery has no authoritative agent identity, ICM emits a bounded invariant warning and leaves the session outside managed enrollment/recovery without assigning a fallback policy. A later authoritative `chat.message` may enroll normally.
+
+### Fixed
+- A zero effective accumulation interval now reports `No accumulation checkpoint is scheduled for the effective <mode> mode.` instead of presenting a misleading `~0K` checkpoint estimate.
+
+## [2026-03-08] — Phase 1: Subagent Context Management
 
 ### Added
 - **`Map<sessionID, SessionState>` per-session state isolation**: Replaces singleton `SessionState` with a Map keyed by session ID. Each managed session gets independent state — prune sets, compress summaries, context awareness, turn counting, and model limits are fully isolated. Primary session is always managed. Subagent sessions are managed only if their agent name appears in `enabledAgents`. Memory cost ~2-5KB per managed session. (`index.ts`)

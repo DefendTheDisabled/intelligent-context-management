@@ -9,6 +9,21 @@ export type ToolStatus = "pending" | "running" | "completed" | "error"
 
 export type ManagementMode = "cyclic" | "optimize" | "auto"
 
+/** Process-local context policy selected once when an ICM session enrolls. */
+export interface EnrolledContextAwarenessPolicy {
+    readonly configuredMode: ManagementMode
+    readonly modeSource: "agentOverride" | "legacyAgentMode" | "modelMode" | "global"
+    readonly thresholds: Readonly<{
+        advisory: number
+        managementPhase: number
+        critical: number
+    }>
+    readonly accumulationInterval: Readonly<{
+        cyclic: number
+        optimize: number
+    }>
+}
+
 export type PhaseReason =
     | "capacity-threshold"
     | "optimization-checkpoint"
@@ -274,6 +289,8 @@ export interface SessionState {
     capacityManagementOccurred: boolean
     /** One-shot gate: true after reset availability notice (E.12) injected; prevents re-injection */
     resetNoticeShown: boolean
+    /** Immutable per-session context policy selected once at enrollment. Process-local only. */
+    enrolledContextAwareness: EnrolledContextAwarenessPolicy | undefined
     /** Runtime-resolved mode: "auto" resolved to "cyclic" or "optimize" based on model context limit.
      *  undefined before system prompt handler fires. Used by updateContextUsage for accumulation interval. */
     resolvedMode: ManagementMode | undefined

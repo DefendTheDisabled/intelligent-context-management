@@ -79,7 +79,13 @@ before(async () => {
         flushPendingPersistence,
         __setPhysicalWriteForTests: setPhysicalWriteForTests,
     } = await import("../lib/state/persistence.js"))
-    ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
+    const stateModule = await import("../lib/state/state.js")
+    restoreFromPersistence = stateModule.restoreFromPersistence
+    createSessionState = () => {
+        const state = stateModule.createSessionState()
+        state.agentName = "test-agent"
+        return state
+    }
     ;({ resetOnCompaction } = await import("../lib/state/utils.js"))
     ;({ updateContextUsage, applyQueueOnOverflowPreflight } = await import("../lib/hooks.js"))
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))

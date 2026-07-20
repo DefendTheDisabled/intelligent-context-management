@@ -1,9 +1,9 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "fs"
 import { join, dirname } from "path"
 import { homedir } from "os"
-import { parse } from "jsonc-parser"
+import { parse, parseTree, type Node as JsonNode } from "jsonc-parser"
 import type { PluginInput } from "@opencode-ai/plugin"
-import type { ManagementMode } from "./state/types"
+import type { EnrolledContextAwarenessPolicy, ManagementMode, SessionState } from "./state/types"
 
 export interface PruneTool {
     permission: "ask" | "allow" | "deny"
@@ -103,6 +103,14 @@ export interface ContextAwarenessThresholds {
     critical: number
 }
 
+export interface AgentContextAwarenessOverride {
+    mode?: ManagementMode
+    thresholds?: Partial<ContextAwarenessThresholds>
+    accumulationInterval?: Partial<AccumulationInterval>
+}
+
+export type AgentContextAwarenessOverrides = Record<string, AgentContextAwarenessOverride>
+
 export interface ContextAwarenessConfig {
     enabled: boolean
     mode: ManagementMode | "active" // "active" accepted for backward compat, resolves to "cyclic"
@@ -119,9 +127,10 @@ export interface ContextAwarenessConfig {
     modeAutoThreshold: number // models >= this context limit get mode-optimize
     modelModes: Record<string, string> // per-model mode overrides
     agentModes: Record<string, string> // per-agent mode overrides
-    /** Agent names that should receive ICM context management as subagents.
-     *  Primary agent is always managed (not listed here).
-     *  Empty array = primary agent only (default, backward compatible). */
+    agentOverrides: AgentContextAwarenessOverrides
+    /** Subagent names that should not receive ICM context management.
+     *  Primary agent is always managed; an override cannot re-enable a disabled subagent.
+     *  Empty array = all agents managed (default). */
     disabledAgents: string[]
     /** Context-status injection cadence (CP-ICM-cache-injection-gating). "event-gated" (default):
      *  inject the [context: N%] status line only at meaningful events (turn starts, phase
@@ -262,6 +271,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.modeAutoThreshold",
     "contextAwareness.modelModes",
     "contextAwareness.agentModes",
+    "contextAwareness.agentOverrides",
     "contextAwareness.disabledAgents",
     "contextAwareness.statusInjection",
     "contextAwareness.positionHints",
@@ -270,12 +280,33 @@ export const VALID_CONFIG_KEYS = new Set([
     "contextAwareness.maxRearms",
 ])
 
-// Extract all key paths from a config object for validation
+const DYNAMIC_CONFIG_MAP_PATHS = new Set([
+    "contextAwareness.modelModes",
+    "contextAwareness.agentModes",
+    "contextAwareness.agentOverrides",
+])
+
+const AGENT_OVERRIDE_KEYS = new Set(["mode", "thresholds", "accumulationInterval"])
+const AGENT_OVERRIDE_THRESHOLD_KEYS = new Set(["advisory", "managementPhase", "critical"])
+const AGENT_OVERRIDE_INTERVAL_KEYS = new Set(["cyclic", "optimize"])
+const FORBIDDEN_DYNAMIC_KEYS = new Set(["__proto__", "constructor", "prototype"])
+
+function isObjectRecord(value: unknown): value is Record<string, any> {
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function hasSafeObjectPrototype(value: Record<string, any>): boolean {
+    const prototype = Object.getPrototypeOf(value)
+    return prototype === Object.prototype || prototype === null
+}
+
+// Extract all static key paths from a config object for validation. Dynamic-map keys are opaque.
 function getConfigKeyPaths(obj: Record<string, any>, prefix = ""): string[] {
     const keys: string[] = []
     for (const key of Object.keys(obj)) {
         const fullKey = prefix ? `${prefix}.${key}` : key
         keys.push(fullKey)
+        if (DYNAMIC_CONFIG_MAP_PATHS.has(fullKey)) continue
         if (obj[key] && typeof obj[key] === "object" && !Array.isArray(obj[key])) {
             keys.push(...getConfigKeyPaths(obj[key], fullKey))
         }
@@ -283,10 +314,54 @@ function getConfigKeyPaths(obj: Record<string, any>, prefix = ""): string[] {
     return keys
 }
 
+function getInvalidAgentOverrideKeys(userConfig: Record<string, any>): string[] {
+    const contextAwareness = userConfig.contextAwareness
+    if (
+        !isObjectRecord(contextAwareness) ||
+        !Object.hasOwn(contextAwareness, "agentOverrides") ||
+        !isObjectRecord(contextAwareness.agentOverrides)
+    ) {
+        return []
+    }
+
+    const invalid: string[] = []
+    for (const agentName of Object.keys(contextAwareness.agentOverrides)) {
+        const entry = contextAwareness.agentOverrides[agentName]
+        if (!isObjectRecord(entry)) continue
+        const entryPath = `contextAwareness.agentOverrides[${JSON.stringify(agentName)}]`
+
+        for (const key of Object.keys(entry)) {
+            if (!AGENT_OVERRIDE_KEYS.has(key)) invalid.push(`${entryPath}.${key}`)
+        }
+
+        if (Object.hasOwn(entry, "thresholds") && isObjectRecord(entry.thresholds)) {
+            for (const key of Object.keys(entry.thresholds)) {
+                if (!AGENT_OVERRIDE_THRESHOLD_KEYS.has(key)) {
+                    invalid.push(`${entryPath}.thresholds.${key}`)
+                }
+            }
+        }
+        if (
+            Object.hasOwn(entry, "accumulationInterval") &&
+            isObjectRecord(entry.accumulationInterval)
+        ) {
+            for (const key of Object.keys(entry.accumulationInterval)) {
+                if (!AGENT_OVERRIDE_INTERVAL_KEYS.has(key)) {
+                    invalid.push(`${entryPath}.accumulationInterval.${key}`)
+                }
+            }
+        }
+    }
+    return invalid
+}
+
 // Returns invalid keys found in user config
 export function getInvalidConfigKeys(userConfig: Record<string, any>): string[] {
     const userKeys = getConfigKeyPaths(userConfig)
-    return userKeys.filter((key) => !VALID_CONFIG_KEYS.has(key))
+    return [
+        ...userKeys.filter((key) => !VALID_CONFIG_KEYS.has(key)),
+        ...getInvalidAgentOverrideKeys(userConfig),
+    ]
 }
 
 // Type validators for config values
@@ -294,6 +369,137 @@ interface ValidationError {
     key: string
     expected: string
     actual: string
+}
+
+function validateAgentOverrides(
+    contextAwareness: Record<string, any>,
+    errors: ValidationError[],
+): void {
+    if (!Object.hasOwn(contextAwareness, "agentOverrides")) return
+
+    const overrides = contextAwareness.agentOverrides
+    if (!isObjectRecord(overrides) || !hasSafeObjectPrototype(overrides)) {
+        errors.push({
+            key: "contextAwareness.agentOverrides",
+            expected: "plain object with safe dynamic keys",
+            actual: Array.isArray(overrides) ? "array" : typeof overrides,
+        })
+        return
+    }
+
+    for (const agentName of Object.keys(overrides)) {
+        const entryPath = `contextAwareness.agentOverrides[${JSON.stringify(agentName)}]`
+        if (agentName.length === 0 || FORBIDDEN_DYNAMIC_KEYS.has(agentName)) {
+            errors.push({
+                key: entryPath,
+                expected:
+                    'non-empty agent name other than "__proto__", "constructor", or "prototype"',
+                actual: JSON.stringify(agentName),
+            })
+            continue
+        }
+
+        const entry = overrides[agentName]
+        if (!isObjectRecord(entry) || !hasSafeObjectPrototype(entry)) {
+            errors.push({
+                key: entryPath,
+                expected: "plain object",
+                actual: Array.isArray(entry) ? "array" : typeof entry,
+            })
+            continue
+        }
+
+        if (Object.hasOwn(entry, "mode")) {
+            const validModes: ManagementMode[] = ["cyclic", "optimize", "auto"]
+            if (!validModes.includes(entry.mode)) {
+                errors.push({
+                    key: `${entryPath}.mode`,
+                    expected: '"cyclic" | "optimize" | "auto"',
+                    actual: JSON.stringify(entry.mode),
+                })
+            }
+        }
+
+        if (Object.hasOwn(entry, "thresholds")) {
+            const thresholds = entry.thresholds
+            if (!isObjectRecord(thresholds) || !hasSafeObjectPrototype(thresholds)) {
+                errors.push({
+                    key: `${entryPath}.thresholds`,
+                    expected: "plain object",
+                    actual: Array.isArray(thresholds) ? "array" : typeof thresholds,
+                })
+            } else {
+                for (const key of ["advisory", "managementPhase", "critical"] as const) {
+                    if (!Object.hasOwn(thresholds, key)) continue
+                    const value = thresholds[key]
+                    if (!Number.isFinite(value) || value < 0 || value > 100) {
+                        errors.push({
+                            key: `${entryPath}.thresholds.${key}`,
+                            expected: "finite number between 0 and 100",
+                            actual: String(value),
+                        })
+                    }
+                }
+
+                const critical = thresholds.critical
+                const managementPhase = thresholds.managementPhase
+                const advisory = thresholds.advisory
+                if (
+                    Object.hasOwn(thresholds, "critical") &&
+                    Object.hasOwn(thresholds, "managementPhase") &&
+                    Number.isFinite(critical) &&
+                    critical > 0 &&
+                    Number.isFinite(managementPhase) &&
+                    managementPhase > 0 &&
+                    critical < managementPhase
+                ) {
+                    errors.push({
+                        key: `${entryPath}.thresholds`,
+                        expected: `critical (${critical}) >= managementPhase (${managementPhase})`,
+                        actual: `critical (${critical}) < managementPhase (${managementPhase})`,
+                    })
+                }
+                if (
+                    Object.hasOwn(thresholds, "managementPhase") &&
+                    Object.hasOwn(thresholds, "advisory") &&
+                    Number.isFinite(managementPhase) &&
+                    managementPhase > 0 &&
+                    Number.isFinite(advisory) &&
+                    advisory > 0 &&
+                    managementPhase < advisory
+                ) {
+                    errors.push({
+                        key: `${entryPath}.thresholds`,
+                        expected: `managementPhase (${managementPhase}) >= advisory (${advisory})`,
+                        actual: `managementPhase (${managementPhase}) < advisory (${advisory})`,
+                    })
+                }
+            }
+        }
+
+        if (Object.hasOwn(entry, "accumulationInterval")) {
+            const intervals = entry.accumulationInterval
+            if (!isObjectRecord(intervals) || !hasSafeObjectPrototype(intervals)) {
+                errors.push({
+                    key: `${entryPath}.accumulationInterval`,
+                    expected: "plain object",
+                    actual: Array.isArray(intervals) ? "array" : typeof intervals,
+                })
+            } else {
+                for (const key of ["cyclic", "optimize"] as const) {
+                    if (!Object.hasOwn(intervals, key)) continue
+                    const value = intervals[key]
+                    if (!Number.isFinite(value) || value < 0) {
+                        errors.push({
+                            key: `${entryPath}.accumulationInterval.${key}`,
+                            expected: "finite number >= 0",
+                            actual: String(value),
+                        })
+                    }
+                }
+            }
+        }
+    }
 }
 
 export function validateConfigTypes(config: Record<string, any>): ValidationError[] {
@@ -519,6 +725,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
+        validateAgentOverrides(contextAwareness, errors)
         if (contextAwareness.thresholds) {
             for (const key of ["advisory", "managementPhase", "critical"] as const) {
                 if (
@@ -880,11 +1087,12 @@ function showConfigValidationWarnings(
     configPath: string,
     configData: Record<string, any>,
     isProject: boolean,
+    additionalMessages: string[] = [],
 ): void {
     const invalidKeys = getInvalidConfigKeys(configData)
     const typeErrors = validateConfigTypes(configData)
 
-    if (invalidKeys.length === 0 && typeErrors.length === 0) {
+    if (invalidKeys.length === 0 && typeErrors.length === 0 && additionalMessages.length === 0) {
         return
     }
 
@@ -903,6 +1111,13 @@ function showConfigValidationWarnings(
         }
         if (typeErrors.length > 2) {
             messages.push(`(+${typeErrors.length - 2} more type errors)`)
+        }
+    }
+
+    if (additionalMessages.length > 0) {
+        messages.push(...additionalMessages.slice(0, 3))
+        if (additionalMessages.length > 3) {
+            messages.push(`(+${additionalMessages.length - 3} more override errors)`)
         }
     }
 
@@ -962,6 +1177,7 @@ export const defaultConfig: PluginConfig = {
         modeAutoThreshold: 300000,
         modelModes: {},
         agentModes: {},
+        agentOverrides: {},
         disabledAgents: [],
         statusInjection: "event-gated",
         positionHints: true,
@@ -1170,9 +1386,244 @@ function createDefaultConfig(): void {
     writeFileSync(GLOBAL_CONFIG_PATH_JSONC, configContent, "utf-8")
 }
 
-interface ConfigLoadResult {
+export interface ConfigLoadResult {
     data: Record<string, any> | null
     parseError?: string
+    normalizationWarnings?: string[]
+}
+
+interface JsonObjectProperty {
+    key: string
+    value: JsonNode | undefined
+}
+
+function getJsonObjectProperties(node: JsonNode | undefined): JsonObjectProperty[] {
+    if (!node || node.type !== "object") return []
+    const properties: JsonObjectProperty[] = []
+    for (const property of node.children ?? []) {
+        if (property.type !== "property") continue
+        const keyNode = property.children?.[0]
+        if (keyNode?.type !== "string" || typeof keyNode.value !== "string") continue
+        properties.push({ key: keyNode.value, value: property.children?.[1] })
+    }
+    return properties
+}
+
+function inspectRawAgentOverrideTree(node: JsonNode | undefined): {
+    invalidContainer: boolean
+    invalidAgents: Set<string>
+} {
+    const result = { invalidContainer: false, invalidAgents: new Set<string>() }
+    if (!node || node.type !== "object") return result
+
+    for (const agentProperty of getJsonObjectProperties(node)) {
+        if (FORBIDDEN_DYNAMIC_KEYS.has(agentProperty.key)) {
+            result.invalidContainer = true
+            continue
+        }
+        if (agentProperty.value?.type !== "object") continue
+
+        for (const entryProperty of getJsonObjectProperties(agentProperty.value)) {
+            if (FORBIDDEN_DYNAMIC_KEYS.has(entryProperty.key)) {
+                result.invalidAgents.add(agentProperty.key)
+                continue
+            }
+            if (
+                (entryProperty.key === "thresholds" ||
+                    entryProperty.key === "accumulationInterval") &&
+                entryProperty.value?.type === "object"
+            ) {
+                if (
+                    getJsonObjectProperties(entryProperty.value).some((property) =>
+                        FORBIDDEN_DYNAMIC_KEYS.has(property.key),
+                    )
+                ) {
+                    result.invalidAgents.add(agentProperty.key)
+                }
+            }
+        }
+    }
+    return result
+}
+
+function inspectAllRawAgentOverrideTrees(tree: JsonNode | undefined): {
+    invalidContainer: boolean
+    invalidAgents: Set<string>
+} {
+    const combined = { invalidContainer: false, invalidAgents: new Set<string>() }
+    for (const contextProperty of getJsonObjectProperties(tree)) {
+        if (contextProperty.key !== "contextAwareness") continue
+        for (const mapProperty of getJsonObjectProperties(contextProperty.value)) {
+            if (mapProperty.key !== "agentOverrides") continue
+            const inspected = inspectRawAgentOverrideTree(mapProperty.value)
+            combined.invalidContainer ||= inspected.invalidContainer
+            for (const agentName of inspected.invalidAgents) {
+                combined.invalidAgents.add(agentName)
+            }
+        }
+    }
+    return combined
+}
+
+function copyNormalizedAgentOverride(
+    agentName: string,
+    value: unknown,
+    rawInvalid: boolean,
+): { entry?: AgentContextAwarenessOverride; reason?: string } {
+    if (agentName.length === 0) return { reason: "agent name must not be empty" }
+    if (FORBIDDEN_DYNAMIC_KEYS.has(agentName)) {
+        return { reason: `forbidden dynamic key ${JSON.stringify(agentName)}` }
+    }
+    if (rawInvalid) return { reason: "contains a forbidden raw dynamic key" }
+    if (!isObjectRecord(value) || !hasSafeObjectPrototype(value)) {
+        return { reason: "entry must be a plain object with a standard or null prototype" }
+    }
+    const unknownKey = Object.keys(value).find((key) => !AGENT_OVERRIDE_KEYS.has(key))
+    if (unknownKey) return { reason: `unknown entry key ${JSON.stringify(unknownKey)}` }
+
+    const entry: AgentContextAwarenessOverride = {}
+    if (Object.hasOwn(value, "mode")) {
+        if (value.mode !== "cyclic" && value.mode !== "optimize" && value.mode !== "auto") {
+            return { reason: `mode must be "cyclic", "optimize", or "auto"` }
+        }
+        entry.mode = value.mode
+    }
+
+    if (Object.hasOwn(value, "thresholds")) {
+        const thresholds = value.thresholds
+        if (!isObjectRecord(thresholds) || !hasSafeObjectPrototype(thresholds)) {
+            return { reason: "thresholds must be a plain object" }
+        }
+        const unknownThreshold = Object.keys(thresholds).find(
+            (key) => !AGENT_OVERRIDE_THRESHOLD_KEYS.has(key),
+        )
+        if (unknownThreshold) {
+            return { reason: `unknown thresholds key ${JSON.stringify(unknownThreshold)}` }
+        }
+        const normalizedThresholds: Partial<ContextAwarenessThresholds> = {}
+        for (const key of ["advisory", "managementPhase", "critical"] as const) {
+            if (!Object.hasOwn(thresholds, key)) continue
+            const threshold = thresholds[key]
+            if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) {
+                return { reason: `${key} threshold must be a finite number between 0 and 100` }
+            }
+            normalizedThresholds[key] = threshold
+        }
+        const critical = normalizedThresholds.critical
+        const managementPhase = normalizedThresholds.managementPhase
+        const advisory = normalizedThresholds.advisory
+        if (
+            critical !== undefined &&
+            critical > 0 &&
+            managementPhase !== undefined &&
+            managementPhase > 0 &&
+            critical < managementPhase
+        ) {
+            return {
+                reason: `critical (${critical}) must be >= managementPhase (${managementPhase})`,
+            }
+        }
+        if (
+            managementPhase !== undefined &&
+            managementPhase > 0 &&
+            advisory !== undefined &&
+            advisory > 0 &&
+            managementPhase < advisory
+        ) {
+            return {
+                reason: `managementPhase (${managementPhase}) must be >= advisory (${advisory})`,
+            }
+        }
+        entry.thresholds = normalizedThresholds
+    }
+
+    if (Object.hasOwn(value, "accumulationInterval")) {
+        const intervals = value.accumulationInterval
+        if (!isObjectRecord(intervals) || !hasSafeObjectPrototype(intervals)) {
+            return { reason: "accumulationInterval must be a plain object" }
+        }
+        const unknownInterval = Object.keys(intervals).find(
+            (key) => !AGENT_OVERRIDE_INTERVAL_KEYS.has(key),
+        )
+        if (unknownInterval) {
+            return { reason: `unknown accumulationInterval key ${JSON.stringify(unknownInterval)}` }
+        }
+        const normalizedIntervals: Partial<AccumulationInterval> = {}
+        for (const key of ["cyclic", "optimize"] as const) {
+            if (!Object.hasOwn(intervals, key)) continue
+            const interval = intervals[key]
+            if (!Number.isFinite(interval) || interval < 0) {
+                return { reason: `${key} accumulation interval must be a finite number >= 0` }
+            }
+            normalizedIntervals[key] = interval
+        }
+        entry.accumulationInterval = normalizedIntervals
+    }
+
+    return { entry }
+}
+
+function normalizeParsedAgentOverrides(
+    data: Record<string, any>,
+    tree: JsonNode | undefined,
+): string[] {
+    const contextAwareness = data.contextAwareness
+    if (!isObjectRecord(contextAwareness) || !Object.hasOwn(contextAwareness, "agentOverrides")) {
+        return []
+    }
+
+    const warnings: string[] = []
+    const source = contextAwareness.agentOverrides
+    // Scan every raw occurrence, not only the parsed winner. JSONC permits duplicate keys;
+    // a forbidden key in either ordering must not evade layer-level rejection.
+    const rawSecurity = inspectAllRawAgentOverrideTrees(tree)
+    const parsedForbiddenContainerKey =
+        isObjectRecord(source) && Object.keys(source).some((key) => FORBIDDEN_DYNAMIC_KEYS.has(key))
+    if (
+        !isObjectRecord(source) ||
+        !hasSafeObjectPrototype(source) ||
+        parsedForbiddenContainerKey ||
+        rawSecurity.invalidContainer
+    ) {
+        warnings.push(
+            "contextAwareness.agentOverrides ignored: dynamic map is invalid or contains a forbidden key",
+        )
+        delete contextAwareness.agentOverrides
+        return warnings
+    }
+
+    const normalized: AgentContextAwarenessOverrides = Object.create(null)
+    for (const agentName of Object.keys(source)) {
+        const result = copyNormalizedAgentOverride(
+            agentName,
+            source[agentName],
+            rawSecurity.invalidAgents.has(agentName),
+        )
+        if (!result.entry) {
+            warnings.push(
+                `contextAwareness.agentOverrides[${JSON.stringify(agentName)}] ignored: ${result.reason}`,
+            )
+            continue
+        }
+        normalized[agentName] = result.entry
+    }
+    contextAwareness.agentOverrides = normalized
+    return warnings
+}
+
+/** Parse and security-normalize a config layer through the same JSONC path used in production. */
+export function parseConfigContent(fileContent: string): ConfigLoadResult {
+    try {
+        const parsed = parse(fileContent)
+        if (parsed === undefined || parsed === null) {
+            return { data: null, parseError: "Config file is empty or invalid" }
+        }
+        const tree = parseTree(fileContent)
+        const normalizationWarnings = normalizeParsedAgentOverrides(parsed, tree)
+        return { data: parsed, normalizationWarnings }
+    } catch (error: any) {
+        return { data: null, parseError: error.message || "Failed to parse config" }
+    }
 }
 
 function loadConfigFile(configPath: string): ConfigLoadResult {
@@ -1184,15 +1635,7 @@ function loadConfigFile(configPath: string): ConfigLoadResult {
         return { data: null }
     }
 
-    try {
-        const parsed = parse(fileContent)
-        if (parsed === undefined || parsed === null) {
-            return { data: null, parseError: "Config file is empty or invalid" }
-        }
-        return { data: parsed }
-    } catch (error: any) {
-        return { data: null, parseError: error.message || "Failed to parse config" }
-    }
+    return parseConfigContent(fileContent)
 }
 
 function mergeTools(
@@ -1256,11 +1699,245 @@ function resolveMode(mode: string | undefined): ManagementMode {
     return "cyclic"
 }
 
+function cloneOwnStringMap(source: Record<string, string> | undefined): Record<string, string> {
+    const clone: Record<string, string> = Object.create(null)
+    if (!isObjectRecord(source)) return clone
+    for (const key of Object.keys(source)) {
+        const value = source[key]
+        if (typeof value === "string") clone[key] = value
+    }
+    return clone
+}
+
+function cloneAgentOverride(entry: AgentContextAwarenessOverride): AgentContextAwarenessOverride {
+    const clone: AgentContextAwarenessOverride = {}
+    if (Object.hasOwn(entry, "mode")) clone.mode = entry.mode
+    if (Object.hasOwn(entry, "thresholds")) {
+        const thresholds: Partial<ContextAwarenessThresholds> = {}
+        for (const key of ["advisory", "managementPhase", "critical"] as const) {
+            if (Object.hasOwn(entry.thresholds ?? {}, key)) thresholds[key] = entry.thresholds![key]
+        }
+        clone.thresholds = thresholds
+    }
+    if (Object.hasOwn(entry, "accumulationInterval")) {
+        const intervals: Partial<AccumulationInterval> = {}
+        for (const key of ["cyclic", "optimize"] as const) {
+            if (Object.hasOwn(entry.accumulationInterval ?? {}, key)) {
+                intervals[key] = entry.accumulationInterval![key]
+            }
+        }
+        clone.accumulationInterval = intervals
+    }
+    return clone
+}
+
+function cloneAgentOverrides(
+    source: AgentContextAwarenessOverrides | undefined,
+): AgentContextAwarenessOverrides {
+    const clone: AgentContextAwarenessOverrides = Object.create(null)
+    if (!isObjectRecord(source)) return clone
+    for (const agentName of Object.keys(source)) {
+        const entry = source[agentName]
+        if (isObjectRecord(entry)) clone[agentName] = cloneAgentOverride(entry)
+    }
+    return clone
+}
+
+function mergeAgentOverrides(
+    base: AgentContextAwarenessOverrides | undefined,
+    override: AgentContextAwarenessOverrides | undefined,
+): AgentContextAwarenessOverrides {
+    const merged = cloneAgentOverrides(base)
+    if (!isObjectRecord(override) || !hasSafeObjectPrototype(override)) return merged
+
+    for (const agentName of Object.keys(override)) {
+        const incoming = override[agentName]
+        if (!isObjectRecord(incoming) || !hasSafeObjectPrototype(incoming)) continue
+        const entry = Object.hasOwn(merged, agentName) ? cloneAgentOverride(merged[agentName]) : {}
+
+        if (Object.hasOwn(incoming, "mode")) entry.mode = incoming.mode
+        if (Object.hasOwn(incoming, "thresholds")) {
+            const thresholds = entry.thresholds ?? {}
+            for (const key of ["advisory", "managementPhase", "critical"] as const) {
+                if (Object.hasOwn(incoming.thresholds ?? {}, key)) {
+                    thresholds[key] = incoming.thresholds![key]
+                }
+            }
+            entry.thresholds = thresholds
+        }
+        if (Object.hasOwn(incoming, "accumulationInterval")) {
+            const intervals = entry.accumulationInterval ?? {}
+            for (const key of ["cyclic", "optimize"] as const) {
+                if (Object.hasOwn(incoming.accumulationInterval ?? {}, key)) {
+                    intervals[key] = incoming.accumulationInterval![key]
+                }
+            }
+            entry.accumulationInterval = intervals
+        }
+        merged[agentName] = entry
+    }
+    return merged
+}
+
+function getThresholdOrderingError(thresholds: ContextAwarenessThresholds): string | undefined {
+    if (
+        thresholds.critical > 0 &&
+        thresholds.managementPhase > 0 &&
+        thresholds.critical < thresholds.managementPhase
+    ) {
+        return `critical (${thresholds.critical}) must be >= managementPhase (${thresholds.managementPhase})`
+    }
+    if (
+        thresholds.managementPhase > 0 &&
+        thresholds.advisory > 0 &&
+        thresholds.managementPhase < thresholds.advisory
+    ) {
+        return `managementPhase (${thresholds.managementPhase}) must be >= advisory (${thresholds.advisory})`
+    }
+    return undefined
+}
+
+function finalizeAgentOverrides(contextAwareness: ContextAwarenessConfig): string[] {
+    const finalized: AgentContextAwarenessOverrides = Object.create(null)
+    const warnings: string[] = []
+
+    for (const agentName of Object.keys(contextAwareness.agentOverrides)) {
+        const entry = cloneAgentOverride(contextAwareness.agentOverrides[agentName])
+        const thresholdKeys = Object.keys(entry.thresholds ?? {})
+        if (thresholdKeys.length > 0) {
+            const effective: ContextAwarenessThresholds = {
+                advisory: entry.thresholds?.advisory ?? contextAwareness.thresholds.advisory,
+                managementPhase:
+                    entry.thresholds?.managementPhase ??
+                    contextAwareness.thresholds.managementPhase,
+                critical: entry.thresholds?.critical ?? contextAwareness.thresholds.critical,
+            }
+            const orderingError = getThresholdOrderingError(effective)
+            if (orderingError) {
+                warnings.push(
+                    `contextAwareness.agentOverrides[${JSON.stringify(agentName)}] ignored after layer merge: ${orderingError}`,
+                )
+                continue
+            }
+        }
+        finalized[agentName] = entry
+    }
+
+    contextAwareness.agentOverrides = finalized
+    return warnings
+}
+
+function getCanonicalLegacyMode(
+    map: Record<string, string>,
+    key: string | undefined,
+): "cyclic" | "optimize" | undefined {
+    if (!key || !Object.hasOwn(map, key)) return undefined
+    const value = map[key]
+    return value === "cyclic" || value === "optimize" ? value : undefined
+}
+
+export function resolveEnrolledContextAwarenessPolicy(
+    contextAwareness: ContextAwarenessConfig,
+    agentName: string,
+    modelId?: string,
+): EnrolledContextAwarenessPolicy {
+    const agentOverrides = isObjectRecord(contextAwareness.agentOverrides)
+        ? contextAwareness.agentOverrides
+        : Object.create(null)
+    const agentModes = isObjectRecord(contextAwareness.agentModes)
+        ? contextAwareness.agentModes
+        : Object.create(null)
+    const modelModes = isObjectRecord(contextAwareness.modelModes)
+        ? contextAwareness.modelModes
+        : Object.create(null)
+    const agentOverride = Object.hasOwn(agentOverrides, agentName)
+        ? agentOverrides[agentName]
+        : undefined
+
+    let configuredMode: ManagementMode
+    let modeSource: EnrolledContextAwarenessPolicy["modeSource"]
+    if (agentOverride?.mode !== undefined) {
+        configuredMode = agentOverride.mode
+        modeSource = "agentOverride"
+    } else {
+        const legacyAgentMode = getCanonicalLegacyMode(agentModes, agentName)
+        const modelMode = getCanonicalLegacyMode(modelModes, modelId)
+        if (legacyAgentMode) {
+            configuredMode = legacyAgentMode
+            modeSource = "legacyAgentMode"
+        } else if (modelMode) {
+            configuredMode = modelMode
+            modeSource = "modelMode"
+        } else {
+            configuredMode = resolveMode(contextAwareness.mode)
+            modeSource = "global"
+        }
+    }
+
+    const thresholds = Object.freeze({
+        advisory: agentOverride?.thresholds?.advisory ?? contextAwareness.thresholds.advisory,
+        managementPhase:
+            agentOverride?.thresholds?.managementPhase ??
+            contextAwareness.thresholds.managementPhase,
+        critical: agentOverride?.thresholds?.critical ?? contextAwareness.thresholds.critical,
+    })
+    const accumulationInterval = Object.freeze({
+        cyclic:
+            agentOverride?.accumulationInterval?.cyclic ??
+            contextAwareness.accumulationInterval.cyclic,
+        optimize:
+            agentOverride?.accumulationInterval?.optimize ??
+            contextAwareness.accumulationInterval.optimize,
+    })
+    return Object.freeze({ configuredMode, modeSource, thresholds, accumulationInterval })
+}
+
+export type EnrollmentInvariantWarning = (
+    message: string,
+    details?: Record<string, unknown>,
+) => void
+
+export function ensureEnrolledContextAwarenessPolicy(
+    state: SessionState,
+    contextAwareness: ContextAwarenessConfig,
+    warn: EnrollmentInvariantWarning,
+): EnrolledContextAwarenessPolicy | undefined {
+    if (state.enrolledContextAwareness) return state.enrolledContextAwareness
+
+    if (!state.agentName) {
+        warn("Enrollment agent identity unavailable; enrolled context-awareness policy is absent", {
+            sessionId: state.sessionId,
+            modelId: state.modelId,
+        })
+        return undefined
+    }
+
+    state.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
+        contextAwareness,
+        state.agentName,
+        state.modelId,
+    )
+    warn("Reconstructed missing enrolled context-awareness policy", {
+        sessionId: state.sessionId,
+        agentName: state.agentName,
+        modelId: state.modelId,
+    })
+    return state.enrolledContextAwareness
+}
+
 function mergeContextAwareness(
     base: PluginConfig["contextAwareness"],
     override?: Partial<PluginConfig["contextAwareness"]>,
 ): PluginConfig["contextAwareness"] {
     if (!override) return base
+
+    // Dynamic maps are untrusted JSONC input. Only an own map property contributes a layer;
+    // an inherited value from a polluted parent object must never replace or extend the base.
+    const modelModes = Object.hasOwn(override, "modelModes") ? override.modelModes : undefined
+    const agentModes = Object.hasOwn(override, "agentModes") ? override.agentModes : undefined
+    const agentOverrides = Object.hasOwn(override, "agentOverrides")
+        ? override.agentOverrides
+        : undefined
 
     // Resolve mode first — it determines threshold defaults
     const mode = resolveMode(override.mode ?? base.mode)
@@ -1329,8 +2006,9 @@ function mergeContextAwareness(
         stepProtection:
             override.stepProtection ?? (override as any).turnProtection ?? base.stepProtection,
         modeAutoThreshold: override.modeAutoThreshold ?? base.modeAutoThreshold,
-        modelModes: override.modelModes ?? base.modelModes ?? {},
-        agentModes: override.agentModes ?? base.agentModes ?? {},
+        modelModes: cloneOwnStringMap(modelModes ?? base.modelModes),
+        agentModes: cloneOwnStringMap(agentModes ?? base.agentModes),
+        agentOverrides: mergeAgentOverrides(base.agentOverrides, agentOverrides),
         disabledAgents: override.disabledAgents ?? base.disabledAgents ?? [],
         statusInjection: override.statusInjection ?? base.statusInjection,
         positionHints: override.positionHints ?? base.positionHints,
@@ -1415,8 +2093,9 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
             sunsetSteps: config.contextAwareness.sunsetSteps,
             stepProtection: config.contextAwareness.stepProtection,
             modeAutoThreshold: config.contextAwareness.modeAutoThreshold,
-            modelModes: { ...config.contextAwareness.modelModes },
-            agentModes: { ...config.contextAwareness.agentModes },
+            modelModes: cloneOwnStringMap(config.contextAwareness.modelModes),
+            agentModes: cloneOwnStringMap(config.contextAwareness.agentModes),
+            agentOverrides: cloneAgentOverrides(config.contextAwareness.agentOverrides),
             disabledAgents: [...config.contextAwareness.disabledAgents],
             statusInjection: config.contextAwareness.statusInjection,
             positionHints: config.contextAwareness.positionHints,
@@ -1464,7 +2143,13 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             }, 7000)
         } else if (result.data) {
             // Validate config keys and types
-            showConfigValidationWarnings(ctx, configPaths.global, result.data, false)
+            showConfigValidationWarnings(
+                ctx,
+                configPaths.global,
+                result.data,
+                false,
+                result.normalizationWarnings,
+            )
             migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
@@ -1516,7 +2201,13 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             }, 7000)
         } else if (result.data) {
             // Validate config keys and types
-            showConfigValidationWarnings(ctx, configPaths.configDir, result.data, true)
+            showConfigValidationWarnings(
+                ctx,
+                configPaths.configDir,
+                result.data,
+                true,
+                result.normalizationWarnings,
+            )
             migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
@@ -1565,7 +2256,13 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             }, 7000)
         } else if (result.data) {
             // Validate config keys and types
-            showConfigValidationWarnings(ctx, configPaths.project, result.data, true)
+            showConfigValidationWarnings(
+                ctx,
+                configPaths.project,
+                result.data,
+                true,
+                result.normalizationWarnings,
+            )
             migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
@@ -1594,6 +2291,17 @@ export function getConfig(ctx: PluginInput): PluginConfig {
                 hostPermissions: config.hostPermissions,
             }
         }
+    }
+
+    const finalOverrideWarnings = finalizeAgentOverrides(config.contextAwareness)
+    if (finalOverrideWarnings.length > 0) {
+        showConfigValidationWarnings(
+            ctx,
+            "merged ICM config",
+            { contextAwareness: { agentOverrides: config.contextAwareness.agentOverrides } },
+            false,
+            finalOverrideWarnings,
+        )
     }
 
     // Load host permissions from opencode.json (per-agent tool allow/deny)

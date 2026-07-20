@@ -2,7 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
 import { updateContextUsage, computeUsableCapacity } from "../lib/hooks.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { formatTokenCount } from "../lib/messages/inject.js"
 
 // ================================================================
@@ -13,6 +13,11 @@ import { formatTokenCount } from "../lib/messages/inject.js"
 // ================================================================
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 
 // Minimal optimize-mode config. managementPhase=0 / critical=0 disables the capacity
 // path so the display-denominator math is exercised in isolation. accumulation interval

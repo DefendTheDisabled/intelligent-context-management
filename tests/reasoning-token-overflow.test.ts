@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
 import {
     applyOverflowProtection,
@@ -22,6 +22,12 @@ import {
 // Import-time smoke test (§8.4 / T6): a missing/renamed subpath would throw HERE at load, failing
 // the whole suite loudly — the guard the encode-time try/catch structurally cannot provide.
 import { encode as o200kEncode } from "gpt-tokenizer/encoding/o200k_base"
+
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 

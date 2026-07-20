@@ -1,6 +1,11 @@
 import type { OverflowWarning, SessionState, WithParts } from "./state"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
+import {
+    ensureEnrolledContextAwarenessPolicy,
+    resolveEnrolledContextAwarenessPolicy,
+} from "./config"
+import { logEnrolledContextAwarenessPolicy, normalizeDisabledAgentNames } from "./enrollment"
 import { syncToolCache } from "./state/tool-cache"
 import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
 import { projectOverflow } from "./messages/overflow-protection"
@@ -139,6 +144,13 @@ export function updateContextUsage(
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) {
         return // No model limits captured yet
     }
+
+    const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
+        state,
+        config.contextAwareness,
+        (message, details) => logger.warn(message, details),
+    )
+    if (!enrolledPolicy) return
 
     // Find the last assistant message with token data
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -309,13 +321,13 @@ export function updateContextUsage(
             // Fires when accumulation counter reaches the configured interval.
             // mode-optimize: accumulationInterval.optimize (default 150000)
             // mode-cyclic: accumulationInterval.cyclic (default 0 = disabled)
-            // Uses state.resolvedMode (runtime-resolved "auto") with config fallback.
+            // Uses state.resolvedMode (runtime-resolved "auto") with enrolled-policy fallback.
             // Defense-in-depth: resolve "auto" here using modelContextLimit (guaranteed
             // non-zero by the gate at function entry). The system prompt handler SHOULD
             // have resolved state.resolvedMode already, but if hook ordering or timing
             // leaves it unresolved, "auto" would fall through to cyclic interval (0),
             // permanently preventing checkpoints from firing — a deadlock.
-            let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+            let effectiveMode = state.resolvedMode ?? enrolledPolicy.configuredMode
             if (effectiveMode === "auto") {
                 effectiveMode =
                     state.modelContextLimit! >= config.contextAwareness.modeAutoThreshold
@@ -324,13 +336,13 @@ export function updateContextUsage(
             }
             const accumulationInterval =
                 effectiveMode === "optimize"
-                    ? config.contextAwareness.accumulationInterval.optimize
-                    : config.contextAwareness.accumulationInterval.cyclic
+                    ? enrolledPolicy.accumulationInterval.optimize
+                    : enrolledPolicy.accumulationInterval.cyclic
 
             // Pre-compute capacity-would-fire for §3.3 simultaneous trigger precedence
             // and C2 fix (turn-boundary deferral). Computed early so checkpoint trigger
             // can skip when capacity will take priority.
-            const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
+            const managementPhaseThreshold = enrolledPolicy.thresholds.managementPhase
             const wouldCapacityFire =
                 managementPhaseThreshold > 0 &&
                 thresholdPct >= managementPhaseThreshold &&
@@ -393,7 +405,7 @@ export function updateContextUsage(
 
             // === CRITICAL ACTIVE STATE ===
             // Continuously tracks whether usage >= critical threshold
-            const criticalThreshold = config.contextAwareness.thresholds.critical
+            const criticalThreshold = enrolledPolicy.thresholds.critical
             if (criticalThreshold > 0) {
                 state.contextAwareness.criticalActive = thresholdPct >= criticalThreshold
             }
@@ -543,13 +555,13 @@ export function updateContextUsage(
             // === ADVISORY RE-ARMING (uses thresholdPct) ===
             if (
                 state.contextAwareness.advisoryShown &&
-                config.contextAwareness.thresholds.advisory > 0 &&
-                thresholdPct < config.contextAwareness.thresholds.advisory
+                enrolledPolicy.thresholds.advisory > 0 &&
+                thresholdPct < enrolledPolicy.thresholds.advisory
             ) {
                 state.contextAwareness.advisoryShown = false
                 logger.debug("Advisory re-armed — utilization dropped below threshold", {
                     thresholdPct,
-                    threshold: config.contextAwareness.thresholds.advisory,
+                    threshold: enrolledPolicy.thresholds.advisory,
                 })
             }
 
@@ -588,10 +600,12 @@ export function updateContextUsage(
                 activated: state.contextAwareness.activated,
                 criticalActive: state.contextAwareness.criticalActive,
                 accumulationCounter: state.accumulationCounter,
+                configuredMode: enrolledPolicy.configuredMode,
+                modeSource: enrolledPolicy.modeSource,
                 resolvedMode: state.resolvedMode,
                 effectiveAccumulationInterval: accumulationInterval,
                 managementPhaseThreshold,
-                criticalThreshold: config.contextAwareness.thresholds.critical,
+                criticalThreshold: enrolledPolicy.thresholds.critical,
                 tkInput: inputTokens,
                 tkCacheRead: cacheRead,
                 tkCacheWrite: cacheWrite,
@@ -721,7 +735,11 @@ export function createSystemPromptHandler(
     return async (
         input: {
             sessionID?: string
-            model: { limit: { context: number; output: number; input?: number } }
+            model: {
+                modelID?: string
+                id?: string
+                limit: { context: number; output: number; input?: number }
+            }
         },
         output: { system: string[] },
     ) => {
@@ -754,19 +772,43 @@ export function createSystemPromptHandler(
             recovered.sessionId = input.sessionID
             const persisted = await restoreFromPersistence(recovered, input.sessionID, slog)
             if (persisted) {
-                // Verify this was a managed session (primary or enabled agent)
-                const disabledAgents = config.contextAwareness.disabledAgents ?? []
+                if (!recovered.agentName) {
+                    slog.warn(
+                        "Cold recovery agent identity unavailable; session remains outside managed recovery",
+                        {
+                            sessionID: input.sessionID,
+                            observedModelId: input.model?.modelID ?? input.model?.id,
+                        },
+                    )
+                    return
+                }
+                // The policy is process-local, so cold recovery seeds the first observed model
+                // only when absent and derives once from the persisted enrollment identity.
+                recovered.modelId ??= input.model?.modelID ?? input.model?.id
+                // Preserve the subagent hard-off gate; primary and non-disabled sessions recover.
+                const disabledAgents = normalizeDisabledAgentNames(
+                    config.contextAwareness.disabledAgents,
+                )
                 const isExempt =
                     recovered.isSubAgent &&
                     recovered.agentName != null &&
                     disabledAgents.includes(recovered.agentName)
                 if (!isExempt) {
+                    recovered.enrolledContextAwareness = resolveEnrolledContextAwarenessPolicy(
+                        config.contextAwareness,
+                        recovered.agentName,
+                        recovered.modelId,
+                    )
+                    logEnrolledContextAwarenessPolicy(slog, config.contextAwareness, recovered)
                     sessions.set(input.sessionID, recovered)
                     state = recovered
                     slog.info("Compaction-restart recovery: restored session from persistence", {
                         sessionID: input.sessionID,
                         agentName: recovered.agentName,
                         isSubAgent: recovered.isSubAgent,
+                        enrollmentModelId: recovered.modelId,
+                        configuredMode: recovered.enrolledContextAwareness.configuredMode,
+                        modeSource: recovered.enrolledContextAwareness.modeSource,
                     })
                 }
             }
@@ -798,41 +840,23 @@ export function createSystemPromptHandler(
             })
         }
 
+        const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
+            state,
+            config.contextAwareness,
+            (message, details) => slog.warn(message, details),
+        )
+        if (!enrolledPolicy) return
+
         // === AUTO-MODE RESOLUTION (§2.1) ===
-        // Resolve "auto" to "cyclic" or "optimize" based on model context limit.
-        // Must happen AFTER caching model limits, BEFORE computing flags.
-        let resolvedMode = config.contextAwareness.mode as import("./state/types").ManagementMode
+        // Resolve the enrolled "auto" policy against the current model context limit on every
+        // system hook. Explicit enrolled modes remain pinned for the session.
+        let resolvedMode = enrolledPolicy.configuredMode
         if (resolvedMode === "auto" && state.modelContextLimit) {
             resolvedMode =
                 state.modelContextLimit >= config.contextAwareness.modeAutoThreshold
                     ? "optimize"
                     : "cyclic"
         }
-        // Per-model mode override (§2.1): modelModes takes precedence over auto-resolution.
-        // Primary source: state.modelId (cached from chat.message hook).
-        // Fallback: probe input.model for modelID/id (system prompt handler type
-        // declares only { limit }, but OpenCode may pass more at runtime).
-        const modelId = state.modelId ?? (input.model as any)?.modelID ?? (input.model as any)?.id
-        if (modelId && config.contextAwareness.modelModes[modelId]) {
-            const modelMode = config.contextAwareness.modelModes[modelId]
-            if (modelMode === "cyclic" || modelMode === "optimize") {
-                resolvedMode = modelMode
-                slog.debug("Mode override from modelModes", { modelId, modelMode })
-            }
-        }
-
-        // Per-agent mode override (§2.1): most specific, takes precedence over modelModes
-        if (state.agentName && config.contextAwareness.agentModes[state.agentName]) {
-            const agentMode = config.contextAwareness.agentModes[state.agentName]
-            if (agentMode === "cyclic" || agentMode === "optimize") {
-                resolvedMode = agentMode
-                slog.debug("Mode override from agentModes", {
-                    agentName: state.agentName,
-                    agentMode,
-                })
-            }
-        }
-
         state.resolvedMode = resolvedMode
 
         // Host permissions: if host denies a tool for this agent, respect that.

@@ -14,6 +14,7 @@
 
 import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
+import { ensureEnrolledContextAwarenessPolicy } from "../config"
 import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers are called from IPC server (F46).
 // Feedback goes via IPC JSON response (immediate) and hook injection (next step).
@@ -53,13 +54,25 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         return { success: false, message }
     }
 
+    const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
+        state,
+        config.contextAwareness,
+        (message, details) => logger.warn(message, details),
+    )
+    if (!enrolledPolicy) {
+        return {
+            success: false,
+            message: "init-management unavailable: enrolled context-awareness policy is absent.",
+        }
+    }
+
     // Epoch rate limit — one use per accumulation interval (§8.4)
     if (state.initManagementUsedThisEpoch) {
         // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage).
         // state.resolvedMode should be set by system prompt handler, but if unresolved,
         // "auto" === "optimize" is false → falls to cyclic interval, which may be 0
         // (disabled) — silently preventing the correct rate-limit message.
-        let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+        let effectiveMode = state.resolvedMode ?? enrolledPolicy.configuredMode
         if (effectiveMode === "auto") {
             effectiveMode =
                 (state.modelContextLimit ?? 0) >= config.contextAwareness.modeAutoThreshold
@@ -68,8 +81,14 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         }
         const accumulationInterval =
             effectiveMode === "optimize"
-                ? config.contextAwareness.accumulationInterval.optimize
-                : config.contextAwareness.accumulationInterval.cyclic
+                ? enrolledPolicy.accumulationInterval.optimize
+                : enrolledPolicy.accumulationInterval.cyclic
+        if (accumulationInterval === 0) {
+            return {
+                success: false,
+                message: `No accumulation checkpoint is scheduled for the effective ${effectiveMode} mode.`,
+            }
+        }
         const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)
         const message = `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining / 1000)}K additional tokens of accumulated work.`
         logger.info("init-management rejected — epoch rate limit", {

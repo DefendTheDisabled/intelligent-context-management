@@ -9,10 +9,16 @@ import {
     type ResolvePostManagementInput,
 } from "../lib/state/post-management-baseline.js"
 import { updateContextUsage } from "../lib/hooks.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
 import type { PostManagementBaseline } from "../lib/state/types.js"
+
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 
 // ================================================================
 // Message fixtures (loose `any` — mirrors phase-transitions.test.ts hooks fixtures)

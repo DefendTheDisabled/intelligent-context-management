@@ -375,11 +375,51 @@
                     "default": {},
                     "description": "Per-agent mode overrides. Keys are agent names, values are mode names."
                 },
+                "agentOverrides": {
+                    "type": "object",
+                    "default": {},
+                    "propertyNames": {
+                        "minLength": 1,
+                        "not": { "enum": ["__proto__", "constructor", "prototype"] }
+                    },
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "mode": {
+                                "type": "string",
+                                "enum": ["cyclic", "optimize", "auto"]
+                            },
+                            "thresholds": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "advisory": { "type": "number", "minimum": 0, "maximum": 100 },
+                                    "managementPhase": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 100
+                                    },
+                                    "critical": { "type": "number", "minimum": 0, "maximum": 100 }
+                                }
+                            },
+                            "accumulationInterval": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "cyclic": { "type": "number", "minimum": 0 },
+                                    "optimize": { "type": "number", "minimum": 0 }
+                                }
+                            }
+                        }
+                    },
+                    "description": "Sparse per-agent context-awareness overrides selected once when a session enrolls. Each omitted mode, threshold, or accumulation-interval leaf inherits the fully merged global value. Exact agent names are opaque keys. Changes apply only to newly enrolled sessions and require a full OpenCode restart because ICM configuration is loaded at plugin initialization."
+                },
                 "disabledAgents": {
                     "type": "array",
                     "items": { "type": "string" },
                     "default": [],
-                    "description": "Agent names exempt from ICM context management. All agents are managed by default. List agents that don't benefit (e.g., 'state-manager', 'state-updater')."
+                    "description": "Subagent names hard-disabled from ICM context management. All agents are managed by default, primary sessions are always managed, and agentOverrides cannot re-enable a listed subagent."
                 },
                 "statusInjection": {
                     "type": "string",

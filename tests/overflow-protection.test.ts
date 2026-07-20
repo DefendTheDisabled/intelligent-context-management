@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
@@ -12,6 +12,11 @@ import { getEffectiveInputBoundary } from "../lib/shared-utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 
 function makeConfig(over: any = {}): any {
     const { compactionAuto, ...contextAwarenessOverrides } = over

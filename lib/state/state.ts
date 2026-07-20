@@ -106,6 +106,7 @@ export function createSessionState(): SessionState {
         resetCount: 0,
         capacityManagementOccurred: false,
         resetNoticeShown: false,
+        enrolledContextAwareness: undefined,
         resolvedMode: undefined,
         lastExitTier: null,
         phaseHadManagementTool: false,
@@ -206,6 +207,7 @@ export function resetSessionState(state: SessionState): void {
     state.resetCount = 0
     state.capacityManagementOccurred = false
     state.resetNoticeShown = false
+    state.enrolledContextAwareness = undefined
     state.resolvedMode = undefined
     state.lastExitTier = null
     state.phaseHadManagementTool = false

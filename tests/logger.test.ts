@@ -306,6 +306,7 @@ describe("C3 — authoritative manageable-map summary line", () => {
         const callIds = ["toolu_aaaaaa", "toolu_bbbbbb", "toolu_cccccc", "toolu_dddddd"]
         const state = createSessionState()
         state.sessionId = "ses_c3"
+        state.agentName = "test-agent"
         state.contextAwareness.activated = true
         state.contextAwareness.managementPhaseActive = true
         state.phaseReason = "capacity-threshold"

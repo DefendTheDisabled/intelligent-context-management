@@ -1,6 +1,8 @@
 import type { SessionState, WithParts, PhaseReason, ManagementMode } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
+import { ensureEnrolledContextAwarenessPolicy } from "../config"
+import type { EnrolledContextAwarenessPolicy } from "../state/types"
 import {
     extractParameterKey,
     extractFragment,
@@ -60,6 +62,7 @@ const formatCompactionSuffix = (state: SessionState, config: PluginConfig): stri
 const buildContextStatus = (
     state: SessionState,
     config: PluginConfig,
+    thresholds: EnrolledContextAwarenessPolicy["thresholds"],
     thresholdPct: number,
 ): string => {
     if (!config.contextAwareness.enabled) return ""
@@ -81,13 +84,13 @@ const buildContextStatus = (
     // models (e.g. 84K/258K (33%), not 84K/400K (33%)) — CP-ICM-displaypct-input-ceiling.
     const limit = formatTokenCount(getDisplayCeiling(state))
     const compactionSuffix = formatCompactionSuffix(state, config)
-    const advisoryThreshold = config.contextAwareness.thresholds.advisory
+    const advisoryThreshold = thresholds.advisory
 
     // M2 (CP-ICM-injection-redesign): phase state is owned solely by the byte-stable phase
     // indicator (B2). The status line no longer carries a phase suffix — no dual-home, and no
     // event-gated-vs-byte-stable disagreement.
-    const managementPhaseThreshold = config.contextAwareness.thresholds.managementPhase
-    const criticalThreshold = config.contextAwareness.thresholds.critical
+    const managementPhaseThreshold = thresholds.managementPhase
+    const criticalThreshold = thresholds.critical
 
     // Near-limit notice (uses thresholdPct for threshold check, displayPct for model-facing text)
     // Highest priority — fires first, subsumes lower tiers
@@ -527,9 +530,7 @@ function buildCapacityRearmNotice(state: SessionState): string {
     // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
     // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
     // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
-    return (
-        `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (extract-distill / prune; \`icm promote <ref>\` reaches protected outputs) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
-    )
+    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (extract-distill / prune; \`icm promote <ref>\` reaches protected outputs) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
 }
 
 const buildManageableItemsList = (
@@ -537,6 +538,7 @@ const buildManageableItemsList = (
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    configuredMode: ManagementMode,
 ): string => {
     // B6: capture the entry-frozen base ONCE per phase, then re-render it byte-stably every
     // management step. The map is frozen by buildManageableIdMap; the rendered lines (with the
@@ -619,7 +621,7 @@ const buildManageableItemsList = (
         body,
         state.contextAwareness.managementPhaseActive,
         state.phaseReason,
-        state.resolvedMode ?? config.contextAwareness.mode,
+        state.resolvedMode ?? configuredMode,
     )
 }
 
@@ -631,13 +633,17 @@ const buildManageableItemsList = (
  * inline logic exactly: reset.enabled/!resetNoticeShown/!resetActive gate, "auto" resolution,
  * optimize vs cyclic branch.
  */
-function isResetNoticeDue(state: SessionState, config: PluginConfig): boolean {
+function isResetNoticeDue(
+    state: SessionState,
+    config: PluginConfig,
+    configuredMode: ManagementMode,
+): boolean {
     if (!config.contextAwareness.reset.enabled || state.resetNoticeShown || state.resetActive) {
         return false
     }
     // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage). If
     // state.resolvedMode is unresolved, "auto" → optimize/cyclic by model context limit.
-    let effectiveMode = state.resolvedMode ?? config.contextAwareness.mode
+    let effectiveMode = state.resolvedMode ?? configuredMode
     if (effectiveMode === "auto") {
         effectiveMode =
             (state.modelContextLimit ?? 0) >= config.contextAwareness.modeAutoThreshold
@@ -694,6 +700,13 @@ export const insertManagementContext = (
         return
     }
 
+    const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
+        state,
+        config.contextAwareness,
+        (message, details) => logger.warn(message, details),
+    )
+    if (!enrolledPolicy) return
+
     // Host permissions: respect per-agent tool deny from opencode.json
     // ("most restrictive wins" — if host denies a tool for this agent, ICM respects that)
     const agentPerms = state.agentName
@@ -715,7 +728,7 @@ export const insertManagementContext = (
     // Injection occurs when ANY user-configured threshold is met.
     // "Dormant" behavior emerges from thresholds being unmet, not hard gates.
     const thresholdPct = getThresholdPct(state)
-    const thresholds = config.contextAwareness.thresholds
+    const thresholds = enrolledPolicy.thresholds
 
     const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =
@@ -818,7 +831,7 @@ export const insertManagementContext = (
         state.overflowEventThisStep || // overflow withholding event (entry or nested active phase)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)
         capacitySurfaceDueThisStep || // CP-ICM-capacity-list-refresh: rate-limited delta / re-arm (Path B)
-        isResetNoticeDue(state, config) // E.12 reset-availability notice
+        isResetNoticeDue(state, config, enrolledPolicy.configuredMode) // E.12 reset-availability notice
 
     const contentParts: string[] = []
     // CP-ICM-injection-redesign (B1, increment 1): the manageable-items list rides U1
@@ -830,7 +843,7 @@ export const insertManagementContext = (
     // Context status leads (when this step qualifies). Build it ONLY inside the gate so the
     // *Shown latch side-effects never fire on a suppressed step.
     if (statusInjectThisStep) {
-        const contextStatus = buildContextStatus(state, config, thresholdPct)
+        const contextStatus = buildContextStatus(state, config, thresholds, thresholdPct)
         if (contextStatus) {
             contentParts.push(contextStatus)
             logger.debug("Context status injected", {
@@ -875,7 +888,7 @@ export const insertManagementContext = (
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
     // Firing condition is isResetNoticeDue (shared with the status-injection event predicate
     // above, so the status line always accompanies this notice).
-    if (isResetNoticeDue(state, config)) {
+    if (isResetNoticeDue(state, config, enrolledPolicy.configuredMode)) {
         // A7/B3: E.12 content unchanged (per scope), rendered as a <system-reminder> directive.
         contentParts.push(
             wrapDirective(
@@ -888,7 +901,8 @@ export const insertManagementContext = (
         // flag would miss it — leaving DD-3's anti-re-injection guarantee a reachable hole.
         markPersistPending(state, "reset-notice-shown-e12")
         logger.info("Reset availability notice injected (E.12)", {
-            mode: config.contextAwareness.mode,
+            configuredMode: enrolledPolicy.configuredMode,
+            resolvedMode: state.resolvedMode,
             capacityManagementOccurred: state.capacityManagementOccurred,
             managementCycleCount: state.contextAwareness.managementCycleCount,
         })
@@ -934,7 +948,9 @@ export const insertManagementContext = (
                 exitManagementPhase(state)
 
                 // E.4: Management complete notice (uses pre-reset cycle count)
-                contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
+                contentParts.push(
+                    appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
+                )
                 logger.info("Reset complete", {
                     resetCount: state.resetCount,
                     cycleCount,
@@ -963,7 +979,10 @@ export const insertManagementContext = (
                 const exitPct = getThresholdPct(state)
 
                 // Track capacity management for reset trigger (§13.5.2)
-                if (state.phaseReason === "capacity-threshold" || (wasOverflowPhase && hadManagementTool)) {
+                if (
+                    state.phaseReason === "capacity-threshold" ||
+                    (wasOverflowPhase && hadManagementTool)
+                ) {
                     state.capacityManagementOccurred = true
                 }
 
@@ -1019,7 +1038,9 @@ export const insertManagementContext = (
                     )
                 } else {
                     // E.4: Normal management complete notice
-                    contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
+                    contentParts.push(
+                        appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
+                    )
                 }
                 logger.info("Management cycle complete", {
                     cycleCount,
@@ -1076,6 +1097,7 @@ export const insertManagementContext = (
                     config,
                     logger,
                     messages,
+                    enrolledPolicy.configuredMode,
                 )
                 if (manageableItemsList) {
                     // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
@@ -1094,7 +1116,12 @@ export const insertManagementContext = (
     let capacityEmitted = false
     if (capacityActive && capAboveThreshold && state.managementListInitialized) {
         if (capacityHasNew && statusInjectThisStep) {
-            const deltaNotice = buildCapacityDeltaNotice(state, config, messages, capacityUnsurfaced)
+            const deltaNotice = buildCapacityDeltaNotice(
+                state,
+                config,
+                messages,
+                capacityUnsurfaced,
+            )
             if (deltaNotice) {
                 contentParts.push(deltaNotice)
                 capacityEmitted = true

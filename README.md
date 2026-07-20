@@ -229,7 +229,9 @@ The `activated` flag persists across OpenCode auto-compaction. If compaction fir
 
 ### Subagents
 
-ICM is disabled for subagents. Subagent context management would interfere with the summarization behavior that produces concise returns to the parent agent.
+ICM manages primary and subagent sessions by default. `contextAwareness.disabledAgents` is a subagent-only hard-off list: a listed subagent receives no ICM context management, and `agentOverrides` cannot re-enable it. The primary session is always managed.
+
+If OpenCode automatic compaction is explicitly disabled (`compaction.auto: false`), every name in `disabledAgents` has neither ICM management nor native automatic continuation. ICM emits a one-shot error diagnostic for that configuration, but the diagnostic itself does not provide protection.
 
 ## Configuration
 
@@ -239,9 +241,52 @@ ICM uses `icm.jsonc` (or `icm.json`) for configuration. Legacy `dcp.jsonc`/`dcp.
 - **Config dir**: `$OPENCODE_CONFIG_DIR/icm.jsonc` — if `OPENCODE_CONFIG_DIR` is set
 - **Project**: `.opencode/icm.jsonc` — in your project's `.opencode` directory
 
-**Precedence**: Defaults → Global → Config Dir → Project. Each level overrides the previous.
+**Precedence**: Defaults → Global → Config Dir → Project. Each level overrides the previous. Per-agent override objects merge sparsely by agent and by individual leaf across these layers.
 
-Restart OpenCode after making config changes.
+Restart OpenCode fully after making ICM config changes. Within one running process, a session's enrolled policy is immutable. A process restart reloads the current config, and a session with authoritative agent identity derives a fresh policy when `chat.message` enrolls it again or when cold recovery restores it from persisted state; the old process-local policy is not persisted across the restart.
+
+### Per-agent context-awareness overrides
+
+`contextAwareness.agentOverrides` can sparsely override an exact agent name's mode, thresholds, and accumulation intervals. Omitted leaves inherit the fully merged global `contextAwareness` values; setting a mode does not reset that agent's threshold or interval leaves.
+
+Mode selection at enrollment uses this precedence:
+
+1. `agentOverrides[agent].mode`
+2. legacy `agentModes[agent]`
+3. legacy `modelModes[enrollmentModel]`
+4. global `contextAwareness.mode`
+
+Threshold and accumulation-interval leaves use `agentOverrides[agent]` when explicitly present and otherwise inherit global values. Agent and model changes observed after enrollment do not reselect the policy. If the enrolled configured mode is `auto`, later system hooks may re-resolve only `resolvedMode` from the current model context limit and the global auto cutoff; they do not change the enrolled mode source, thresholds, intervals, agent, or enrollment model.
+
+If `chat.message` provides no authoritative agent identity, ICM emits a bounded invariant warning and does not insert the session into its managed-session map. A later authoritative `chat.message` may enroll the session normally. Cold recovery without persisted agent identity likewise warns and leaves the session outside managed recovery; it does not pin a global or model-only policy.
+
+```jsonc
+{
+    "contextAwareness": {
+        "agentOverrides": {
+            // state-manager remains fully ICM-managed. Zero disables only the
+            // proactive cyclic accumulation checkpoint; global capacity thresholds remain active.
+            "state-manager": {
+                "mode": "cyclic",
+                "accumulationInterval": {
+                    "cyclic": 0
+                }
+            },
+            "review-agent": {
+                "mode": "optimize",
+                "thresholds": {
+                    "managementPhase": 92,
+                    "critical": 96
+                },
+                "accumulationInterval": {
+                    "optimize": 200000
+                }
+            }
+        },
+        "disabledAgents": []
+    }
+}
+```
 
 > <details>
 > <summary><strong>Default Configuration</strong> (click to expand)</summary>

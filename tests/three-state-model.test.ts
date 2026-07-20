@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { updateContextUsage } from "../lib/hooks.js"
 
 // --- Test Helpers ---
@@ -11,6 +11,12 @@ const noopLogger: any = {
     debug() {},
     warn() {},
     error() {},
+}
+
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
 }
 
 // Default config: mode-optimize with 150K accumulation interval

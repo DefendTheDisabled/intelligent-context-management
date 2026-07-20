@@ -2,7 +2,13 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { evaluateExitCondition, type ExitEvaluationInput } from "../lib/state/phase-transitions.js"
 import { updateContextUsage } from "../lib/hooks.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 
 // Default input: below threshold (70 < 90), above floor (70 > 40),
 // no signals, no management tools.

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { clearStagedOps, stageOperation } from "../lib/state/staged-queue.js"
@@ -13,6 +13,11 @@ import { clearStagedOps, stageOperation } from "../lib/state/staged-queue.js"
 // ================================================================
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+const createSessionState = (): any => {
+    const state = createRawSessionState()
+    state.agentName = "test-agent"
+    return state
+}
 const RAW = "a_cap"
 const pad = (i: number) => String(i).padStart(5, "0")
 const cidOf = (i: number) => `toolu_n${pad(i)}` // extractFragment("toolu_nNNNNN") => "nNNNNN"

@@ -128,6 +128,7 @@ describe("ICM fork state remapping", () => {
         assert.deepEqual(Object.keys(remapped.overflowWithheldOutputs!), ["call-copied"])
         assert.equal(remapped.isSubAgent, false)
         assert.equal("agentName" in remapped, false)
+        assert.equal("enrolledContextAwareness" in remapped, false)
         assert.equal("sessionName" in remapped, false)
         assert.equal("accumulationAnchor" in remapped, false)
         assert.equal(remapped.contextAwareness.managementPhaseActive, false)
@@ -168,6 +169,7 @@ describe("ICM fork state remapping", () => {
         const restored = await loadSessionState("target-handler", noopLogger)
         assert.deepEqual(restored.manage.toolIds, ["call-copied"])
         assert.deepEqual(restored.manage.messageIds, ["msg-target-1"])
+        assert.equal("enrolledContextAwareness" in restored, false)
     })
 
     it("drops post-management baseline when the anchor was not copied", () => {
