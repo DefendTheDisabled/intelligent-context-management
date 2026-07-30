@@ -14,7 +14,7 @@ notes — use `prune` instead. Extract-distill is for preserving signal; when th
 prune directly.
 
 Managed content can be further refined as your session's focus narrows — promote it back to
-eligible via `icm promote` and extract-distill again, retaining what still serves your
+eligible via `icm-cmd promote` and extract-distill again, retaining what still serves your
 trajectory. Extraction preserves full fidelity through successive passes; distillation of the
 remainder is progressively lossy, so each pass should be purposeful.
 

@@ -564,7 +564,7 @@ describe("compress tool staging", () => {
 
         await assert.rejects(
             () => runCompress(state, messages, config),
-            /Overlaps a queued compress range.*icm queue-clear compress/,
+            /Overlaps a queued compress range.*icm-cmd queue-clear compress/,
         )
         assert.equal(state.stagedOps.length, 1, "overlap rejection does not stage a new op")
     })

@@ -253,7 +253,7 @@ function findMessageRefForCallID(
  * Build the frozen manageable-items ID map (§13.4).
  * Called ONCE at the first injection after management phase entry.
  * The map provides stable compound-ref resolution for the full phase.
- * Only promotions (via `icm promote`) modify the map after initial build.
+ * Only promotions (via `icm-cmd promote`) modify the map after initial build.
  */
 function buildManageableIdMap(
     state: SessionState,
@@ -519,18 +519,18 @@ function buildCapacityDeltaNotice(
 // above"); neutral, non-nag, returns the decision to the agent. Bounded by config.maxRearms.
 function buildQueueStatusLine(state: SessionState): string {
     const totals = stagedTotals(state)
-    return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm queue-clear [tool] revises.`
+    return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm-cmd queue-clear [tool] revises.`
 }
 
 function buildCapacityRearmNotice(state: SessionState): string {
     if (state.stagedOps.length > 0) {
         const totals = stagedTotals(state)
-        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (\`icm promote <ref>\` for protected outputs, compress for message ranges); or \`icm queue-clear\` releases it if you've reconsidered.`
+        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (\`icm-cmd promote <ref>\` for protected outputs, compress for message ranges); or \`icm-cmd queue-clear\` releases it if you've reconsidered.`
     }
     // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
     // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
     // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
-    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (extract-distill / prune; \`icm promote <ref>\` reaches protected outputs) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
+    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (extract-distill / prune; \`icm-cmd promote <ref>\` reaches protected outputs) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
 }
 
 const buildManageableItemsList = (
@@ -546,7 +546,7 @@ const buildManageableItemsList = (
     // byte-identical across non-management steps. managementListInitialized marks capture-complete
     // and is the capacity-list-refresh prerequisite.
     if (!state.managementListInitialized) {
-        // §13.4: Freeze the map at entry. Promotions (icm promote) and — in capacity phases —
+        // §13.4: Freeze the map at entry. Promotions (icm-cmd promote) and — in capacity phases —
         // append-only growth (growManageableIdMap) modify the MAP afterward; the entry-frozen
         // BASE (entryListLines) is unaffected — growth surfaces via the landed delta path.
         if (!state.manageableIdMapFrozen) {
@@ -599,10 +599,10 @@ const buildManageableItemsList = (
         if (state.contextAwareness.managementPhaseActive) {
             if (state.stagedOps.length > 0) {
                 const totals = stagedTotals(state)
-                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm promote <ref>\` can make protected outputs eligible, and compress handles message ranges.\n</manageable-outputs>`
+                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm-cmd promote <ref>\` can make protected outputs eligible, and compress handles message ranges.\n</manageable-outputs>`
             }
             const promotionHint = config.contextAwareness.promotion.enabled
-                ? " Use the `icm promote <ref>` CLI command to make protected outputs eligible, or use compress for message-range management."
+                ? " Use the `icm-cmd promote <ref>` CLI command to make protected outputs eligible, or use compress for message-range management."
                 : " Use compress for message-range management."
             return `<manageable-outputs>\nNo unprotected tool outputs currently eligible for extract-distill or prune.${promotionHint}\n</manageable-outputs>`
         }
@@ -892,7 +892,7 @@ export const insertManagementContext = (
         // A7/B3: E.12 content unchanged (per scope), rendered as a <system-reminder> directive.
         contentParts.push(
             wrapDirective(
-                `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nResetting is optional — your assessment decides whether to invoke it.`,
+                `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm-cmd reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nResetting is optional — your assessment decides whether to invoke it.`,
             ),
         )
         state.resetNoticeShown = true
@@ -1090,7 +1090,7 @@ export const insertManagementContext = (
             // EVERY management step (not once at entry). buildManageableItemsList captures the
             // entry-frozen set on its first call (setting managementListInitialized) and re-renders
             // it byte-stably thereafter; the starvation guard (E.5) rides the same every-step
-            // emission. `icm promote` confirmations and the landed capacity delta supplement it.
+            // emission. `icm-cmd promote` confirmations and the landed capacity delta supplement it.
             if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
                 const manageableItemsList = buildManageableItemsList(
                     state,

@@ -1,0 +1,2 @@
+#!/usr/bin/env sh
+exec "$ICM_RUNTIME" "$ICM_CLI" "$@"

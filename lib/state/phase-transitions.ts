@@ -21,7 +21,7 @@ export interface ExitEvaluationInput {
     lastManagementSucceeded: boolean
     stepsSinceManagement: number
     sunsetTurns: number
-    /** C1 (§3.5): true for the step after a successful `icm promote`. Resets the within-turn
+    /** C1 (§3.5): true for the step after a successful `icm-cmd promote`. Resets the within-turn
      *  sunset counter ONLY — distinct from lastStepHadManagementTool so it does not touch the
      *  post-management token writeback or managementCycleCount. */
     cliManagementOccurred: boolean
@@ -123,7 +123,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     // Sunset counter logic:
     //   - Reset to 0 when agent successfully uses management tool
     //     (requires BOTH per-step detection AND success filter)
-    //   - Reset to 0 on a successful `icm promote` (cliManagementOccurred, C1 §3.5):
+    //   - Reset to 0 on a successful `icm-cmd promote` (cliManagementOccurred, C1 §3.5):
     //     promotion is active management work, so the sunset fallback must not advance
     //     and force a premature exit before the agent reaches extract-distill/prune/compress.
     //   - Increment when no management tool on last step
@@ -133,7 +133,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     //   - Expire when counter reaches sunsetTurns
     let newSteps = stepsSinceManagement
     if ((lastStepHadManagementTool && lastManagementSucceeded) || cliManagementOccurred) {
-        newSteps = 0 // Agent resumed management (tool use or successful `icm promote`)
+        newSteps = 0 // Agent resumed management (tool use or successful `icm-cmd promote`)
     } else if (!lastStepHadManagementTool) {
         newSteps = stepsSinceManagement + 1
     }

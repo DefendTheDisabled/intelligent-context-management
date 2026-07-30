@@ -39,7 +39,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
 
     // Already in reset
     if (state.resetActive) {
-        const message = "icm reset unavailable: reset already active."
+        const message = "icm-cmd reset unavailable: reset already active."
         logger.info("reset rejected — already active")
         return { success: false, message }
     }
@@ -57,7 +57,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // also guarantees the agent saw the E.12 state-persistence MUST before any reset proceeds.
     if (!state.resetNoticeShown) {
         const message =
-            "icm reset unavailable: reset criteria not yet met. Continue with normal management."
+            "icm-cmd reset unavailable: reset criteria not yet met. Continue with normal management."
         logger.info("reset rejected — criteria not met (resetNoticeShown false)")
         return { success: false, message }
     }

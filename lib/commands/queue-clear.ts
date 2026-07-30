@@ -2,7 +2,7 @@
  * ICM queue-clear CLI command handler.
  * Clears staged management operations during the current management phase.
  *
- * Usage: icm queue-clear [prune|extract-distill|compress]
+ * Usage: icm-cmd queue-clear [prune|extract-distill|compress]
  */
 
 import type { Logger } from "../logger"
@@ -28,14 +28,16 @@ export function handleQueueClear(
     }
 
     if (args.length > 1) {
-        const message = "Invalid queue-clear usage. Usage: icm queue-clear [prune|extract-distill|compress]"
+        const message =
+            "Invalid queue-clear usage. Usage: icm-cmd queue-clear [prune|extract-distill|compress]"
         logger.info("queue-clear rejected — too many arguments", { args })
         return { success: false, message }
     }
 
     const tool = args[0] as StagedManagementTool | undefined
     if (tool !== undefined && !QUEUE_CLEAR_TOOLS.includes(tool)) {
-        const message = "Invalid queue-clear target. Usage: icm queue-clear [prune|extract-distill|compress]"
+        const message =
+            "Invalid queue-clear target. Usage: icm-cmd queue-clear [prune|extract-distill|compress]"
         logger.info("queue-clear rejected — invalid tool", { tool })
         return { success: false, message }
     }

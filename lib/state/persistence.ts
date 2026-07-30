@@ -93,7 +93,7 @@ export interface PersistedSessionState {
     initManagementUsedThisEpoch?: boolean
     /** One-shot gate (DD-3/B2): true after the E.12 reset notice injected. Restored only
      *  when its partner capacityManagementOccurred is present. Prevents E.12 re-injection
-     *  (and, per CP-ICM-cli-gating B3, spurious `icm reset` re-eligibility) after resume. */
+     *  (and, per CP-ICM-cli-gating B3, spurious `icm-cmd reset` re-eligibility) after resume. */
     resetNoticeShown?: boolean
     /** Schema version (DD-4/B3). Written as PERSISTED_VERSION; absent in a pre-CP file is
      *  treated as 0 (legacy). Migration is otherwise presence-guarded per field. Coordinate

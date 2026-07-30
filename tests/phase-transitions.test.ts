@@ -388,7 +388,7 @@ describe("evaluateExitCondition", () => {
     })
 
     // ================================================================
-    // C1: cliManagementOccurred (successful `icm promote`) resets sunset (§3.5)
+    // C1: cliManagementOccurred (successful `icm-cmd promote`) resets sunset (§3.5)
     // ================================================================
     describe("C1: promote resets sunset counter", () => {
         it("resets counter to 0 (no tool, below threshold)", () => {

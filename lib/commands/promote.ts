@@ -5,7 +5,7 @@
  * CLI command (NOT a registered tool) — requires deliberate, prompt-informed
  * invocation. Anti-eagerness by design (§8.1).
  *
- * Usage: icm promote <ref> [<ref> ...]
+ * Usage: icm-cmd promote <ref> [<ref> ...]
  *   - Compound ref (msgNNNN-NNNNNN): promote specific tool output
  *   - Message ref (msgNNNN): promote all protected tool parts in that message
  *
@@ -57,7 +57,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     }
 
     if (args.length === 0) {
-        const message = "No refs provided. Usage: icm promote <ref> [<ref> ...]"
+        const message = "No refs provided. Usage: icm-cmd promote <ref> [<ref> ...]"
         logger.info("promote rejected — no refs provided")
         return { success: false, message }
     }

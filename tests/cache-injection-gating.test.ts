@@ -313,6 +313,11 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status accompanies E.12")
         assert.match(injected, /IN-SESSION RESET AVAILABLE/, "E.12 notice present")
+        assert.match(
+            injected,
+            /`icm-cmd reset` CLI command/,
+            "E.12 teaches the canonical reset invocation",
+        )
         // M-2 (Stage B audit-remediation): the E.12 directive no longer self-contradicts its
         // <system-reminder>/`ICM ·` vehicle label — the old "not a directive" sentence is gone.
         assert.match(
@@ -1107,7 +1112,7 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         )
     })
 
-    it("M2: icm reset → next transform injects status AND the reset manageable-items list", async () => {
+    it("M2: icm-cmd reset → next transform injects status AND the reset manageable-items list", async () => {
         const state = midPhaseState()
         state.resetNoticeShown = true // reset criteria met (E.12 fired earlier)
 

@@ -21,6 +21,7 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ### Fixed
 - A zero effective accumulation interval now reports `No accumulation checkpoint is scheduled for the effective <mode> mode.` instead of presenting a misleading `~0K` checkpoint estimate.
+- **PowerShell-safe agent CLI address**: Agents now invoke the session controls through the cross-platform `icm-cmd` basename (`bin/icm-cmd` / `bin/icm-cmd.cmd`), avoiding PowerShell's built-in bare `icm` alias while retaining the legacy wrappers unchanged. (`lib/cli.ts`, `lib/messages/inject.ts`, `lib/prompts/`)
 
 ## [2026-03-08] — Phase 1: Subagent Context Management
 

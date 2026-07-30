@@ -1,6 +1,6 @@
 import { ICM_CLI_COMMANDS } from "./commands/types.js"
 
-const USAGE = `Usage: icm <command> [args]
+const USAGE = `Usage: icm-cmd <command> [args]
 
 Commands:
   init-management        Enter management phase

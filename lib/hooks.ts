@@ -471,7 +471,7 @@ export function updateContextUsage(
             // phases can still exit via the tiers (PATH A is guarded off in evaluateExitCondition).
             if (state.contextAwareness.managementPhaseActive) {
                 // C1 (§3.5): consume the promote-management signal for this step before
-                // exit evaluation. A successful `icm promote` last step resets the sunset
+                // exit evaluation. A successful `icm-cmd promote` last step resets the sunset
                 // counter WITHOUT setting lastStepHadManagementTool (which drives the
                 // post-management token writeback guard, hooks.ts:94) or managementCycleCount.
                 const cliManaged = state.cliManagementOccurredLastStep

@@ -438,7 +438,7 @@ describe("queue-clear CLI command", () => {
         const result = handleQueueClear(state, ["distill"], noopLogger)
 
         assert.equal(result.success, false)
-        assert.match(result.message, /Usage: icm queue-clear \[prune\|extract-distill\|compress\]/)
+        assert.match(result.message, /Usage: icm-cmd queue-clear \[prune\|extract-distill\|compress\]/)
         assert.equal(state.stagedOps.length, 3)
     })
 

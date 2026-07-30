@@ -313,7 +313,7 @@ export interface SessionState {
      *  there was no overflow at entry. Frozen for byte-stability (stale-but-stable, like the
      *  position hint). Phase-local, not persisted. */
     entryListOverflow: string
-    /** True for one step after a successful `icm promote`. Consumed by the exit evaluation to
+    /** True for one step after a successful `icm-cmd promote`. Consumed by the exit evaluation to
      *  reset the within-turn sunset counter without touching token-accounting flags (§3.5, C1).
      *  Per-step, not persisted. */
     cliManagementOccurredLastStep: boolean
@@ -379,8 +379,8 @@ export interface SessionState {
      *  used only to derive managementPhaseEntryThisStep (entry = active now AND not active last
      *  step). Per-step transient — NOT persisted. */
     managementPhaseActiveLastStep: boolean
-    /** Set true by the `icm promote` / `icm reset` success paths (which run in the command hook,
-     *  not the transform) to make the status line accompany the CLI management event on the next
+    /** Set true by the `icm-cmd promote` / `icm-cmd reset` success paths (which run through the
+     *  CLI/IPC path, not the transform) to make the status line accompany the CLI event on the next
      *  transform. Distinct from cliManagementOccurredLastStep (audit M1): that flag is consumed by
      *  updateContextUsage's exit evaluation BEFORE inject runs, so it cannot carry status; and
      *  reset entering an already-active phase leaves managementPhaseEntryThisStep false (audit M2).

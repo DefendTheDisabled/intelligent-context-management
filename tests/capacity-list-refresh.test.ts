@@ -149,7 +149,7 @@ function setup(opts: {
 
 const DELTA = /become manageable since this phase began/
 const REARM = /Context remains above the capacity threshold/
-const QUEUE_STATUS = /Queued: \d+ operations \(~\d+K? planned\) — execute-management applies; icm queue-clear \[tool\] revises\./
+const QUEUE_STATUS = /Queued: \d+ operations \(~\d+K? planned\) — execute-management applies; icm-cmd queue-clear \[tool\] revises\./
 const QUEUE_REARM = /Your queue holds \d+ operations \(~\d+K? planned\) — would executing recover enough capacity for the work to proceed\? Execute to realize them/
 const STATUS = /\[context:/
 
@@ -361,7 +361,7 @@ describe("batch queue injection surfaces", () => {
 
         assert.match(
             t,
-            /All eligible outputs are queued \(2 operations, ~2K planned\)\. Execute to apply them; `icm promote <ref>` can make protected outputs eligible, and compress handles message ranges\./,
+            /All eligible outputs are queued \(2 operations, ~2K planned\)\. Execute to apply them; `icm-cmd promote <ref>` can make protected outputs eligible, and compress handles message ranges\./,
         )
         assert.doesNotMatch(t, /No unprotected tool outputs currently eligible/)
         assert.doesNotMatch(t, QUEUE_STATUS, "empty-list companion replaces the normal queue line")

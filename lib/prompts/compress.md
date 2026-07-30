@@ -40,7 +40,7 @@ Compression is **irreversible**. The summary permanently replaces the original.
 `startId` and `endId` identify the range using message IDs (`msg0000`) or block IDs (`b1`, `b2`). Every message has an `<icm-id>` tag — these are your boundary references. Previously compressed blocks also have IDs (`b1`, `b2`, etc.) that you can use as boundaries.
 
 Single-message ranges are valid — `startId` and `endId` can reference the same message.
-Task returns within any compress range are preserved by default (`compress.protectedTools`) — they pass through in place as anchors while the eligible surrounding messages consolidate into your summary. This is why a trajectory-complete delegation-heavy range can be compressed without promoting anything. Promote a return with `icm promote` when you want to manage the return itself — to fold it into the synthesis, or to extract-distill a verbose return down to its load-bearing part.
+Task returns within any compress range are preserved by default (`compress.protectedTools`) — they pass through in place as anchors while the eligible surrounding messages consolidate into your summary. This is why a trajectory-complete delegation-heavy range can be compressed without promoting anything. Promote a return with `icm-cmd promote` when you want to manage the return itself — to fold it into the synthesis, or to extract-distill a verbose return down to its load-bearing part.
 
 ### How IDs Work
 

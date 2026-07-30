@@ -14,7 +14,7 @@ export interface QueueResultTarget {
 export type PrimaryQueueTool = "prune" | "extract-distill"
 
 const STAGED_COMPRESS_OVERLAP_GUIDANCE =
-    "Overlaps a queued compress range. Execute the queue first and compress the combined region referencing (bN), or re-queue one compress covering the union; to correct a staged compress, run `icm queue-clear compress` then re-queue."
+    "Overlaps a queued compress range. Execute the queue first and compress the combined region referencing (bN), or re-queue one compress covering the union; to correct a staged compress, run `icm-cmd queue-clear compress` then re-queue."
 
 export function formatInlineManagedTargets(
     callIDs: string[],

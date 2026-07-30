@@ -111,7 +111,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         )
         assert.match(
             rendered,
-            /- \*\*`icm queue-clear \[prune\|extract-distill\|compress\]`\*\* — clear your staged queue \(all of it, or one tool's operations\) during management/,
+            /- \*\*`icm-cmd queue-clear \[prune\|extract-distill\|compress\]`\*\* — clear your staged queue \(all of it, or one tool's operations\) during management/,
         )
     })
 
@@ -213,7 +213,7 @@ describe("CP-capacity-viability: reach/viability & per-output gate wording", () 
         modeOptimize: true,
     }
 
-    it("system.md carries the per-output extract-vs-prune gate (Change 13) and no `icm reset` mention (DD-7)", () => {
+    it("system.md carries the per-output extract-vs-prune gate (Change 13) and no `icm-cmd reset` mention (DD-7)", () => {
         const system = renderSystemPrompt(allTools)
         assert.match(
             system,
@@ -222,7 +222,7 @@ describe("CP-capacity-viability: reach/viability & per-output gate wording", () 
         )
         assert.doesNotMatch(
             system,
-            /icm reset/,
+            /icm-cmd reset/,
             "reset stays E.12-gated — no standing system-prompt mention (DD-7)",
         )
     })
