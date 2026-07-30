@@ -7,7 +7,7 @@ ICM does not yet use semantic versioning — entries are organized by session da
 
 ---
 
-## [Unreleased] — CP-039 per-agent context overrides
+## [Unreleased]
 
 ### Added
 - **Sparse `contextAwareness.agentOverrides`**: Exact agent names can override canonical mode, individual advisory/management/critical thresholds, and individual cyclic/optimize accumulation intervals. Config layers merge these values by agent and leaf; omitted leaves inherit the fully merged global policy. Dynamic JSONC maps are normalized through the real parser path with forbidden-key and prototype-pollution defenses. (`lib/config.ts`, `icm.schema.json`)

@@ -5,17 +5,29 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, it } from "node:test"
+import { renderSystemPrompt } from "../lib/prompts/index.js"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const source = (relativePath: string) => readFileSync(path.join(root, relativePath), "utf8")
 const bytes = (relativePath: string) => readFileSync(path.join(root, relativePath))
+const semanticLines = (relativePath: string) => source(relativePath).split(/\r?\n/)
+
+const gitIndexMode = (relativePath: string): string => {
+    const result = spawnSync("git", ["ls-files", "--stage", "--", relativePath], {
+        cwd: root,
+        encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const match = /^(\d{6})\s+[0-9a-f]+\s+\d+\t/.exec(result.stdout.trim())
+    assert.ok(match, `missing Git index entry for ${relativePath}`)
+    return match[1]
+}
 
 const CANONICAL_POSIX_BYTES = Buffer.from(
     '#!/usr/bin/env sh\nexec "$ICM_RUNTIME" "$ICM_CLI" "$@"\n',
 )
-const CANONICAL_WINDOWS_BYTES = Buffer.from('@"%ICM_RUNTIME%" "%ICM_CLI%" %*\n')
-const LEGACY_POSIX_BYTES = Buffer.from('#!/usr/bin/env sh\nexec "$ICM_RUNTIME" "$ICM_CLI" "$@"\n')
-const LEGACY_WINDOWS_BYTES = Buffer.from('@"%ICM_RUNTIME%" "%ICM_CLI%" %*\n')
+const POSIX_WRAPPER_LINES = ["#!/usr/bin/env sh", 'exec "$ICM_RUNTIME" "$ICM_CLI" "$@"', ""]
+const WINDOWS_WRAPPER_LINES = ['@"%ICM_RUNTIME%" "%ICM_CLI%" %*', ""]
 
 const currentActionSurfaces = [
     "lib/cli.ts",
@@ -31,20 +43,47 @@ const currentActionSurfaces = [
     "lib/tools/queue-result.ts",
     "lib/prompts/system.md",
     "lib/prompts/mode-optimize.md",
+    "lib/prompts/mode-cyclic.md",
     "lib/prompts/compress.md",
     "lib/prompts/extract-distill.md",
     "lib/prompts/_codegen/system.generated.ts",
     "lib/prompts/_codegen/mode-optimize.generated.ts",
+    "lib/prompts/_codegen/mode-cyclic.generated.ts",
     "lib/prompts/_codegen/compress.generated.ts",
     "lib/prompts/_codegen/extract-distill.generated.ts",
 ] as const
 
+const standingPromptFiles = [
+    "lib/prompts/system.md",
+    "lib/prompts/mode-optimize.md",
+    "lib/prompts/mode-cyclic.md",
+    "lib/prompts/_codegen/system.generated.ts",
+    "lib/prompts/_codegen/mode-optimize.generated.ts",
+    "lib/prompts/_codegen/mode-cyclic.generated.ts",
+] as const
+
+const allToolFlags = {
+    distill: true,
+    compress: true,
+    prune: true,
+    executeManagement: true,
+    contextAwareness: true,
+}
+
 describe("CP-043 icm-cmd command address", () => {
-    it("ships exact canonical wrappers and preserves legacy wrapper bytes", () => {
+    it("enforces LF for the canonical POSIX wrapper and preserves wrapper semantics", () => {
+        assert.deepEqual(semanticLines(".gitattributes"), ["/bin/icm-cmd text eol=lf", ""])
         assert.deepEqual(bytes("bin/icm-cmd"), CANONICAL_POSIX_BYTES)
-        assert.deepEqual(bytes("bin/icm-cmd.cmd"), CANONICAL_WINDOWS_BYTES)
-        assert.deepEqual(bytes("bin/icm"), LEGACY_POSIX_BYTES)
-        assert.deepEqual(bytes("bin/icm.cmd"), LEGACY_WINDOWS_BYTES)
+        assert.deepEqual(semanticLines("bin/icm-cmd.cmd"), WINDOWS_WRAPPER_LINES)
+        assert.deepEqual(semanticLines("bin/icm"), POSIX_WRAPPER_LINES)
+        assert.deepEqual(semanticLines("bin/icm.cmd"), WINDOWS_WRAPPER_LINES)
+    })
+
+    it("protects canonical and legacy wrapper modes in the source Git index", () => {
+        assert.equal(gitIndexMode("bin/icm-cmd"), "100755")
+        assert.equal(gitIndexMode("bin/icm-cmd.cmd"), "100644")
+        assert.equal(gitIndexMode("bin/icm"), "100644")
+        assert.equal(gitIndexMode("bin/icm.cmd"), "100644")
     })
 
     it(
@@ -55,10 +94,14 @@ describe("CP-043 icm-cmd command address", () => {
         },
     )
 
-    it("forwards arguments through the platform wrapper", () => {
-        const scratch = mkdtempSync(path.join(tmpdir(), "icm-cmd-test-"))
-        const probe = path.join(scratch, "probe.mjs")
-        writeFileSync(probe, "console.log(JSON.stringify(process.argv.slice(2)))\n", "utf8")
+    it("forwards spaced paths and arguments and propagates child exit status", () => {
+        const scratch = mkdtempSync(path.join(tmpdir(), "icm cmd test "))
+        const probe = path.join(scratch, "probe fixture.mjs")
+        writeFileSync(
+            probe,
+            "console.log(JSON.stringify(process.argv.slice(2)))\nprocess.exit(37)\n",
+            "utf8",
+        )
 
         try {
             const env = {
@@ -76,16 +119,16 @@ describe("CP-043 icm-cmd command address", () => {
                           cwd: root,
                           env,
                           encoding: "utf8",
-                          input: `call "${wrapper}" alpha beta omega\r\nexit /b %errorlevel%\r\n`,
+                          input: `call "${wrapper}" "alpha beta" omega\r\nexit /b %errorlevel%\r\n`,
                       })
-                    : spawnSync(wrapper, ["alpha", "beta", "omega"], {
+                    : spawnSync(wrapper, ["alpha beta", "omega"], {
                           cwd: root,
                           env,
                           encoding: "utf8",
                       })
 
-            assert.equal(result.status, 0, result.stderr)
-            assert.match(result.stdout, /\["alpha","beta","omega"\]/)
+            assert.equal(result.status, 37, result.stderr)
+            assert.match(result.stdout, /\["alpha beta","omega"\]/)
         } finally {
             rmSync(scratch, { recursive: true, force: true })
         }
@@ -111,9 +154,18 @@ describe("CP-043 icm-cmd command address", () => {
         }
     })
 
-    it("keeps reset out of all standing prompt sources", () => {
-        assert.doesNotMatch(source("lib/prompts/system.md"), /icm-cmd reset/)
-        assert.doesNotMatch(source("lib/prompts/mode-optimize.md"), /icm-cmd reset/)
-        assert.doesNotMatch(source("lib/prompts/mode-cyclic.md"), /icm-cmd reset/)
+    it("keeps legacy and canonical reset commands out of standing prompts", () => {
+        const standingPrompts = [
+            ...standingPromptFiles.map(
+                (relativePath) => [relativePath, source(relativePath)] as const,
+            ),
+            ["rendered mode-optimize", renderSystemPrompt({ ...allToolFlags, modeOptimize: true })],
+            ["rendered mode-cyclic", renderSystemPrompt({ ...allToolFlags, modeOptimize: false })],
+        ] as const
+
+        for (const [label, text] of standingPrompts) {
+            assert.doesNotMatch(text, /\bicm reset\b/, label)
+            assert.doesNotMatch(text, /\bicm-cmd reset\b/, label)
+        }
     })
 })

@@ -14,6 +14,7 @@
         "prepublishOnly": "npm run build",
         "dev": "opencode plugin dev",
         "typecheck": "npm run generate:prompts && tsc -p tsconfig.typecheck.json",
+        "pretest": "npm run generate:prompts",
         "test": "node --import tsx --test tests/*.test.ts",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
