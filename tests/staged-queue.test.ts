@@ -355,7 +355,11 @@ describe("applyStagedQueue", () => {
         assert.equal(state.stats.manageTokenCounter, 0)
         assert.equal(state.stats.totalManageTokens, 192, "initial 5 + folded (7 + 180)")
         assert.equal(state.phaseHadManagementTool, true)
-        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(
+            state.lastManagementSucceeded,
+            false,
+            "common application does not widen explicit tool-success evidence",
+        )
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
         assert.equal(state.managementActivityGeneration, 4, "three stages plus one application attempt")
         assert.equal(state.contextAwareness.postManagementBaseline, null, "pure commit routine does not arm baseline")
@@ -398,13 +402,23 @@ describe("applyStagedQueue", () => {
         )
 
         let persistedContent = ""
-        let resolveWrite!: () => void
-        const writeSubmitted = new Promise<void>((resolve) => {
-            resolveWrite = resolve
+        let resolveWriteEntered!: () => void
+        const writeEntered = new Promise<void>((resolve) => {
+            resolveWriteEntered = resolve
+        })
+        let releaseWrite!: () => void
+        const writeRelease = new Promise<void>((resolve) => {
+            releaseWrite = resolve
+        })
+        let resolveWriteCompleted!: () => void
+        const writeCompleted = new Promise<void>((resolve) => {
+            resolveWriteCompleted = resolve
         })
         __setPhysicalWriteForTests(async (_tmp, _file, content) => {
             persistedContent = content
-            resolveWrite()
+            resolveWriteEntered()
+            await writeRelease
+            resolveWriteCompleted()
         })
 
         try {
@@ -431,6 +445,9 @@ describe("applyStagedQueue", () => {
             assert.equal(state.turnBoundaryExit, false)
             assert.equal(state.turnBoundaryGeneration, null)
             assert.equal(state.turnBoundaryVoluntary, false)
+            assert.equal(state.contextAwareness.managementCycleCount, 0)
+            assert.equal(state.capacityManagementOccurred, false)
+            assert.equal(state.executeCompletedPendingExit, false)
 
             for (const expectedStep of [1, 2]) {
                 const later = evaluateExitCondition({
@@ -454,12 +471,26 @@ describe("applyStagedQueue", () => {
                 assert.equal(state.stepsSinceManagement, expectedStep)
             }
 
-            await writeSubmitted
+            await writeEntered
+            state.manage.toolIds.add("post-throw-live-mutation")
+            state.stats.totalManageTokens = 999
+            state.contextAwareness.managementCycleCount = 9
+            state.capacityManagementOccurred = true
+            state.executeCompletedPendingExit = true
+            releaseWrite()
+            await writeCompleted
             const persisted = JSON.parse(persistedContent)
             assert.deepEqual(persisted.manage.toolIds, ["tool-prefix"])
             assert.equal("stagedOps" in persisted, false, "process-local suffix is never serialized")
             assert.equal(persisted.stats.totalManageTokens, 22)
             assert.equal(persisted.stats.manageTokenCounter, 0)
+            assert.equal(persisted.contextAwareness.managementCycleCount, 0)
+            assert.equal(persisted.capacityManagementOccurred, false)
+            assert.equal(
+                persisted.manage.toolIds.includes("post-throw-live-mutation"),
+                false,
+                "physical write retains the synchronous throw-time snapshot",
+            )
         } finally {
             __setPhysicalWriteForTests(null)
         }

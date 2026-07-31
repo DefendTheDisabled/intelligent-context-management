@@ -5,6 +5,8 @@ import { updateContextUsage } from "../lib/hooks.js"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { applyStagedQueue, stageOperation } from "../lib/state/staged-queue.js"
 
+const queueLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+
 const createSessionState = (): any => {
     const state = createRawSessionState()
     state.agentName = "test-agent"
@@ -779,7 +781,7 @@ describe("CP-042 integrated incident sequences", () => {
         assert.equal(pinned.turnBoundaryConsumed, false)
 
         stageOperation(state, pruneDraft("call-applied", 200))
-        applyStagedQueue(state, [])
+        applyStagedQueue(state, [], queueLogger)
         stageOperation(state, pruneDraft("call-tail", 50))
         assert.equal(state.managementActivityGeneration, 3)
 
@@ -798,25 +800,28 @@ describe("CP-042 integrated incident sequences", () => {
         assert.equal(stale.exitTier, null)
     })
 
-    it("execute then restage blocks Tier 1 under real retention-floor arithmetic", () => {
-        const state = createSessionState()
-        state.contextAwareness.managementPhaseActive = true
-        state.managementEntryTokenCount = 800_000
-        stageOperation(state, pruneDraft("call-first", 200_000))
-        applyStagedQueue(state, [])
-        stageOperation(state, pruneDraft("call-new-tail", 50_000))
+    it("execute then restage blocks Tier 1 at retention 0.5 and 1.0", () => {
+        for (const retentionPct of [0.5, 1] as const) {
+            const state = createSessionState()
+            state.contextAwareness.managementPhaseActive = true
+            state.managementEntryTokenCount = 800_000
+            stageOperation(state, pruneDraft("call-first", 200_000))
+            applyStagedQueue(state, [], queueLogger)
+            stageOperation(state, pruneDraft("call-new-tail", 50_000))
 
-        const result = evaluateExitCondition(
-            input({
-                thresholdPct: 35,
-                overManagementFloor: 40,
-                executeCompleted: true,
-                stagedOpsEmpty: state.stagedOps.length === 0,
-            }),
-        )
-        assert.equal(state.stagedOps.length, 1)
-        assert.equal(result.shouldExit, false)
-        assert.equal(result.exitTier, null)
-        assert.equal(result.executeCompletedConsumed, false)
+            const overManagementFloor = (state.managementEntryTokenCount * retentionPct) / 10_000
+            const result = evaluateExitCondition(
+                input({
+                    thresholdPct: overManagementFloor - 5,
+                    overManagementFloor,
+                    executeCompleted: true,
+                    stagedOpsEmpty: state.stagedOps.length === 0,
+                }),
+            )
+            assert.equal(state.stagedOps.length, 1)
+            assert.equal(result.shouldExit, false, `retention ${retentionPct}`)
+            assert.equal(result.exitTier, null, `retention ${retentionPct}`)
+            assert.equal(result.executeCompletedConsumed, false, `retention ${retentionPct}`)
+        }
     })
 })

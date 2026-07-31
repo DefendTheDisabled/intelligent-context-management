@@ -98,7 +98,7 @@ export function clearStagedOps(state: SessionState, tool?: StagedManagementTool)
 export function applyStagedQueue(
     state: SessionState,
     messages: WithParts[],
-    logger?: Pick<Logger, "debug" | "info" | "error">,
+    logger: Logger,
 ): ApplyStagedQueueResult {
     const ops = [...state.stagedOps].sort((a, b) => a.seq - b.seq)
     if (ops.length > 0) {
@@ -185,25 +185,23 @@ export function applyStagedQueue(
             stayOpenManagementPhase(state)
             markPersistPending(state, "staged-queue-partial-failure")
 
-            logger?.error("Queue execution failed — partial effects settled", {
+            logger.error("Queue execution failed — partial effects settled", {
                 completedPrefix: ops.slice(0, index).map((entry) => entry.seq),
                 ambiguousCurrent: op.seq,
                 retainedSuffix: state.stagedOps.map((entry) => entry.seq),
                 generation: state.managementActivityGeneration,
-                persistenceSubmitted: Boolean(logger),
+                persistenceSubmitted: true,
                 error,
             })
 
-            if (logger) {
-                void saveSessionState(state, logger as Logger).then((saved) => {
-                    logger.debug("Queue failure snapshot completed", {
-                        saved,
-                        completedPrefixCount: index,
-                        ambiguousCurrent: op.seq,
-                        retainedSuffixCount: state.stagedOps.length,
-                    })
+            void saveSessionState(state, logger).then((saved) => {
+                logger.debug("Queue failure snapshot completed", {
+                    saved,
+                    completedPrefixCount: index,
+                    ambiguousCurrent: op.seq,
+                    retainedSuffixCount: state.stagedOps.length,
                 })
-            }
+            })
 
             throw error
         }
@@ -213,12 +211,11 @@ export function applyStagedQueue(
         state.stats.totalManageTokens += state.stats.manageTokenCounter
         state.stats.manageTokenCounter = 0
         state.phaseHadManagementTool = true
-        state.lastManagementSucceeded = true
         state.turnHasUnresolvedManagementRetry = false
     }
 
     clearStagedOps(state)
-    logger?.debug("Queue executed", {
+    logger.debug("Queue executed", {
         count: ops.length,
         plannedTokens: totalDelta,
         preAnchorDelta,

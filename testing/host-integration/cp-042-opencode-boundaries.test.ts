@@ -1,7 +1,12 @@
 // CP-042 host-boundary integration gate.
 //
-// Run with Bun from OPENCODE_PACKAGE_ROOT so OpenCode's bunfig.toml,
-// test/preload.ts, workspace packages, and source aliases are active.
+// Normal invocation (PowerShell):
+//   $env:OPENCODE_PACKAGE_ROOT = 'C:\path\to\opencode\packages\opencode'; npm run test:host:cp042
+// Normal invocation (POSIX):
+//   OPENCODE_PACKAGE_ROOT=/path/to/opencode/packages/opencode npm run test:host:cp042
+//
+// The package runner derives ICM_WORKTREE_ROOT, runs from the host root, and pins the
+// 30-second timeout required by these real SessionPrompt integration cases.
 
 import { expect, spyOn, test } from "bun:test"
 import { randomUUID } from "node:crypto"
@@ -1006,6 +1011,9 @@ it.instance(
                     currentUserID: currentUser.info.id,
                     sentinel,
                 })
+                state.contextAwareness.managementCycleCount = 2
+                state.capacityManagementOccurred = false
+                state.executeCompletedPendingExit = false
                 stateBySession.set(host.chat.id, state)
                 writeCapture = capturePhysicalWrite()
                 serializerSpy = spyOn(MessageV2, "toModelMessagesEffect")
@@ -1033,6 +1041,9 @@ it.instance(
                 expect(state.lastManagementSucceeded).toBe(false)
                 expect(state.turnHasUnresolvedManagementRetry).toBe(true)
                 expect(state.phaseHadManagementTool).toBe(true)
+                expect(state.contextAwareness.managementCycleCount).toBe(2)
+                expect(state.capacityManagementOccurred).toBe(false)
+                expect(state.executeCompletedPendingExit).toBe(false)
                 expect(state.contextAwareness.managementPhaseActive).toBe(true)
                 expect(state.cooldownPending).toBe(false)
                 expect(state.turnBoundaryExit).toBe(false)
@@ -1113,7 +1124,8 @@ it.instance(
                 expect(state.extractDistillReplacements.get("call-suffix")).toContain(
                     "retained suffix",
                 )
-                expect(state.lastManagementSucceeded).toBe(true)
+                expect(state.phaseHadManagementTool).toBe(true)
+                expect(state.lastManagementSucceeded).toBe(false)
                 expect(state.turnHasUnresolvedManagementRetry).toBe(false)
                 yield* Effect.promise(() =>
                     within(writeCapture!.submitted, "successful queue persistence flush"),
@@ -1134,16 +1146,27 @@ it.instance(
             const llm = yield* TestLLMServer
             const key = fixtureKey()
             const stateBySession = new Map<string, any>()
+            const observedAssistantIds: string[][] = []
             const config = icmConfig()
             config.contextAwareness.hardFloor.enabled = false
-            const factory = (ctx: any) => ({
-                "experimental.chat.messages.transform": createChatMessageTransformHandler(
+            const factory = (ctx: any) => {
+                const transform = createChatMessageTransformHandler(
                     ctx.client,
                     stateBySession,
                     new Logger(false),
                     config,
-                ),
-            })
+                )
+                return {
+                    "experimental.chat.messages.transform": async (input: any, output: any) => {
+                        observedAssistantIds.push(
+                            output.messages
+                                .filter((message: any) => message.info.role === "assistant")
+                                .map((message: any) => message.info.id),
+                        )
+                        return transform(input, output)
+                    },
+                }
+            }
 
             try {
                 yield* installFixture(directory, llm.url, key, factory)
@@ -1186,8 +1209,21 @@ it.instance(
 
                 const exit = yield* host.prompt.loop({ sessionID: host.chat.id }).pipe(Effect.exit)
                 expect(Exit.isSuccess(exit)).toBe(true)
+                if (Exit.isFailure(exit)) throw new Error("Expected provider-executed host loop to succeed")
                 expect(yield* host.llm.calls).toBeGreaterThan(0)
                 expect(state.lastObservedTerminalAssistantId).toBe(seeded.assistant.id)
+                const generatedAssistantId = exit.value.info.id
+                expect(observedAssistantIds).toHaveLength(1)
+                expect(observedAssistantIds[0]).toContain(seeded.assistant.id)
+                expect(observedAssistantIds[0]).not.toContain(generatedAssistantId)
+                const transcript = yield* host.sessions.messages({ sessionID: host.chat.id })
+                expect(
+                    transcript.some(
+                        (message: any) =>
+                            message.info.role === "assistant" &&
+                            message.info.id === generatedAssistantId,
+                    ),
+                ).toBe(true)
                 expect(state.contextAwareness.managementPhaseActive).toBe(true)
                 expect(state.stagedOps).toHaveLength(1)
                 expect(state.stagedOps[0].seq).toBe(1)

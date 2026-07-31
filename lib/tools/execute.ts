@@ -45,6 +45,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         : (state.contextAwareness.lastUsagePct ?? 0)
 
                 const applied = applyStagedQueue(state, messages, logger)
+                // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only queue
+                // application path that records a successful management-tool result here.
+                // Overflow application supplies A and resolves R, but is not agent tool success.
+                state.lastManagementSucceeded = true
                 state.contextAwareness.lastManagementTimestamp = Date.now()
                 const approx = armCumulativeBaseline(state, config, messages, applied.totalDelta)
                 state.executeCompletedPendingExit = true

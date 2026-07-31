@@ -723,6 +723,9 @@ describe("execute-management tool", () => {
 
     it("surfaces the exact original replay error after common partial settlement", async () => {
         const { state, messages, config } = stagedExecuteFixture()
+        state.contextAwareness.managementCycleCount = 2
+        state.capacityManagementOccurred = false
+        state.executeCompletedPendingExit = false
         const sentinel = new Error("explicit replay sentinel")
         let firstIterator = true
         state.compressSummaries = new Proxy(state.compressSummaries, {
@@ -753,6 +756,8 @@ describe("execute-management tool", () => {
         assert.equal(state.cooldownPending, false)
         assert.equal(state.turnBoundaryExit, false)
         assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.contextAwareness.managementCycleCount, 2)
+        assert.equal(state.capacityManagementOccurred, false)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
     })
 })

@@ -16,6 +16,7 @@
         "typecheck": "npm run generate:prompts && tsc -p tsconfig.typecheck.json",
         "pretest": "npm run generate:prompts",
         "test": "node --import tsx --test tests/*.test.ts",
+        "test:host:cp042": "node scripts/run-cp-042-host-gate.mjs",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
         "icm": "tsx scripts/print.ts"

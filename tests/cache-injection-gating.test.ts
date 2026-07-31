@@ -906,6 +906,7 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
         assert.equal(state.turnHasUnresolvedManagementRetry, true)
         assert.equal(state.stepsSinceManagement, 0)
         assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+        advanceTwoLaterTransitionSteps(state)
     })
 
     it("Tier 3 unapplied reset cancels and discards", () => {
@@ -1296,18 +1297,26 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(state.lastObservedTerminalAssistantId, "a1")
     })
 
-    async function runSameTransformOverflowApply(plannedDelta: number) {
+    async function runSameTransformOverflowApply(
+        plannedDelta: number,
+        options: {
+            withholdableCandidate?: boolean
+            phaseReason?: "optimization-checkpoint" | "capacity-threshold"
+            terminalTokens?: number
+        } = {},
+    ) {
+        const terminalTokens = options.terminalTokens ?? 890_000
         const state = createSessionState()
         state.sessionId = "ses_test"
         state.agentName = "test-agent"
         state.contextAwareness.activated = true
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseActiveLastStep = true
-        state.phaseReason = "optimization-checkpoint"
+        state.phaseReason = options.phaseReason ?? "optimization-checkpoint"
         state.modelContextLimit = 1_000_000
         state.modelInputLimit = 1_000_000
         state.contextAwareness.usableCapacity = 1_000_000
-        state.managementEntryTokenCount = 890_000
+        state.managementEntryTokenCount = terminalTokens
         state.lastUserMessageId = "u-current"
         stageOperation(state, {
             tool: "prune",
@@ -1316,10 +1325,14 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
             origins: new Map(),
         })
 
-        const earlier = makeAssistantMessage("a-001", [
+        const earlierParts = [
             makeToolPart("call-relief", "read", "relief output ".repeat(1_000)),
-        ])
-        const terminal = makeAssistantWithTokens("a-002", 890_000)
+        ]
+        if (options.withholdableCandidate) {
+            earlierParts.push(makeToolPart("call-withhold", "read", bigOutput(5_000)))
+        }
+        const earlier = makeAssistantMessage("a-001", earlierParts)
+        const terminal = makeAssistantWithTokens("a-002", terminalTokens)
         terminal.info.finish = "stop"
         terminal.info.tokens.reasoning = 120_000
         const messages = [
@@ -1330,6 +1343,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         ]
         const config = makeConfig("event-gated")
         config.compactionAuto = false
+        config.contextAwareness.stepProtection = 0
         const logger = captureLogger()
         logger.saveContext = async () => {}
         const sessions = new Map<string, any>([[state.sessionId, state]])
@@ -1337,15 +1351,26 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
 
         await handler({}, { messages })
 
-        return { state, logger, messages }
+        return { state, logger, messages, handler }
     }
 
-    it("CP-042: same-transform overflow apply preserves an admitted Grade-V candidate under PATH A", async () => {
+    it("CP-042 family 3: admitted V plus insufficient relief and no candidate stays open without false discard", async () => {
         const { state, logger, messages } = await runSameTransformOverflowApply(10_000)
 
         assert.equal(state.manage.toolIds.has("call-relief"), true, "queue applied")
         assert.equal(state.stats.totalManageTokens, 10_000)
         assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.lastManagementSucceeded, false, "overflow apply does not grant Tier-3 tool success")
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.overflowEventThisStep, true)
+        assert.equal(state.lastOverflowProjection?.withheldCount, 0)
+        assert.equal(state.lastOverflowProjection?.eligibleCount, 0)
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            state.lastOverflowProjection?.projectedTokens,
+            "canonical O is the no-candidate projection",
+        )
         assert.equal(
             state.contextAwareness.managementPhaseActive,
             true,
@@ -1355,6 +1380,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         assert.equal(state.lastExitTier, null)
         assert.equal(state.turnBoundaryVoluntary, false)
         assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryExit, false)
         assert.ok(
             logger.entries.some(
                 (entry: any) =>
@@ -1364,8 +1390,55 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         )
         assert.doesNotMatch(
             collectInjectedText(messages),
-            /queued operation\(s\) were discarded/,
+            /queued operation\(s\) were discarded|Management phase (?:closed|complete)/,
             "applied queue was never misreported as discarded",
+        )
+        assert.equal(
+            logger.entries.some(
+                (entry: any) => entry.message === "Tier-2 post-overflow disposition resolved",
+            ),
+            false,
+        )
+    })
+
+    it("CP-042 family 3: admitted V plus insufficient relief and successful withholding stays open", async () => {
+        const { state, logger, messages } = await runSameTransformOverflowApply(10_000, {
+            withholdableCandidate: true,
+        })
+
+        assert.equal(state.manage.toolIds.has("call-relief"), true)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.overflowEventThisStep, true)
+        assert.ok((state.lastOverflowProjection?.withheldCount ?? 0) >= 1)
+        assert.equal(state.overflowWithheldCallIds.has("call-withhold"), true)
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            state.lastOverflowProjection?.projectedTokens,
+            "canonical O is the post-withholding projection",
+        )
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.cooldownPending, false)
+        assert.equal(state.lastExitTier, null)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.ok(
+            logger.entries.some(
+                (entry: any) =>
+                    entry.message === "Post-overflow disposition kept management phase open — PATH A",
+            ),
+        )
+        assert.equal(
+            logger.entries.some(
+                (entry: any) => entry.message === "Tier-2 post-overflow disposition resolved",
+            ),
+            false,
+        )
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            /queued operation\(s\) were discarded|Management phase (?:closed|complete)/,
         )
     })
 
@@ -1382,6 +1455,39 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
             ),
         )
         assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+    })
+
+    it("CP-042 watchpoint: capacity D-close flaps into re-entry while O-hold does not", async () => {
+        const closed = await runSameTransformOverflowApply(120_000, {
+            phaseReason: "capacity-threshold",
+            terminalTokens: 890_000,
+        })
+        assert.equal(closed.state.contextAwareness.managementPhaseActive, false)
+        assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
+        assert.equal(closed.state.capacityManagementOccurred, true)
+        assert.equal(closed.state.resetNoticeShown, false, "E.12 becomes eligible after close")
+        assert.equal(closed.state.managementEntryTokenCount, 890_000)
+
+        const reentryReading = makeAssistantWithTokens("a-003", 920_000)
+        reentryReading.info.finish = "tool-calls"
+        closed.messages.push(reentryReading)
+        await closed.handler({}, { messages: closed.messages })
+        assert.equal(closed.state.contextAwareness.managementPhaseActive, true, "raw D re-enters")
+        assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
+        assert.equal(closed.state.capacityManagementOccurred, true)
+        assert.equal(closed.state.resetNoticeShown, true, "re-entry surfaces E.12 eligibility")
+        assert.equal(closed.state.managementEntryTokenCount, 920_000, "entry floor rebases to next D")
+
+        const held = await runSameTransformOverflowApply(10_000, {
+            phaseReason: "capacity-threshold",
+            terminalTokens: 920_000,
+        })
+        assert.equal(held.state.contextAwareness.managementPhaseActive, true)
+        assert.equal(held.state.contextAwareness.managementCycleCount, 0)
+        assert.equal(held.state.capacityManagementOccurred, false)
+        assert.equal(held.state.resetNoticeShown, false)
+        assert.equal(held.state.managementEntryTokenCount, 920_000)
+        assert.equal(held.state.cooldownPending, false)
     })
 
     it("L1: first observed turn of an ACTIVATED restored session is a status turn-start", async () => {

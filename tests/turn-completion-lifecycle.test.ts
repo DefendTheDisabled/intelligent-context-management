@@ -102,6 +102,11 @@ describe("CP-042 terminal assistant observation", () => {
         const newer = assistant("a-002", "unknown")
         assert.equal(observeTerminalAssistant(state, [first, newer], noopLogger).grade, "I")
         assert.equal(state.turnBoundaryVoluntary, false)
+
+        const duplicateGradeI = observeTerminalAssistant(state, [first, newer], noopLogger)
+        assert.equal(duplicateGradeI.observed, false)
+        assert.equal(state.turnBoundaryExit, true)
+        assert.equal(state.turnBoundaryVoluntary, false)
     })
 
     it("assistant error excludes every grade and even length retry", () => {
@@ -345,6 +350,59 @@ describe("CP-042 terminal assistant observation", () => {
         assert.equal(state.turnBoundaryExit, false)
         assert.equal(state.turnBoundaryGeneration, null)
         assert.equal(state.turnBoundaryVoluntary, false)
+
+        const duplicateExcluded = observeTerminalAssistant(
+            state,
+            [assistant("a-001", "stop"), assistant("a-002", "tool-calls")],
+            noopLogger,
+        )
+        assert.equal(duplicateExcluded.observed, false)
+        assert.equal(state.turnBoundaryExit, false)
+    })
+
+    it("newer continuation evidence supersedes a PATH-A-preserved boundary before PATH B", () => {
+        const state = activeState()
+        observeTerminalAssistant(state, [assistant("a-001", "stop")], noopLogger)
+
+        const baseInput = {
+            managementPhaseThreshold: 90,
+            overManagementFloor: 40,
+            turnBoundaryExit: state.turnBoundaryExit,
+            turnBoundaryGeneration: state.turnBoundaryGeneration,
+            turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+            managementActivityGeneration: state.managementActivityGeneration,
+            lastStepHadManagementTool: false,
+            lastManagementSucceeded: false,
+            stepsSinceManagement: 0,
+            sunsetTurns: 6,
+            cliManagementOccurred: false,
+            executeCompleted: false,
+            stagedOpsEmpty: true,
+        }
+        const pathA = evaluateExitCondition({ ...baseInput, thresholdPct: 95 })
+        assert.equal(pathA.shouldExit, false)
+        assert.equal(pathA.turnBoundaryConsumed, false)
+
+        const continuation = assistant("a-002", "tool-calls", { parts: [toolPart()] })
+        const observed = observeTerminalAssistant(
+            state,
+            [assistant("a-001", "stop"), continuation],
+            noopLogger,
+        )
+        assert.equal(observed.grade, null)
+        assert.equal(observed.liveContinuationTool, true)
+        assert.equal(state.lastObservedTerminalAssistantId, "a-002")
+        assert.equal(state.turnBoundaryExit, false)
+
+        const below = evaluateExitCondition({
+            ...baseInput,
+            thresholdPct: 70,
+            turnBoundaryExit: state.turnBoundaryExit,
+            turnBoundaryGeneration: state.turnBoundaryGeneration,
+            turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+        })
+        assert.equal(below.exitTier, null)
+        assert.equal(below.shouldExit, false)
     })
 
     it("July-18 replay: mid-loop user admission with a live continuation leaves ten staged records intact", () => {

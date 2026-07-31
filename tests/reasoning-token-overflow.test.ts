@@ -904,7 +904,7 @@ describe("reasoning-only step as MANAGEMENT ANCHOR (Tests 12–14)", () => {
             plannedDelta: 3_000,
             origins: new Map(),
         })
-        const applied = applyStagedQueue(state, msgs as any)
+        const applied = applyStagedQueue(state, msgs as any, noopLogger)
         assert.equal(
             applied.preAnchorDelta,
             3_000,
