@@ -1,5 +1,7 @@
 # Changelog
 
+Edited by: Principal-GPT 2026-07-31T02:49 — record CP-042 turn-completion and staged-queue lifecycle implementation
+
 All notable changes to ICM (Intelligent Context Management) are documented in this file.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
@@ -22,6 +24,7 @@ ICM does not yet use semantic versioning — entries are organized by session da
 ### Fixed
 - A zero effective accumulation interval now reports `No accumulation checkpoint is scheduled for the effective <mode> mode.` instead of presenting a misleading `~0K` checkpoint estimate.
 - **PowerShell-safe agent CLI address**: Agents now invoke the session controls through the cross-platform `icm-cmd` basename (`bin/icm-cmd` / `bin/icm-cmd.cmd`), avoiding PowerShell's built-in bare `icm` alias while retaining the legacy wrappers unchanged. (`lib/cli.ts`, `lib/messages/inject.ts`, `lib/prompts/`)
+- **Turn-completion and staged-queue lifecycle**: Management phases now distinguish completed assistant outcomes from live tool continuations, grade terminal evidence by whether it can safely discard queued work, and bind that evidence to intervening management activity. Pending operations survive intermediate assistant/tool steps until explicit execution, Tier 1 cannot discard a nonempty queue, reset uses the minimum passive-close mapping needed by CP-036, and a partial replay failure retains only the untouched suffix while snapshotting applied effects and rethrowing the original error. (`lib/hooks.ts`, `lib/messages/inject.ts`, `lib/state/`, `lib/tools/`, `lib/commands/`)
 
 ## [2026-03-08] — Phase 1: Subagent Context Management
 
