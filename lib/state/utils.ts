@@ -84,7 +84,11 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.stepsSinceManagement = 0
     state.cooldownPending = false
     state.lastUserMessageId = null
-    state.turnHadSuccessfulManagement = false
+    state.managementActivityGeneration = 0
+    state.turnBoundaryGeneration = null
+    state.turnBoundaryVoluntary = false
+    state.turnHasUnresolvedManagementRetry = false
+    state.lastObservedTerminalAssistantId = null
     state.turnBoundaryExit = false
 
     // DO NOT RESET:

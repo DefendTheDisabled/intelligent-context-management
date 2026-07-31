@@ -11,12 +11,16 @@
  */
 
 export type ExitTier = 0 | 1 | 2 | 3 | null
+export type TerminalGrade = "V" | "I"
 
 export interface ExitEvaluationInput {
     thresholdPct: number
     managementPhaseThreshold: number
     overManagementFloor: number
     turnBoundaryExit: boolean
+    turnBoundaryGeneration: number | null
+    turnBoundaryVoluntary: boolean
+    managementActivityGeneration: number
     lastStepHadManagementTool: boolean
     lastManagementSucceeded: boolean
     stepsSinceManagement: number
@@ -40,6 +44,8 @@ export interface ExitEvaluationResult {
     newStepsSinceManagement: number
     /** Whether executeCompleted was consumed and should be cleared by caller */
     executeCompletedConsumed: boolean
+    /** Grade retained only for an admitted, generation-matching Tier-2 candidate. */
+    admittedTurnBoundaryGrade: TerminalGrade | null
 }
 
 /**
@@ -54,6 +60,9 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
         managementPhaseThreshold,
         overManagementFloor,
         turnBoundaryExit,
+        turnBoundaryGeneration,
+        turnBoundaryVoluntary,
+        managementActivityGeneration,
         lastStepHadManagementTool,
         lastManagementSucceeded,
         stepsSinceManagement,
@@ -80,6 +89,7 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
             turnBoundaryConsumed: false,
             newStepsSinceManagement: 0,
             executeCompletedConsumed: executeCompleted,
+            admittedTurnBoundaryGrade: null,
         }
     }
 
@@ -94,29 +104,38 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
             turnBoundaryConsumed: true,
             newStepsSinceManagement: stepsSinceManagement,
             executeCompletedConsumed: true,
+            admittedTurnBoundaryGrade: null,
         }
     }
 
     // TIER 1: Hard floor (highest priority)
-    if (thresholdPct < overManagementFloor) {
+    if (thresholdPct < overManagementFloor && stagedOpsEmpty) {
         return {
             exitTier: 1,
             shouldExit: true,
             turnBoundaryConsumed: true, // consume stale signal if present
             newStepsSinceManagement: stepsSinceManagement,
             executeCompletedConsumed: false,
+            admittedTurnBoundaryGrade: null,
         }
     }
 
     // TIER 2: Turn-end closure (primary exit)
+    let staleTurnBoundaryConsumed = false
     if (turnBoundaryExit) {
-        return {
-            exitTier: 2,
-            shouldExit: true,
-            turnBoundaryConsumed: true,
-            newStepsSinceManagement: stepsSinceManagement,
-            executeCompletedConsumed: false,
+        if (turnBoundaryGeneration === managementActivityGeneration) {
+            return {
+                exitTier: 2,
+                shouldExit: true,
+                turnBoundaryConsumed: true,
+                newStepsSinceManagement: stepsSinceManagement,
+                executeCompletedConsumed: false,
+                admittedTurnBoundaryGrade: turnBoundaryVoluntary ? "V" : "I",
+            }
         }
+        // Activity after observation invalidates the terminal signal. Consume it and continue
+        // to unchanged Tier-3 evaluation; staleness itself is not exit evidence.
+        staleTurnBoundaryConsumed = true
     }
 
     // TIER 3: Within-turn sunset (fallback)
@@ -145,8 +164,9 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     return {
         exitTier: shouldSunset ? 3 : null,
         shouldExit: shouldSunset,
-        turnBoundaryConsumed: false,
+        turnBoundaryConsumed: staleTurnBoundaryConsumed,
         newStepsSinceManagement: newSteps,
         executeCompletedConsumed: false,
+        admittedTurnBoundaryGrade: null,
     }
 }

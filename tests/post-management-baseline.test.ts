@@ -644,7 +644,10 @@ describe("updateContextUsage — sticky baseline wiring", () => {
     it("T9 phase-exit regression: held count below threshold closes via Tier-2 (no PATH-A stale pin)", () => {
         const s = armed(770_000, "A2", 1_000) // effective ~770K → 77% (below managementPhase 90)
         s.contextAwareness.managementPhaseActive = true
+        s.managementActivityGeneration = 5
         s.turnBoundaryExit = true
+        s.turnBoundaryGeneration = 5
+        s.turnBoundaryVoluntary = true
         s.stepsSinceManagement = 1
         // scan resurfaces the stale mgmt-step A2 at 925K (92% — ABOVE threshold)
         updateContextUsage(s, optimizeCfg(90), noopLogger, [asstMsg("A2", 1_000, 925_000)], false)

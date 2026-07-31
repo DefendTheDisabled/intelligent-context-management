@@ -90,10 +90,13 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // D1: reset phase-local exit/management state so stale values from a prior management
     // phase cannot cause premature closure during reset review/planning (defect 4).
     state.stepsSinceManagement = 0
+    state.managementActivityGeneration = 0
     state.turnBoundaryExit = false
+    state.turnBoundaryGeneration = null
+    state.turnBoundaryVoluntary = false
+    state.turnHasUnresolvedManagementRetry = false
     state.lastExitTier = null
     state.phaseHadManagementTool = false
-    state.turnHadSuccessfulManagement = false
     state.managementListInitialized = false
     state.entryListLines = []
     state.entryListOverflow = ""

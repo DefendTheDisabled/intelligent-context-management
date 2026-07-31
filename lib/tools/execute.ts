@@ -32,38 +32,43 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 return "Queue is empty — nothing to execute."
             }
 
-            const messagesResponse = await client.session.messages({
-                path: { id: sessionId },
-            })
-            const messages: WithParts[] = messagesResponse.data || messagesResponse
-            const beforeTokens = state.contextAwareness.lastTokenCount
-            const beforePct =
-                beforeTokens !== null && getDisplayCeiling(state) > 0
-                    ? Math.round((beforeTokens / getDisplayCeiling(state)) * 100)
-                    : (state.contextAwareness.lastUsagePct ?? 0)
+            state.lastManagementSucceeded = false
+            try {
+                const messagesResponse = await client.session.messages({
+                    path: { id: sessionId },
+                })
+                const messages: WithParts[] = messagesResponse.data || messagesResponse
+                const beforeTokens = state.contextAwareness.lastTokenCount
+                const beforePct =
+                    beforeTokens !== null && getDisplayCeiling(state) > 0
+                        ? Math.round((beforeTokens / getDisplayCeiling(state)) * 100)
+                        : (state.contextAwareness.lastUsagePct ?? 0)
 
-            const applied = applyStagedQueue(state, messages, logger)
-            state.lastManagementSucceeded = true
-            state.turnHadSuccessfulManagement = true
-            state.contextAwareness.lastManagementTimestamp = Date.now()
-            const approx = armCumulativeBaseline(state, config, messages, applied.totalDelta)
-            state.executeCompletedPendingExit = true
+                const applied = applyStagedQueue(state, messages, logger)
+                state.contextAwareness.lastManagementTimestamp = Date.now()
+                const approx = armCumulativeBaseline(state, config, messages, applied.totalDelta)
+                state.executeCompletedPendingExit = true
 
-            saveSessionState(state, logger).catch((err) =>
-                logger.error("Failed to persist state", { error: err.message }),
-            )
+                saveSessionState(state, logger).catch((err) =>
+                    logger.error("Failed to persist state", { error: err.message }),
+                )
 
-            await sendExecuteNotification(
-                client,
-                logger,
-                config,
-                state,
-                sessionId,
-                applied,
-                getCurrentParams(state, messages, logger),
-            )
+                await sendExecuteNotification(
+                    client,
+                    logger,
+                    config,
+                    state,
+                    sessionId,
+                    applied,
+                    getCurrentParams(state, messages, logger),
+                )
 
-            return buildExecuteResult(applied, beforePct, approx, state.stats.totalManageTokens)
+                return buildExecuteResult(applied, beforePct, approx, state.stats.totalManageTokens)
+            } catch (error) {
+                state.lastManagementSucceeded = false
+                state.turnHasUnresolvedManagementRetry = true
+                throw error
+            }
         },
     })
 }

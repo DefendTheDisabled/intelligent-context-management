@@ -311,6 +311,12 @@ describe("staged queue non-persistence", () => {
         ]
         s.stagedPrimaryTargets.add("call-staged")
         s.executeCompletedPendingExit = true
+        s.managementActivityGeneration = 7
+        s.turnBoundaryExit = true
+        s.turnBoundaryGeneration = 7
+        s.turnBoundaryVoluntary = true
+        s.turnHasUnresolvedManagementRetry = true
+        s.lastObservedTerminalAssistantId = "a-observed"
         assert.equal(await saveSessionState(s, noopLogger), true)
 
         const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "staged-nonpersist.json"), "utf-8"))
@@ -325,15 +331,37 @@ describe("staged queue non-persistence", () => {
             false,
             "executeCompletedPendingExit not written to disk",
         )
+        for (const field of [
+            "managementActivityGeneration",
+            "turnBoundaryExit",
+            "turnBoundaryGeneration",
+            "turnBoundaryVoluntary",
+            "turnHasUnresolvedManagementRetry",
+            "lastObservedTerminalAssistantId",
+        ]) {
+            assert.equal(field in raw, false, `${field} not written to disk`)
+        }
 
         const r = createSessionState()
         r.stagedOps = [s.stagedOps[0]]
         r.stagedPrimaryTargets.add("dirty-before-restore")
         r.executeCompletedPendingExit = true
+        r.managementActivityGeneration = 8
+        r.turnBoundaryExit = true
+        r.turnBoundaryGeneration = 8
+        r.turnBoundaryVoluntary = true
+        r.turnHasUnresolvedManagementRetry = true
+        r.lastObservedTerminalAssistantId = "a-dirty"
         await restoreFromPersistence(r, "staged-nonpersist", noopLogger)
         assert.equal(r.stagedOps.length, 0, "restore clears process-local staged ops")
         assert.equal(r.stagedPrimaryTargets.size, 0, "restore clears staged target gate")
         assert.equal(r.executeCompletedPendingExit, false, "restore clears execute latch")
+        assert.equal(r.managementActivityGeneration, 0)
+        assert.equal(r.turnBoundaryExit, false)
+        assert.equal(r.turnBoundaryGeneration, null)
+        assert.equal(r.turnBoundaryVoluntary, false)
+        assert.equal(r.turnHasUnresolvedManagementRetry, false)
+        assert.equal(r.lastObservedTerminalAssistantId, null)
     })
 })
 
@@ -1134,6 +1162,7 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         // Reset-completion cooldown state (drives the inject.ts reset branch).
         state.cooldownPending = true
         state.resetActive = true
+        state.phaseHadManagementTool = true
         state.contextAwareness.managementPhaseActive = true
 
         insertManagementContext(state, makeConfig(), noopLogger, [])

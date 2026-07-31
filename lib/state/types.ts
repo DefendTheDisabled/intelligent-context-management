@@ -240,9 +240,17 @@ export interface SessionState {
     cooldownPending: boolean
     /** ID of last user message seen — for turn boundary detection */
     lastUserMessageId: string | null
-    /** Whether current turn has had at least one successful ICM tool operation */
-    turnHadSuccessfulManagement: boolean
-    /** Transient signal: turn boundary detected with successful management — consumed by hysteresis */
+    /** Phase-local generation advanced by effective management activity. NOT persisted/forked. */
+    managementActivityGeneration: number
+    /** Generation stamped onto the current terminal-assistant boundary signal. */
+    turnBoundaryGeneration: number | null
+    /** Grade carried by the boundary signal: true = voluntary (V), false = indeterminate (I). */
+    turnBoundaryVoluntary: boolean
+    /** Observable failed management/truncation left a meaningful retry opportunity this turn. */
+    turnHasUnresolvedManagementRetry: boolean
+    /** Session-local duplicate-observation guard for the latest non-summary assistant. */
+    lastObservedTerminalAssistantId: string | null
+    /** Transient generation-bound terminal signal consumed by phase-exit evaluation/disposition. */
     turnBoundaryExit: boolean
     lastCompaction: number
     /** Step count (LLM API calls). Set by countSteps(). */

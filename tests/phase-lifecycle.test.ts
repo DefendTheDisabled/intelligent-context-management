@@ -1,7 +1,11 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
+import {
+    cancelUnappliedReset,
+    exitManagementPhase,
+    stayOpenManagementPhase,
+} from "../lib/state/phase-lifecycle.js"
 
 // Phase-local fields exitManagementPhase canonicalizes.
 function readPhaseFields(state: any) {
@@ -26,6 +30,11 @@ function readPhaseFields(state: any) {
         stagedOpsLen: state.stagedOps.length,
         stagedPrimaryTargetsSize: state.stagedPrimaryTargets.size,
         executeCompletedPendingExit: state.executeCompletedPendingExit,
+        managementActivityGeneration: state.managementActivityGeneration,
+        turnBoundaryExit: state.turnBoundaryExit,
+        turnBoundaryGeneration: state.turnBoundaryGeneration,
+        turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+        turnHasUnresolvedManagementRetry: state.turnHasUnresolvedManagementRetry,
     }
 }
 
@@ -50,6 +59,11 @@ const CANONICAL = {
     stagedOpsLen: 0,
     stagedPrimaryTargetsSize: 0,
     executeCompletedPendingExit: false,
+    managementActivityGeneration: 0,
+    turnBoundaryExit: false,
+    turnBoundaryGeneration: null,
+    turnBoundaryVoluntary: false,
+    turnHasUnresolvedManagementRetry: false,
 }
 
 // A state with every shared phase-exit field set to a non-canonical value.
@@ -77,6 +91,11 @@ function dirtyState(): any {
     ]
     state.stagedPrimaryTargets.add("toolu_x")
     state.executeCompletedPendingExit = true
+    state.managementActivityGeneration = 9
+    state.turnBoundaryExit = true
+    state.turnBoundaryGeneration = 9
+    state.turnBoundaryVoluntary = true
+    state.turnHasUnresolvedManagementRetry = true
     return state
 }
 
@@ -87,7 +106,7 @@ describe("exitManagementPhase (D2 shared cleanup)", () => {
         assert.deepEqual(readPhaseFields(state), CANONICAL)
     })
 
-    it("does NOT touch reset-specific, cycle-count, or per-turn fields", () => {
+    it("does not touch reset-specific/cycle fields or the session observation guard", () => {
         const state = dirtyState()
         // Fields that MUST stay inline at call sites / are per-turn — helper must not clear them.
         state.allPromoted = true
@@ -98,8 +117,7 @@ describe("exitManagementPhase (D2 shared cleanup)", () => {
         state.accumulationCounter = 12345
         state.resetNoticeShown = true
         state.contextAwareness.activated = true
-        state.turnHadSuccessfulManagement = true // per-turn (drives Tier-2), intentionally excluded
-        state.turnBoundaryExit = true // per-turn signal, not part of the shared phase-exit set
+        state.lastObservedTerminalAssistantId = "a-terminal"
 
         exitManagementPhase(state)
 
@@ -111,11 +129,50 @@ describe("exitManagementPhase (D2 shared cleanup)", () => {
         assert.equal(state.accumulationCounter, 12345, "untouched")
         assert.equal(state.resetNoticeShown, true, "untouched")
         assert.equal(state.contextAwareness.activated, true, "activated untouched")
-        assert.equal(
-            state.turnHadSuccessfulManagement,
-            true,
-            "per-turn field NOT cleared by phase exit (intentional — drives Tier-2 closure)",
-        )
-        assert.equal(state.turnBoundaryExit, true, "per-turn signal not in shared phase-exit set")
+        assert.equal(state.lastObservedTerminalAssistantId, "a-terminal")
+    })
+
+    it("shared stay-open clears only provisional exit state", () => {
+        const state = dirtyState()
+        const queued = state.stagedOps
+        const promoted = state.promotedCallIds
+        state.contextAwareness.managementPhaseActive = true
+
+        stayOpenManagementPhase(state)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.cooldownPending, false)
+        assert.equal(state.lastExitTier, null)
+        assert.equal(state.stepsSinceManagement, 0)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.stagedOps, queued)
+        assert.equal(state.promotedCallIds, promoted)
+    })
+
+    it("reset cancellation clears phase/elevation but preserves maturity, capacity, grant, and count evidence", () => {
+        const state = dirtyState()
+        state.phaseHadManagementTool = false
+        state.resetActive = true
+        state.allPromoted = true
+        state.resetCount = 2
+        state.contextAwareness.managementCycleCount = 4
+        state.capacityManagementOccurred = true
+        state.initManagementUsedThisEpoch = true
+        state.managementEntryTokenCount = 123_456
+
+        cancelUnappliedReset(state)
+
+        assert.equal(state.resetActive, false)
+        assert.equal(state.allPromoted, false)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.resetCount, 2)
+        assert.equal(state.contextAwareness.managementCycleCount, 4)
+        assert.equal(state.capacityManagementOccurred, true)
+        assert.equal(state.initManagementUsedThisEpoch, true)
+        assert.equal(state.managementEntryTokenCount, 123_456)
     })
 })

@@ -196,6 +196,34 @@ describe("init-management activation precondition (B2)", () => {
             "activation rejection fires first",
         )
     })
+
+    it("a no-management Tier 2 close does not refund the same-epoch init-management grant", async () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 700_000
+        state.contextAwareness.lastUsagePct = 70
+        state.resolvedMode = "optimize"
+
+        const entered = await handleInitManagement(cmdCtx(state, makeConfig()))
+        assert.equal(entered.success, true)
+        assert.equal(state.initManagementUsedThisEpoch, true)
+
+        state.cooldownPending = true
+        state.lastExitTier = 2
+        state.turnBoundaryVoluntary = true
+        const messages = [makeUserMessage("u-close")]
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.initManagementUsedThisEpoch, true)
+
+        const reopened = await handleInitManagement(cmdCtx(state, makeConfig()))
+        assert.equal(reopened.success, false)
+        assert.match(reopened.message, /management opportunity for this interval has been used/)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+    })
 })
 
 // ================================================================
@@ -250,17 +278,25 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         state.resetNoticeShown = true
         state.stepsSinceManagement = 5
         state.turnBoundaryExit = true
+        state.managementActivityGeneration = 8
+        state.turnBoundaryGeneration = 8
+        state.turnBoundaryVoluntary = true
+        state.turnHasUnresolvedManagementRetry = true
         state.lastExitTier = 3
         state.phaseHadManagementTool = true
-        state.turnHadSuccessfulManagement = true
+        state.lastObservedTerminalAssistantId = "a-observed"
         state.managementListInitialized = true
         state.cliManagementOccurredLastStep = true
         await handleReset(cmdCtx(state, makeConfig()))
         assert.equal(state.stepsSinceManagement, 0)
         assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.managementActivityGeneration, 0)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
         assert.equal(state.lastExitTier, null)
         assert.equal(state.phaseHadManagementTool, false)
-        assert.equal(state.turnHadSuccessfulManagement, false)
+        assert.equal(state.lastObservedTerminalAssistantId, "a-observed")
         assert.equal(state.managementListInitialized, false)
         assert.equal(state.cliManagementOccurredLastStep, false)
     })
@@ -302,6 +338,8 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, makeConfig(), [], ["msg0005-01NFqK"]))
         assert.equal(result.success, false)
         assert.match(result.message, /Promotion requires active management phase/)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false, "inactive gate never creates retry")
+        assert.equal(state.managementActivityGeneration, 0)
     })
 
     it("A1: extract-distilled item re-eligible — removed from manage.toolIds, distillation retained", async () => {
@@ -339,6 +377,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
             true,
             "C1: sunset-reset flag set on success",
         )
+        assert.equal(state.managementActivityGeneration, 1)
     })
 
     it("A1: purely-pruned item rejected — 'content was already removed — nothing to re-manage'", async () => {
@@ -356,6 +395,8 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         assert.equal(result.success, false)
         assert.match(result.message, /content was already removed — nothing to re-manage/)
         assert.equal(state.cliManagementOccurredLastStep, false, "no success → no sunset flag")
+        assert.equal(state.managementActivityGeneration, 0)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
     })
 
     it("A2: message-ref promotes a compress-only protected tool (union of protection lists)", async () => {
@@ -404,6 +445,27 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, makeConfig(), [], ["msg9999-zzzzzz"]))
         assert.equal(result.success, false)
         assert.equal(state.cliManagementOccurredLastStep, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.managementActivityGeneration, 0)
+    })
+
+    it("mixed success/failure advances generation once, leaves retry unresolved, and success alone does not resolve prior retry", async () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        const callID = "toolu_mixed1"
+        const ref = "msg0008-" + extractFragment(callID, 6)
+        state.manageableIdMap.set(ref, callID)
+        state.toolParameters.set(callID, { tool: "task", parameters: {}, step: 0, tokenCount: 50 })
+        state.turnHasUnresolvedManagementRetry = true
+
+        const result = await handlePromote(
+            cmdCtx(state, makeConfig(), [], [ref, "msg9999-zzzzzz"]),
+        )
+
+        assert.equal(result.success, false)
+        assert.equal(state.promotedCallIds.has(callID), true)
+        assert.equal(state.managementActivityGeneration, 1)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
     })
 })
 
@@ -429,6 +491,8 @@ describe("queue-clear CLI command", () => {
         assert.equal(result.success, false)
         assert.match(result.message, /requires active management phase/)
         assert.equal(state.stagedOps.length, 3)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 3)
     })
 
     it("rejects invalid tool arguments with usage guidance", () => {
@@ -440,11 +504,14 @@ describe("queue-clear CLI command", () => {
         assert.equal(result.success, false)
         assert.match(result.message, /Usage: icm-cmd queue-clear \[prune\|extract-distill\|compress\]/)
         assert.equal(state.stagedOps.length, 3)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.managementActivityGeneration, 3)
     })
 
     it("handles an already-empty queue without setting the status rider", () => {
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
+        state.turnHasUnresolvedManagementRetry = true
 
         const result = handleQueueClear(state, [], noopLogger)
 
@@ -453,6 +520,8 @@ describe("queue-clear CLI command", () => {
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.cliManagementOccurredLastStep, false)
         assert.equal(state.managementStatusDueThisStep, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 0)
     })
 
     it("scoped no-op clear does not set the status rider", () => {
@@ -466,6 +535,7 @@ describe("queue-clear CLI command", () => {
         })
         state.cliManagementOccurredLastStep = false
         state.managementStatusDueThisStep = false
+        state.turnHasUnresolvedManagementRetry = true
 
         const result = handleQueueClear(state, ["compress"], noopLogger)
 
@@ -475,6 +545,8 @@ describe("queue-clear CLI command", () => {
         assert.equal(state.stagedPrimaryTargets.has("call-prune-only"), true)
         assert.equal(state.cliManagementOccurredLastStep, false)
         assert.equal(state.managementStatusDueThisStep, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 1, "no-op clear does not advance")
     })
 
     it("bare clear removes all staged ops and clears primary targets", () => {
@@ -489,6 +561,8 @@ describe("queue-clear CLI command", () => {
         assert.equal(state.stagedPrimaryTargets.size, 0)
         assert.equal(state.cliManagementOccurredLastStep, true)
         assert.equal(state.managementStatusDueThisStep, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 4, "three stages plus one nonempty clear")
     })
 
     it("per-tool clear removes prune ops only and rebuilds stagedPrimaryTargets", () => {

@@ -28,6 +28,7 @@ export function handleQueueClear(
     }
 
     if (args.length > 1) {
+        state.turnHasUnresolvedManagementRetry = true
         const message =
             "Invalid queue-clear usage. Usage: icm-cmd queue-clear [prune|extract-distill|compress]"
         logger.info("queue-clear rejected — too many arguments", { args })
@@ -36,6 +37,7 @@ export function handleQueueClear(
 
     const tool = args[0] as StagedManagementTool | undefined
     if (tool !== undefined && !QUEUE_CLEAR_TOOLS.includes(tool)) {
+        state.turnHasUnresolvedManagementRetry = true
         const message =
             "Invalid queue-clear target. Usage: icm-cmd queue-clear [prune|extract-distill|compress]"
         logger.info("queue-clear rejected — invalid tool", { tool })
@@ -47,12 +49,15 @@ export function handleQueueClear(
     const plannedTokens = targetOps.reduce((sum, op) => sum + op.plannedDelta, 0)
 
     if (targetOps.length === 0) {
+        state.turnHasUnresolvedManagementRetry = false
         const message = tool === undefined ? "Queue is already empty." : `No staged ${tool} operations to clear.`
         logger.info("queue-clear completed — nothing to clear", { tool: tool ?? "all" })
         return { success: true, message }
     }
 
     clearStagedOps(state, tool)
+    state.managementActivityGeneration++
+    state.turnHasUnresolvedManagementRetry = false
     state.cliManagementOccurredLastStep = true
     state.managementStatusDueThisStep = true
 

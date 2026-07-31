@@ -18,10 +18,8 @@ import type { SessionState } from "./types"
  *   - capacityManagementOccurred (normal branch, conditioned on phaseReason)
  *   - notice emission (E.4 vs E.7/E.4b/E.4) and logging
  *
- * NOTE: `turnHadSuccessfulManagement` is intentionally NOT reset here — it is a
- * per-TURN field (reset at turn boundary, hooks.ts) that drives Tier-2 turn-end
- * closure across within-turn phases, not a per-phase field. Reset entry (D1) clears
- * it deliberately; phase exit must not.
+ * `lastObservedTerminalAssistantId` is intentionally NOT reset here. It is
+ * session-local duplicate-observation protection, not phase authority.
  *
  * Behavior-neutral: a literal extraction. Callers must read any soon-to-be-cleared
  * fields (`phaseReason`, `lastExitTier`) BEFORE invoking this helper.
@@ -51,4 +49,37 @@ export function exitManagementPhase(state: SessionState): void {
     state.manageableListSurfacedRefs.clear()
     state.capacitySurfaceCounter = 0
     state.capacityRearmCount = 0
+    state.managementActivityGeneration = 0
+    clearTurnBoundary(state)
+    state.turnHasUnresolvedManagementRetry = false
+}
+
+/** Clear every field carried by a terminal-assistant boundary signal. */
+export function clearTurnBoundary(state: SessionState): void {
+    state.turnBoundaryExit = false
+    state.turnBoundaryGeneration = null
+    state.turnBoundaryVoluntary = false
+}
+
+/**
+ * Shared stay-open transition for every provisional-exit unwind (CP-042 §4.4).
+ * Deliberately leaves phase authority, queue, promotion, complete-application
+ * evidence, and caller-owned retry state intact.
+ */
+export function stayOpenManagementPhase(state: SessionState): void {
+    state.cooldownPending = false
+    state.lastExitTier = null
+    state.stepsSinceManagement = 0
+    clearTurnBoundary(state)
+}
+
+/**
+ * Minimum CP-042 routing for a reset that closes before any queue application.
+ * Precondition: resetActive && !phaseHadManagementTool. Reset maturity, capacity,
+ * grant, and count evidence deliberately remain untouched for CP-036.
+ */
+export function cancelUnappliedReset(state: SessionState): void {
+    state.allPromoted = false
+    state.resetActive = false
+    exitManagementPhase(state)
 }

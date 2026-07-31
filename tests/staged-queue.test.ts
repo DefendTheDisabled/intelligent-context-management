@@ -15,6 +15,11 @@ import {
     allocateBlockId,
     upsertCompressedSummary,
 } from "../lib/tools/compress-utils.js"
+import {
+    __setPhysicalWriteForTests,
+    flushPendingPersistence,
+} from "../lib/state/persistence.js"
+import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const noConfig = {} as any
@@ -155,6 +160,7 @@ describe("stageOperation", () => {
         assert.deepEqual([...state.stagedPrimaryTargets].sort(), ["tool-a", "tool-b"])
         assert.deepEqual(stagedTotals(state), { opCount: 2, plannedTotal: 30 })
         assert.equal(state.executeCompletedPendingExit, false, "new staged intent clears pending execute close")
+        assert.equal(state.managementActivityGeneration, 2)
     })
 
     it("single-target supersession replaces the earlier operation for that target", () => {
@@ -209,6 +215,13 @@ describe("stageOperation", () => {
         assert.equal(state.stagedOps.length, 2)
         assert.deepEqual([...state.stagedPrimaryTargets], ["tool-a"])
     })
+
+    it("failed normalization does not advance management generation", () => {
+        const state = createSessionState()
+        assert.throws(() => stageOperation(state, pruneDraft([])))
+        assert.equal(state.managementActivityGeneration, 0)
+        assert.equal(state.stagedOps.length, 0)
+    })
 })
 
 describe("staged queue state reset paths", () => {
@@ -218,30 +231,57 @@ describe("staged queue state reset paths", () => {
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.stagedPrimaryTargets.size, 0)
         assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.managementActivityGeneration, 0)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.lastObservedTerminalAssistantId, null)
     })
 
     it("resetSessionState clears staged fields", () => {
         const state = createSessionState()
         stageOperation(state, pruneDraft(["tool-a"]))
         state.executeCompletedPendingExit = true
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = state.managementActivityGeneration
+        state.turnBoundaryVoluntary = true
+        state.turnHasUnresolvedManagementRetry = true
+        state.lastObservedTerminalAssistantId = "a-observed"
 
         resetSessionState(state)
 
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.stagedPrimaryTargets.size, 0)
         assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.managementActivityGeneration, 0)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.lastObservedTerminalAssistantId, null)
     })
 
     it("resetOnCompaction clears staged fields", () => {
         const state = createSessionState()
         stageOperation(state, pruneDraft(["tool-a"]))
         state.executeCompletedPendingExit = true
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = state.managementActivityGeneration
+        state.turnBoundaryVoluntary = true
+        state.turnHasUnresolvedManagementRetry = true
+        state.lastObservedTerminalAssistantId = "a-observed"
 
         resetOnCompaction(state, noopLogger)
 
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.stagedPrimaryTargets.size, 0)
         assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.managementActivityGeneration, 0)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.lastObservedTerminalAssistantId, null)
     })
 })
 
@@ -315,10 +355,244 @@ describe("applyStagedQueue", () => {
         assert.equal(state.stats.manageTokenCounter, 0)
         assert.equal(state.stats.totalManageTokens, 192, "initial 5 + folded (7 + 180)")
         assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 4, "three stages plus one application attempt")
         assert.equal(state.contextAwareness.postManagementBaseline, null, "pure commit routine does not arm baseline")
         assert.equal(state.contextAwareness.lastTokenCount, 2000, "baseline count is untouched")
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.stagedPrimaryTargets.size, 0)
+    })
+
+    it("settles partial replay, persists applied prefix, retains untouched suffix, and rethrows exact error", async () => {
+        const state = createSessionState()
+        state.sessionId = `ses_cp042_partial_${Date.now()}`
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseHadManagementTool = true
+        state.cooldownPending = true
+        state.lastExitTier = 2
+        state.stepsSinceManagement = 4
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = 3
+        state.turnBoundaryVoluntary = true
+        state.stats.manageTokenCounter = 7
+        state.stats.totalManageTokens = 5
+
+        stageOperation(state, pruneDraft(["tool-prefix"], 10))
+        stageOperation(state, compressDraft({ anchorMessageId: "m-compress" }))
+        stageOperation(state, distillDraft("tool-suffix", 20))
+
+        const sentinel = new Error("operation-local sentinel")
+        let firstIterator = true
+        state.compressSummaries = new Proxy(
+            [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }],
+            {
+                get(target, property, receiver) {
+                    if (property === Symbol.iterator && firstIterator) {
+                        firstIterator = false
+                        throw sentinel
+                    }
+                    return Reflect.get(target, property, receiver)
+                },
+            },
+        )
+
+        let persistedContent = ""
+        let resolveWrite!: () => void
+        const writeSubmitted = new Promise<void>((resolve) => {
+            resolveWrite = resolve
+        })
+        __setPhysicalWriteForTests(async (_tmp, _file, content) => {
+            persistedContent = content
+            resolveWrite()
+        })
+
+        try {
+            let caught: unknown
+            try {
+                applyStagedQueue(state, fixtureMessages() as any, noopLogger)
+            } catch (error) {
+                caught = error
+            }
+
+            assert.equal(caught, sentinel, "original Error identity is preserved")
+            assert.equal(state.manage.toolIds.has("tool-prefix"), true, "completed prefix remains applied")
+            assert.deepEqual(state.stagedOps.map((op) => op.seq), [3], "prefix/current dropped; suffix retained")
+            assert.deepEqual([...state.stagedPrimaryTargets], ["tool-suffix"])
+            assert.equal(state.stats.totalManageTokens, 22, "prior counter plus completed prefix settled once")
+            assert.equal(state.stats.manageTokenCounter, 0)
+            assert.equal(state.lastManagementSucceeded, false)
+            assert.equal(state.turnHasUnresolvedManagementRetry, true)
+            assert.equal(state.phaseHadManagementTool, true, "prior complete-application evidence preserved")
+            assert.equal(state.managementActivityGeneration, 4, "three stages plus one application attempt")
+            assert.equal(state.cooldownPending, false)
+            assert.equal(state.lastExitTier, null)
+            assert.equal(state.stepsSinceManagement, 0)
+            assert.equal(state.turnBoundaryExit, false)
+            assert.equal(state.turnBoundaryGeneration, null)
+            assert.equal(state.turnBoundaryVoluntary, false)
+
+            for (const expectedStep of [1, 2]) {
+                const later = evaluateExitCondition({
+                    thresholdPct: 70,
+                    managementPhaseThreshold: 90,
+                    overManagementFloor: 40,
+                    turnBoundaryExit: state.turnBoundaryExit,
+                    turnBoundaryGeneration: state.turnBoundaryGeneration,
+                    turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+                    managementActivityGeneration: state.managementActivityGeneration,
+                    lastStepHadManagementTool: false,
+                    lastManagementSucceeded: state.lastManagementSucceeded,
+                    stepsSinceManagement: state.stepsSinceManagement,
+                    sunsetTurns: 6,
+                    cliManagementOccurred: false,
+                    executeCompleted: state.executeCompletedPendingExit,
+                    stagedOpsEmpty: state.stagedOps.length === 0,
+                })
+                assert.equal(later.shouldExit, false)
+                state.stepsSinceManagement = later.newStepsSinceManagement
+                assert.equal(state.stepsSinceManagement, expectedStep)
+            }
+
+            await writeSubmitted
+            const persisted = JSON.parse(persistedContent)
+            assert.deepEqual(persisted.manage.toolIds, ["tool-prefix"])
+            assert.equal("stagedOps" in persisted, false, "process-local suffix is never serialized")
+            assert.equal(persisted.stats.totalManageTokens, 22)
+            assert.equal(persisted.stats.manageTokenCounter, 0)
+        } finally {
+            __setPhysicalWriteForTests(null)
+        }
+    })
+
+    it("keeps a rejected failure snapshot recoverable through the later pending flush", async () => {
+        const state = createSessionState()
+        state.sessionId = `ses_cp042_partial_retry_${Date.now()}`
+        state.contextAwareness.managementPhaseActive = true
+        stageOperation(state, pruneDraft(["tool-prefix"], 10))
+        stageOperation(state, compressDraft({ anchorMessageId: "m-compress" }))
+        stageOperation(state, distillDraft("tool-suffix", 20))
+
+        const sentinel = new Error("operation-local sentinel")
+        let firstIterator = true
+        state.compressSummaries = new Proxy(
+            [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }],
+            {
+                get(target, property, receiver) {
+                    if (property === Symbol.iterator && firstIterator) {
+                        firstIterator = false
+                        throw sentinel
+                    }
+                    return Reflect.get(target, property, receiver)
+                },
+            },
+        )
+
+        let resolveRejectedWrite!: () => void
+        const rejectedWriteAttempted = new Promise<void>((resolve) => {
+            resolveRejectedWrite = resolve
+        })
+        __setPhysicalWriteForTests(async () => {
+            resolveRejectedWrite()
+            throw new Error("injected persistence rejection")
+        })
+
+        try {
+            assert.throws(
+                () => applyStagedQueue(state, fixtureMessages() as any, noopLogger),
+                (error) => error === sentinel,
+            )
+            await rejectedWriteAttempted
+            // Let saveSessionState observe the rejected physical write and return false.
+            await new Promise((resolve) => setImmediate(resolve))
+
+            assert.equal(state.persistPending, true)
+            assert.equal(state.persistPendingReason, "staged-queue-partial-failure")
+            assert.equal(state.manage.toolIds.has("tool-prefix"), true)
+            assert.deepEqual(state.stagedOps.map((op) => op.seq), [3])
+
+            let recoveredContent = ""
+            __setPhysicalWriteForTests(async (_tmp, _file, content) => {
+                recoveredContent = content
+            })
+            await flushPendingPersistence(state, noopLogger)
+
+            assert.equal(state.persistPending, false)
+            const recovered = JSON.parse(recoveredContent)
+            assert.deepEqual(recovered.manage.toolIds, ["tool-prefix"])
+            assert.equal(recovered.stats.totalManageTokens, 10)
+            assert.equal("stagedOps" in recovered, false)
+        } finally {
+            __setPhysicalWriteForTests(null)
+        }
+    })
+
+    it("drops seq 1..4 after an op-4 throw, then executes retained seq 5..10 exactly once", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        stageOperation(state, pruneDraft(["prefix-1"], 10))
+        stageOperation(state, distillDraft("prefix-2", 20))
+        stageOperation(state, pruneDraft(["prefix-3"], 30))
+        stageOperation(
+            state,
+            compressDraft({
+                anchorMessageId: "ambiguous-4",
+                manageableMessageIds: ["ambiguous-4"],
+                manageableToolIds: ["ambiguous-tool-4"],
+                plannedDelta: 40,
+            }),
+        )
+        for (let seq = 5; seq <= 10; seq++) {
+            stageOperation(state, distillDraft(`suffix-${seq}`, seq))
+        }
+
+        const sentinel = new Error("op 4")
+        let firstIterator = true
+        state.compressSummaries = new Proxy(
+            [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }],
+            {
+                get(target, property, receiver) {
+                    if (property === Symbol.iterator && firstIterator) {
+                        firstIterator = false
+                        throw sentinel
+                    }
+                    return Reflect.get(target, property, receiver)
+                },
+            },
+        )
+
+        assert.throws(
+            () => applyStagedQueue(state, fixtureMessages() as any, noopLogger),
+            (error) => error === sentinel,
+        )
+        assert.deepEqual(state.stagedOps.map((op) => op.seq), [5, 6, 7, 8, 9, 10])
+        assert.deepEqual(
+            [...state.stagedPrimaryTargets].sort(),
+            ["suffix-10", "suffix-5", "suffix-6", "suffix-7", "suffix-8", "suffix-9"],
+        )
+        assert.equal(state.stats.totalManageTokens, 60)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.compressSummaries.length, 1, "ambiguous compress was never replayed")
+
+        const retry = applyStagedQueue(state, fixtureMessages() as any, noopLogger)
+        assert.equal(retry.opCount, 6)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.stats.totalManageTokens, 105)
+        assert.equal(state.managementActivityGeneration, 12, "ten stages plus two attempts")
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        for (let seq = 5; seq <= 10; seq++) {
+            assert.equal(
+                state.extractDistillReplacements.get(`suffix-${seq}`),
+                `DISTILLED suffix-${seq}`,
+            )
+        }
+        assert.equal(state.manage.toolIds.has("ambiguous-tool-4"), false)
+
+        const emptyRetry = applyStagedQueue(state, fixtureMessages() as any, noopLogger)
+        assert.equal(emptyRetry.opCount, 0)
+        assert.equal(state.managementActivityGeneration, 12, "empty apply is not activity")
+        assert.equal(state.stats.totalManageTokens, 105, "no prefix/current/suffix double count")
     })
 
     it("preserves render equivalence for disjoint prune + distill + compress decisions", () => {

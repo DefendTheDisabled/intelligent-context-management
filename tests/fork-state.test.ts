@@ -140,6 +140,29 @@ describe("ICM fork state remapping", () => {
         assert.deepEqual(verifyRemappedState(remapped, payload, targetMessages).hard, [])
     })
 
+    it("never carries CP-042 process-local generation, boundary, retry, or observation state", () => {
+        const source: any = sourceState()
+        source.managementActivityGeneration = 7
+        source.turnBoundaryExit = true
+        source.turnBoundaryGeneration = 7
+        source.turnBoundaryVoluntary = true
+        source.turnHasUnresolvedManagementRetry = true
+        source.lastObservedTerminalAssistantId = "a-observed"
+
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        for (const field of [
+            "managementActivityGeneration",
+            "turnBoundaryExit",
+            "turnBoundaryGeneration",
+            "turnBoundaryVoluntary",
+            "turnHasUnresolvedManagementRetry",
+            "lastObservedTerminalAssistantId",
+        ]) {
+            assert.equal(field in remapped, false, `${field} must not cross a fork`)
+        }
+    })
+
     it("prefers live source state over a stale disk sidecar", async () => {
         const disk = sourceState()
         disk.manage.toolIds = ["disk-call"]

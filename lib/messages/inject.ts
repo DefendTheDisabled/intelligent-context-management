@@ -12,7 +12,12 @@ import {
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
-import { exitManagementPhase } from "../state/phase-lifecycle"
+import {
+    cancelUnappliedReset,
+    clearTurnBoundary,
+    exitManagementPhase,
+    stayOpenManagementPhase,
+} from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
 import { stagedTotals } from "../state/staged-queue"
 import { buildOverflowDirectiveText } from "./overflow-protection"
@@ -688,6 +693,110 @@ const buildPhaseIndicator = (state: SessionState, config: PluginConfig): string 
     return `WORK PHASE`
 }
 
+const unwindUnavailableDisposition = (
+    state: SessionState,
+    logger: Logger,
+    reason: "inactive" | "unenrolled" | "all-disabled",
+): void => {
+    if (state.cooldownPending) {
+        const exitTier = state.lastExitTier
+        stayOpenManagementPhase(state)
+        logger.debug("Provisional phase exit unwound before injection return", {
+            reason,
+            exitTier,
+            retryPreserved: state.turnHasUnresolvedManagementRetry,
+        })
+        return
+    }
+
+    if (
+        state.turnBoundaryExit ||
+        state.turnBoundaryGeneration !== null ||
+        state.turnBoundaryVoluntary
+    ) {
+        clearTurnBoundary(state)
+        logger.debug("Unadmitted terminal boundary cleared before injection return", { reason })
+    }
+}
+
+/** Resolve every provisional exit against the freshest post-overflow lifecycle state. */
+const resolvePostOverflowDisposition = (
+    state: SessionState,
+    thresholds: EnrolledContextAwarenessPolicy["thresholds"],
+    logger: Logger,
+): void => {
+    if (!state.cooldownPending) return
+
+    const exitTier = state.lastExitTier
+    const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
+    const thresholdPct = getThresholdPct(state)
+    const pathABinds =
+        thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+
+    if (pathABinds) {
+        stayOpenManagementPhase(state)
+        if (exitTier === 2) {
+            // The terminal turn ended even though capacity authority keeps the phase open.
+            state.turnHasUnresolvedManagementRetry = false
+        }
+        logger.debug("Post-overflow disposition kept management phase open — PATH A", {
+            exitTier,
+            terminalGrade,
+            thresholdPct,
+            managementPhaseThreshold: thresholds.managementPhase,
+        })
+        return
+    }
+
+    const applied = state.phaseHadManagementTool
+    const queued = state.stagedOps.length > 0
+    const retry = state.turnHasUnresolvedManagementRetry
+
+    if (exitTier === 2) {
+        let stayOpenReason: string | null = null
+        if (!applied && !queued && retry) {
+            stayOpenReason = "retry"
+        } else if (terminalGrade === "I" && queued) {
+            stayOpenReason = "indeterminate-with-queue"
+        } else if (state.resetActive && applied && queued) {
+            stayOpenReason = "applied-reset-with-new-tail"
+        }
+
+        if (stayOpenReason) {
+            stayOpenManagementPhase(state)
+        } else {
+            // The candidate remains live for the cooldown executor; only its grade carrier clears.
+            clearTurnBoundary(state)
+        }
+        // Every admitted terminal disposition consumes retry evidence from the ended turn.
+        state.turnHasUnresolvedManagementRetry = false
+        logger.debug("Tier-2 post-overflow disposition resolved", {
+            terminalGrade,
+            applied,
+            queued,
+            retry,
+            outcome: stayOpenReason ? "stay-open" : "close",
+            reason: stayOpenReason,
+            resetActive: state.resetActive,
+        })
+        return
+    }
+
+    // Tier 3 has no terminal grade. An already-applied reset with a newer tail HOLDs;
+    // unapplied reset cancellation and applied-empty site-(b) continue to cooldown routing.
+    if (state.resetActive && exitTier === 3 && applied && queued) {
+        stayOpenManagementPhase(state)
+        logger.debug("Tier-3 reset exit held for newer staged tail", {
+            applied,
+            queued,
+            retry,
+        })
+        return
+    }
+
+    clearTurnBoundary(state)
+}
+
 export const insertManagementContext = (
     state: SessionState,
     config: PluginConfig,
@@ -697,6 +806,7 @@ export const insertManagementContext = (
     // === ACTIVATION GATE ===
     // If ICM has not activated, no operational injection of any kind
     if (!state.contextAwareness.activated) {
+        unwindUnavailableDisposition(state, logger, "inactive")
         return
     }
 
@@ -705,7 +815,10 @@ export const insertManagementContext = (
         config.contextAwareness,
         (message, details) => logger.warn(message, details),
     )
-    if (!enrolledPolicy) return
+    if (!enrolledPolicy) {
+        unwindUnavailableDisposition(state, logger, "unenrolled")
+        return
+    }
 
     // Host permissions: respect per-agent tool deny from opencode.json
     // ("most restrictive wins" — if host denies a tool for this agent, ICM respects that)
@@ -720,6 +833,7 @@ export const insertManagementContext = (
     const anyToolEnabled = pruneEnabled || distillEnabled || compressEnabled
 
     if (!anyToolEnabled && !config.contextAwareness.enabled) {
+        unwindUnavailableDisposition(state, logger, "all-disabled")
         return
     }
 
@@ -729,6 +843,10 @@ export const insertManagementContext = (
     // "Dormant" behavior emerges from thresholds being unmet, not hard gates.
     const thresholdPct = getThresholdPct(state)
     const thresholds = enrolledPolicy.thresholds
+
+    // CP-042: finalize the provisional exit only after overflow queue application and
+    // withholding have updated the canonical threshold field, and before any injection gate.
+    resolvePostOverflowDisposition(state, thresholds, logger)
 
     const shouldInjectCritical = thresholds.critical > 0 && state.contextAwareness.criticalActive
     const shouldInjectManagementPhase =
@@ -908,9 +1026,33 @@ export const insertManagementContext = (
         })
     }
 
-    if (anyToolEnabled) {
-        if (state.cooldownPending) {
-            if (state.resetActive) {
+    if (state.cooldownPending) {
+            if (state.resetActive && !state.phaseHadManagementTool) {
+                // CP-042 minimum reset routing: a reset that never applied a queue is a
+                // cancellation, not reset completion. Preserve maturity/capacity/grant evidence.
+                const discardedQueue = captureDiscardedQueue(state)
+                if (discardedQueue.count > 0) {
+                    logger.debug("Queue discarded at reset cancellation", {
+                        count: discardedQueue.count,
+                        plannedTokens: discardedQueue.plannedTokens,
+                        hadDistill: discardedQueue.hadDistill,
+                    })
+                }
+                const exitPct = getThresholdPct(state)
+                cancelUnappliedReset(state)
+                contentParts.push(
+                    appendDiscardNotice(
+                        wrapDirective(
+                            "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                        ),
+                        discardedQueue,
+                    ),
+                )
+                logger.info("Reset cancelled before queue application", {
+                    exitPct,
+                    discardedCount: discardedQueue.count,
+                })
+            } else if (state.resetActive) {
                 // Full reset completion (§13.5.5)
                 const cycleCount = state.contextAwareness.managementCycleCount
                 const exitPct = getThresholdPct(state)
@@ -1056,7 +1198,7 @@ export const insertManagementContext = (
             // manageable-list injection), so a flag-set there would fire a write every step,
             // violating §3.9.
             markPersistPending(state, "phase-exit-cooldown")
-        } else {
+        } else if (anyToolEnabled) {
             // A7/B3 (Pass 2b): the standalone "Entering management" directive — the SINGLE entry
             // imperative (folds in the former cyclic nudge so they never stack). Fires ONCE at
             // management-phase entry (managementPhaseEntryThisStep); thereafter the durable list
@@ -1104,7 +1246,6 @@ export const insertManagementContext = (
                     u1ListContent = manageableItemsList
                 }
             }
-        }
     }
 
     // === CP-ICM-capacity-list-refresh: emit delta / re-arm (MF7/MF8) ===

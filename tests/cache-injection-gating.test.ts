@@ -2,9 +2,14 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
-import { createChatMessageTransformHandler } from "../lib/hooks.js"
+import {
+    createChatMessageTransformHandler,
+    observeTerminalAssistant,
+    updateContextUsage,
+} from "../lib/hooks.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
+import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
 import { isIgnoredUserMessage } from "../lib/messages/utils.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 
@@ -341,6 +346,8 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         state.cooldownPending = true
         state.phaseHadManagementTool = false
         state.lastExitTier = exitTier
+        // Tier-2 cooldowns carry the admitted terminal grade through overflow.
+        state.turnBoundaryVoluntary = exitTier === 2
         state.phaseReason = "optimization-checkpoint"
         stageOperation(
             state,
@@ -371,7 +378,8 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         assert.ok(
             logger.entries.some(
                 (entry: any) =>
-                    entry.message === "Queue discarded at phase close" &&
+                    (entry.message === "Queue discarded at phase close" ||
+                        entry.message === "Queue discarded at reset cancellation") &&
                     entry.data?.count === 1 &&
                     entry.data?.plannedTokens === 123,
             ),
@@ -413,7 +421,7 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         )
     })
 
-    it("Tier 1 hard-floor close discards queue on the hard-floor notice", () => {
+    it("defensively renders a Tier 1 hard-floor close if a queue appears after candidate admission", () => {
         const state = queuedCooldownState(1, "prune")
         const logger = captureLogger()
         const messages = inLoopMessages()
@@ -425,7 +433,7 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         assertDiscarded(state, injected, logger)
     })
 
-    it("reset-completion close discards a pre-reset queue", () => {
+    it("unapplied reset Grade-V close cancels and discards a pre-reset queue", () => {
         const state = queuedCooldownState(2, "extract-distill")
         state.resetActive = true
         state.contextAwareness.managementCycleCount = 3
@@ -435,12 +443,532 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         insertManagementContext(state, makeConfig("event-gated"), logger, messages)
         const injected = collectInjectedText(messages)
 
-        assert.match(injected, /Management complete/)
-        assert.equal(state.resetCount, 1)
-        assert.equal(state.contextAwareness.managementCycleCount, 0)
+        assert.match(injected, /Management phase closed — no management this cycle/)
+        assert.doesNotMatch(injected, /Management complete/)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.contextAwareness.managementCycleCount, 3)
         assertDiscarded(state, injected, logger)
         assert.match(injected, /Discarded extract-distill text remains in your transcript/)
     })
+})
+
+// ================================================================
+// CP-042: post-overflow terminal disposition and reset routing
+// ================================================================
+describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
+    type Grade = "V" | "I"
+
+    function dispositionState(input: {
+        grade: Grade
+        applied: boolean
+        queued: boolean
+        retry: boolean
+        reset: boolean
+        exitTier?: 0 | 1 | 2 | 3
+        tokens?: number
+    }): any {
+        const state = makeActivatedState(input.tokens ?? 700_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = input.reset ? "reset" : "optimization-checkpoint"
+        state.cooldownPending = true
+        state.lastExitTier = input.exitTier ?? 2
+        state.turnBoundaryVoluntary = input.grade === "V"
+        state.phaseHadManagementTool = input.applied
+        state.lastManagementSucceeded = input.applied
+        state.turnHasUnresolvedManagementRetry = input.retry
+        state.stepsSinceManagement = 5
+        state.resetActive = input.reset
+        state.allPromoted = input.reset
+        state.contextAwareness.managementCycleCount = input.reset ? 3 : 0
+        if (input.queued) {
+            stageOperation(state, {
+                tool: "prune",
+                callIDs: ["call-matrix"],
+                plannedDelta: 123,
+                origins: new Map(),
+            })
+        }
+        return state
+    }
+
+    function advanceTwoLaterTransitionSteps(state: any): void {
+        for (const expectedStep of [1, 2]) {
+            const result = evaluateExitCondition({
+                thresholdPct: 70,
+                managementPhaseThreshold: 90,
+                overManagementFloor: 40,
+                turnBoundaryExit: state.turnBoundaryExit,
+                turnBoundaryGeneration: state.turnBoundaryGeneration,
+                turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+                managementActivityGeneration: state.managementActivityGeneration,
+                lastStepHadManagementTool: false,
+                lastManagementSucceeded: state.lastManagementSucceeded,
+                stepsSinceManagement: state.stepsSinceManagement,
+                sunsetTurns: 6,
+                cliManagementOccurred: false,
+                executeCompleted: state.executeCompletedPendingExit,
+                stagedOpsEmpty: state.stagedOps.length === 0,
+            })
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
+            state.stepsSinceManagement = result.newStepsSinceManagement
+            assert.equal(state.stepsSinceManagement, expectedStep)
+        }
+    }
+
+    for (const reset of [false, true]) {
+        for (const grade of ["V", "I"] as const) {
+            for (const applied of [false, true]) {
+                for (const queued of [false, true]) {
+                    for (const retry of [false, true]) {
+                        const shouldHold =
+                            (!applied && !queued && retry) ||
+                            (grade === "I" && queued) ||
+                            (reset && applied && queued)
+                        const label = `${reset ? "reset" : "ordinary"} ${grade} A${Number(applied)} Q${Number(queued)} R${Number(retry)} → ${shouldHold ? "hold" : "close"}`
+
+                        it(label, () => {
+                            const state = dispositionState({
+                                grade,
+                                applied,
+                                queued,
+                                retry,
+                                reset,
+                            })
+                            const messages = inLoopMessages()
+                            insertManagementContext(
+                                state,
+                                makeConfig("event-gated"),
+                                captureLogger(),
+                                messages,
+                            )
+                            const injected = collectInjectedText(messages)
+
+                            assert.equal(
+                                state.contextAwareness.managementPhaseActive,
+                                shouldHold,
+                            )
+                            assert.equal(state.cooldownPending, false)
+                            assert.equal(state.lastExitTier, null)
+                            assert.equal(state.turnBoundaryExit, false)
+                            assert.equal(state.turnBoundaryGeneration, null)
+                            assert.equal(state.turnBoundaryVoluntary, false)
+                            assert.equal(
+                                state.turnHasUnresolvedManagementRetry,
+                                false,
+                                "the ended terminal turn consumes predecision retry evidence",
+                            )
+                            assert.equal(state.stagedOps.length, shouldHold && queued ? 1 : 0)
+
+                            if (shouldHold) {
+                                assert.equal(state.stepsSinceManagement, 0)
+                                assert.doesNotMatch(injected, /queued operation\(s\) were discarded/)
+                                if (reset) assert.equal(state.resetActive, true)
+                            } else if (queued) {
+                                assert.match(injected, /queued operation\(s\) were discarded/)
+                            }
+
+                            if (reset && !shouldHold) {
+                                assert.equal(state.resetActive, false)
+                                if (applied) {
+                                    assert.equal(state.resetCount, 1, "A,!Q completes reset")
+                                    assert.equal(state.contextAwareness.managementCycleCount, 0)
+                                    assert.match(injected, /Management complete/)
+                                } else {
+                                    assert.equal(state.resetCount, 0, "!A closes as cancellation")
+                                    assert.equal(state.contextAwareness.managementCycleCount, 3)
+                                    assert.match(
+                                        injected,
+                                        /Management phase closed — no management this cycle/,
+                                    )
+                                    assert.doesNotMatch(injected, /Management complete/)
+                                }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    it("post-overflow PATH A uses canonical D, preserves queue, and clears ended-turn retry", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: false,
+            queued: true,
+            retry: true,
+            reset: false,
+            tokens: 900_000,
+        })
+        state.lastOverflowProjection = {
+            projectedTokens: 100,
+            triggerThreshold: 998_000,
+            recoveryTarget: 994_000,
+            effectiveBoundary: 1_000_000,
+            withheldTokens: 0,
+            withheldCount: 0,
+            eligibleCount: 0,
+            withholdingCapped: false,
+            headroomAfter: 999_900,
+            outcome: "not-triggered",
+        }
+        const messages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.cooldownPending, false)
+        assert.equal(state.lastExitTier, null)
+        assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+        advanceTwoLaterTransitionSteps(state)
+    })
+
+    for (const caller of ["retry", "indeterminate-queue", "reset-tail"] as const) {
+        it(`${caller} stay-open route survives two later transition evaluations`, () => {
+            const state = dispositionState({
+                grade: caller === "indeterminate-queue" ? "I" : "V",
+                applied: caller === "reset-tail",
+                queued: caller !== "retry",
+                retry: caller === "retry",
+                reset: caller === "reset-tail",
+            })
+            insertManagementContext(
+                state,
+                makeConfig("event-gated"),
+                captureLogger(),
+                inLoopMessages(),
+            )
+            assert.equal(state.contextAwareness.managementPhaseActive, true)
+            assert.equal(state.stepsSinceManagement, 0)
+            advanceTwoLaterTransitionSteps(state)
+        })
+    }
+
+    for (const exitTier of [0, 1, 3] as const) {
+        it(`post-overflow PATH A unwinds provisional Tier ${exitTier} and preserves nonterminal retry`, () => {
+            const state = dispositionState({
+                grade: "V",
+                applied: exitTier === 0,
+                queued: false,
+                retry: true,
+                reset: false,
+                exitTier,
+                tokens: 900_000,
+            })
+            const messages = inLoopMessages()
+            insertManagementContext(
+                state,
+                makeConfig("event-gated"),
+                captureLogger(),
+                messages,
+            )
+            assert.equal(state.contextAwareness.managementPhaseActive, true)
+            assert.equal(state.cooldownPending, false)
+            assert.equal(state.lastExitTier, null)
+            assert.equal(state.stepsSinceManagement, 0)
+            assert.equal(state.turnHasUnresolvedManagementRetry, true)
+            assert.doesNotMatch(
+                collectInjectedText(messages),
+                /Management phase closed|Management complete|queued operation\(s\) were discarded/,
+            )
+        })
+    }
+
+    it("a high overflow projection cannot veto closure when canonical D is below threshold", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: false,
+            queued: true,
+            retry: false,
+            reset: false,
+            tokens: 700_000,
+        })
+        state.lastOverflowProjection = {
+            projectedTokens: 999_999,
+            triggerThreshold: 998_000,
+            recoveryTarget: 994_000,
+            effectiveBoundary: 1_000_000,
+            withheldTokens: 0,
+            withheldCount: 0,
+            eligibleCount: 0,
+            withholdingCapped: false,
+            headroomAfter: 1,
+            outcome: "prevention-failed",
+        }
+        const messages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.stagedOps.length, 0)
+        assert.match(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+    })
+
+    for (const row of [
+        { tokens: 894_999, expectedActive: false, label: ".49 rounds below" },
+        { tokens: 895_000, expectedActive: true, label: ".50 rounds to threshold" },
+    ]) {
+        it(`canonical integer rounding: ${row.label}`, () => {
+            const state = dispositionState({
+                grade: "V",
+                applied: false,
+                queued: false,
+                retry: false,
+                reset: false,
+                tokens: row.tokens,
+            })
+            insertManagementContext(
+                state,
+                makeConfig("event-gated"),
+                captureLogger(),
+                inLoopMessages(),
+            )
+            assert.equal(
+                state.contextAwareness.managementPhaseActive,
+                row.expectedActive,
+            )
+        })
+    }
+
+    for (const reason of ["inactive", "unenrolled", "all-disabled"] as const) {
+        it(`${reason} early return unwinds once and remains stable on the next step`, () => {
+            const state = dispositionState({
+                grade: "V",
+                applied: false,
+                queued: true,
+                retry: true,
+                reset: false,
+            })
+            const config = makeConfig("event-gated")
+            if (reason === "inactive") state.contextAwareness.activated = false
+            if (reason === "unenrolled") {
+                state.agentName = undefined
+                state.enrolledContextAwareness = undefined
+            }
+            if (reason === "all-disabled") {
+                config.contextAwareness.enabled = false
+                config.tools.prune.permission = "deny"
+                config.tools.distill.permission = "deny"
+                config.tools.compress.permission = "deny"
+            }
+
+            insertManagementContext(state, config, captureLogger(), inLoopMessages())
+            assert.equal(state.contextAwareness.managementPhaseActive, true)
+            assert.equal(state.cooldownPending, false)
+            assert.equal(state.lastExitTier, null)
+            assert.equal(state.stepsSinceManagement, 0)
+            assert.equal(state.stagedOps.length, 1)
+            assert.equal(state.turnHasUnresolvedManagementRetry, true)
+            assert.equal(state.turnBoundaryVoluntary, false)
+
+            const afterFirst = {
+                active: state.contextAwareness.managementPhaseActive,
+                cooldown: state.cooldownPending,
+                tier: state.lastExitTier,
+                steps: state.stepsSinceManagement,
+                queue: state.stagedOps.length,
+                retry: state.turnHasUnresolvedManagementRetry,
+            }
+            insertManagementContext(state, config, captureLogger(), inLoopMessages())
+            assert.deepEqual(
+                {
+                    active: state.contextAwareness.managementPhaseActive,
+                    cooldown: state.cooldownPending,
+                    tier: state.lastExitTier,
+                    steps: state.stepsSinceManagement,
+                    queue: state.stagedOps.length,
+                    retry: state.turnHasUnresolvedManagementRetry,
+                },
+                afterFirst,
+            )
+            advanceTwoLaterTransitionSteps(state)
+        })
+    }
+
+    it("provider-executed stop flows through observation, Tier 2 admission, and I+Q HOLD", () => {
+        const state = makeActivatedState(700_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "optimization-checkpoint"
+        state.managementEntryTokenCount = 800_000
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-provider"],
+            plannedDelta: 100,
+            origins: new Map(),
+        })
+        const providerTool = {
+            type: "tool",
+            callID: "call-provider",
+            tool: "provider-search",
+            metadata: { providerExecuted: true },
+            state: { status: "completed", input: {}, output: "provider result" },
+        }
+        const terminal = makeAssistantWithTokens("a-provider-stop", 700_000, [providerTool])
+        terminal.info.finish = "stop"
+        const messages = [makeUserMessage("u-provider-0"), terminal, makeUserMessage("u-provider-1")]
+        const config = makeConfig("event-gated")
+        const logger = captureLogger()
+
+        const observed = observeTerminalAssistant(state, messages, logger)
+        assert.equal(observed.grade, "I")
+        assert.equal(state.turnBoundaryGeneration, state.managementActivityGeneration)
+        updateContextUsage(state, config, logger, messages, true)
+        assert.equal(state.cooldownPending, true)
+        assert.equal(state.lastExitTier, 2)
+        insertManagementContext(state, config, logger, messages)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.cooldownPending, false)
+        assert.equal(state.lastExitTier, null)
+        assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+        advanceTwoLaterTransitionSteps(state)
+    })
+
+    it("an early return clears an unadmitted raw boundary even without cooldown", () => {
+        const state = makeActivatedState(700_000)
+        state.contextAwareness.activated = false
+        state.contextAwareness.managementPhaseActive = true
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = 7
+        state.turnBoundaryVoluntary = true
+
+        insertManagementContext(state, makeConfig("event-gated"), captureLogger(), inLoopMessages())
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.cooldownPending, false)
+    })
+
+    it("awareness-enabled all-tools-denied mode still executes a pending close", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: false,
+            queued: false,
+            retry: false,
+            reset: false,
+        })
+        const config = makeConfig("event-gated")
+        config.tools.prune.permission = "deny"
+        config.tools.distill.permission = "deny"
+        config.tools.compress.permission = "deny"
+        const messages = inLoopMessages()
+
+        insertManagementContext(state, config, captureLogger(), messages)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.match(
+            collectInjectedText(messages),
+            /Management phase closed — no management this cycle/,
+        )
+    })
+
+    it("retry row reads R before clearing it, then a later clean terminal closes", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: false,
+            queued: false,
+            retry: true,
+            reset: false,
+        })
+        const config = makeConfig("event-gated")
+        insertManagementContext(state, config, captureLogger(), inLoopMessages())
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+
+        state.cooldownPending = true
+        state.lastExitTier = 2
+        state.turnBoundaryVoluntary = true
+        const secondMessages = inLoopMessages()
+        insertManagementContext(state, config, captureLogger(), secondMessages)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.match(
+            collectInjectedText(secondMessages),
+            /Management phase closed — no management this cycle/,
+        )
+    })
+
+    it("Tier 3 applied reset with a newer tail holds without discarding", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: true,
+            queued: true,
+            retry: true,
+            reset: true,
+            exitTier: 3,
+        })
+        const messages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.stepsSinceManagement, 0)
+        assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+    })
+
+    it("Tier 3 unapplied reset cancels and discards", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: false,
+            queued: true,
+            retry: true,
+            reset: true,
+            exitTier: 3,
+        })
+        const messages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.contextAwareness.managementCycleCount, 3)
+        assert.equal(state.stagedOps.length, 0)
+        assert.match(collectInjectedText(messages), /queued operation\(s\) were discarded/)
+    })
+
+    it("Tier 3 applied reset with no tail completes at site-b", () => {
+        const state = dispositionState({
+            grade: "V",
+            applied: true,
+            queued: false,
+            retry: true,
+            reset: true,
+            exitTier: 3,
+        })
+        const messages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
+
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.resetCount, 1)
+        assert.match(collectInjectedText(messages), /Management complete/)
+    })
+
+    for (const exitTier of [1, 3] as const) {
+        it(`retry evidence does not veto independently binding Tier ${exitTier}`, () => {
+            const state = dispositionState({
+                grade: "V",
+                applied: false,
+                queued: false,
+                retry: true,
+                reset: false,
+                exitTier,
+            })
+            state.initManagementUsedThisEpoch = true
+            const messages = inLoopMessages()
+            insertManagementContext(state, makeConfig("event-gated"), captureLogger(), messages)
+
+            assert.equal(state.contextAwareness.managementPhaseActive, false)
+            assert.equal(state.turnHasUnresolvedManagementRetry, false)
+            assert.equal(
+                state.initManagementUsedThisEpoch,
+                true,
+                "length/retry does not refund the same-epoch grant",
+            )
+        })
+    }
 })
 
 // ================================================================
@@ -748,6 +1276,112 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
 
         await handler({}, { messages: [makeUserMessage("u2"), makeAssistantMessage("a3")] })
         assert.equal(state.isNewTurnThisStep, true, "another new user message → true")
+    })
+
+    it("CP-042: new-user admission alone never arms Tier 2", async () => {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.lastUserMessageId = "u0"
+        state.lastManagementSucceeded = true
+        const handler = driver(state)
+
+        await handler({}, { messages: [makeUserMessage("u1"), makeAssistantMessage("a1")] })
+
+        assert.equal(state.isNewTurnThisStep, true)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.lastObservedTerminalAssistantId, "a1")
+    })
+
+    async function runSameTransformOverflowApply(plannedDelta: number) {
+        const state = createSessionState()
+        state.sessionId = "ses_test"
+        state.agentName = "test-agent"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.managementPhaseActiveLastStep = true
+        state.phaseReason = "optimization-checkpoint"
+        state.modelContextLimit = 1_000_000
+        state.modelInputLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.managementEntryTokenCount = 890_000
+        state.lastUserMessageId = "u-current"
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-relief"],
+            plannedDelta,
+            origins: new Map(),
+        })
+
+        const earlier = makeAssistantMessage("a-001", [
+            makeToolPart("call-relief", "read", "relief output ".repeat(1_000)),
+        ])
+        const terminal = makeAssistantWithTokens("a-002", 890_000)
+        terminal.info.finish = "stop"
+        terminal.info.tokens.reasoning = 120_000
+        const messages = [
+            makeUserMessage("u-old"),
+            earlier,
+            terminal,
+            makeUserMessage("u-current"),
+        ]
+        const config = makeConfig("event-gated")
+        config.compactionAuto = false
+        const logger = captureLogger()
+        logger.saveContext = async () => {}
+        const sessions = new Map<string, any>([[state.sessionId, state]])
+        const handler = createChatMessageTransformHandler({}, sessions, logger, config)
+
+        await handler({}, { messages })
+
+        return { state, logger, messages }
+    }
+
+    it("CP-042: same-transform overflow apply preserves an admitted Grade-V candidate under PATH A", async () => {
+        const { state, logger, messages } = await runSameTransformOverflowApply(10_000)
+
+        assert.equal(state.manage.toolIds.has("call-relief"), true, "queue applied")
+        assert.equal(state.stats.totalManageTokens, 10_000)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(
+            state.contextAwareness.managementPhaseActive,
+            true,
+            "post-overflow canonical D invokes the shared PATH-A stay-open transition",
+        )
+        assert.equal(state.cooldownPending, false)
+        assert.equal(state.lastExitTier, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.ok(
+            logger.entries.some(
+                (entry: any) =>
+                    entry.message ===
+                    "Post-overflow disposition kept management phase open — PATH A",
+            ),
+        )
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            /queued operation\(s\) were discarded/,
+            "applied queue was never misreported as discarded",
+        )
+    })
+
+    it("CP-042: sufficient same-transform queue relief resolves post-overflow A,!Q and closes", async () => {
+        const { state, logger, messages } = await runSameTransformOverflowApply(120_000)
+
+        assert.equal(state.manage.toolIds.has("call-relief"), true)
+        assert.equal(state.stats.totalManageTokens, 120_000)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.ok(
+            logger.entries.some(
+                (entry: any) => entry.message === "Tier-2 post-overflow disposition resolved",
+            ),
+        )
+        assert.doesNotMatch(collectInjectedText(messages), /queued operation\(s\) were discarded/)
     })
 
     it("L1: first observed turn of an ACTIVATED restored session is a status turn-start", async () => {

@@ -105,12 +105,13 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // (mirrors prune-shared.ts pattern)
             state.lastManagementSucceeded = false
 
-            await toolCtx.ask({
+            try {
+                await toolCtx.ask({
                 permission: "compress",
                 patterns: ["*"],
                 always: ["*"],
                 metadata: {},
-            })
+                })
 
             // 1. Parse + validate args
             const compressArgs = args as CompressToolArgs
@@ -349,10 +350,6 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 
             state.contextAwareness.lastManagementTimestamp = Date.now()
             state.lastManagementSucceeded = true
-            state.turnHadSuccessfulManagement = true
-            logger.debug("compress: turnHadSuccessfulManagement set", {
-                lastUserMessageId: state.lastUserMessageId,
-            })
 
             // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span:
             // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
@@ -373,7 +370,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 logger.error("Failed to persist state", { error: err.message }),
             )
 
-            return compressResult
+                return compressResult
+            } catch (error) {
+                state.lastManagementSucceeded = false
+                state.turnHasUnresolvedManagementRetry = true
+                throw error
+            }
         },
     })
 }

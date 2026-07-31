@@ -68,7 +68,11 @@ export function createSessionState(): SessionState {
         stepsSinceManagement: 0,
         cooldownPending: false,
         lastUserMessageId: null,
-        turnHadSuccessfulManagement: false,
+        managementActivityGeneration: 0,
+        turnBoundaryGeneration: null,
+        turnBoundaryVoluntary: false,
+        turnHasUnresolvedManagementRetry: false,
+        lastObservedTerminalAssistantId: null,
         turnBoundaryExit: false,
         lastCompaction: 0,
         currentStep: 0,
@@ -169,7 +173,11 @@ export function resetSessionState(state: SessionState): void {
     state.stepsSinceManagement = 0
     state.cooldownPending = false
     state.lastUserMessageId = null
-    state.turnHadSuccessfulManagement = false
+    state.managementActivityGeneration = 0
+    state.turnBoundaryGeneration = null
+    state.turnBoundaryVoluntary = false
+    state.turnHasUnresolvedManagementRetry = false
+    state.lastObservedTerminalAssistantId = null
     state.turnBoundaryExit = false
     state.lastCompaction = 0
     state.currentStep = 0
@@ -378,6 +386,12 @@ export async function restoreFromPersistence(
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()
     state.executeCompletedPendingExit = false
+    state.managementActivityGeneration = 0
+    state.turnBoundaryExit = false
+    state.turnBoundaryGeneration = null
+    state.turnBoundaryVoluntary = false
+    state.turnHasUnresolvedManagementRetry = false
+    state.lastObservedTerminalAssistantId = null
     state.overflowQueueAppliedThisStep = undefined
     // messageRefs is NOT restored (DD-5/B6) — assignMessageRefs rebuilds it
     // deterministically from the current messages each transform; nothing persisted

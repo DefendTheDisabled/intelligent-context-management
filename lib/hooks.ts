@@ -22,6 +22,7 @@ import { createSessionState, restoreFromPersistence } from "./state/state"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
 import { applyStagedQueue, type ApplyStagedQueueResult } from "./state/staged-queue"
 import { evaluateExitCondition } from "./state/phase-transitions"
+import { clearTurnBoundary } from "./state/phase-lifecycle"
 import {
     estimatePostAnchorGrowth,
     maxRealMessageCreatedAt,
@@ -39,6 +40,128 @@ import {
 
 const COMPACTION_AUTO_ON_WARNING =
     "[ICM] OpenCode auto-compaction detected; it needs to be disabled for ICM to function optimally. If left enabled, it will reduce agent context windows and degrade ICM performance."
+
+export type TerminalAssistantGrade = "V" | "I" | null
+
+export interface TerminalAssistantObservation {
+    assistantId: string | null
+    observed: boolean
+    finish: string | null
+    providerExecutedPart: boolean
+    grade: TerminalAssistantGrade
+    lengthSetRetry: boolean
+    liveContinuationTool: boolean
+}
+
+/**
+ * Observe the newest non-summary assistant exactly once and classify durable terminal evidence.
+ * Selection uses the monotonic message ID rather than transformed-array position because
+ * compaction/injection may reorder the view presented to the hook (CP-042 P-1).
+ */
+export function observeTerminalAssistant(
+    state: SessionState,
+    messages: WithParts[],
+    logger: Pick<Logger, "debug">,
+): TerminalAssistantObservation {
+    let latest: WithParts | undefined
+    for (const message of messages) {
+        if (message.info.role !== "assistant" || message.info.summary === true) continue
+        if (!latest || String(message.info.id) > String(latest.info.id)) {
+            latest = message
+        }
+    }
+
+    if (!latest) {
+        return {
+            assistantId: null,
+            observed: false,
+            finish: null,
+            providerExecutedPart: false,
+            grade: null,
+            lengthSetRetry: false,
+            liveContinuationTool: false,
+        }
+    }
+
+    const assistantId = String(latest.info.id)
+    const info = latest.info as any
+    const finish = typeof info.finish === "string" ? info.finish : null
+    const parts = Array.isArray(latest.parts) ? latest.parts : []
+    const providerExecutedPart = parts.some(
+        (part: any) => part.type === "tool" && part.metadata?.providerExecuted === true,
+    )
+    const liveContinuationTool = parts.some(
+        (part: any) =>
+            part.type === "tool" &&
+            part.metadata?.providerExecuted !== true &&
+            !(part.state?.status === "error" && part.state?.metadata?.interrupted === true),
+    )
+
+    if (state.lastObservedTerminalAssistantId === assistantId) {
+        return {
+            assistantId,
+            observed: false,
+            finish,
+            providerExecutedPart,
+            grade: null,
+            lengthSetRetry: false,
+            liveContinuationTool,
+        }
+    }
+
+    state.lastObservedTerminalAssistantId = assistantId
+    clearTurnBoundary(state)
+
+    let grade: TerminalAssistantGrade = null
+    let lengthSetRetry = false
+    if (info.error === undefined) {
+        if (finish === "length") {
+            if (state.contextAwareness.managementPhaseActive) {
+                state.turnHasUnresolvedManagementRetry = true
+                lengthSetRetry = true
+            }
+        } else if (info.structured !== undefined) {
+            // StructuredOutput is an explicit successful terminal path even though its completed
+            // local tool part remains in the message record.
+            grade = "V"
+        } else if (!liveContinuationTool) {
+            if (finish === "stop") {
+                grade = providerExecutedPart ? "I" : "V"
+            } else if (finish === "unknown") {
+                grade = "I"
+            }
+        }
+    }
+
+    if (grade !== null && state.contextAwareness.managementPhaseActive) {
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = state.managementActivityGeneration
+        state.turnBoundaryVoluntary = grade === "V"
+    }
+
+    logger.debug("Terminal assistant observed", {
+        assistantId,
+        finish,
+        providerExecutedPart,
+        grade,
+        lengthSetRetry,
+        liveContinuationTool,
+        assistantError: info.error !== undefined,
+        phaseActive: state.contextAwareness.managementPhaseActive,
+        queuePresent: state.stagedOps.length > 0,
+        generation: state.managementActivityGeneration,
+    })
+
+    return {
+        assistantId,
+        observed: true,
+        finish,
+        providerExecutedPart,
+        grade,
+        lengthSetRetry,
+        liveContinuationTool,
+    }
+}
 
 export function applyQueueOnOverflowPreflight(
     state: SessionState,
@@ -495,6 +618,9 @@ export function updateContextUsage(
                     managementPhaseThreshold,
                     overManagementFloor,
                     turnBoundaryExit: state.turnBoundaryExit,
+                    turnBoundaryGeneration: state.turnBoundaryGeneration,
+                    turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+                    managementActivityGeneration: state.managementActivityGeneration,
                     lastStepHadManagementTool: state.lastStepHadManagementTool,
                     lastManagementSucceeded: state.lastManagementSucceeded,
                     stepsSinceManagement: state.stepsSinceManagement,
@@ -508,6 +634,11 @@ export function updateContextUsage(
                 state.stepsSinceManagement = exitResult.newStepsSinceManagement
                 if (exitResult.turnBoundaryConsumed) {
                     state.turnBoundaryExit = false
+                    state.turnBoundaryGeneration = null
+                    // A matching Tier-2 candidate carries its grade through overflow to inject;
+                    // stale/non-Tier-2 signals are fully cleared now.
+                    state.turnBoundaryVoluntary =
+                        exitResult.admittedTurnBoundaryGrade === "V"
                 }
                 if (exitResult.executeCompletedConsumed) {
                     state.executeCompletedPendingExit = false
@@ -964,10 +1095,13 @@ export function createChatMessageTransformHandler(
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
 
-        // === TURN BOUNDARY DETECTION (for management phase turn-end closure) ===
-        // Detect when a new user message appears — signals previous turn ended.
-        // Must happen before updateContextUsage so the turn-end exit signal is
-        // available for the hysteresis logic.
+        // CP-042: terminal evidence comes from the latest completed assistant record, not from
+        // admission of the next user message. Observe before exit evaluation below.
+        observeTerminalAssistant(state, output.messages, slog)
+
+        // === NEW USER TURN DETECTION ===
+        // Retained for sticky-baseline/checkpoint/status/sunset accounting only. CP-042 removes
+        // user-message admission as evidence of assistant completion.
         const lastUserMsg = getLastUserMessage(output.messages)
         const currentUserMsgId = lastUserMsg?.info.id ?? null
         const isNewTurn =
@@ -981,8 +1115,8 @@ export function createChatMessageTransformHandler(
         // Audit L1: ALSO treat the first observed user message of an already-activated session as a
         // status turn-start. lastUserMessageId is not restored across compaction/restart, so a
         // resumed activated session would otherwise miss turn-start status until the next event.
-        // This broadens ONLY the cosmetic status flag — isNewTurn (which drives Tier-2 turn-end
-        // closure) keeps its lastUserMessageId !== null guard untouched. The `activated` gate
+        // This broadens ONLY the cosmetic status flag — isNewTurn keeps its
+        // lastUserMessageId !== null guard untouched. The `activated` gate
         // prevents spurious pre-activation status on a fresh session's first turn.
         state.isNewTurnThisStep =
             isNewTurn ||
@@ -991,18 +1125,12 @@ export function createChatMessageTransformHandler(
                 state.contextAwareness.activated)
 
         if (isNewTurn) {
-            // Signal for hysteresis if previous turn had successful management
-            // Guard: only signal when management phase is active (§3.5.1)
-            if (state.turnHadSuccessfulManagement && state.contextAwareness.managementPhaseActive) {
-                state.turnBoundaryExit = true
-            }
-            // Reset per-turn tracking for the new turn
-            state.turnHadSuccessfulManagement = false
+            // Existing within-turn sunset semantics reset on a new user turn. This does not arm
+            // Tier 2; observeTerminalAssistant owns completion evidence.
             state.stepsSinceManagement = 0
-            slog.debug("Turn boundary detected", {
+            slog.debug("New user turn detected", {
                 previousUserMsgId: state.lastUserMessageId,
                 newUserMsgId: currentUserMsgId,
-                turnBoundaryExit: state.turnBoundaryExit,
             })
         }
         state.lastUserMessageId = currentUserMsgId

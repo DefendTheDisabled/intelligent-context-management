@@ -1,0 +1,384 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState } from "../lib/state/state.js"
+import { observeTerminalAssistant } from "../lib/hooks.js"
+import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
+import { stageOperation } from "../lib/state/staged-queue.js"
+
+const noopLogger: any = { debug() {} }
+
+function assistant(
+    id: string,
+    finish: string | undefined,
+    options: {
+        summary?: boolean
+        error?: unknown
+        structured?: unknown
+        parts?: any[]
+    } = {},
+): any {
+    return {
+        info: {
+            id,
+            role: "assistant",
+            time: { created: 1 },
+            ...(finish === undefined ? {} : { finish }),
+            ...(options.summary ? { summary: true } : {}),
+            ...(options.error === undefined ? {} : { error: options.error }),
+            ...(options.structured === undefined ? {} : { structured: options.structured }),
+        },
+        parts: options.parts ?? [],
+    }
+}
+
+function toolPart(options: {
+    providerExecuted?: boolean
+    interrupted?: boolean
+    providerMarkerInStateOnly?: boolean
+} = {}): any {
+    return {
+        type: "tool",
+        callID: "call-1",
+        tool: "read",
+        ...(options.providerExecuted ? { metadata: { providerExecuted: true } } : {}),
+        state: {
+            status: options.interrupted ? "error" : "completed",
+            ...(options.interrupted ? { metadata: { interrupted: true } } : {}),
+            ...(options.providerMarkerInStateOnly
+                ? { metadata: { providerExecuted: true } }
+                : {}),
+        },
+    }
+}
+
+function activeState(): any {
+    const state = createSessionState()
+    state.contextAwareness.managementPhaseActive = true
+    state.managementActivityGeneration = 7
+    return state
+}
+
+describe("CP-042 terminal assistant observation", () => {
+    it("selects maximum non-summary assistant ID rather than array position", () => {
+        const state = activeState()
+        const result = observeTerminalAssistant(
+            state,
+            [
+                assistant("a-009", "stop"),
+                assistant("a-999", "stop", { summary: true }),
+                assistant("a-010", "unknown"),
+                assistant("a-008", "stop"),
+            ],
+            noopLogger,
+        )
+
+        assert.equal(result.assistantId, "a-010")
+        assert.equal(result.grade, "I")
+        assert.equal(state.turnBoundaryGeneration, 7)
+        assert.equal(state.turnBoundaryVoluntary, false)
+    })
+
+    it("records outside a phase and never lets the same assistant arm a later phase", () => {
+        const state = createSessionState()
+        const message = assistant("a-001", "stop")
+
+        const first = observeTerminalAssistant(state, [message], noopLogger)
+        assert.equal(first.observed, true)
+        assert.equal(first.grade, "V")
+        assert.equal(state.turnBoundaryExit, false)
+
+        state.contextAwareness.managementPhaseActive = true
+        const duplicate = observeTerminalAssistant(state, [message], noopLogger)
+        assert.equal(duplicate.observed, false)
+        assert.equal(state.turnBoundaryExit, false)
+    })
+
+    it("observes each assistant ID once and a newer terminal carries its own grade", () => {
+        const state = activeState()
+        const first = assistant("a-001", "stop")
+        assert.equal(observeTerminalAssistant(state, [first], noopLogger).grade, "V")
+        assert.equal(observeTerminalAssistant(state, [first], noopLogger).observed, false)
+
+        const newer = assistant("a-002", "unknown")
+        assert.equal(observeTerminalAssistant(state, [first, newer], noopLogger).grade, "I")
+        assert.equal(state.turnBoundaryVoluntary, false)
+    })
+
+    it("assistant error excludes every grade and even length retry", () => {
+        const state = activeState()
+        const result = observeTerminalAssistant(
+            state,
+            [assistant("a-001", "length", { error: { name: "ProviderError" } })],
+            noopLogger,
+        )
+
+        assert.equal(result.grade, null)
+        assert.equal(result.lengthSetRetry, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.turnBoundaryExit, false)
+    })
+
+    it("length sets active-phase retry before the continuation guard but stamps no grade", () => {
+        const state = activeState()
+        const result = observeTerminalAssistant(
+            state,
+            [assistant("a-001", "length", { parts: [toolPart()] })],
+            noopLogger,
+        )
+
+        assert.equal(result.liveContinuationTool, true)
+        assert.equal(result.lengthSetRetry, true)
+        assert.equal(result.grade, null)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+    })
+
+    it("length is opportunity-only across no-part, interrupted, and provider-executed shapes", () => {
+        const shapes = [
+            [],
+            [toolPart({ interrupted: true })],
+            [toolPart({ providerExecuted: true })],
+        ]
+        for (const [index, parts] of shapes.entries()) {
+            const state = activeState()
+            const result = observeTerminalAssistant(
+                state,
+                [assistant(`a-length-${index}`, "length", { parts })],
+                noopLogger,
+            )
+            assert.equal(result.grade, null)
+            assert.equal(result.lengthSetRetry, true)
+            assert.equal(state.turnHasUnresolvedManagementRetry, true)
+            assert.equal(state.turnBoundaryExit, false)
+        }
+    })
+
+    it("length outside an active phase creates no retry or boundary state", () => {
+        const state = createSessionState()
+        const result = observeTerminalAssistant(
+            state,
+            [assistant("a-length-inactive", "length")],
+            noopLogger,
+        )
+        assert.equal(result.grade, null)
+        assert.equal(result.lengthSetRetry, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.turnBoundaryExit, false)
+    })
+
+    it("successful structured output is Grade V despite tool-calls and its completed local part", () => {
+        const state = activeState()
+        const result = observeTerminalAssistant(
+            state,
+            [assistant("a-001", "tool-calls", { structured: {}, parts: [toolPart()] })],
+            noopLogger,
+        )
+
+        assert.equal(result.grade, "V")
+        assert.equal(state.turnBoundaryExit, true)
+        assert.equal(state.turnBoundaryVoluntary, true)
+    })
+
+    it("grades stop by top-level provider-executed evidence and unknown as indeterminate", () => {
+        for (const testCase of [
+            { id: "a-001", finish: "stop", parts: [], grade: "V", voluntary: true },
+            {
+                id: "a-002",
+                finish: "stop",
+                parts: [toolPart({ providerExecuted: true })],
+                grade: "I",
+                voluntary: false,
+            },
+            { id: "a-003", finish: "unknown", parts: [], grade: "I", voluntary: false },
+        ] as const) {
+            const state = activeState()
+            const result = observeTerminalAssistant(
+                state,
+                [assistant(testCase.id, testCase.finish, { parts: [...testCase.parts] })],
+                noopLogger,
+            )
+            assert.equal(result.grade, testCase.grade)
+            assert.equal(state.turnBoundaryVoluntary, testCase.voluntary)
+        }
+    })
+
+    it("classifies the normalized finish shapes produced by each supported provider mapper", () => {
+        const mappedShapes = [
+            {
+                source: "Anthropic pause_turn with provider-executed server tool",
+                finish: "stop",
+                parts: [toolPart({ providerExecuted: true })],
+                grade: "I",
+            },
+            {
+                source: "Anthropic missing or unrecognized stop reason",
+                finish: "unknown",
+                parts: [],
+                grade: "I",
+            },
+            {
+                source: "Gemini usage-only response",
+                finish: "unknown",
+                parts: [],
+                grade: "I",
+            },
+            {
+                source: "Responses API unrecognized reason without a local continuation",
+                finish: "unknown",
+                parts: [],
+                grade: "I",
+            },
+            {
+                source: "nonstandard OpenAI-compatible finish reason",
+                finish: "unknown",
+                parts: [],
+                grade: "I",
+            },
+            {
+                source: "ordinary provider stop without provider-executed work",
+                finish: "stop",
+                parts: [],
+                grade: "V",
+            },
+        ] as const
+
+        for (const [index, shape] of mappedShapes.entries()) {
+            const state = activeState()
+            const result = observeTerminalAssistant(
+                state,
+                [assistant(`a-provider-${index}`, shape.finish, { parts: [...shape.parts] })],
+                noopLogger,
+            )
+            assert.equal(result.grade, shape.grade, shape.source)
+        }
+    })
+
+    it("length remains opportunity-only when sunsetSteps=1 independently closes via Tier 3", () => {
+        const state = activeState()
+        const observed = observeTerminalAssistant(
+            state,
+            [assistant("a-length-sunset", "length")],
+            noopLogger,
+        )
+        assert.equal(observed.grade, null)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.turnBoundaryExit, false)
+
+        const exit = evaluateExitCondition({
+            thresholdPct: 70,
+            managementPhaseThreshold: 90,
+            overManagementFloor: 40,
+            turnBoundaryExit: state.turnBoundaryExit,
+            turnBoundaryGeneration: state.turnBoundaryGeneration,
+            turnBoundaryVoluntary: state.turnBoundaryVoluntary,
+            managementActivityGeneration: state.managementActivityGeneration,
+            lastStepHadManagementTool: false,
+            lastManagementSucceeded: false,
+            stepsSinceManagement: 0,
+            sunsetTurns: 1,
+            cliManagementOccurred: false,
+            executeCompleted: false,
+            stagedOpsEmpty: true,
+        })
+        assert.equal(exit.shouldExit, true)
+        assert.equal(exit.exitTier, 3)
+        assert.equal(exit.admittedTurnBoundaryGrade, null)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true, "Tier 3 remains independent of R")
+    })
+
+    it("uses only top-level providerExecuted and blocks live local continuations", () => {
+        const stateOnlyMarker = activeState()
+        const blocked = observeTerminalAssistant(
+            stateOnlyMarker,
+            [
+                assistant("a-001", "stop", {
+                    parts: [toolPart({ providerMarkerInStateOnly: true })],
+                }),
+            ],
+            noopLogger,
+        )
+        assert.equal(blocked.providerExecutedPart, false)
+        assert.equal(blocked.liveContinuationTool, true)
+        assert.equal(blocked.grade, null)
+
+        const interrupted = activeState()
+        const admitted = observeTerminalAssistant(
+            interrupted,
+            [assistant("a-002", "stop", { parts: [toolPart({ interrupted: true })] })],
+            noopLogger,
+        )
+        assert.equal(admitted.liveContinuationTool, false)
+        assert.equal(admitted.grade, "V")
+    })
+
+    it("fails closed for every nonterminal or out-of-vocabulary finish", () => {
+        for (const [index, finish] of [
+            "tool-calls",
+            "content-filter",
+            "error",
+            undefined,
+            "cancelled",
+            "provider-special",
+        ].entries()) {
+            const state = activeState()
+            const result = observeTerminalAssistant(
+                state,
+                [assistant(`a-${String(index).padStart(3, "0")}`, finish)],
+                noopLogger,
+            )
+            assert.equal(result.grade, null, String(finish))
+            assert.equal(state.turnBoundaryExit, false, String(finish))
+        }
+    })
+
+    it("a newer excluded assistant clears an older unconsumed boundary", () => {
+        const state = activeState()
+        observeTerminalAssistant(state, [assistant("a-001", "stop")], noopLogger)
+        assert.equal(state.turnBoundaryExit, true)
+
+        observeTerminalAssistant(
+            state,
+            [assistant("a-001", "stop"), assistant("a-002", "tool-calls")],
+            noopLogger,
+        )
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+    })
+
+    it("July-18 replay: mid-loop user admission with a live continuation leaves ten staged records intact", () => {
+        const state = activeState()
+        for (let index = 1; index <= 10; index++) {
+            stageOperation(state, {
+                tool: "prune",
+                callIDs: [`call-${index}`],
+                plannedDelta: index,
+                origins: new Map(),
+            })
+        }
+        const generationBeforeObservation = state.managementActivityGeneration
+        const liveTool = {
+            type: "tool",
+            callID: "call-live-continuation",
+            tool: "read",
+            state: { status: "pending", input: { filePath: "pending.txt" } },
+        }
+        const messages = [
+            assistant("a-live", "tool-calls", { parts: [liveTool] }),
+            { info: { id: "u-mid-loop", role: "user", time: { created: 2 } }, parts: [] },
+        ]
+
+        const result = observeTerminalAssistant(state, messages, noopLogger)
+        assert.equal(result.liveContinuationTool, true)
+        assert.equal(result.grade, null)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.managementActivityGeneration, generationBeforeObservation)
+        assert.equal(state.stagedOps.length, 10)
+        assert.deepEqual(
+            state.stagedOps.map((operation: any) => operation.seq),
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        )
+    })
+})

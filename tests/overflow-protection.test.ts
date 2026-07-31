@@ -995,6 +995,7 @@ describe("applyOverflowProtection", () => {
         const state = makeState(92_000, 100_000)
         state.contextAwareness.managementPhaseActive = true
         state.phaseReason = "capacity-threshold"
+        state.turnHasUnresolvedManagementRetry = true
         state.managementPhaseEntryThisStep = false
         const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
 
@@ -1063,6 +1064,9 @@ describe("queue-first overflow preflight", () => {
         assert.equal(applied?.opCount, 1)
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.manage.toolIds.has("call-old"), true)
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 2, "one stage plus one overflow apply")
         assert.equal(result.triggered, false)
         assert.equal(state.overflowWithheldCallIds.size, 0)
         assert.equal(state.overflowEventThisStep, true, "D1: directive event survives under-trigger return")

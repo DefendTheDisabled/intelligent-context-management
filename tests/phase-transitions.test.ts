@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { evaluateExitCondition, type ExitEvaluationInput } from "../lib/state/phase-transitions.js"
 import { updateContextUsage } from "../lib/hooks.js"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { applyStagedQueue, stageOperation } from "../lib/state/staged-queue.js"
 
 const createSessionState = (): any => {
     const state = createRawSessionState()
@@ -17,6 +18,9 @@ const defaults: ExitEvaluationInput = {
     managementPhaseThreshold: 90,
     overManagementFloor: 40,
     turnBoundaryExit: false,
+    turnBoundaryGeneration: 0,
+    turnBoundaryVoluntary: true,
+    managementActivityGeneration: 0,
     lastStepHadManagementTool: false,
     lastManagementSucceeded: false,
     stepsSinceManagement: 0,
@@ -159,10 +163,16 @@ describe("evaluateExitCondition", () => {
 
         it("does not consume turnBoundaryExit above threshold", () => {
             const result = evaluateExitCondition(
-                input({ thresholdPct: 92, turnBoundaryExit: true }),
+                input({
+                    thresholdPct: 92,
+                    turnBoundaryExit: true,
+                    turnBoundaryGeneration: 7,
+                    managementActivityGeneration: 7,
+                }),
             )
             assert.equal(result.turnBoundaryConsumed, false)
             assert.equal(result.shouldExit, false)
+            assert.equal(result.admittedTurnBoundaryGrade, null)
         })
 
         it("consumes execute-management completion without closing while threshold authority pins", () => {
@@ -250,6 +260,22 @@ describe("evaluateExitCondition", () => {
             const result = evaluateExitCondition(input({ thresholdPct: 0 }))
             assert.equal(result.exitTier, 1)
         })
+
+        it("does not fire at retention 0.5 while a staged queue remains", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 35, overManagementFloor: 40, stagedOpsEmpty: false }),
+            )
+            assert.notEqual(result.exitTier, 1)
+            assert.equal(result.shouldExit, false)
+        })
+
+        it("does not fire at retention 1.0 while a staged queue remains", () => {
+            const result = evaluateExitCondition(
+                input({ thresholdPct: 70, overManagementFloor: 80, stagedOpsEmpty: false }),
+            )
+            assert.notEqual(result.exitTier, 1)
+            assert.equal(result.shouldExit, false)
+        })
     })
 
     // ================================================================
@@ -276,6 +302,64 @@ describe("evaluateExitCondition", () => {
                 input({ thresholdPct: 89, turnBoundaryExit: true }),
             )
             assert.equal(result.exitTier, 2)
+        })
+
+        it("admits a generation-matching Grade V signal", () => {
+            const result = evaluateExitCondition(
+                input({
+                    turnBoundaryExit: true,
+                    turnBoundaryGeneration: 9,
+                    managementActivityGeneration: 9,
+                    turnBoundaryVoluntary: true,
+                }),
+            )
+            assert.equal(result.exitTier, 2)
+            assert.equal(result.turnBoundaryConsumed, true)
+            assert.equal(result.admittedTurnBoundaryGrade, "V")
+        })
+
+        it("admits a generation-matching Grade I signal", () => {
+            const result = evaluateExitCondition(
+                input({
+                    turnBoundaryExit: true,
+                    turnBoundaryGeneration: 9,
+                    managementActivityGeneration: 9,
+                    turnBoundaryVoluntary: false,
+                }),
+            )
+            assert.equal(result.exitTier, 2)
+            assert.equal(result.admittedTurnBoundaryGrade, "I")
+        })
+
+        it("consumes a stale generation without treating it as terminal evidence", () => {
+            const result = evaluateExitCondition(
+                input({
+                    turnBoundaryExit: true,
+                    turnBoundaryGeneration: 8,
+                    managementActivityGeneration: 9,
+                    turnBoundaryVoluntary: true,
+                }),
+            )
+            assert.equal(result.shouldExit, false)
+            assert.equal(result.exitTier, null)
+            assert.equal(result.turnBoundaryConsumed, true)
+            assert.equal(result.admittedTurnBoundaryGrade, null)
+            assert.equal(result.newStepsSinceManagement, 1)
+        })
+
+        it("consumes a stale generation then permits unchanged Tier 3 sunset", () => {
+            const result = evaluateExitCondition(
+                input({
+                    turnBoundaryExit: true,
+                    turnBoundaryGeneration: 8,
+                    managementActivityGeneration: 9,
+                    stepsSinceManagement: 5,
+                }),
+            )
+            assert.equal(result.shouldExit, true)
+            assert.equal(result.exitTier, 3)
+            assert.equal(result.turnBoundaryConsumed, true)
+            assert.equal(result.admittedTurnBoundaryGrade, null)
         })
     })
 
@@ -644,5 +728,95 @@ describe("C3 hooks-level: exit runs for an active phase when managementPhaseThre
         assert.equal(state.cooldownPending, true, "later execute below threshold closes")
         assert.equal(state.lastExitTier, 0)
         assert.equal(state.executeCompletedPendingExit, false)
+    })
+})
+
+describe("CP-042 integrated incident sequences", () => {
+    const pruneDraft = (callID: string, plannedDelta = 100): any => ({
+        tool: "prune",
+        callIDs: [callID],
+        plannedDelta,
+        origins: new Map(),
+    })
+
+    it("PATH A consumes explicit execute completion, then a later matching Grade V closes via Tier 2", () => {
+        const pinned = evaluateExitCondition(
+            input({ thresholdPct: 95, executeCompleted: true, turnBoundaryExit: false }),
+        )
+        assert.equal(pinned.shouldExit, false)
+        assert.equal(pinned.executeCompletedConsumed, true)
+
+        const laterTerminal = evaluateExitCondition(
+            input({
+                thresholdPct: 70,
+                executeCompleted: false,
+                turnBoundaryExit: true,
+                turnBoundaryGeneration: 4,
+                managementActivityGeneration: 4,
+                turnBoundaryVoluntary: true,
+            }),
+        )
+        assert.equal(laterTerminal.shouldExit, true)
+        assert.equal(laterTerminal.exitTier, 2)
+        assert.equal(laterTerminal.admittedTurnBoundaryGrade, "V")
+    })
+
+    it("July-15 sequence consumes a boundary made stale by stage/apply/restage activity", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = state.managementActivityGeneration
+        state.turnBoundaryVoluntary = true
+
+        const pinned = evaluateExitCondition(
+            input({
+                thresholdPct: 95,
+                turnBoundaryExit: state.turnBoundaryExit,
+                turnBoundaryGeneration: state.turnBoundaryGeneration,
+                managementActivityGeneration: state.managementActivityGeneration,
+            }),
+        )
+        assert.equal(pinned.turnBoundaryConsumed, false)
+
+        stageOperation(state, pruneDraft("call-applied", 200))
+        applyStagedQueue(state, [])
+        stageOperation(state, pruneDraft("call-tail", 50))
+        assert.equal(state.managementActivityGeneration, 3)
+
+        const stale = evaluateExitCondition(
+            input({
+                thresholdPct: 70,
+                turnBoundaryExit: state.turnBoundaryExit,
+                turnBoundaryGeneration: state.turnBoundaryGeneration,
+                managementActivityGeneration: state.managementActivityGeneration,
+                stagedOpsEmpty: false,
+            }),
+        )
+        assert.equal(stale.turnBoundaryConsumed, true)
+        assert.equal(stale.admittedTurnBoundaryGrade, null)
+        assert.equal(stale.shouldExit, false)
+        assert.equal(stale.exitTier, null)
+    })
+
+    it("execute then restage blocks Tier 1 under real retention-floor arithmetic", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        state.managementEntryTokenCount = 800_000
+        stageOperation(state, pruneDraft("call-first", 200_000))
+        applyStagedQueue(state, [])
+        stageOperation(state, pruneDraft("call-new-tail", 50_000))
+
+        const result = evaluateExitCondition(
+            input({
+                thresholdPct: 35,
+                overManagementFloor: 40,
+                executeCompleted: true,
+                stagedOpsEmpty: state.stagedOps.length === 0,
+            }),
+        )
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(result.shouldExit, false)
+        assert.equal(result.exitTier, null)
+        assert.equal(result.executeCompletedConsumed, false)
     })
 })

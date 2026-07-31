@@ -2,6 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { createPruneTool } from "../lib/tools/prune.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
@@ -163,6 +164,18 @@ async function runPrune(state: any, messages: any[], config = makeConfig(), ref 
     return { result, capture }
 }
 
+async function runRegisteredPrune(
+    state: any,
+    messages: any[],
+    args: any,
+    config = makeConfig(),
+) {
+    const capture = { prompts: [] as string[] }
+    const tool = createPruneTool(context(state, makeClient(messages, capture), config)) as any
+    const result = await tool.execute(args, { sessionID: null as any })
+    return { result, capture }
+}
+
 async function runDistill(
     state: any,
     messages: any[],
@@ -235,7 +248,7 @@ describe("prune tool staging", () => {
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.phaseHadManagementTool, false)
         assert.equal(state.lastManagementSucceeded, true)
-        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.equal(state.managementActivityGeneration, 1)
         assert.match(result, /^Queued prune for 1 tool output\(s\):/)
         assert.match(result, /Queue: 1 operations, ~\d+ planned\./)
         assert.match(result, /Projected after execution:/)
@@ -438,7 +451,7 @@ describe("compress tool staging", () => {
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.phaseHadManagementTool, false)
         assert.equal(state.lastManagementSucceeded, true)
-        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.equal(state.managementActivityGeneration, 1)
         assert.match(result, /^Queued compress for message range msg0001 to msg0002:/)
         assert.match(result, /Planned reduction: ~\d+/)
         assert.match(result, /Queue: 1 operations, ~\d+ planned\./)
@@ -658,6 +671,7 @@ describe("execute-management tool", () => {
 
     it("applies the queued records, folds stats once, arms the execute-step baseline, and sets pending exit", async () => {
         const { state, messages, config } = stagedExecuteFixture()
+        state.turnHasUnresolvedManagementRetry = true
 
         const { result, capture } = await runExecute(state, messages, config)
 
@@ -673,7 +687,8 @@ describe("execute-management tool", () => {
         assert.equal(state.stats.totalManageTokens, 382, "initial 5 + folded (7 + 370)")
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.lastManagementSucceeded, true)
-        assert.equal(state.turnHadSuccessfulManagement, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 4, "three stages + one application attempt")
         assert.equal(state.executeCompletedPendingExit, true)
         assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "execute-step")
         assert.equal(state.contextAwareness.postManagementBaseline?.baselineCount, 630)
@@ -704,5 +719,164 @@ describe("execute-management tool", () => {
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.manage.toolIds.size, 0)
         assert.equal(state.compressSummaries.length, 0)
+    })
+
+    it("surfaces the exact original replay error after common partial settlement", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        const sentinel = new Error("explicit replay sentinel")
+        let firstIterator = true
+        state.compressSummaries = new Proxy(state.compressSummaries, {
+            get(target, property, receiver) {
+                if (property === Symbol.iterator && firstIterator) {
+                    firstIterator = false
+                    throw sentinel
+                }
+                return Reflect.get(target, property, receiver)
+            },
+        })
+
+        let caught: unknown
+        try {
+            await runExecute(state, messages, config)
+        } catch (error) {
+            caught = error
+        }
+
+        assert.equal(caught, sentinel)
+        assert.equal(state.manage.toolIds.has("call-prune"), true)
+        assert.equal(state.manage.toolIds.has("call-distill"), true)
+        assert.equal(state.stagedOps.length, 0, "prefix/current dropped; failed op was final")
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.stats.manageTokenCounter, 0)
+        assert.equal(state.cooldownPending, false)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+    })
+})
+
+describe("CP-042 observable retry state", () => {
+    it("registered prune marks active plugin validation failure but not inactive phase-gate rejection", async () => {
+        const active = makeState()
+        await assert.rejects(
+            () => runRegisteredPrune(active, [userMessage()], { ids: [] }),
+            /Missing ids/,
+        )
+        assert.equal(active.turnHasUnresolvedManagementRetry, true)
+        assert.equal(active.lastManagementSucceeded, false)
+        assert.equal(active.managementActivityGeneration, 0)
+
+        const inactive = makeState()
+        inactive.contextAwareness.managementPhaseActive = false
+        await assert.rejects(
+            () => runRegisteredPrune(inactive, [userMessage()], { ids: [] }),
+            /respect phase boundaries/,
+        )
+        assert.equal(inactive.turnHasUnresolvedManagementRetry, false)
+        assert.equal(inactive.managementActivityGeneration, 0)
+    })
+
+    it("compress permission denial preserves original error and marks retry", async () => {
+        const state = makeState()
+        const messages = compressMessages()
+        const capture = { prompts: [] as string[] }
+        const compress = createCompressTool(
+            context(state, makeClient(messages, capture), makeConfig()),
+        ) as any
+        const sentinel = new Error("permission denied")
+
+        let caught: unknown
+        try {
+            await compress.execute(
+                {
+                    topic: "Range Summary",
+                    content: { startId: "msg0001", endId: "msg0002", summary: "short" },
+                },
+                { sessionID: null as any, ask: async () => Promise.reject(sentinel) },
+            )
+        } catch (error) {
+            caught = error
+        }
+
+        assert.equal(caught, sentinel)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.managementActivityGeneration, 0)
+    })
+
+    it("extract-distill all-target and mixed failures set retry while mixed staging still advances", async () => {
+        const allFailed = makeState()
+        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+        const allCapture = { prompts: [] as string[] }
+        const allTool = createDistillTool(
+            context(allFailed, makeClient(messages, allCapture), makeConfig()),
+        ) as any
+        const allResult = await allTool.execute(
+            { targets: [{ id: "msg9999-badref", distillation: "x" }] },
+            { sessionID: null as any },
+        )
+        assert.match(allResult, /failed for all targets/)
+        assert.equal(allFailed.turnHasUnresolvedManagementRetry, true)
+        assert.equal(allFailed.managementActivityGeneration, 0)
+
+        const mixed = makeState()
+        const mixedCapture = { prompts: [] as string[] }
+        const mixedTool = createDistillTool(
+            context(mixed, makeClient(messages, mixedCapture), makeConfig()),
+        ) as any
+        const mixedResult = await mixedTool.execute(
+            {
+                targets: [
+                    { id: "msg0001-read01", distillation: "short core" },
+                    { id: "msg9999-badref", distillation: "x" },
+                ],
+            },
+            { sessionID: null as any },
+        )
+        assert.match(mixedResult, /Failed:/)
+        assert.equal(mixed.stagedOps.length, 1)
+        assert.equal(mixed.managementActivityGeneration, 1)
+        assert.equal(mixed.turnHasUnresolvedManagementRetry, true)
+    })
+
+    it("successful staging does not resolve an earlier retry", async () => {
+        const state = makeState()
+        state.turnHasUnresolvedManagementRetry = true
+        const messages = [userMessage(), assistantMessage([toolPart("call-read")])]
+
+        await runRegisteredPrune(state, messages, { ids: ["msg0001-read01"] })
+
+        assert.equal(state.stagedOps.length, 1)
+        assert.equal(state.managementActivityGeneration, 1)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+    })
+
+    it("execute fetch failure marks retry without starting an application generation", async () => {
+        const state = makeState()
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-read"],
+            plannedDelta: 10,
+            origins: new Map(),
+        })
+        const client = {
+            session: {
+                messages: async () => {
+                    throw new Error("fetch failed")
+                },
+            },
+        }
+        const execute = createExecuteTool(context(state, client, makeConfig())) as any
+
+        await assert.rejects(
+            () => execute.execute({}, { sessionID: null as any }),
+            /fetch failed/,
+        )
+        assert.equal(state.managementActivityGeneration, 1, "stage only; replay was never attempted")
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.stagedOps.length, 1)
     })
 })

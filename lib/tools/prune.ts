@@ -25,22 +25,30 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
                 throw new Error("Invalid ICM tool use; respect phase boundaries.")
             }
 
-            if (!args.ids || !Array.isArray(args.ids) || args.ids.length === 0) {
-                slog.debug("Prune tool called without ids: " + JSON.stringify(args))
-                throw new Error("Missing ids. You must provide at least one compound ref to prune.")
+            try {
+                if (!args.ids || !Array.isArray(args.ids) || args.ids.length === 0) {
+                    slog.debug("Prune tool called without ids: " + JSON.stringify(args))
+                    throw new Error(
+                        "Missing ids. You must provide at least one compound ref to prune.",
+                    )
+                }
+
+                if (!args.ids.every((id) => typeof id === "string" && id.trim() !== "")) {
+                    slog.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
+                    throw new Error(
+                        'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") from the <manageable-outputs> list.',
+                    )
+                }
+
+                const numericIds = args.ids
+                const reason = "noise"
+
+                return await executePruneOperation(ctx, toolCtx, numericIds, reason, "Prune")
+            } catch (error) {
+                state.lastManagementSucceeded = false
+                state.turnHasUnresolvedManagementRetry = true
+                throw error
             }
-
-            if (!args.ids.every((id) => typeof id === "string" && id.trim() !== "")) {
-                slog.debug("Prune tool called with invalid ids: " + JSON.stringify(args))
-                throw new Error(
-                    'Invalid ids. All IDs must be compound ref strings (e.g., "msg0005-01NFqK") from the <manageable-outputs> list.',
-                )
-            }
-
-            const numericIds = args.ids
-            const reason = "noise"
-
-            return executePruneOperation(ctx, toolCtx, numericIds, reason, "Prune")
         },
     })
 }

@@ -51,12 +51,14 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     }
 
     if (!config.contextAwareness.promotion.enabled) {
+        state.turnHasUnresolvedManagementRetry = true
         const message = "Promotion is disabled in the current configuration."
         logger.info("promote rejected — promotion disabled")
         return { success: false, message }
     }
 
     if (args.length === 0) {
+        state.turnHasUnresolvedManagementRetry = true
         const message = "No refs provided. Usage: icm-cmd promote <ref> [<ref> ...]"
         logger.info("promote rejected — no refs provided")
         return { success: false, message }
@@ -92,12 +94,16 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     // NOT set lastStepHadManagementTool/phaseHadManagementTool — promote changes eligibility,
     // not token count, and does not count as a completed management cycle.
     if (successes.length >= 1) {
+        state.managementActivityGeneration++
         state.cliManagementOccurredLastStep = true
         // CP-ICM-cache-injection-gating (audit M1): make the status line accompany this CLI
         // management event on the next transform. cliManagementOccurredLastStep cannot do this —
         // updateContextUsage consumes/clears it before inject runs. Separate flag keeps the
         // sunset-reset accounting (cliManagementOccurredLastStep) untouched.
         state.managementStatusDueThisStep = true
+    }
+    if (failures.length > 0) {
+        state.turnHasUnresolvedManagementRetry = true
     }
 
     logger.info("promote command completed", {

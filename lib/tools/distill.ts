@@ -234,7 +234,8 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             // Assume failure until successful processing
             state.lastManagementSucceeded = false
 
-            logger.info("Extract-distill tool invoked")
+            try {
+                logger.info("Extract-distill tool invoked")
 
             // Validate top-level args
             if (!args.targets || !Array.isArray(args.targets) || args.targets.length === 0) {
@@ -440,10 +441,6 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             // At least one success means the operation succeeded
             if (successes.length > 0) {
                 state.lastManagementSucceeded = true
-                state.turnHadSuccessfulManagement = true
-                logger.debug("Extract-distill: turnHadSuccessfulManagement set", {
-                    lastUserMessageId: state.lastUserMessageId,
-                })
 
                 for (const s of successes) {
                     const origins = new Map<string, ManageOrigin>()
@@ -471,6 +468,10 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         superseded: staged.superseded.length,
                     })
                 }
+            }
+
+            if (failures.length > 0) {
+                state.turnHasUnresolvedManagementRetry = true
             }
 
             // Toolbox output: surface the validated queued plan in the user-visible channel.
@@ -529,7 +530,12 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 logger.error("Failed to persist state", { error: err.message }),
             )
 
-            return result
+                return result
+            } catch (error) {
+                state.lastManagementSucceeded = false
+                state.turnHasUnresolvedManagementRetry = true
+                throw error
+            }
         },
     })
 }

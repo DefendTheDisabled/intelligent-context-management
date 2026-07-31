@@ -7,6 +7,8 @@ import type {
     WithParts,
 } from "./types"
 import type { Logger } from "../logger"
+import { markPersistPending, saveSessionState } from "./persistence"
+import { stayOpenManagementPhase } from "./phase-lifecycle"
 import {
     addCompressedBlockHeader,
     allocateBlockId,
@@ -69,6 +71,7 @@ export function stageOperation(
         state.stagedPrimaryTargets.add(callID)
     }
     state.executeCompletedPendingExit = false
+    state.managementActivityGeneration++
 
     return {
         operation,
@@ -95,82 +98,123 @@ export function clearStagedOps(state: SessionState, tool?: StagedManagementTool)
 export function applyStagedQueue(
     state: SessionState,
     messages: WithParts[],
-    logger?: Pick<Logger, "debug" | "info">,
+    logger?: Pick<Logger, "debug" | "info" | "error">,
 ): ApplyStagedQueueResult {
     const ops = [...state.stagedOps].sort((a, b) => a.seq - b.seq)
+    if (ops.length > 0) {
+        state.managementActivityGeneration++
+    }
     const anchorIndex = findLastTokenizedAssistantIndex(messages)
     const perOpSummaries: AppliedStagedOperationSummary[] = []
     let totalDelta = 0
     let preAnchorDelta = 0
     let postAnchorDelta = 0
+    const priorPhaseHadManagementTool = state.phaseHadManagementTool
 
-    for (const op of ops) {
-        totalDelta += op.plannedDelta
-        if (isPreAnchorOperation(op, messages, anchorIndex)) {
-            preAnchorDelta += op.plannedDelta
-        } else {
-            postAnchorDelta += op.plannedDelta
+    for (let index = 0; index < ops.length; index++) {
+        const op = ops[index]
+        try {
+            totalDelta += op.plannedDelta
+            if (isPreAnchorOperation(op, messages, anchorIndex)) {
+                preAnchorDelta += op.plannedDelta
+            } else {
+                postAnchorDelta += op.plannedDelta
+            }
+
+            if (op.tool === "prune") {
+                for (const callID of op.callIDs) {
+                    state.manage.toolIds.add(callID)
+                    applyOrigin(state, callID, op.origins.get(callID))
+                }
+                perOpSummaries.push({
+                    seq: op.seq,
+                    tool: op.tool,
+                    plannedDelta: op.plannedDelta,
+                    targetCount: op.callIDs.length,
+                    beforeTokens: Math.max(0, op.plannedDelta),
+                    afterTokens: 0,
+                })
+            } else if (op.tool === "extract-distill") {
+                state.extractDistillReplacements.set(op.callID, op.replacementText)
+                state.manage.toolIds.add(op.callID)
+                applyOrigin(state, op.callID, op.origins.get(op.callID))
+                perOpSummaries.push({
+                    seq: op.seq,
+                    tool: op.tool,
+                    plannedDelta: op.plannedDelta,
+                    targetCount: 1,
+                    beforeTokens: op.originalTokens,
+                    afterTokens: op.replacementTokens,
+                })
+            } else {
+                const blockId = allocateBlockId(state.compressSummaries)
+                const storedSummary = addCompressedBlockHeader(blockId, op.expandedSummary)
+                state.compressSummaries = upsertCompressedSummary(
+                    state.compressSummaries,
+                    blockId,
+                    op.anchorMessageId,
+                    storedSummary,
+                    op.consumedBlockIds,
+                )
+                for (const callID of op.manageableToolIds) {
+                    state.manage.toolIds.add(callID)
+                }
+                for (const messageId of op.manageableMessageIds) {
+                    state.manage.messageIds.add(messageId)
+                }
+                perOpSummaries.push({
+                    seq: op.seq,
+                    tool: op.tool,
+                    plannedDelta: op.plannedDelta,
+                    targetCount: op.manageableMessageIds.length,
+                    beforeTokens: op.liveRemoved,
+                    afterTokens: op.newSummaryTokens,
+                    blockId,
+                })
+            }
+
+            state.stats.manageTokenCounter += Math.max(0, op.plannedDelta)
+        } catch (error) {
+            state.stats.totalManageTokens += state.stats.manageTokenCounter
+            state.stats.manageTokenCounter = 0
+            state.stagedOps = ops.slice(index + 1)
+            rebuildStagedPrimaryTargets(state)
+            state.lastManagementSucceeded = false
+            state.turnHasUnresolvedManagementRetry = true
+            state.phaseHadManagementTool = priorPhaseHadManagementTool
+            stayOpenManagementPhase(state)
+            markPersistPending(state, "staged-queue-partial-failure")
+
+            logger?.error("Queue execution failed — partial effects settled", {
+                completedPrefix: ops.slice(0, index).map((entry) => entry.seq),
+                ambiguousCurrent: op.seq,
+                retainedSuffix: state.stagedOps.map((entry) => entry.seq),
+                generation: state.managementActivityGeneration,
+                persistenceSubmitted: Boolean(logger),
+                error,
+            })
+
+            if (logger) {
+                void saveSessionState(state, logger as Logger).then((saved) => {
+                    logger.debug("Queue failure snapshot completed", {
+                        saved,
+                        completedPrefixCount: index,
+                        ambiguousCurrent: op.seq,
+                        retainedSuffixCount: state.stagedOps.length,
+                    })
+                })
+            }
+
+            throw error
         }
-
-        if (op.tool === "prune") {
-            for (const callID of op.callIDs) {
-                state.manage.toolIds.add(callID)
-                applyOrigin(state, callID, op.origins.get(callID))
-            }
-            perOpSummaries.push({
-                seq: op.seq,
-                tool: op.tool,
-                plannedDelta: op.plannedDelta,
-                targetCount: op.callIDs.length,
-                beforeTokens: Math.max(0, op.plannedDelta),
-                afterTokens: 0,
-            })
-        } else if (op.tool === "extract-distill") {
-            state.extractDistillReplacements.set(op.callID, op.replacementText)
-            state.manage.toolIds.add(op.callID)
-            applyOrigin(state, op.callID, op.origins.get(op.callID))
-            perOpSummaries.push({
-                seq: op.seq,
-                tool: op.tool,
-                plannedDelta: op.plannedDelta,
-                targetCount: 1,
-                beforeTokens: op.originalTokens,
-                afterTokens: op.replacementTokens,
-            })
-        } else {
-            const blockId = allocateBlockId(state.compressSummaries)
-            const storedSummary = addCompressedBlockHeader(blockId, op.expandedSummary)
-            state.compressSummaries = upsertCompressedSummary(
-                state.compressSummaries,
-                blockId,
-                op.anchorMessageId,
-                storedSummary,
-                op.consumedBlockIds,
-            )
-            for (const callID of op.manageableToolIds) {
-                state.manage.toolIds.add(callID)
-            }
-            for (const messageId of op.manageableMessageIds) {
-                state.manage.messageIds.add(messageId)
-            }
-            perOpSummaries.push({
-                seq: op.seq,
-                tool: op.tool,
-                plannedDelta: op.plannedDelta,
-                targetCount: op.manageableMessageIds.length,
-                beforeTokens: op.liveRemoved,
-                afterTokens: op.newSummaryTokens,
-                blockId,
-            })
-        }
-
-        state.stats.manageTokenCounter += Math.max(0, op.plannedDelta)
     }
 
     if (ops.length > 0) {
         state.stats.totalManageTokens += state.stats.manageTokenCounter
         state.stats.manageTokenCounter = 0
         state.phaseHadManagementTool = true
+        state.lastManagementSucceeded = true
+        state.turnHasUnresolvedManagementRetry = false
     }
 
     clearStagedOps(state)
