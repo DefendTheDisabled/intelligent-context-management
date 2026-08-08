@@ -22,7 +22,11 @@ import {
     RESIDUAL_REVERSAL_SHARE,
     STAGING_DIRNAME,
 } from "./constants"
-import { detectKeyAnomalies, type CorpusAnomaly } from "./detectors"
+import {
+    detectKeyAnomalies,
+    findDuplicateInteriorKeys,
+    type CorpusAnomaly,
+} from "./detectors"
 import { acquireSweepLock, type LockHooks, type NotAcquiredReason, type SweepPhase } from "./lock"
 import { assertExistingPathConfined, isErrno } from "./path-confinement"
 import { QuarantineRegistry } from "./quarantine"
@@ -666,6 +670,53 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
         }
 
         const index = await indexContextArtifacts(logRoot, contextDirectory)
+
+        // The all-existing-archive duplicate scan (D-22, T-73). Row 1 runs a
+        // fresh post-link scan for a generation whose originals still survive;
+        // this pass covers the recovery path that must not depend on the
+        // crashing process — every session's archives, compared against each
+        // other on their uncompressed header indexes alone. It quarantines and
+        // reports; it never deletes, and a quarantined generation is not
+        // expiry-eligible.
+        const scannedSessions = new Set<string>()
+        for (const generation of index.finals.keys()) {
+            const bounds = parseArchiveName(`${generation}${ARCHIVE_SUFFIX}`)
+            if (bounds === null || scannedSessions.has(bounds.sessionId)) continue
+            scannedSessions.add(bounds.sessionId)
+            const duplicates = await findDuplicateInteriorKeys(
+                logRoot,
+                contextDirectory,
+                bounds.sessionId,
+            )
+            for (const duplicate of duplicates) {
+                for (const involved of duplicate.generations) {
+                    if (quarantine.has(involved)) continue
+                    const involvedBounds = parseArchiveName(`${involved}${ARCHIVE_SUFFIX}`)
+                    if (involvedBounds === null) continue
+                    quarantine.record({
+                        generation: involved,
+                        sessionId: involvedBounds.sessionId,
+                        firstKey: involvedBounds.firstKey,
+                        lastKey: involvedBounds.lastKey,
+                        location: "context",
+                        bytes: 0,
+                        ageDays:
+                            (now.getTime() - snapshotKeyToInstantMs(involvedBounds.lastKey)) /
+                            MILLISECONDS_PER_DAY,
+                        reasonCode: "archive-identity-collision",
+                        reason: `duplicate interior frame name ${duplicate.frameName} shared with ${duplicate.generations
+                            .filter((name) => name !== involved)
+                            .join(", ")}`,
+                        at: now,
+                    })
+                    reportFailure("duplicate interior frame name across this session's archives", {
+                        generation: involved,
+                        frameName: duplicate.frameName,
+                    })
+                }
+            }
+        }
+
         for (const [generation, archive] of index.finals) {
             const bounds = parseArchiveName(`${generation}${ARCHIVE_SUFFIX}`)
             if (bounds === null || archive.manifest === null) continue

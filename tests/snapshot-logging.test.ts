@@ -2274,8 +2274,8 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             sessionId,
             logger: { info: () => {}, error: () => {} },
         })
-        assert.equal(result.status, "published")
         if (result.status === "failed") assert.fail(result.error)
+        assert.equal(result.status, "published")
         return {
             maintenance,
             root,
@@ -2666,8 +2666,8 @@ describe("CP-044 step 8 — T-63 the staging disposition partition", () => {
             sessionId,
             logger: { info: () => {}, error: () => {} },
         })
-        assert.equal(published.status, "published")
         if (published.status === "failed") assert.fail(published.error)
+        assert.equal(published.status, "published")
 
         const generation = published.archiveName.slice(0, -".icmsnap".length)
         if (spec.final === false) await unlink(published.finalPath)
@@ -3181,8 +3181,8 @@ describe("CP-044 step 8 — crash recovery, tiering, and retention", () => {
         await seedSnapshots(s, KEYS)
         const staging = await detachOnly(s)
         const published = await publish(s, staging)
-        assert.equal(published.status, "published")
         if (published.status === "failed") assert.fail(published.error)
+        assert.equal(published.status, "published")
         // The crash-after-VERIFY state: the temp was promoted to
         // context/<gen>.verified, and no archive is published.
         await unlink(published.finalPath)
@@ -3222,8 +3222,8 @@ describe("CP-044 step 8 — crash recovery, tiering, and retention", () => {
         await seedSnapshots(bad, KEYS)
         const badStaging = await detachOnly(bad)
         const badPublished = await publish(bad, badStaging)
-        assert.equal(badPublished.status, "published")
         if (badPublished.status === "failed") assert.fail(badPublished.error)
+        assert.equal(badPublished.status, "published")
         const bytes = await readFile(badPublished.finalPath)
         bytes[bytes.length - 5] ^= 0xff
         await unlink(badPublished.finalPath)
@@ -3268,8 +3268,8 @@ describe("CP-044 step 8 — crash recovery, tiering, and retention", () => {
         await seedSnapshots(s, KEYS)
         const staging = await detachOnly(s)
         const published = await publish(s, staging)
-        assert.equal(published.status, "published")
         if (published.status === "failed") assert.fail(published.error)
+        assert.equal(published.status, "published")
         await sweepScene(s)
         assert.equal(existsSync(staging), false, "the reap completed")
 
@@ -3447,8 +3447,8 @@ describe("CP-044 step 8 — crash recovery, tiering, and retention", () => {
         await seedSnapshots(q, KEYS)
         const qStaging = await detachOnly(q)
         const qPublished = await publish(q, qStaging)
-        assert.equal(qPublished.status, "published")
         if (qPublished.status === "failed") assert.fail(qPublished.error)
+        assert.equal(qPublished.status, "published")
         const corrupt = await readFile(qPublished.finalPath)
         corrupt[corrupt.length - 5] ^= 0xff
         await unlink(qPublished.finalPath)
@@ -3469,8 +3469,8 @@ describe("CP-044 step 8 — crash recovery, tiering, and retention", () => {
         await seedSnapshots(s, KEYS)
         const staging = await detachOnly(s)
         const published = await publish(s, staging)
-        assert.equal(published.status, "published")
         if (published.status === "failed") assert.fail(published.error)
+        assert.equal(published.status, "published")
         await sweepScene(s)
 
         // The lost-final state: <gen>.verified alone, nlink = 1. It is a
@@ -4215,8 +4215,8 @@ describe("CP-044 step 8 — quarantine, stranded parts, and archive identity", (
         const same = await bench("eexist-identical")
         const sharedStaging = await stage(same, (key) => Buffer.from(`payload ${key}`))
         const first = await publishFrom(same, sharedStaging)
-        assert.equal(first.status, "published")
         if (first.status === "failed") assert.fail(first.error)
+        assert.equal(first.status, "published")
         // Retrying the SAME detached generation — the crashed-own-attempt path.
         const second = await publishFrom(same, sharedStaging)
         assert.equal(second.status, "already-published", "an exact match reconciles")
@@ -4239,8 +4239,8 @@ describe("CP-044 step 8 — quarantine, stranded parts, and archive identity", (
         const differing = await bench("eexist-differing")
         const plantedStaging = await stage(differing, (key) => Buffer.from(`ORIGINAL ${key}`))
         const planted = await publishFrom(differing, plantedStaging)
-        assert.equal(planted.status, "published")
         if (planted.status === "failed") assert.fail(planted.error)
+        assert.equal(planted.status, "published")
         const plantedBytes = await readFile(planted.finalPath)
         // Remove the recovery name so this attempt genuinely creates its own at (e).
         await unlink(planted.recoveryPath)
@@ -4275,8 +4275,8 @@ describe("CP-044 step 8 — quarantine, stranded parts, and archive identity", (
         const preexisting = await bench("eexist-preexisting")
         const baseStaging = await stage(preexisting, (key) => Buffer.from(`ORIGINAL ${key}`))
         const base = await publishFrom(preexisting, baseStaging)
-        assert.equal(base.status, "published")
         if (base.status === "failed") assert.fail(base.error)
+        assert.equal(base.status, "published")
         const collide2 = await stage(preexisting, (key) => Buffer.from(`DIFFERENT ${key}`))
         const attempt2 = await publishFrom(preexisting, collide2)
         assert.equal(attempt2.status, "failed")
@@ -4305,5 +4305,344 @@ describe("CP-044 step 8 — quarantine, stranded parts, and archive identity", (
             "the unreadable occupant is untouched",
         )
         assert.equal((await readdir(probeStaging)).length >= keys.length, true, "originals retained")
+    })
+})
+
+describe("CP-044 step 8 — interior keys, trigger barrier, and the backdating detectors", () => {
+    type Maintenance = typeof import("../lib/log-maintenance.js")
+
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const NOW = new Date("2026-08-01T00:00:00.000Z")
+    let dCounter = 0
+
+    interface Bench {
+        maintenance: Maintenance
+        root: string
+        contextDirectory: string
+        stagingRoot: string
+    }
+
+    async function bench(label: string): Promise<Bench> {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `detect-${++dCounter}-${label}`)
+        const contextDirectory = join(root, "context")
+        await mkdir(contextDirectory, { recursive: true })
+        return { maintenance, root, contextDirectory, stagingRoot: join(root, "staging") }
+    }
+
+    function keyFor(daysBefore: number, base = NOW): string {
+        return logPathsApi.formatSnapshotKey(new Date(base.getTime() - daysBefore * DAY_MS))
+    }
+
+    async function stageWith(b: Bench, sessionId: string, names: readonly string[]): Promise<string> {
+        const staging = await b.maintenance.createGenerationStagingDirectory(b.root, sessionId)
+        for (const name of names) await writeFile(join(staging, name), Buffer.from(`body ${name}`))
+        return staging
+    }
+
+    async function publishFrom(b: Bench, sessionId: string, staging: string) {
+        return await b.maintenance.archiveDetachedGeneration({
+            logRoot: b.root,
+            contextDirectory: b.contextDirectory,
+            stagingDirectory: staging,
+            sessionId,
+            logger: { info: () => {}, error: () => {} },
+        })
+    }
+
+    async function run(b: Bench, options: { now?: Date; retention?: Record<string, number> } = {}) {
+        const channel: string[] = []
+        const summary = await b.maintenance.runMaintenanceSweep({
+            logger: { info: () => {}, error: () => {} },
+            logRoot: b.root,
+            retention: {
+                plainDays: 14,
+                retainDays: 45,
+                sweepIntervalHours: 0,
+                sessionCapGiB: 0,
+                ...options.retention,
+            },
+            clock: () => options.now ?? NOW,
+            channel: (line) => channel.push(line),
+            scheduleHeartbeat: false,
+        })
+        return { summary, channel }
+    }
+
+    async function archives(b: Bench): Promise<string[]> {
+        return (await readdir(b.contextDirectory))
+            .filter((name) => logPathsApi.parseArchiveName(name) !== null)
+            .sort()
+    }
+
+    it("T-71: interior key reuse is invisible to D-19 and is caught before publication", async () => {
+        const b = await bench("interior-key")
+        const sessionId = "ses_interior"
+        const K = `${keyFor(40)}.json`
+        const L = `${keyFor(39)}.json`
+
+        // Generation B = {K} publishes first, as <K>__<K>.
+        const first = await publishFrom(b, sessionId, await stageWith(b, sessionId, [K]))
+        if (first.status === "failed") assert.fail(first.error)
+        assert.equal(first.status, "published")
+
+        // Generation A = {K, L} shares the INTERIOR key K but differs at its
+        // endpoints, so the two final names never collide.
+        const stagingA = await stageWith(b, sessionId, [K, L])
+        const second = await publishFrom(b, sessionId, stagingA)
+        assert.equal(second.status, "failed")
+        if (second.status !== "failed") assert.fail("interior reuse must fail closed")
+        assert.equal(second.reason, "duplicate-frame-name")
+        assert.notEqual(second.archiveName, first.archiveName, "the endpoint keys differ")
+        assert.equal(
+            existsSync(join(b.contextDirectory, second.archiveName!)),
+            false,
+            "no final-name EEXIST occurs — D-19 is structurally blind here",
+        )
+        assert.ok(existsSync(first.finalPath), "the existing archive is untouched")
+        for (const name of [K, L]) {
+            assert.ok(existsSync(join(stagingA, name)), `${name} is retained`)
+        }
+
+        // This branch returns without removing its own unverified temp (unlike
+        // stage-failed and verification-failed, which both do). That is safe —
+        // §5.3.7 row 4 discards it once past the stale threshold — but it leaves
+        // the generation presenting as row 4 rather than row 6. Clear it so the
+        // retry that quarantines actually runs.
+        for (const name of await readdir(stagingA)) {
+            if (name.endsWith(".tmp")) await unlink(join(stagingA, name))
+        }
+
+        // The sweep reports it and quarantines rather than merging.
+        const swept = await run(b)
+        assert.ok(swept.summary.quarantined >= 1, "the retry quarantines rather than merging")
+        for (const name of [K, L]) {
+            assert.ok(existsSync(join(stagingA, name)), `${name} is still retained`)
+        }
+        const registry = JSON.parse(
+            await readFile(b.maintenance.quarantinePath(b.root), "utf8"),
+        ) as { entries: { reasonCode: string }[] }
+        assert.equal(registry.entries[0].reasonCode, "archive-identity-collision")
+
+        // The comparison reads the uncompressed header index only.
+        const moduleDir = fileURLToPath(new URL("../lib/log-maintenance/", import.meta.url))
+        const detectors = await readFile(join(moduleDir, "detectors.ts"), "utf8")
+        assert.equal(/createBrotliDecompress|decodeSnapshotArchive/.test(detectors), false)
+        assert.ok(/readArchiveHeaderIndex/.test(detectors))
+    })
+
+    it("T-72: the trigger is decided once at scan and never re-evaluated mid-sweep", async () => {
+        const b = await bench("trigger-barrier")
+        const sessionId = "ses_cap"
+        const directory = join(b.contextDirectory, sessionId)
+        await mkdir(directory, { recursive: true })
+
+        // Five calendar days, four 200-byte snapshots each: 4000 bytes total.
+        const base = new Date("2026-07-20T12:00:00.000Z")
+        for (let day = 0; day < 5; day += 1) {
+            for (let slot = 0; slot < 4; slot += 1) {
+                const at = new Date(base.getTime() + day * DAY_MS + slot * 60_000)
+                await writeFile(
+                    join(directory, `${logPathsApi.formatSnapshotKey(at)}.json`),
+                    Buffer.alloc(200, 0x61),
+                )
+            }
+        }
+        const capGiB = 3000 / 1024 ** 3
+
+        // Scan 1: live (newest one day old) and over cap.
+        const liveAt = new Date(base.getTime() + 5 * DAY_MS)
+        const capScan = await b.maintenance.scanSnapshotSession({
+            logRoot: b.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: capGiB,
+            now: liveAt,
+        })
+        assert.equal(capScan.dormantAtScan, false)
+        assert.equal(capScan.overCapAtScan, true)
+        assert.equal(capScan.trigger, "cap", "live-and-over-cap decides the cap trigger")
+
+        const capSelection = b.maintenance.selectSnapshotGeneration(capScan)
+        assert.ok(capSelection !== null)
+        assert.equal(capSelection!.trigger, "cap")
+        // Whole calendar days only, oldest first, and the most recent 2 days are
+        // never selected.
+        assert.equal(capSelection!.selectedDays.length, 3)
+        assert.equal(capSelection!.protectedDays.length, 2)
+        assert.equal(capSelection!.candidates.length, 12, "no day is split")
+        for (const day of capSelection!.protectedDays) {
+            assert.equal(capSelection!.selectedDays.includes(day), false)
+        }
+
+        // The barrier: selection consumes ONLY the immutable scan record, so a
+        // directory crossing `plainDays` mid-sweep cannot be re-evaluated into
+        // the dormancy path. Revision 16 admitted two conforming implementations
+        // here; this asserts the outcome, not merely the absence of a crash.
+        assert.equal(b.maintenance.selectSnapshotGeneration.length, 1, "selection takes no clock")
+        const staging = await b.maintenance.createGenerationStagingDirectory(b.root, sessionId)
+        const detached = await b.maintenance.detachFrozenSelection(capSelection!, staging)
+        assert.equal(detached.status, "detached")
+        assert.equal(detached.detached.length, 12, "exactly one generation, from the frozen list")
+        const capNames = new Set(capSelection!.candidates.map((c) => c.name))
+
+        const published = await publishFrom(b, sessionId, staging)
+        if (published.status === "failed") assert.fail(published.error)
+        assert.equal(published.status, "published")
+        assert.equal((await archives(b)).length, 1, "exactly one generation is produced")
+
+        // The NEXT sweep observes it dormant and takes the remainder whole.
+        const dormantAt = new Date(base.getTime() + 40 * DAY_MS)
+        const dormantScan = await b.maintenance.scanSnapshotSession({
+            logRoot: b.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: capGiB,
+            now: dormantAt,
+        })
+        assert.equal(dormantScan.trigger, "dormancy")
+        const wholeSelection = b.maintenance.selectSnapshotGeneration(dormantScan)
+        assert.equal(wholeSelection!.candidates.length, 8, "the remaining two days, taken whole")
+        for (const candidate of wholeSelection!.candidates) {
+            assert.equal(capNames.has(candidate.name), false, "no overlapping rename set")
+        }
+    })
+
+    it("T-73: the post-publication duplicate scan closes what the pre-publication scan races", async () => {
+        const b = await bench("post-publication")
+        const sessionId = "ses_race"
+        const K = `${keyFor(40)}.json`
+        const L = `${keyFor(39)}.json`
+
+        // Sweeper A publishes <K>__<L>, keeping its detached originals.
+        const stagingA = await stageWith(b, sessionId, [K, L])
+        const a = await publishFrom(b, sessionId, stagingA)
+        if (a.status === "failed") assert.fail(a.error)
+        assert.equal(a.status, "published")
+
+        // Sweeper B's generation <K>__<K> is built elsewhere and linked in,
+        // seeding the exact end state the simultaneous-prepublication race
+        // produces: both pre-publication scans passed because neither new final
+        // existed when they ran.
+        const side = await bench("post-publication-peer")
+        const peer = await publishFrom(side, sessionId, await stageWith(side, sessionId, [K]))
+        if (peer.status === "failed") assert.fail(peer.error)
+        const peerName = peer.archiveName
+        await writeFile(join(b.contextDirectory, peerName), await readFile(peer.finalPath))
+
+        assert.notEqual(peerName, a.archiveName, "endpoints differ, so no EEXIST can occur")
+        assert.equal((await archives(b)).length, 2)
+
+        // A fresh scan after the link detects the duplicate interior key, because
+        // final links linearize.
+        const swept = await run(b)
+        assert.ok(swept.summary.quarantined >= 1, "it quarantines and reports")
+        const registry = JSON.parse(
+            await readFile(b.maintenance.quarantinePath(b.root), "utf8"),
+        ) as { entries: { generation: string; reason: string; reasonCode: string }[] }
+        assert.ok(registry.entries.length >= 1)
+        assert.ok(
+            registry.entries.some((entry) => /duplicate interior frame name/.test(entry.reason)),
+            "the reason names the duplicate interior key",
+        )
+        assert.equal(registry.entries[0].reasonCode, "archive-identity-collision")
+        // It retains that generation's detached originals rather than reaping.
+        assert.deepEqual((await readdir(stagingA)).sort(), [K, L].sort())
+        assert.equal((await archives(b)).length, 2, "and deletes no archive")
+
+        // Second seed: the recovery path does not depend on the crashing
+        // process. A later sweep's all-existing-archive scan finds the same
+        // duplicate, idempotently.
+        const later = await run(b)
+        assert.ok(later.summary.quarantined >= 1)
+        assert.deepEqual((await readdir(stagingA)).sort(), [K, L].sort())
+        assert.equal((await archives(b)).length, 2)
+        // No new per-generation state beyond the registry entry.
+        assert.equal(existsSync(join(b.contextDirectory, `${a.archiveName}.dup`)), false)
+    })
+
+    it("T-74: a non-monotonic key against the session's archived high-water is flagged and retained", async () => {
+        // Control first: a resumed session whose new keys are strictly greater
+        // than every archived <lastKey> raises no flag and archives normally.
+        const control = await bench("high-water-control")
+        const controlDirectory = join(control.contextDirectory, "ses_hw")
+        await mkdir(controlDirectory, { recursive: true })
+        for (const key of [keyFor(60), keyFor(59)]) {
+            await writeFile(join(controlDirectory, `${key}.json`), Buffer.from(key))
+        }
+        await run(control)
+        assert.equal((await archives(control)).length, 1)
+        for (const key of [keyFor(30), keyFor(29)]) {
+            await writeFile(join(controlDirectory, `${key}.json`), Buffer.from(key))
+        }
+        const controlRun = await run(control)
+        assert.deepEqual(controlRun.summary.anomalies, [], "strictly greater keys raise no flag")
+        assert.equal((await archives(control)).length, 2, "and archive normally")
+
+        // The detector: a raw snapshot at or below the archived high-water mark.
+        const b = await bench("high-water")
+        const directory = join(b.contextDirectory, "ses_hw")
+        await mkdir(directory, { recursive: true })
+        for (const key of [keyFor(60), keyFor(59)]) {
+            await writeFile(join(directory, `${key}.json`), Buffer.from(key))
+        }
+        await run(b)
+        const archived = await archives(b)
+        assert.equal(archived.length, 1)
+        const highWater = logPathsApi.parseArchiveName(archived[0])!.lastKey
+
+        const backdated = `${keyFor(59)}.json`
+        await writeFile(join(directory, backdated), Buffer.from("physically new, backdated name"))
+        const flagged = await run(b)
+        const anomaly = flagged.summary.anomalies.find((item) => item.kind === "high-water")
+        assert.ok(anomaly !== undefined, "the non-monotonic key is flagged")
+        assert.equal(anomaly!.sessionId, "ses_hw")
+        assert.equal(anomaly!.name, backdated)
+        assert.match(anomaly!.detail, new RegExp(highWater))
+        // A flag RETAINS rather than deletes: never archived silently, never expired.
+        assert.ok(existsSync(join(directory, backdated)), "the file is retained")
+        assert.equal((await archives(b)).length, 1, "and never archived silently")
+    })
+
+    it("T-75: a future key is flagged, and the honest limit is asserted as a negative", async () => {
+        const b = await bench("future-key")
+        const directory = join(b.contextDirectory, "ses_future")
+        await mkdir(directory, { recursive: true })
+
+        // Control: an ordinary current-time key raises no flag.
+        await writeFile(join(directory, `${keyFor(30)}.json`), Buffer.from("ordinary"))
+        const control = await run(b)
+        assert.deepEqual(control.summary.anomalies, [], "an ordinary key raises no flag")
+
+        // Future-dated: later than the sweep's wall time.
+        const future = `${keyFor(-5)}.json`
+        await writeFile(join(directory, future), Buffer.from("later than the sweep's clock"))
+        const flagged = await run(b)
+        const anomaly = flagged.summary.anomalies.find((item) => item.kind === "future-key")
+        assert.ok(anomaly !== undefined, "a future key is flagged")
+        assert.equal(anomaly!.name, future)
+        assert.ok(existsSync(join(directory, future)), "flag and RETAIN; never delete on suspicion")
+
+        // The negative that keeps the design honest. An old-but-plausible
+        // backdated key that neither overlaps the session's archived history nor
+        // is future-dated MUST NOT be detected: filename, mtime and creation
+        // metadata all derive from the same compromised clock, so detecting this
+        // generally needs trusted external time or persisted per-file creation
+        // provenance — both outside the accepted scope.
+        const honest = await bench("backdating-limit")
+        const honestDirectory = join(honest.contextDirectory, "ses_honest")
+        await mkdir(honestDirectory, { recursive: true })
+        const plausible = `${keyFor(200)}.json`
+        await writeFile(
+            join(honestDirectory, plausible),
+            Buffer.from("written today while the clock was wrong"),
+        )
+        const undetected = await run(honest)
+        assert.deepEqual(
+            undetected.summary.anomalies,
+            [],
+            "an old-but-plausible backdated key is NOT detected — the design reports what it can",
+        )
+        assert.equal((await archives(honest)).length, 1, "it archives by the ordinary path")
     })
 })
