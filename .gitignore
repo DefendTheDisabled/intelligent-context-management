@@ -31,6 +31,9 @@ Thumbs.db
 # Generated prompt files (from scripts/generate-prompts.ts)
 lib/prompts/**/*.generated.ts
 
+# Generated archive-reader template module (from scripts/generate-prompts.ts)
+lib/log-maintenance/**/*.generated.ts
+
 # Tests
 tests/results/
 notes/
