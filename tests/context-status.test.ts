@@ -1,0 +1,139 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState } from "../lib/state/state.js"
+import { handleContextStatus } from "../lib/commands/context-status.js"
+import { formatContextFigure } from "../lib/messages/inject.js"
+
+function makeConfig(): any {
+    return {
+        compactionAuto: false,
+        contextAwareness: {
+            enabled: true,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
+            accumulationInterval: { cyclic: 0, optimize: 175_000 },
+            modeAutoThreshold: 300_000,
+        },
+    }
+}
+
+function makeState(tokens = 240_000, usagePct = 24): any {
+    const state = createSessionState()
+    state.agentName = "test-agent"
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.contextAwareness.lastTokenCount = tokens
+    state.contextAwareness.lastUsagePct = usagePct
+    state.enrolledContextAwareness = Object.freeze({
+        configuredMode: "optimize",
+        modeSource: "global",
+        thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
+        accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000 }),
+    })
+    state.resolvedMode = "optimize"
+    return state
+}
+
+describe("CP-045 pure context-figure formatter", () => {
+    it("formats the input-ceiling figure byte-exactly without moving status latches or accounting", () => {
+        const state = makeState(84_221, 33)
+        const config = makeConfig()
+        state.modelInputLimit = 258_400
+        state.contextAwareness.advisoryShown = true
+        state.contextAwareness.managementPhaseShown = false
+        state.contextAwareness.criticalShown = true
+        const before = {
+            contextAwareness: structuredClone(state.contextAwareness),
+            lastStepHadManagementTool: state.lastStepHadManagementTool,
+            modelContextLimit: state.modelContextLimit,
+            modelInputLimit: state.modelInputLimit,
+        }
+
+        const first = formatContextFigure(state, config)
+        const second = formatContextFigure(state, config)
+
+        assert.equal(first, "[context: 84K/258K tokens (33%) | ~174K before model input limit]")
+        assert.equal(second, first, "repeat reads are byte-stable")
+        assert.deepEqual(
+            {
+                contextAwareness: state.contextAwareness,
+                lastStepHadManagementTool: state.lastStepHadManagementTool,
+                modelContextLimit: state.modelContextLimit,
+                modelInputLimit: state.modelInputLimit,
+            },
+            before,
+            "the formatter performs zero state writes",
+        )
+    })
+
+    it("preserves the sticky post-management approximation marker on both hold paths", () => {
+        const state = makeState()
+        const config = makeConfig()
+        const expected =
+            "[context: ~240K/1000K tokens (~24%) | ~760K before model input limit, post-management estimate]"
+
+        state.lastStepHadManagementTool = true
+        assert.equal(formatContextFigure(state, config), expected)
+
+        state.lastStepHadManagementTool = false
+        state.contextAwareness.postManagementBaseline = { active: true }
+        assert.equal(formatContextFigure(state, config), expected)
+    })
+})
+
+describe("CP-045 context-status command output", () => {
+    it("returns the current figure plus checkpoint distance and excludes phase, refs, and timestamps", () => {
+        const state = makeState()
+        const config = makeConfig()
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "capacity-threshold"
+        state.contextAwareness.managementCycleCount = 8
+        state.accumulationCounter = 65_000
+        state.manageableIdMap.set("msg0007-aBc123", "toolu_aBc123")
+        state.messageRefs.byRef.set("msg0007", "raw-message-id")
+
+        const result = handleContextStatus({ state, config })
+
+        assert.deepEqual(result, {
+            success: true,
+            message:
+                "[context: 240K/1000K tokens (24%) | ~760K before model input limit]\nNext assessment checkpoint: ~110K more tokens of accumulated work",
+        })
+        assert.doesNotMatch(result.message, /(?:WORK|MANAGEMENT) PHASE|ASSESSMENT OPEN|cycle 8/)
+        assert.doesNotMatch(result.message, /msg0007|aBc123|manageable-outputs/)
+        assert.doesNotMatch(result.message, /\d{4}-\d{2}-\d{2}T\d{2}:/)
+    })
+
+    it("returns a truthful no-reading result before the first usage sample", () => {
+        const state = createSessionState()
+        const result = handleContextStatus({ state, config: makeConfig() })
+
+        assert.deepEqual(result, {
+            success: true,
+            message: "No usage reading recorded yet for this session.",
+        })
+        assert.equal(state.contextAwareness.activated, false)
+        assert.equal(state.managementStatusDueThisStep, false)
+    })
+
+    it("reports the established interval-zero truth for effective cyclic mode", () => {
+        const state = makeState()
+        state.enrolledContextAwareness = Object.freeze({
+            configuredMode: "cyclic",
+            modeSource: "agentOverride",
+            thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
+            accumulationInterval: Object.freeze({ cyclic: 0, optimize: 175_000 }),
+        })
+        state.resolvedMode = "cyclic"
+
+        const result = handleContextStatus({ state, config: makeConfig() })
+
+        assert.equal(result.success, true)
+        assert.match(result.message, /^\[context: 240K\/1000K tokens \(24%\)/)
+        assert.match(
+            result.message,
+            /No accumulation checkpoint is scheduled for the effective cyclic mode\.$/,
+        )
+    })
+})

@@ -134,17 +134,23 @@ describe("CP-043 icm-cmd command address", () => {
         }
     })
 
-    it("uses the canonical basename in CLI usage while retaining all four controls", () => {
+    it("uses the canonical basename in CLI usage while retaining all five controls", () => {
         const cli = source("lib/cli.ts")
         assert.match(cli, /Usage: icm-cmd <command> \[args\]/)
         assert.doesNotMatch(cli, /Usage: icm <command>/)
-        for (const command of ["init-management", "promote", "queue-clear", "reset"]) {
+        for (const command of [
+            "init-management",
+            "promote",
+            "queue-clear",
+            "context-status",
+            "reset",
+        ]) {
             assert.match(cli, new RegExp(`\\b${command}\\b`))
         }
     })
 
     it("has no old copyable command syntax in the scoped live surfaces", () => {
-        const oldCommand = /\bicm (?:init-management|promote|queue-clear|reset)\b/
+        const oldCommand = /\bicm (?:init-management|promote|queue-clear|context-status|reset)\b/
         const oldUsage = /Usage: icm <command>/
 
         for (const relativePath of currentActionSurfaces) {

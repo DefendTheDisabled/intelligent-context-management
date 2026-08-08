@@ -8,6 +8,7 @@ import {
     updateContextUsage,
 } from "../lib/hooks.js"
 import { handleReset } from "../lib/commands/reset.js"
+import { handleContextStatus } from "../lib/commands/context-status.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
 import { isIgnoredUserMessage } from "../lib/messages/utils.js"
@@ -998,6 +999,26 @@ describe("event-gated: post-op step injects status with estimate (d)", () => {
             collectInjectedText(messages),
             STATUS,
             "status present after a CLI management event",
+        )
+    })
+})
+
+describe("CP-045 context-status read remains injection-neutral", () => {
+    it("does not arm a volatile status injection on the following ordinary step", () => {
+        const state = makeActivatedState(200_000)
+        const config = makeConfig("event-gated")
+
+        const result = handleContextStatus({ state, config })
+        assert.equal(result.success, true)
+        assert.match(result.message, /^\[context:/, "the pull itself returns a context figure")
+        assert.equal(state.managementStatusDueThisStep, false)
+
+        const messages = inLoopMessages()
+        insertManagementContext(state, config, noopLogger, messages)
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            STATUS,
+            "the read-only pull does not create a follow-on U2 status event",
         )
     })
 })
