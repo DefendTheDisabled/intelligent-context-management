@@ -87,6 +87,7 @@ export {
     reconcileCorpus,
 } from "./log-maintenance/reconcile"
 export type {
+    ContextIndexHooks,
     DispositionRow,
     GenerationArtifacts,
     GenerationOutcome,

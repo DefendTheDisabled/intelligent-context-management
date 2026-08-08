@@ -4,8 +4,10 @@ import { open } from "node:fs/promises"
 import type { FileHandle } from "node:fs/promises"
 import { join } from "node:path"
 import { createBrotliDecompress } from "node:zlib"
+import type { BigIntStats } from "node:fs"
 import { parseSnapshotName } from "../log-paths"
 import { assertExistingPathConfined, assertLexicallyInside } from "./path-confinement"
+import type { Identity } from "./removal"
 import {
     ARCHIVE_MAGIC,
     ARCHIVE_VERSION,
@@ -27,6 +29,34 @@ export class SnapshotArchiveError extends Error {}
 export interface ArchiveHeaderReadResult {
     manifest: ArchiveManifest
     payloadOffset: number
+    /**
+     * The object this manifest was **read out of**, taken from the same open
+     * handle — never from a second resolution of the pathname.
+     *
+     * A caller that reads the header at a pathname and then `lstat`s that
+     * pathname performs *two* independent resolutions, and a replacement
+     * between them yields a pair that is internally false before any consumer
+     * sees it: a manifest describing object X beside an identity naming
+     * object Y. Every downstream identity check then faithfully confirms the
+     * wrong object. Deriving both from one handle removes the interleaving
+     * point rather than narrowing it — unlike deletion, for which §5.3.4
+     * establishes no portable handle-relative primitive exists, this closure
+     * *is* portable.
+     *
+     * `null` carries `readIdentity`'s fail-closed semantics: not a regular
+     * file, or a zero inode, establishes no object.
+     */
+    identity: Identity | null
+}
+
+/**
+ * `fstat` on the open handle, so the answer is about the object the caller is
+ * holding rather than whatever now occupies the name it opened.
+ */
+function handleIdentity(stats: BigIntStats): Identity | null {
+    if (!stats.isFile()) return null
+    if (stats.ino === 0n) return null
+    return { dev: stats.dev, ino: stats.ino }
 }
 
 async function readExact(
@@ -125,9 +155,12 @@ export async function readArchiveHeaderIndex(path: string): Promise<ArchiveHeade
             )
         }
         const headerLength = prefix.readUInt32BE(5)
-        const stats = await handle.stat()
+        // `bigint: true` for the same reason `readIdentity` uses it: a 64-bit
+        // inode is not exactly representable as a Number, and a false equality
+        // is precisely the hazard the identity check exists to close.
+        const stats = await handle.stat({ bigint: true })
         const markerOffset = CONTAINER_PREFIX_BYTES + headerLength
-        if (markerOffset + PAYLOAD_MARKER.length > stats.size) {
+        if (BigInt(markerOffset + PAYLOAD_MARKER.length) > stats.size) {
             throw new SnapshotArchiveError("Archive header length overruns the file")
         }
         const headerBytes = await readExact(
@@ -156,6 +189,7 @@ export async function readArchiveHeaderIndex(path: string): Promise<ArchiveHeade
         return {
             manifest: parseManifest(parsed),
             payloadOffset: markerOffset + PAYLOAD_MARKER.length,
+            identity: handleIdentity(stats),
         }
     } finally {
         await handle.close()

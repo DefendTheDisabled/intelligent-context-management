@@ -140,9 +140,19 @@ export interface ReconcileResult {
 
 interface ContextArtifactIndex {
     /**
-     * `identity` is captured beside the header read, so a grant derived from
-     * this entry names the object its manifest and endpoints came from rather
-     * than the pathname they were read through.
+     * `identity` comes from the **same open handle** the manifest was read out
+     * of (`ArchiveHeaderReadResult.identity`), so a grant derived from this
+     * entry names the object its manifest and endpoints came from rather than
+     * the pathname they were read through.
+     *
+     * "Beside the header read" was not enough, and the distinction is the whole
+     * of this note. Two resolutions of one pathname — `readArchiveHeaderIndex`
+     * then `readIdentity` — admit a replacement *between* them, and the entry
+     * that results is internally false before any consumer touches it:
+     * `{ manifest: X, identity: Y }`. The expiry grant built from it then names
+     * Y while the survivorship and age tests that authorised it were computed
+     * from X's manifest, and `unlinkConfined` faithfully confirms Y. One
+     * resolution has no between.
      */
     finals: Map<
         string,
@@ -172,9 +182,20 @@ function generationBounds(generation: string): { sessionId: string; firstKey: st
         : { sessionId: parsed.sessionId, firstKey: parsed.firstKey, lastKey: parsed.lastKey }
 }
 
+export interface ContextIndexHooks {
+    /**
+     * Test-only barrier between the header read and the entry it produces.
+     * T-76 replaces the pathname here to prove the recorded identity is the
+     * *opened object's* rather than the name's current occupant; production
+     * leaves it absent.
+     */
+    afterHeaderRead?: (path: string) => Promise<void>
+}
+
 export async function indexContextArtifacts(
     logRoot: string,
     contextDirectory: string,
+    hooks?: ContextIndexHooks,
 ): Promise<ContextArtifactIndex> {
     await assertExistingPathConfined(logRoot, contextDirectory)
     const finals: ContextArtifactIndex["finals"] = new Map()
@@ -188,12 +209,13 @@ export async function indexContextArtifacts(
         if (parseArchiveName(entry.name) !== null) {
             const generation = entry.name.slice(0, -ARCHIVE_SUFFIX.length)
             try {
-                const manifest = (await readArchiveHeaderIndex(path)).manifest
+                const header = await readArchiveHeaderIndex(path)
+                await hooks?.afterHeaderRead?.(path)
                 finals.set(generation, {
                     path,
-                    manifest,
+                    manifest: header.manifest,
                     error: null,
-                    identity: await readIdentity(path),
+                    identity: header.identity,
                 })
             } catch (error) {
                 finals.set(generation, {

@@ -2141,6 +2141,70 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         )
     })
 
+    it("T-76: the indexed identity is the object the manifest was read out of, not the name's later occupant", async () => {
+        // The head of the property. A grant is only as honest as its
+        // acquisition: an entry pairing object X's manifest with object Y's
+        // identity is already false before any consumer sees it, and every
+        // downstream identity check then faithfully confirms Y.
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const firstKey = keyAt(daysBefore(now, 31))
+        const lastKey = keyAt(daysBefore(now, 30))
+
+        const corpus = await makeCorpus("index-identity-atomic")
+        await addSession(corpus, "ses_idx", [firstKey, lastKey])
+        await seedState(corpus, { activity: seedContinuousActivityClock(firstKey, now) })
+        assert.equal((await sweep(corpus, { now })).summary.archived, 1)
+
+        const [archiveName] = await archiveNames(corpus)
+        const archivePath = join(corpus.contextDirectory, archiveName)
+        const original = await corpus.maintenance.readIdentity(archivePath)
+        assert.ok(original !== null, "the published archive has a readable identity")
+
+        // The barrier stands exactly where the two pathname resolutions were
+        // interleaved: the header has been read, the entry has not been built.
+        // The replacement is byte-identical, so *identity is the only thing that
+        // changes* — nothing else in the entry can carry the assertion.
+        let replaced = false
+        const index = await corpus.maintenance.indexContextArtifacts(
+            corpus.root,
+            corpus.contextDirectory,
+            {
+                afterHeaderRead: async (path) => {
+                    if (replaced || path !== archivePath) return
+                    replaced = true
+                    const bytes = await readFile(path)
+                    await unlink(path)
+                    await writeFile(path, bytes)
+                },
+            },
+        )
+        assert.ok(replaced, "the barrier fired on the archive under test")
+
+        const successor = await corpus.maintenance.readIdentity(archivePath)
+        assert.ok(successor !== null)
+        assert.equal(
+            corpus.maintenance.sameObject(original, successor),
+            false,
+            "the fixture really did reoccupy the name with a different object",
+        )
+
+        const generation = archiveName.slice(0, -".icmsnap".length)
+        const entry = index.finals.get(generation)
+        assert.ok(entry !== undefined && entry.manifest !== null, "the manifest was read")
+        assert.equal(
+            corpus.maintenance.sameObject(entry.identity, original),
+            true,
+            "the recorded identity names the object the manifest came out of",
+        )
+        assert.equal(
+            corpus.maintenance.sameObject(entry.identity, successor),
+            false,
+            "and never the object that took the pathname afterwards",
+        )
+        // This entry is what the expiry grant is built from, so a false pair
+        // here is what T-9 ABA's object binding would then faithfully confirm.
+    })
+
     it("§5.3.7 postcondition 1: a past-retention generation that will NOT expire is still paired", async () => {
         // The discriminator for the removed age-only exception. `isPastRetention`
         // is age alone, while actual expiry additionally requires that no
