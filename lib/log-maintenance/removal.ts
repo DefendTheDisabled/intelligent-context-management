@@ -36,6 +36,26 @@ export interface ExpiryAuthorization {
     readonly activityAge: number
     readonly wallAge: number
     readonly retainDays: number
+    /**
+     * The archive this grant was actually derived from — the object whose
+     * manifest was read, whose members were found not to survive, and whose
+     * endpoints supplied the ages above.
+     *
+     * **Every other field is a reusable or derived value.** A generation, two
+     * ages and a `retainDays` describe a *slot* in the corpus, not an occupant
+     * of it, so a grant built from those alone authorizes unlinking whatever
+     * currently sits at the bounds-derived pathname. A sweeper suspended
+     * mid-expiry can resume after its archive was expired and a later
+     * incarnation was published under the identical
+     * `<sessionId>.<firstKey>__<lastKey>` name, and delete that instead.
+     *
+     * The pair invariant makes one identity sufficient for both unlinks:
+     * `<gen>.verified` is a second name for `<gen>.icmsnap`, never a second
+     * archive. Requiring the recovery name to *be* that object is therefore a
+     * strengthening — a foreign occupant is refused and reported rather than
+     * destroyed by an expiry that was never authorized against it.
+     */
+    readonly archiveIdentity: Identity
 }
 
 export type RemovalRequest =
@@ -186,6 +206,14 @@ export function sameObject(left: Identity | null, right: Identity | null): boole
     return left.dev === right.dev && left.ino === right.ino
 }
 
+/**
+ * The grant's **reusable** terms, which are the only ones decidable without
+ * touching the filesystem. Its object term is deliberately not checked here:
+ * one grant authorizes two *different pathnames*, so "is this the authorized
+ * object" is a per-path question, and answering it early would answer it at the
+ * wrong moment. It is asked once, in `unlinkConfined`, immediately before each
+ * `unlink` — the only position where the answer is still true when acted on.
+ */
 function authorizationSatisfied(
     authorization: ExpiryAuthorization,
     generation: string,
@@ -193,6 +221,11 @@ function authorizationSatisfied(
     if (authorization.kind !== "expiry") return "authorization is not an expiry grant"
     if (authorization.generation !== generation) {
         return `authorization names generation ${authorization.generation}, not ${generation}`
+    }
+    // A grant built by `readIdentity` cannot carry a zero inode; a
+    // hand-constructed one can, and a zero would compare equal to another zero.
+    if (authorization.archiveIdentity.ino === 0n) {
+        return "authorization carries a zero inode, which establishes no object"
     }
     if (!(authorization.activityAge >= authorization.retainDays)) {
         return `activity age ${authorization.activityAge} has not reached retainDays ${authorization.retainDays}`
@@ -303,7 +336,15 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                     `${request.generation}${RECOVERY_SUFFIX}`,
                 )
                 assertLexicallyInside(request.logRoot, path)
-                return await unlinkConfined(request.logRoot, path)
+                // The pair invariant makes the archive's identity the right
+                // expectation here: this name is a second name for that object.
+                // Absent is still `absent` — an interrupted prior expiry that
+                // already removed the copy must not block removing the archive.
+                return await unlinkConfined(
+                    request.logRoot,
+                    path,
+                    request.authorization.archiveIdentity,
+                )
             }
 
             case "attempt-owned-prepublication": {
@@ -416,7 +457,11 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                 if (denial !== null) return refuse(`expiry not authorized — ${denial}`)
                 const path = join(request.contextDirectory, `${request.generation}${ARCHIVE_SUFFIX}`)
                 assertLexicallyInside(request.logRoot, path)
-                return await unlinkConfined(request.logRoot, path)
+                return await unlinkConfined(
+                    request.logRoot,
+                    path,
+                    request.authorization.archiveIdentity,
+                )
             }
 
             case "staging-directory": {

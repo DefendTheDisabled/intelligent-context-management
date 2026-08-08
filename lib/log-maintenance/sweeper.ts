@@ -786,12 +786,23 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
                 continue
             }
 
+            // The grant must name the object it was derived from. Without an
+            // identity there is nothing to authorize against, so retain and
+            // report rather than expire on a pathname.
+            if (archive.identity === null) {
+                options.logger.info(
+                    "ICM retained an archive whose identity could not be established",
+                    { generation },
+                )
+                continue
+            }
             const authorization: ExpiryAuthorization = {
                 kind: "expiry",
                 generation,
                 activityAge: age.activityAge,
                 wallAge: age.wallAge,
                 retainDays,
+                archiveIdentity: archive.identity,
             }
             // `<gen>.verified` FIRST, then `<gen>.icmsnap`. The reverse would
             // leave `{copy, no final}` — indistinguishable from the R5-B1 window

@@ -2613,13 +2613,23 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         }
     }
 
-    function expiryGrant(generation: string, retainDays = 45) {
+    /**
+     * A grant is derived from an archive, so the helper reads the object it
+     * names. `archivePath` may be absent in the negative cases — a grant for a
+     * generation with no archive at all — where a placeholder identity is
+     * correct: the grant is refused before any identity is consulted.
+     */
+    async function expiryGrant(generation: string, archivePath?: string, retainDays = 45) {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const identity =
+            archivePath === undefined ? null : await maintenance.readIdentity(archivePath)
         return {
             kind: "expiry" as const,
             generation,
             activityAge: retainDays + 1,
             wallAge: retainDays + 1,
             retainDays,
+            archiveIdentity: identity ?? { dev: 1n, ino: 1n },
         }
     }
 
@@ -2664,23 +2674,25 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         assert.equal(repair.status, "removed", "the gate admits postcondition 1's repair")
         await link(fixture.finalPath, fixture.recoveryPath)
 
-        // 4. A published-generation recovery name, at EXPIRY only.
+        // 4 and 5. One grant, two names — as a real sweep derives it. The pair
+        //          invariant makes the archive's identity the expectation at
+        //          both, `<gen>.verified` first.
+        const grant = await expiryGrant(fixture.generation, fixture.finalPath)
         const expiredCopy = await maintenance.performGuardedRemoval({
             class: "expiry-recovery-name",
             logRoot: root,
             contextDirectory,
             generation: fixture.generation,
-            authorization: expiryGrant(fixture.generation),
+            authorization: grant,
         })
         assert.equal(expiredCopy.status, "removed")
 
-        // 5. The archive itself, at EXPIRY.
         const expiredArchive = await maintenance.performGuardedRemoval({
             class: "archive",
             logRoot: root,
             contextDirectory,
             generation: fixture.generation,
-            authorization: expiryGrant(fixture.generation),
+            authorization: grant,
         })
         assert.equal(expiredArchive.status, "removed")
 
@@ -2719,7 +2731,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             logRoot: root,
             contextDirectory,
             generation: "2026-06-01T00-00-00-000Z",
-            authorization: expiryGrant("2026-06-01T00-00-00-000Z"),
+            authorization: await expiryGrant("2026-06-01T00-00-00-000Z"),
         })
         assert.equal(snapshotAsArchive.status, "refused")
 
@@ -2753,7 +2765,7 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             logRoot: foreignRoot,
             contextDirectory,
             generation: fixture.generation,
-            authorization: expiryGrant(fixture.generation),
+            authorization: await expiryGrant(fixture.generation, fixture.finalPath),
         })
         assert.equal(wrongRoot.status, "refused")
         assert.ok(existsSync(fixture.recoveryPath), "nothing outside the resolved root is touched")
@@ -2799,11 +2811,9 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
             contextDirectory,
             generation: fixture.generation,
             authorization: {
-                kind: "expiry",
-                generation: fixture.generation,
+                ...(await expiryGrant(fixture.generation, fixture.finalPath)),
                 activityAge: 44,
                 wallAge: 90,
-                retainDays: 45,
             },
         })
         assert.equal(premature.status, "refused", "an unmet conjunct refuses the expiry unlink")
@@ -2927,6 +2937,113 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         for (const name of fixture.snapshots) {
             assert.ok(existsSync(join(stagingDirectory, name)), `${name} survives`)
         }
+    })
+
+    it("T-9 ABA: an expiry grant authorizes its archive, never the name it occupied", async () => {
+        const fixture = await publishFixture("aba")
+        const { maintenance, root, contextDirectory } = fixture
+
+        // A grant derived from THIS incarnation of the generation.
+        const grant = await expiryGrant(fixture.generation, fixture.finalPath)
+
+        // The ABA. The sweeper holding that grant is suspended; the generation
+        // is expired; a later incarnation is published under the identical
+        // `<sessionId>.<firstKey>__<lastKey>` name — the bounds are derived from
+        // the snapshot keys, so a name really can be reoccupied. Every reusable
+        // term of the grant still holds: same generation, same ages, same
+        // retainDays. Only the object is different.
+        await unlink(fixture.recoveryPath)
+        await unlink(fixture.finalPath)
+        await writeFile(fixture.finalPath, Buffer.from("a later incarnation of this generation"))
+        await link(fixture.finalPath, fixture.recoveryPath)
+        const successor = await maintenance.readIdentity(fixture.finalPath)
+        assert.ok(successor !== null)
+        assert.equal(
+            maintenance.sameObject(grant.archiveIdentity, successor),
+            false,
+            "the fixture really did reoccupy the name with a different object",
+        )
+
+        const staleCopy = await maintenance.performGuardedRemoval({
+            class: "expiry-recovery-name",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: grant,
+        })
+        assert.equal(staleCopy.status, "refused", "the recovery name of a successor is not this grant's")
+        const staleArchive = await maintenance.performGuardedRemoval({
+            class: "archive",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: grant,
+        })
+        assert.equal(staleArchive.status, "refused", "and neither is the successor archive")
+
+        assert.deepEqual(
+            await readFile(fixture.finalPath),
+            Buffer.from("a later incarnation of this generation"),
+            "the successor survives an authorization that never named it",
+        )
+        assert.ok(existsSync(fixture.recoveryPath), "with its pair intact")
+
+        // A truthful grant for the successor expires it — the binding refuses
+        // staleness, not expiry. `<gen>.verified` first, then the archive.
+        const truthful = await expiryGrant(fixture.generation, fixture.finalPath)
+        assert.equal(
+            (
+                await maintenance.performGuardedRemoval({
+                    class: "expiry-recovery-name",
+                    logRoot: root,
+                    contextDirectory,
+                    generation: fixture.generation,
+                    authorization: truthful,
+                })
+            ).status,
+            "removed",
+        )
+        assert.equal(
+            (
+                await maintenance.performGuardedRemoval({
+                    class: "archive",
+                    logRoot: root,
+                    contextDirectory,
+                    generation: fixture.generation,
+                    authorization: truthful,
+                })
+            ).status,
+            "removed",
+        )
+        assert.equal(existsSync(fixture.finalPath), false, "expiry itself is not impeded")
+    })
+
+    it("T-9 ABA: an interrupted prior expiry does not strand the archive", async () => {
+        // The failure direction the identity binding could have introduced. A
+        // prior expiry that removed `<gen>.verified` and stopped leaves the
+        // recovery name absent; absence must stay `absent` and never become a
+        // refusal, or the archive is retained forever by its own missing copy.
+        const fixture = await publishFixture("aba-absent")
+        const { maintenance, root, contextDirectory } = fixture
+        const grant = await expiryGrant(fixture.generation, fixture.finalPath)
+
+        await unlink(fixture.recoveryPath)
+        const absentCopy = await maintenance.performGuardedRemoval({
+            class: "expiry-recovery-name",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: grant,
+        })
+        assert.equal(absentCopy.status, "absent", "a copy already gone is reclassification")
+        const archive = await maintenance.performGuardedRemoval({
+            class: "archive",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: grant,
+        })
+        assert.equal(archive.status, "removed", "and expiry completes")
     })
 
     it("T-9 barrier: an object swapped in after authorization is not the authorized object", async () => {

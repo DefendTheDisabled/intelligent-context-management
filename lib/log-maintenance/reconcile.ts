@@ -20,6 +20,7 @@ import {
     readIdentity,
     sameObject,
 } from "./removal"
+import type { Identity } from "./removal"
 import type { UnresolvedStagingRecord } from "./sweep-state"
 import type { ArchiveManifest, ArchiveVerifierOptions, MaintenanceLogger } from "./types"
 
@@ -138,7 +139,20 @@ export interface ReconcileResult {
 }
 
 interface ContextArtifactIndex {
-    finals: Map<string, { path: string; manifest: ArchiveManifest | null; error: string | null }>
+    /**
+     * `identity` is captured beside the header read, so a grant derived from
+     * this entry names the object its manifest and endpoints came from rather
+     * than the pathname they were read through.
+     */
+    finals: Map<
+        string,
+        {
+            path: string
+            manifest: ArchiveManifest | null
+            error: string | null
+            identity: Identity | null
+        }
+    >
     recoveries: Map<string, { path: string; manifest: ArchiveManifest | null }>
 }
 
@@ -174,16 +188,19 @@ export async function indexContextArtifacts(
         if (parseArchiveName(entry.name) !== null) {
             const generation = entry.name.slice(0, -ARCHIVE_SUFFIX.length)
             try {
+                const manifest = (await readArchiveHeaderIndex(path)).manifest
                 finals.set(generation, {
                     path,
-                    manifest: (await readArchiveHeaderIndex(path)).manifest,
+                    manifest,
                     error: null,
+                    identity: await readIdentity(path),
                 })
             } catch (error) {
                 finals.set(generation, {
                     path,
                     manifest: null,
                     error: error instanceof Error ? error.message : String(error),
+                    identity: null,
                 })
             }
             continue
