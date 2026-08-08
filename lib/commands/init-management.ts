@@ -21,6 +21,7 @@ import type { Logger } from "../logger"
 // TUI rejection in hooks.ts handles its own notification.
 import type { CommandResult } from "./types"
 import { saveSessionState } from "../state/persistence"
+import { formatContextFigure } from "../messages/inject"
 
 export interface InitManagementContext {
     client: any
@@ -33,12 +34,18 @@ export interface InitManagementContext {
 
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
     const { state, config, logger } = ctx
+    const appendContextReadout = (message: string): string => {
+        const figure = formatContextFigure(state, config)
+        return `${message}\n${figure || "No usage reading recorded yet for this session."}`
+    }
 
     // === VALIDATION ===
 
     // Already in management phase
     if (state.contextAwareness.managementPhaseActive) {
-        const message = "init-management unavailable: already in management phase."
+        const message = appendContextReadout(
+            "init-management unavailable: already in management phase.",
+        )
         logger.info("init-management rejected — already in management phase")
         return { success: false, message }
     }
@@ -48,8 +55,9 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     // NOT an activation event. Checked BEFORE the epoch limit per §8.3 ordering. No user-directed
     // bypass: user direction overrides the agent's discretion, not the system's precondition (§8.2).
     if (!state.contextAwareness.activated) {
-        const message =
-            "init-management unavailable: no assessment checkpoint, capacity-threshold event, or Overflow-Threshold event has occurred yet."
+        const message = appendContextReadout(
+            "init-management unavailable: no assessment checkpoint, capacity-threshold event, or Overflow-Threshold event has occurred yet.",
+        )
         logger.info("init-management rejected — not activated")
         return { success: false, message }
     }
@@ -62,7 +70,9 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     if (!enrolledPolicy) {
         return {
             success: false,
-            message: "init-management unavailable: enrolled context-awareness policy is absent.",
+            message: appendContextReadout(
+                "init-management unavailable: enrolled context-awareness policy is absent.",
+            ),
         }
     }
 
@@ -86,11 +96,15 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         if (accumulationInterval === 0) {
             return {
                 success: false,
-                message: `No accumulation checkpoint is scheduled for the effective ${effectiveMode} mode.`,
+                message: appendContextReadout(
+                    `No accumulation checkpoint is scheduled for the effective ${effectiveMode} mode.`,
+                ),
             }
         }
         const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)
-        const message = `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining / 1000)}K additional tokens of accumulated work.`
+        const message = appendContextReadout(
+            `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining / 1000)}K additional tokens of accumulated work.`,
+        )
         logger.info("init-management rejected — epoch rate limit", {
             remaining,
             accumulationCounter: state.accumulationCounter,

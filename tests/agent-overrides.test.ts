@@ -1375,7 +1375,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             zero.message,
-            "No accumulation checkpoint is scheduled for the effective cyclic mode.",
+            "No accumulation checkpoint is scheduled for the effective cyclic mode.\nNo usage reading recorded yet for this session.",
         )
         assert.doesNotMatch(zero.message, /~0K/)
 
@@ -1392,7 +1392,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             nonzero.message,
-            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200K additional tokens of accumulated work.",
+            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200K additional tokens of accumulated work.\nNo usage reading recorded yet for this session.",
         )
     })
 
