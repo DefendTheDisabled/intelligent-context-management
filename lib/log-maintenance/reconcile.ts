@@ -424,7 +424,24 @@ async function ensurePairInvariant(
             await link(artifacts.finalPath, recoveryPath)
             return "restored"
         } catch (error) {
-            if (isErrno(error, "EEXIST")) return "paired"
+            if (isErrno(error, "EEXIST")) {
+                // Something took the pathname between the `lstat` above — which
+                // reported `ENOENT` — and this `link`. **`EEXIST` proves only
+                // that the name is occupied, never that this final occupies
+                // it.** Returning `paired` here asserted the exact property
+                // postcondition 1 exists to establish, and the reap downstream
+                // then proceeds on that assertion. Re-read and compare instead;
+                // on a foreign object leave it in place and report, so the next
+                // sweep observes it as a wrong-object occupant and takes the
+                // guarded repair rather than this one unlinking on a race.
+                const raced = await readIdentity(recoveryPath)
+                if (raced !== null && sameObject(raced, finalIdentity)) return "paired"
+                context.reportFailure(
+                    "pair invariant lost a race for the recovery name and the occupant is not this final — leaving it and reporting",
+                    { generation: artifacts.generation },
+                )
+                return "failed"
+            }
             context.reportFailure("pair invariant could not restore the recovery name", {
                 generation: artifacts.generation,
                 error: error instanceof Error ? error.message : String(error),
@@ -873,8 +890,20 @@ async function applyPublishedRow(
     }
 
     // Postcondition 1 runs *before* the reap, so D-15's recovery name exists
-    // throughout the window it was created to cover.
-    await ensurePairInvariant(artifacts, context)
+    // throughout the window it was created to cover — and its **result is
+    // load-bearing**. Discarding it meant the reap proceeded even when the
+    // recovery name could be neither confirmed nor repaired, destroying the
+    // redundancy in exactly the window it exists to hold. `skipped-expiry-eligible`
+    // is not a failure: that generation is past `retainDays` and step 4 is about
+    // to remove both names, so the redundancy is moot.
+    const pairing = await ensurePairInvariant(artifacts, context)
+    if (pairing === "failed") {
+        context.reportFailure(
+            "pair invariant could not be established — retaining the detached originals rather than reaping",
+            { generation: artifacts.generation },
+        )
+        return { status: "unresolved", detail: "pair invariant failed" }
+    }
 
     for (const name of artifacts.survivingOriginals) {
         const outcome = await performGuardedRemoval({

@@ -2075,6 +2075,49 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         assert.equal((await archiveNames(genuine)).length, 1)
     })
 
+    it("§5.3.7 postcondition 1: a failed pair invariant retains the originals instead of reaping", async () => {
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const keyK = keyAt(daysBefore(now, 30))
+        const keyL = keyAt(daysBefore(now, 29))
+        const body = (key: string) => Buffer.from(`{"archived":"${key}"}`)
+
+        const corpus = await makeCorpus("pair-invariant-failed")
+        await addSession(corpus, "ses_pair", [keyK, keyL], body)
+        await seedState(corpus, { activity: seedContinuousActivityClock(keyK, now) })
+        assert.equal((await sweep(corpus, { now })).summary.archived, 1)
+        const [archive] = await archiveNames(corpus)
+        const generation = archive.slice(0, -".icmsnap".length)
+
+        // A genuine recovery join — the staged bytes ARE the archived bytes —
+        // so the digest check passes and the reap gate is actually reached.
+        const staging = await corpus.maintenance.createGenerationStagingDirectory(
+            corpus.root,
+            "ses_pair",
+        )
+        await writeFile(join(staging, `${keyK}.json`), body(keyK))
+
+        // Occupy the recovery pathname with something whose identity is not a
+        // regular file, so postcondition 1 can neither confirm it nor take the
+        // guarded wrong-object repair. Its result was discarded, and the reap
+        // ran anyway — destroying the redundancy D-15 exists to hold across
+        // exactly this window.
+        const recoveryPath = join(corpus.contextDirectory, `${generation}.verified`)
+        await rm(recoveryPath, { force: true })
+        await mkdir(recoveryPath, { recursive: true })
+
+        const run = await sweep(corpus, { now })
+        assert.equal(run.summary.reaped, 0, "no reap while D-15's recovery name cannot be established")
+        assert.deepEqual(
+            await readFile(join(staging, `${keyK}.json`)),
+            body(keyK),
+            "the detached original survives the window it was meant to be protected across",
+        )
+        assert.ok(
+            run.errors.some((entry) => /pair invariant/.test(entry.message)),
+            "and the failure is reported rather than absorbed",
+        )
+    })
+
     it("§5.3 step 4 rule B: an unattributable staging survivor suppresses expiry", async () => {
         const now = new Date("2026-08-01T00:00:00.000Z")
         const lastKey = keyAt(daysBefore(now, 60))
