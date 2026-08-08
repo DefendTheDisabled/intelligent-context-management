@@ -380,16 +380,38 @@ export async function gatherGenerations(
  * object, so this rule cannot reach a published-generation recovery name —
  * expiry remains its only unlink.
  */
+/**
+ * Whether an absent recovery copy is best explained by an expiry already under
+ * way, which is the only condition §5.3.7's exception describes.
+ *
+ * **`isPastRetention` is age alone**, while actual expiry additionally requires
+ * that the generation is **not quarantined**, that **no manifest member
+ * survives unreaped**, and that the archive's **manifest is readable** (§5.3
+ * step 4). Age is therefore necessary but not sufficient, and a generation that
+ * is permanently non-expirable for one of the other reasons would otherwise sit
+ * permanently "past retention" and never have its pairing maintained at all.
+ *
+ * Quarantine is the one further conjunct available at this point in the sweep
+ * and is checked here, so a quarantined generation — which step 4 skips
+ * outright — keeps its recovery name maintained. The survivor and manifest
+ * conditions are computed later in the sweep and are deliberately **not**
+ * guessed at; the residual is that a generation held back only by those two can
+ * still miss a pairing repair for as long as it is held back. Erring that way
+ * costs a redundancy repair, never data.
+ */
+function isExpiryInProgress(
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+): boolean {
+    if (context.quarantine.has(artifacts.generation)) return false
+    return context.isPastRetention(artifacts.lastKey)
+}
+
 async function ensurePairInvariant(
     artifacts: GenerationArtifacts,
     context: ReconcileContext,
 ): Promise<"paired" | "restored" | "replaced" | "skipped-expiry-eligible" | "failed"> {
     if (artifacts.finalPath === null) return "failed"
-
-    // Exception: a generation already past `retainDays` is left alone. A missing
-    // copy there is expiry in progress, and restoring it would resurrect a name
-    // the same sweep is about to remove.
-    if (context.isPastRetention(artifacts.lastKey)) return "skipped-expiry-eligible"
 
     const recoveryPath = join(context.contextDirectory, formatRecoveryName(`${artifacts.generation}${ARCHIVE_SUFFIX}`))
     const finalIdentity = await readIdentity(artifacts.finalPath)
@@ -420,6 +442,16 @@ async function ensurePairInvariant(
             )
             return "failed"
         }
+        // **The expiry-eligible exception belongs here, below the split.**
+        // §5.3.7's rationale is specifically about an *absent* copy: "a
+        // **missing** copy there is expiry in progress, and restoring it would
+        // resurrect a name the same sweep is about to remove." Applied before
+        // the absent/wrong-object split it also suppressed postcondition 1's
+        // **wrong-object repair**, which that rationale does not cover — a
+        // foreign object sitting at the recovery name is not an expiry in
+        // progress, and leaving it there leaves exactly the condition
+        // postcondition 1 was added to repair.
+        if (isExpiryInProgress(artifacts, context)) return "skipped-expiry-eligible"
         try {
             await link(artifacts.finalPath, recoveryPath)
             return "restored"

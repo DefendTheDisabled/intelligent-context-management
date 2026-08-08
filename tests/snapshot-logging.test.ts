@@ -2141,6 +2141,47 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         )
     })
 
+    it("§5.3.7 postcondition 1: the expiry-eligible exception does not suppress wrong-object repair", async () => {
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const lastKey = keyAt(daysBefore(now, 60))
+
+        const corpus = await makeCorpus("pair-wrong-object-past-retention")
+        await addSession(corpus, "ses_f2", [lastKey])
+        await seedState(corpus, { activity: seedContinuousActivityClock(lastKey, now) })
+        assert.equal((await sweep(corpus, { now })).summary.archived, 1)
+        const [archive] = await archiveNames(corpus)
+        const generation = archive.slice(0, -".icmsnap".length)
+
+        // Hold expiry off so the repair is observable at all: an unattributable
+        // staging survivor suppresses it (rule B) without quarantining the
+        // generation, so this stays a pure test of the exception's scope.
+        const malformed = join(corpus.stagingRoot, "ses_f2")
+        await mkdir(malformed, { recursive: true })
+        await writeFile(join(malformed, `${lastKey}.json`), Buffer.from("unattributed survivor"))
+
+        // A FOREIGN REGULAR FILE at the recovery name — a wrong-object
+        // occupant, not an absent copy. This generation is 60 days old against
+        // retainDays 45, so it is "past retention", and the exception used to
+        // fire before the absent/wrong-object split and leave the occupant.
+        const recoveryPath = join(corpus.contextDirectory, `${generation}.verified`)
+        const foreign = Buffer.from("a foreign generation's bytes under this generation's name")
+        await rm(recoveryPath, { force: true })
+        await writeFile(recoveryPath, foreign)
+
+        await sweep(corpus, { now })
+        assert.equal((await archiveNames(corpus)).length, 1, "expiry stayed held off")
+        assert.deepEqual(
+            await readFile(recoveryPath),
+            await readFile(join(corpus.contextDirectory, archive)),
+            "the wrong-object occupant is replaced by a second name for this final",
+        )
+        assert.notDeepEqual(
+            await readFile(recoveryPath),
+            foreign,
+            "§5.3.7's rationale covers a MISSING copy, never a foreign one",
+        )
+    })
+
     it("§5.3 step 4 rule B: an unattributable staging survivor suppresses expiry", async () => {
         const now = new Date("2026-08-01T00:00:00.000Z")
         const lastKey = keyAt(daysBefore(now, 60))
