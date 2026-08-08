@@ -1795,6 +1795,41 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         assert.equal(absentRun.summary.expired, 0)
         assert.equal((await archiveNames(absent)).length, 1)
 
+        // (a2) absent state that CAN rebuild a qualifying clock in the same
+        // sweep — the schedule (a) alone cannot reach. `corpusThatWouldExpire`
+        // reaps its only snapshot, so the rebuild folds zero observable dates
+        // and yields a null block: (a) therefore defers because the block is
+        // null, never because the status is "absent", and a build that treats
+        // "absent" as usable passes it. Here 46 live active dates spanning the
+        // archive's own `<lastKey>` date make the fresh fold resolve that date
+        // to activityAge 45 ≥ retainDays, so a first sweep after the state file
+        // is lost would expire the archive on a clock it just invented.
+        const rebuildable = await corpusThatWouldExpire("clock-absent-rebuildable")
+        await writeFile(
+            rebuildable.maintenance.sweepStatePath(rebuildable.root),
+            JSON.stringify({}, null, 2),
+            "utf8",
+        )
+        const spanStart = Date.parse(`${lastKey.slice(0, 10)}T00:00:00.000Z`)
+        await addSession(
+            rebuildable,
+            "ses_observable",
+            Array.from({ length: 46 }, (_unused, offset) =>
+                keyAt(new Date(spanStart + offset * DAY_MS)),
+            ),
+        )
+        const rebuildableRun = await sweep(rebuildable, { now })
+        assert.equal(
+            rebuildableRun.summary.expired,
+            0,
+            "an absent clock must never authorize expiry from a same-sweep rebuild",
+        )
+        assert.deepEqual(
+            (await archiveNames(rebuildable)).filter((name) => name.startsWith("ses_expiry.")).length,
+            1,
+            "the archive whose age only a rebuilt clock could resolve is retained",
+        )
+
         // (b) truncated / unreadable
         const truncated = await corpusThatWouldExpire("clock-truncated")
         await writeFile(

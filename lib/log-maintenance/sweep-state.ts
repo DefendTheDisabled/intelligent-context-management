@@ -120,25 +120,49 @@ function parseStaging(value: unknown): StagingBlock | undefined {
 }
 
 /**
- * Tolerant load. An absent or unreadable state file is not an error: every
- * decision that consumes it recomputes eligibility from the filesystem, and the
- * activity clock's own absence defers expiry entirely rather than advancing it.
+ * How the load resolved. **`absent` and `unreadable` are different facts and
+ * must not be collapsed.** Both yield `{}` — the tolerant behaviour is correct,
+ * because every decision that consumes this file recomputes eligibility from
+ * the filesystem and the activity clock's own absence defers expiry rather than
+ * advancing it. But an absent file is the *ordinary* first sweep, while an
+ * unreadable or corrupt one means the durable half of §5.3.3 was lost while the
+ * corpus it describes was not. Returning the same value for both discarded the
+ * only signal distinguishing them, so a torn write looked exactly like a fresh
+ * install and reported nothing.
  */
-export async function loadSweepState(logRoot: string): Promise<SweepStateFile> {
+export type SweepStateLoad = "present" | "absent" | "unreadable" | "unparseable" | "not-an-object"
+
+/**
+ * Tolerant load. An absent or unreadable state file is not fatal, but the two
+ * are reported differently — see `SweepStateLoad`. `onLoad` is the diagnostic
+ * channel; the returned value is deliberately unchanged so that nothing this
+ * function reports can leak into the persisted shape via the caller's spread.
+ */
+export async function loadSweepState(
+    logRoot: string,
+    onLoad?: (status: SweepStateLoad, detail?: string) => void,
+): Promise<SweepStateFile> {
+    const report = (status: SweepStateLoad, detail?: string): SweepStateFile => {
+        onLoad?.(status, detail)
+        return {}
+    }
     let raw: string
     try {
         raw = await readFile(sweepStatePath(logRoot), "utf8")
     } catch (error) {
-        if (isErrno(error, "ENOENT")) return {}
-        return {}
+        if (isErrno(error, "ENOENT")) return report("absent")
+        return report("unreadable", error instanceof Error ? error.message : String(error))
     }
     let parsed: unknown
     try {
         parsed = JSON.parse(raw)
-    } catch {
-        return {}
+    } catch (error) {
+        return report("unparseable", error instanceof Error ? error.message : String(error))
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {}
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return report("not-an-object")
+    }
+    onLoad?.("present")
     const record = parsed as Record<string, unknown>
     const state: SweepStateFile = {}
     if (typeof record.lastCompletedAt === "string") state.lastCompletedAt = record.lastCompletedAt

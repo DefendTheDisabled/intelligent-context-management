@@ -310,7 +310,14 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
         await options.hooks?.afterPhase?.(phase)
     }
 
-    const state: SweepStateFile = await loadSweepState(logRoot)
+    // An absent state file is the ordinary first sweep and is not a failure.
+    // A file that exists but cannot be read or parsed is: the durable half of
+    // §5.3.3 was lost while the corpus it describes was not, and the resulting
+    // clock fault silently defers every expiry until it is repaired.
+    const state: SweepStateFile = await loadSweepState(logRoot, (status, detail) => {
+        if (status === "present" || status === "absent") return
+        reportFailure(`sweep state could not be read (${status}) — treating it as empty`, detail)
+    })
     const quarantine = await QuarantineRegistry.load(logRoot)
     const summary: SweepSummary = {
         ...emptySummary("skipped", "held-by-live-owner"),
@@ -476,7 +483,19 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
         // A block that failed validation is never used as a *base*, but a fold
         // over a rejected block would resurrect its values, so expiry is
         // suppressed entirely for this sweep.
-        const clockUsable = validation.status !== "invalid" && activityBlock !== null
+        //
+        // **`valid`, not merely "not invalid".** `absent` is a third status, and
+        // step 4 names it explicitly alongside unreadable and invalid: each
+        // "resolves to *no age*, and nothing expires this sweep" (C-34: absent
+        // ⇒ never expire by default). Admitting it let this sweep expire on a
+        // clock it had just invented — `priorBlock` is null, so `foldActiveDates`
+        // rebuilds from the dates *currently* observable, and a corpus holding
+        // `retainDays + 1` live active days spanning an archive's own `<lastKey>`
+        // resolves that archive to a full activity age on the first sweep after
+        // `.sweep-state.json` is lost. Bootstrap is unaffected: this sweep still
+        // writes the block below, and the next sweep validates it and may
+        // expire — which is exactly "nothing expires *this* sweep".
+        const clockUsable = validation.status === "valid" && activityBlock !== null
 
         /**
          * **The expiry predicate — a conjunction, never `max`.**
