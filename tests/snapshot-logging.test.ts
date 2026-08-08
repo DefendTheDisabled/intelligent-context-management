@@ -1,6 +1,6 @@
-import { after, before, describe, it } from "node:test"
+import { after, before, describe, it, mock } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -13,6 +13,9 @@ const originalConfigHome = process.env.XDG_CONFIG_HOME
 const originalConfigDir = process.env.OPENCODE_CONFIG_DIR
 
 let configApi: typeof import("../lib/config.js")
+let loggerApi: typeof import("../lib/logger.js")
+let hooksApi: typeof import("../lib/hooks.js")
+let stateApi: typeof import("../lib/state/state.js")
 let projectCounter = 0
 
 before(async () => {
@@ -21,6 +24,9 @@ before(async () => {
     mkdirSync(join(TEST_CONFIG_HOME, "opencode"), { recursive: true })
     mkdirSync(TEST_CONFIG_DIR, { recursive: true })
     configApi = await import("../lib/config.js")
+    loggerApi = await import("../lib/logger.js")
+    hooksApi = await import("../lib/hooks.js")
+    stateApi = await import("../lib/state/state.js")
 })
 
 after(() => {
@@ -173,5 +179,143 @@ describe("CP-044 step 1 — snapshot config", () => {
         first.snapshotRetention.retainDays = 90
         assert.equal(config.snapshotRetention.retainDays, 45)
         assert.equal(second.snapshotRetention.retainDays, 45)
+    })
+})
+
+function dailyLogPath(date: string, sessionId: string): string {
+    return join(
+        TEST_CONFIG_HOME,
+        "opencode",
+        "logs",
+        "icm",
+        "daily",
+        date,
+        `${date}_${sessionId}.log`,
+    )
+}
+
+function contextSessionDir(sessionId: string): string {
+    return join(TEST_CONFIG_HOME, "opencode", "logs", "icm", "context", sessionId)
+}
+
+function sampleMessages(): any[] {
+    return [
+        {
+            info: {
+                id: "message-id",
+                sessionID: "session-id",
+                role: "user",
+                time: { created: 1 },
+            },
+            parts: [{ type: "text", text: "snapshot body" }],
+        },
+    ]
+}
+
+describe("CP-044 step 2 — independent snapshot gate", () => {
+    it("T-1: snapshots off suppresses snapshots without changing enabled daily-log bytes", async () => {
+        loggerApi.__resetSessionLogState()
+        const date = "2026-08-08"
+        mock.timers.enable({
+            apis: ["Date"],
+            now: new Date(`${date}T12:34:56.789Z`).getTime(),
+        })
+        try {
+            const off = new loggerApi.Logger(true, "off").forSession("ses_t1_off")
+            const all = new loggerApi.Logger(true, "all").forSession("ses_t1_all")
+            off.info("byte-identical daily line")
+            all.info("byte-identical daily line")
+            await off.saveContext("ses_t1_off", sampleMessages())
+            await all.saveContext("ses_t1_all", sampleMessages())
+        } finally {
+            mock.timers.reset()
+        }
+        await loggerApi.flushLogs()
+
+        assert.equal(
+            readFileSync(dailyLogPath(date, "ses_t1_off"), "utf8"),
+            readFileSync(dailyLogPath(date, "ses_t1_all"), "utf8"),
+            "snapshot mode does not alter daily-log content",
+        )
+        assert.equal(existsSync(contextSessionDir("ses_t1_off")), false)
+        assert.equal(existsSync(contextSessionDir("ses_t1_all")), true)
+    })
+
+    it("T-2: one-argument Logger(false) disables both daily and snapshot streams", async () => {
+        loggerApi.__resetSessionLogState()
+        const logger = new loggerApi.Logger(false).forSession("ses_t2")
+        logger.info("must not be written")
+        await logger.saveContext("ses_t2", sampleMessages())
+        await loggerApi.flushLogs()
+
+        assert.equal(logger.enabled, false)
+        assert.equal(logger.snapshotMode, "off")
+        assert.equal(existsSync(contextSessionDir("ses_t2")), false)
+        assert.equal(
+            existsSync(dailyLogPath(new Date().toISOString().slice(0, 10), "ses_t2")),
+            false,
+        )
+    })
+
+    it("T-3: debug false with snapshots all writes snapshots but no daily log", async () => {
+        loggerApi.__resetSessionLogState()
+        const logger = new loggerApi.Logger(false, "all").forSession("ses_t3")
+        logger.info("daily stream stays disabled")
+        await logger.saveContext("ses_t3", sampleMessages())
+        await loggerApi.flushLogs()
+
+        assert.equal(existsSync(contextSessionDir("ses_t3")), true)
+        assert.equal(
+            existsSync(dailyLogPath(new Date().toISOString().slice(0, 10), "ses_t3")),
+            false,
+        )
+    })
+
+    it("C-23: management-mode decision table samples every tracked event before insertion", () => {
+        const decide = (
+            mutate?: (state: ReturnType<typeof stateApi.createSessionState>) => void,
+        ) => {
+            const state = stateApi.createSessionState()
+            mutate?.(state)
+            return hooksApi.shouldSaveContextSnapshot("management", state)
+        }
+
+        assert.equal(
+            hooksApi.shouldSaveContextSnapshot("off", stateApi.createSessionState()),
+            false,
+        )
+        assert.equal(hooksApi.shouldSaveContextSnapshot("all", stateApi.createSessionState()), true)
+        assert.equal(decide(), false)
+        assert.equal(
+            decide((state) => {
+                state.contextAwareness.managementPhaseActive = true
+            }),
+            true,
+        )
+        assert.equal(
+            decide((state) => {
+                state.managementPhaseEntryThisStep = true
+            }),
+            true,
+        )
+        assert.equal(
+            decide((state) => {
+                state.assessmentCheckpointActive = true
+            }),
+            true,
+        )
+        assert.equal(
+            decide((state) => {
+                state.assessmentCompletePending = true
+            }),
+            true,
+            "the closure step is retained before insertion consumes its pending notice",
+        )
+        assert.equal(
+            decide((state) => {
+                state.overflowEventThisStep = true
+            }),
+            true,
+        )
     })
 })

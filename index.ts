@@ -44,7 +44,7 @@ const plugin: Plugin = (async (ctx) => {
         return {}
     }
 
-    const logger = new Logger(config.debug)
+    const logger = new Logger(config.debug, config.snapshots)
     const pluginDir = dirname(fileURLToPath(import.meta.url))
     const cliPath = join(pluginDir, "lib", "cli.js")
     const shimDir = join(pluginDir, "..", "bin")

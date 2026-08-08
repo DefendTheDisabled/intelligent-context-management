@@ -76,9 +76,14 @@ export class Logger {
     private sessionId?: string
     private startDate?: string
     public enabled: boolean
+    public snapshotMode: "off" | "management" | "all"
 
-    constructor(enabled: boolean) {
+    constructor(
+        enabled: boolean,
+        snapshotMode: "off" | "management" | "all" = enabled ? "all" : "off",
+    ) {
         this.enabled = enabled
+        this.snapshotMode = snapshotMode
         const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
         this.logDir = join(configHome, "opencode", "logs", "icm")
     }
@@ -98,7 +103,7 @@ export class Logger {
             startDate = new Date().toISOString().split("T")[0]
             sessionStartDates.set(sessionId, startDate)
         }
-        const scoped = new Logger(this.enabled)
+        const scoped = new Logger(this.enabled, this.snapshotMode)
         scoped.logDir = this.logDir
         scoped.sessionId = sessionId
         scoped.startDate = startDate
@@ -219,7 +224,7 @@ export class Logger {
      * Strips unnecessary metadata from messages for cleaner debug logs.
      *
      * Removed:
-     * - All IDs (id, sessionID, messageID, parentID, callID on parts)
+     * - All message IDs (id, sessionID, messageID, parentID)
      * - summary, path, cost, model, agent, mode, finish, providerID, modelID
      * - step-start and step-finish parts entirely
      * - snapshot fields
@@ -301,7 +306,7 @@ export class Logger {
     }
 
     async saveContext(sessionId: string, messages: any[]) {
-        if (!this.enabled) return
+        if (this.snapshotMode === "off") return
 
         try {
             const contextDir = join(this.logDir, "context", sessionId)
