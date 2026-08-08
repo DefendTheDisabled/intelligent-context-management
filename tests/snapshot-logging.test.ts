@@ -25,7 +25,7 @@ import {
     utimes,
     writeFile,
 } from "node:fs/promises"
-import { spawnSync } from "node:child_process"
+import { fork, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { Transform } from "node:stream"
 import { brotliCompressSync } from "node:zlib"
@@ -4644,5 +4644,874 @@ describe("CP-044 step 8 — interior keys, trigger barrier, and the backdating d
             "an old-but-plausible backdated key is NOT detected — the design reports what it can",
         )
         assert.equal((await archives(honest)).length, 1, "it archives by the ordinary path")
+    })
+})
+
+describe("CP-044 step 8 — installer, root, producer, and full-lifecycle grammar", () => {
+    type Maintenance = typeof import("../lib/log-maintenance.js")
+
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const NOW = new Date("2026-08-01T00:00:00.000Z")
+    let iCounter = 0
+
+    function continuousClock(lastKey: string, now: Date) {
+        const start = Date.parse(`${lastKey.slice(0, 10)}T00:00:00.000Z`)
+        const end = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`)
+        const log: { date: string; day: number }[] = []
+        for (let stamp = start; stamp <= end; stamp += DAY_MS) {
+            log.push({ date: new Date(stamp).toISOString().slice(0, 10), day: log.length + 1 })
+        }
+        return {
+            activityDay: log.length,
+            lastObservedDate: log[log.length - 1].date,
+            floorDay: log[0].day,
+            log,
+        }
+    }
+
+    interface Bench {
+        maintenance: Maintenance
+        root: string
+        contextDirectory: string
+    }
+
+    async function bench(label: string): Promise<Bench> {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `inst-${++iCounter}-${label}`)
+        const contextDirectory = join(root, "context")
+        await mkdir(contextDirectory, { recursive: true })
+        return { maintenance, root, contextDirectory }
+    }
+
+    function keyFor(daysBefore: number, base = NOW): string {
+        return logPathsApi.formatSnapshotKey(new Date(base.getTime() - daysBefore * DAY_MS))
+    }
+
+    async function run(b: Bench, options: { now?: Date } = {}) {
+        const channel: string[] = []
+        const summary = await b.maintenance.runMaintenanceSweep({
+            logger: { info: () => {}, error: () => {} },
+            logRoot: b.root,
+            retention: { plainDays: 14, retainDays: 45, sweepIntervalHours: 0, sessionCapGiB: 0 },
+            clock: () => options.now ?? NOW,
+            channel: (line) => channel.push(line),
+            scheduleHeartbeat: false,
+        })
+        return { summary, channel }
+    }
+
+    async function archives(b: Bench): Promise<string[]> {
+        return (await readdir(b.contextDirectory))
+            .filter((name) => logPathsApi.parseArchiveName(name) !== null)
+            .sort()
+    }
+
+    it("T-19: an install failure is non-fatal — the sweep still succeeds, logged exactly once", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        // Occupy the install path with a FILE so its mkdir cannot succeed. This
+        // is the only installArchiveReader call in the suite, so the per-process
+        // memo is exercised exactly once.
+        const readerDirectory = join(logPathsApi.resolveIcmLogRoot(), "archive-reader")
+        await rm(readerDirectory, { recursive: true, force: true })
+        await writeFile(readerDirectory, Buffer.from("not a directory"))
+
+        const errors: { message: string; data?: unknown }[] = []
+        const result = await maintenance.installArchiveReader({
+            info: () => {},
+            error: (message: string, data?: unknown) => errors.push({ message, data }),
+        } as any)
+
+        assert.equal(errors.length, 1, "install failure is logged exactly once")
+        assert.match(errors[0].message, /archive reader install failed/)
+        for (const action of Object.values(result.actions)) assert.equal(action, "failed")
+
+        // The archives are the artifact; the reader is a convenience. A sweep
+        // still succeeds.
+        const b = await bench("install-failure")
+        const directory = join(b.contextDirectory, "ses_install")
+        await mkdir(directory, { recursive: true })
+        await writeFile(join(directory, `${keyFor(30)}.json`), Buffer.from("payload"))
+        const swept = await run(b)
+        assert.equal(swept.summary.status, "swept")
+        assert.equal(swept.summary.archived, 1)
+        await rm(readerDirectory, { force: true })
+    })
+
+    it("T-43: the installer is not gated on `snapshots` and is ordered before the sweeper", async () => {
+        // C-21 and C-13's composition is a source-level contract: the install
+        // runs at initialization, is not gated on `snapshots`, and the sweeper is
+        // chained onto its promise so an archive is never created without a
+        // reader beside it.
+        const indexSource = await readFile(
+            fileURLToPath(new URL("../index.ts", import.meta.url)),
+            "utf8",
+        )
+        const chain = /void installArchiveReader\(logger\)\s*\.then\(\s*\(\)\s*=>\s*\n?\s*runMaintenanceSweep\(/
+        assert.ok(chain.test(indexSource), "the sweeper is chained after the installer")
+        assert.ok(
+            /\.catch\(\(error: unknown\) =>/.test(indexSource),
+            "and wrapped so a rejection cannot become an unhandled rejection",
+        )
+        const installIndex = indexSource.indexOf("installArchiveReader(logger)")
+        const sweepIndex = indexSource.indexOf("runMaintenanceSweep({")
+        assert.ok(installIndex > 0 && sweepIndex > installIndex, "install precedes the sweep")
+        // Neither is gated on `snapshots`: the trigger is the existence of a
+        // reader-needing corpus, not the decision to keep writing to it.
+        const chainText = indexSource.slice(installIndex - 400, sweepIndex)
+        assert.equal(/config\.snapshots/.test(chainText), false)
+
+        // And the shipped files themselves install as a pair.
+        const maintenance = await import("../lib/log-maintenance.js")
+        const target = join(TEST_ROOT, `inst-${++iCounter}-reader-pair`)
+        const actions = await maintenance.syncArchiveReaderFiles(target)
+        assert.deepEqual(Object.keys(actions).sort(), ["README.md", "read-archive.mjs"])
+        for (const action of Object.values(actions)) assert.equal(action, "installed")
+    })
+
+    it("T-56: both Logger and the sweeper resolve the identical root", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const resolved = logPathsApi.resolveIcmLogRoot()
+
+        // The sweeper, given no explicit root, resolves through the same C-22
+        // authority a recursive deleter must not diverge from.
+        const summary = await maintenance.runMaintenanceSweep({
+            logger: { info: () => {}, error: () => {} },
+            retention: { plainDays: 14, retainDays: 45, sweepIntervalHours: 0, sessionCapGiB: 0 },
+            clock: () => NOW,
+            channel: () => {},
+            scheduleHeartbeat: false,
+        })
+        assert.equal(summary.status, "swept")
+        assert.ok(
+            existsSync(maintenance.sweepStatePath(resolved)),
+            "the sweeper wrote its durable state at the resolved root",
+        )
+
+        // The Logger side resolves the same path, and resolution is stable.
+        assert.equal(logPathsApi.resolveIcmLogRoot(), resolved)
+        const logger = new loggerApi.Logger(true)
+        assert.ok(
+            realpathSync.native(resolved).length > 0,
+            "the root exists and is canonical before either consumer uses it",
+        )
+        logger.info("T-56 probe")
+        await loggerApi.flushLogs()
+        assert.ok(existsSync(join(resolved, "daily")), "and the Logger writes beneath it")
+    })
+
+    it("T-57 positive: a producer-created final has no live writer, so detach is sound", async () => {
+        const b = await bench("open-handle")
+        const sessionId = "ses_handle"
+        const directory = join(b.contextDirectory, sessionId)
+        await mkdir(directory, { recursive: true })
+        await writeFile(join(directory, `${keyFor(30)}.json`), Buffer.from("already published"))
+
+        // While the `.part` handle is open, the sweeper must not select it.
+        const key = keyFor(29)
+        const partPath = join(directory, `${key}.${randomUUID()}.part`)
+        const handle = await open(partPath, "w")
+        await handle.write(Buffer.from("COMPLETE BYTES WRITTEN THROUGH THE OPEN HANDLE"))
+
+        const whileOpen = await b.maintenance.scanSnapshotSession({
+            logRoot: b.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: 0,
+            now: NOW,
+        })
+        assert.equal(
+            whileOpen.entries.some((entry) => entry.name.endsWith(".part")),
+            false,
+            "no temporary form is ever selected",
+        )
+        assert.equal(whileOpen.entries.length, 1)
+
+        // Close, then publish by link — never rename. No final handle is ever
+        // manually opened: the property under test is that a producer-created
+        // final has no producer-owned live writer.
+        await handle.close()
+        await link(partPath, join(directory, `${key}.json`))
+        await unlink(partPath)
+
+        await run(b)
+        const produced = await archives(b)
+        assert.equal(produced.length, 1)
+        const frames = new Map<string, Buffer>()
+        for await (const frame of b.maintenance.decodeSnapshotArchive(
+            join(b.contextDirectory, produced[0]),
+        )) {
+            frames.set(frame.name, frame.content)
+        }
+        assert.equal(
+            frames.get(`${key}.json`)?.toString(),
+            "COMPLETE BYTES WRITTEN THROUGH THE OPEN HANDLE",
+            "the archive holds the complete bytes",
+        )
+    })
+
+    it("T-59 archives-normally: the snapshot surviving an EEXIST skip archives normally", async () => {
+        const b = await bench("eexist-skip")
+        const sessionId = "ses_skip"
+        const directory = join(b.contextDirectory, sessionId)
+        await mkdir(directory, { recursive: true })
+
+        // Two producers at an identical injected millisecond, each writing and
+        // closing its own `.part`.
+        const key = keyFor(30)
+        const finalPath = join(directory, `${key}.json`)
+        const firstPart = join(directory, `${key}.${randomUUID()}.part`)
+        const secondPart = join(directory, `${key}.${randomUUID()}.part`)
+        await writeFile(firstPart, Buffer.from("FIRST PUBLISHED"))
+        await writeFile(secondPart, Buffer.from("SECOND, MUST SKIP"))
+        await link(firstPart, finalPath)
+        await unlink(firstPart)
+
+        // The second publication takes the EEXIST skip: it unlinks its own temp,
+        // reports once, and writes no final. Skipping is strictly safer than
+        // overwriting, which is what today's producer would have done.
+        await assert.rejects(() => link(secondPart, finalPath), (error: any) => error.code === "EEXIST")
+        await unlink(secondPart)
+
+        assert.equal(await readFile(finalPath, "utf8"), "FIRST PUBLISHED", "the first survives")
+        assert.equal(
+            (await readdir(directory)).filter((name) => name.endsWith(".part")).length,
+            0,
+            "and the skip leaves no .part behind",
+        )
+
+        await run(b)
+        const produced = await archives(b)
+        assert.equal(produced.length, 1, "the surviving snapshot then archives normally")
+        const frames = new Map<string, Buffer>()
+        for await (const frame of b.maintenance.decodeSnapshotArchive(
+            join(b.contextDirectory, produced[0]),
+        )) {
+            frames.set(frame.name, frame.content)
+        }
+        assert.equal(frames.get(`${key}.json`)?.toString(), "FIRST PUBLISHED")
+    })
+
+    it("T-60: the single form is selected, archived, and expired across the whole lifecycle", async () => {
+        const b = await bench("grammar-lifecycle")
+        const sessionId = "ses_grammar"
+        const directory = join(b.contextDirectory, sessionId)
+        await mkdir(directory, { recursive: true })
+
+        // Same-day and same-second neighbours that must sort chronologically
+        // under plain lexical comparison of the fixed-width 24-character stem.
+        const base = Date.parse("2026-06-10T08:15:30.000Z")
+        const keys = [
+            logPathsApi.formatSnapshotKey(new Date(base)),
+            logPathsApi.formatSnapshotKey(new Date(base + 1)),
+            logPathsApi.formatSnapshotKey(new Date(base + 999)),
+            logPathsApi.formatSnapshotKey(new Date(base + 3600_000)),
+        ]
+        for (const key of keys) await writeFile(join(directory, `${key}.json`), Buffer.from(key))
+
+        // Malformed stems, wrong-width stems, and every temporary form must be
+        // excluded from selection.
+        const rejected = [
+            "2026-06-10T08-15-30-0Z.json",
+            "2026-06-10T08-15-30-000.json",
+            "not-a-timestamp.json",
+            `${keys[0]}.json.bak`,
+            `${keys[0]}.${randomUUID()}.part`,
+        ]
+        for (const name of rejected) await writeFile(join(directory, name), Buffer.from("reject"))
+
+        const scan = await b.maintenance.scanSnapshotSession({
+            logRoot: b.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: 0,
+            now: NOW,
+        })
+        assert.deepEqual(
+            scan.entries.map((entry) => entry.name),
+            keys.map((key) => `${key}.json`),
+            "selection accepts exactly the single form, in plain lexical order",
+        )
+
+        await run(b)
+        const produced = await archives(b)
+        assert.equal(produced.length, 1)
+        const bounds = logPathsApi.parseArchiveName(produced[0])!
+        assert.equal(bounds.firstKey, keys[0])
+        assert.equal(bounds.lastKey, keys[keys.length - 1])
+        const frameNames: string[] = []
+        for await (const frame of b.maintenance.decodeSnapshotArchive(
+            join(b.contextDirectory, produced[0]),
+        )) {
+            frameNames.push(frame.name)
+        }
+        assert.deepEqual(frameNames, keys.map((key) => `${key}.json`), "frames keep that order")
+        for (const name of rejected) {
+            assert.ok(existsSync(join(directory, name)), `${name} was never selected or removed`)
+        }
+
+        // ...and expired, on the generation's own <lastKey>.
+        const past = new Date(logPathsApi.snapshotKeyToInstantMs(keys[3]) + 46 * DAY_MS)
+        await writeFile(
+            b.maintenance.sweepStatePath(b.root),
+            JSON.stringify({ activity: continuousClock(keys[3], past) }, null, 2),
+            "utf8",
+        )
+        const expiry = await run(b, { now: past })
+        assert.equal(expiry.summary.expired, 1)
+        assert.deepEqual(await archives(b), [])
+    })
+})
+
+describe("CP-044 step 8 — extraction confinement and the header index", () => {
+    const DAY_MS = 24 * 60 * 60 * 1000
+    const NOW = new Date("2026-08-01T00:00:00.000Z")
+    let xCounter = 0
+
+    const sha = (buffer: Buffer) => createHash("sha256").update(buffer).digest("hex")
+
+    function manifestDigest(files: { name: string; bytes: number; sha256: string }[]): string {
+        const hash = createHash("sha256")
+        for (const file of files) hash.update(`${file.name}\t${file.bytes}\t${file.sha256}\n`, "utf8")
+        return hash.digest("hex")
+    }
+
+    /**
+     * Build a container by hand so the payload can carry a frame name the header
+     * does not. The header index is validated on read, so a hostile name must be
+     * planted in the payload to reach the frame parser at all.
+     */
+    async function craftArchive(
+        path: string,
+        sessionId: string,
+        headerNames: readonly string[],
+        payloadFrames: readonly { name: string; content: Buffer }[],
+    ): Promise<void> {
+        const types = await import("../lib/log-maintenance/types.js")
+        const files = headerNames.map((name) => {
+            const content = Buffer.from(`body ${name}`)
+            return { name, bytes: content.length, sha256: sha(content) }
+        })
+        const header = {
+            sessionId,
+            count: files.length,
+            firstKey: logPathsApi.parseSnapshotName(files[0].name),
+            lastKey: logPathsApi.parseSnapshotName(files[files.length - 1].name),
+            rawBytes: files.reduce((total, file) => total + file.bytes, 0),
+            manifestSha256: manifestDigest(files),
+            files,
+        }
+        const headerBytes = Buffer.from(JSON.stringify(header), "utf8")
+        const prefix = Buffer.alloc(types.CONTAINER_PREFIX_BYTES)
+        prefix.write(types.ARCHIVE_MAGIC, 0, "latin1")
+        prefix.writeUInt8(types.ARCHIVE_VERSION, 4)
+        prefix.writeUInt32BE(headerBytes.length, 5)
+
+        const parts: Buffer[] = []
+        for (const frame of payloadFrames) {
+            parts.push(
+                Buffer.from(
+                    `\n===ICM-SNAPSHOT ${frame.name} ${frame.content.length} ${sha(frame.content)}===\n`,
+                    "latin1",
+                ),
+            )
+            parts.push(frame.content)
+        }
+        const payload = brotliCompressSync(Buffer.concat(parts))
+        await writeFile(path, Buffer.concat([prefix, headerBytes, types.PAYLOAD_MARKER, payload]))
+    }
+
+    it("T-45: hostile frame names are refused and extraction stays inside outDir", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `extract-${++xCounter}`)
+        await mkdir(root, { recursive: true })
+        const good = "2026-06-01T00-00-00-000Z.json"
+        const alsoGood = "2026-06-01T01-00-00-000Z.json"
+
+        const hostile: { label: string; frames: { name: string; content: Buffer }[] }[] = [
+            {
+                label: "parent traversal",
+                frames: [{ name: "..\\outside", content: Buffer.from("escape") }],
+            },
+            {
+                label: "posix traversal",
+                frames: [{ name: "../outside", content: Buffer.from("escape") }],
+            },
+            {
+                label: "absolute path",
+                frames: [{ name: "C:\\evil.json", content: Buffer.from("escape") }],
+            },
+            {
+                label: "duplicate frame names",
+                frames: [
+                    { name: good, content: Buffer.from(`body ${good}`) },
+                    { name: good, content: Buffer.from("second copy") },
+                ],
+            },
+        ]
+
+        for (const testCase of hostile) {
+            const path = join(root, `crafted-${testCase.label.replace(/\W+/g, "-")}.icmsnap`)
+            await craftArchive(path, "ses_craft", [good, alsoGood], testCase.frames)
+            await assert.rejects(
+                async () => {
+                    for await (const _frame of maintenance.decodeSnapshotArchive(path)) {
+                        // Draining is the point: the parser must refuse.
+                    }
+                },
+                (error: unknown) =>
+                    error instanceof maintenance.SnapshotArchiveError &&
+                    /not an accepted snapshot|Duplicate frame name|Malformed frame/.test(
+                        (error as Error).message,
+                    ),
+                `${testCase.label} is refused`,
+            )
+        }
+
+        // Every extracted path resolves inside outDir for a legitimate archive.
+        const readerDirectory = join(root, "reader")
+        await maintenance.syncArchiveReaderFiles(readerDirectory)
+        const contextDirectory = join(root, "context")
+        const sessionId = "ses_extract"
+        await mkdir(join(contextDirectory, sessionId), { recursive: true })
+        const staging = await maintenance.createGenerationStagingDirectory(root, sessionId)
+        for (const name of [good, alsoGood]) {
+            await writeFile(join(staging, name), Buffer.from(`body ${name}`))
+        }
+        const published = await maintenance.archiveDetachedGeneration({
+            logRoot: root,
+            contextDirectory,
+            stagingDirectory: staging,
+            sessionId,
+            logger: { info: () => {}, error: () => {} },
+        })
+        if (published.status === "failed") assert.fail(published.error)
+
+        const outDir = join(root, "out")
+        const extract = spawnSync(
+            process.execPath,
+            [join(readerDirectory, "read-archive.mjs"), "extract", published.finalPath, outDir],
+            { encoding: "utf8" },
+        )
+        assert.equal(extract.status, 0, `${extract.stdout ?? ""}${extract.stderr ?? ""}`)
+        const extracted = await readdir(outDir, { recursive: true, withFileTypes: true })
+        for (const entry of extracted) {
+            if (!entry.isFile()) continue
+            const resolved = realpathSync.native(join(entry.parentPath ?? outDir, entry.name))
+            assert.ok(
+                resolved.toLowerCase().startsWith(realpathSync.native(outDir).toLowerCase()),
+                `${resolved} resolves inside outDir`,
+            )
+        }
+
+        // lstat-based refusal of a symlink encountered in the sweep input.
+        try {
+            const linkName = "2026-06-01T02-00-00-000Z.json"
+            await symlink(published.finalPath, join(contextDirectory, sessionId, linkName))
+            await assert.rejects(
+                () =>
+                    maintenance.scanSnapshotSession({
+                        logRoot: root,
+                        sessionId,
+                        plainDays: 14,
+                        sessionCapGiB: 0,
+                        now: NOW,
+                    }),
+                /non-regular snapshot entry|linked|reparse/,
+                "a symlink in the sweep input is refused via lstat",
+            )
+        } catch (error) {
+            assert.equal((error as NodeJS.ErrnoException).code, "EPERM")
+        }
+    })
+
+    it("T-18: cross-archive search reports only matches and never decompresses an excluded archive", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `search-${++xCounter}`)
+        const contextDirectory = join(root, "context")
+        await mkdir(contextDirectory, { recursive: true })
+        const readerDirectory = join(root, "reader")
+        await maintenance.syncArchiveReaderFiles(readerDirectory)
+
+        async function publish(sessionId: string, month: string, body: string) {
+            await mkdir(join(contextDirectory, sessionId), { recursive: true })
+            const staging = await maintenance.createGenerationStagingDirectory(root, sessionId)
+            for (const hour of ["00", "01"]) {
+                await writeFile(
+                    join(staging, `2026-${month}-05T${hour}-00-00-000Z.json`),
+                    Buffer.from(body),
+                )
+            }
+            const result = await maintenance.archiveDetachedGeneration({
+                logRoot: root,
+                contextDirectory,
+                stagingDirectory: staging,
+                sessionId,
+                logger: { info: () => {}, error: () => {} },
+            })
+            if (result.status === "failed") assert.fail(result.error)
+            return result
+        }
+
+        const june = await publish("ses_june", "06", '{"note":"NEEDLE in june"}')
+        await publish("ses_july", "07", '{"note":"NEEDLE in july"}')
+        await publish("ses_aug", "08", '{"note":"nothing here"}')
+
+        const readerPath = join(readerDirectory, "read-archive.mjs")
+        const search = (args: string[]) =>
+            spawnSync(process.execPath, [readerPath, "search", ...args], { encoding: "utf8" })
+
+        const all = search(["NEEDLE", "--root", contextDirectory])
+        assert.equal(all.status, 0, `${all.stdout}${all.stderr}`)
+        assert.match(all.stdout, /ses_june/)
+        assert.match(all.stdout, /ses_july/)
+        assert.equal(/ses_aug/.test(all.stdout), false, "only the two matching sessions report")
+
+        // Corrupt June's PAYLOAD while leaving its header index intact. If the
+        // reader decompressed an out-of-range archive, this would fail — which is
+        // the header index's entire justification.
+        const { payloadOffset } = await maintenance.readArchiveHeaderIndex(june.finalPath)
+        const bytes = await readFile(june.finalPath)
+        bytes.fill(0xff, payloadOffset)
+        await unlink(june.finalPath)
+        await unlink(june.recoveryPath)
+        await writeFile(june.finalPath, bytes)
+
+        // The corruption is genuine.
+        await assert.rejects(async () => {
+            for await (const _frame of maintenance.decodeSnapshotArchive(june.finalPath)) {
+                // drain
+            }
+        }, "June's payload no longer decompresses")
+
+        const ranged = search(["NEEDLE", "--since", "2026-07-01", "--root", contextDirectory])
+        assert.equal(
+            ranged.status,
+            0,
+            `the excluded archive's payload was never decompressed: ${ranged.stdout}${ranged.stderr}`,
+        )
+        assert.match(ranged.stdout, /ses_july/)
+        assert.equal(/ses_june/.test(ranged.stdout), false, "June is excluded by its header bounds")
+    })
+})
+
+describe("CP-044 step 8 — cross-process mechanism (real O_EXCL, real handles, real death)", () => {
+    type Maintenance = typeof import("../lib/log-maintenance.js")
+
+    const MINUTE_MS = 60 * 1000
+    let xpCounter = 0
+    let childScript = ""
+
+    // Determinism comes from parent-controlled IPC barriers, not sleeps or
+    // scheduler luck: children block on a barrier message and the parent
+    // releases them in the exact order under test.
+    before(async () => {
+        const moduleUrl = new URL("../lib/log-maintenance.ts", import.meta.url).href
+        childScript = join(TEST_ROOT, "sweep-lock-child.mts")
+        await writeFile(
+            childScript,
+            [
+                `import { acquireSweepLock } from ${JSON.stringify(moduleUrl)}`,
+                `const logRoot = process.argv[2]`,
+                `let held: any = null`,
+                `process.on("message", async (raw: any) => {`,
+                `    if (raw?.go) {`,
+                `        const result = await acquireSweepLock({`,
+                `            logRoot,`,
+                `            sweepIntervalHours: 0,`,
+                `            clock: () => new Date(),`,
+                `            scheduleHeartbeat: false,`,
+                `        })`,
+                `        held = result.status === "acquired" ? result.lock : null`,
+                `        process.send?.({ acquired: held !== null })`,
+                `    } else if (raw?.release) {`,
+                `        if (held) await held.release()`,
+                `        held = null`,
+                `        process.send?.({ released: true })`,
+                `    } else if (raw?.exit) {`,
+                `        process.exit(0)`,
+                `    }`,
+                `})`,
+                `process.send?.({ ready: true })`,
+                ``,
+            ].join("\n"),
+            "utf8",
+        )
+    })
+
+    async function childRoot(label: string): Promise<{ maintenance: Maintenance; root: string }> {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `xproc-${++xpCounter}-${label}`)
+        await mkdir(join(root, "context"), { recursive: true })
+        return { maintenance, root }
+    }
+
+    function spawnChild(root: string) {
+        return fork(childScript, [root], { execArgv: ["--import", "tsx"] })
+    }
+
+    function waitFor(child: ReturnType<typeof fork>, key: string, timeoutMs = 30_000): Promise<any> {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(
+                () => reject(new Error(`timed out waiting for "${key}" from pid ${child.pid}`)),
+                timeoutMs,
+            )
+            const onMessage = (message: any) => {
+                if (message !== null && typeof message === "object" && key in message) {
+                    clearTimeout(timer)
+                    child.off("message", onMessage)
+                    resolve(message)
+                }
+            }
+            child.on("message", onMessage)
+        })
+    }
+
+    it("T-39: real O_EXCL admits exactly one of two children released together", async () => {
+        const { maintenance, root } = await childRoot("o-excl")
+        const first = spawnChild(root)
+        const second = spawnChild(root)
+        try {
+            await Promise.all([waitFor(first, "ready"), waitFor(second, "ready")])
+
+            // Release both on the barrier, then collect both outcomes.
+            const outcomes = Promise.all([
+                waitFor(first, "acquired"),
+                waitFor(second, "acquired"),
+            ])
+            first.send({ go: true })
+            second.send({ go: true })
+            const [a, b] = await outcomes
+            assert.equal(
+                [a.acquired, b.acquired].filter(Boolean).length,
+                1,
+                "exactly one child acquires through a real create-exclusive syscall",
+            )
+            assert.ok(existsSync(maintenance.sweepLockPath(root)))
+
+            // The loser retries after the winner releases.
+            const winner = a.acquired ? first : second
+            const loser = a.acquired ? second : first
+            const released = waitFor(winner, "released")
+            winner.send({ release: true })
+            await released
+            assert.equal(existsSync(maintenance.sweepLockPath(root)), false)
+
+            const retry = waitFor(loser, "acquired")
+            loser.send({ go: true })
+            assert.equal((await retry).acquired, true, "the loser then acquires")
+            const loserReleased = waitFor(loser, "released")
+            loser.send({ release: true })
+            await loserReleased
+        } finally {
+            first.kill("SIGKILL")
+            second.kill("SIGKILL")
+        }
+    })
+
+    it("T-40: a killed owner, a stale takeover, and the residual that costs only work", async () => {
+        const { maintenance, root } = await childRoot("aba")
+        const lockPath = maintenance.sweepLockPath(root)
+
+        // Child A acquires and is SIGKILLed without releasing. Real process
+        // death, so the OS - not our code - drops its handle.
+        const doomed = spawnChild(root)
+        await waitFor(doomed, "ready")
+        const acquired = waitFor(doomed, "acquired")
+        doomed.send({ go: true })
+        assert.equal((await acquired).acquired, true)
+        const owner = JSON.parse(await readFile(lockPath, "utf8"))
+        assert.equal(owner.pid, doomed.pid)
+        const exited = new Promise((resolve) => doomed.on("exit", resolve))
+        doomed.kill("SIGKILL")
+        await exited
+        assert.ok(existsSync(lockPath), "the lock survives its killed owner")
+
+        // Aged past stale via an injected clock, the successor takes over and
+        // names the prior owner. This is an economy-only stale-lease decision,
+        // not proof that the owner is dead.
+        const later = new Date(Date.now() + 20 * MINUTE_MS)
+        const takeovers: { pid: number; host: string }[] = []
+        const successor = await maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 0,
+            clock: () => later,
+            scheduleHeartbeat: false,
+            onTakeover: (prior) => takeovers.push(prior),
+        })
+        assert.equal(successor.status, "acquired")
+        if (successor.status !== "acquired") assert.fail("stale takeover must succeed")
+        assert.equal(takeovers.length, 1)
+        assert.equal(takeovers[0].pid, doomed.pid)
+
+        // A third arrival sees a fresh heartbeat and is refused.
+        const third = await maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 0,
+            clock: () => later,
+            scheduleHeartbeat: false,
+        })
+        assert.equal(third.status, "not-acquired")
+        await successor.lock.release()
+    })
+
+    it("T-40: the handle-bound heartbeat and the unconditional release, stated honestly", async () => {
+        const { maintenance, root } = await childRoot("resumption")
+        const lockPath = maintenance.sweepLockPath(root)
+        const t0 = new Date(Date.now())
+
+        const old = await maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 0,
+            clock: () => t0,
+            scheduleHeartbeat: false,
+        })
+        assert.equal(old.status, "acquired")
+        if (old.status !== "acquired") assert.fail("the first acquisition must succeed")
+
+        const t1 = new Date(t0.getTime() + 20 * MINUTE_MS)
+        const successor = await maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 0,
+            clock: () => t1,
+            scheduleHeartbeat: false,
+        })
+        assert.equal(successor.status, "acquired")
+        if (successor.status !== "acquired") assert.fail("takeover must succeed")
+
+        // Heartbeat writes go through the handle returned by the original `wx`,
+        // never by re-opening the pathname: a taken-over owner writes only into
+        // its own orphaned inode, invisible to the successor.
+        const successorBytes = await readFile(lockPath)
+        await old.lock.beat("archiving")
+        assert.deepEqual(
+            await readFile(lockPath),
+            successorBytes,
+            "the resumed owner cannot overwrite the successor's record",
+        )
+
+        // The honest residual: release unlinks unconditionally, so a resumed
+        // stale owner CAN delete a successor's lock. That costs duplicated
+        // compression and a lost link race - never data, because deletion is
+        // licensed by a verified archive rather than by ownership.
+        await old.lock.release()
+        assert.equal(existsSync(lockPath), false, "a resumed stale owner unlinks the successor's")
+        await successor.lock.release()
+    })
+
+    it("T-40: two sweepers racing one directory produce disjoint generations", async () => {
+        const { maintenance, root } = await childRoot("disjoint")
+        const sessionId = "ses_race"
+        const directory = join(root, "context", sessionId)
+        await mkdir(directory, { recursive: true })
+        const keys = [
+            "2026-06-01T00-00-00-000Z",
+            "2026-06-01T01-00-00-000Z",
+            "2026-06-01T02-00-00-000Z",
+            "2026-06-01T03-00-00-000Z",
+        ]
+        for (const key of keys) await writeFile(join(directory, `${key}.json`), Buffer.from(key))
+
+        const scanOptions = {
+            logRoot: root,
+            sessionId,
+            plainDays: 1,
+            sessionCapGiB: 0,
+            now: new Date("2026-08-01T00:00:00.000Z"),
+        }
+        // Both sweepers freeze the SAME candidate list (D-16).
+        const shared = await maintenance.scanSnapshotSession(scanOptions)
+        const selectionA = maintenance.selectSnapshotGeneration(shared)!
+        const selectionB = maintenance.selectSnapshotGeneration(shared)!
+        assert.equal(selectionA.candidates.length, 4)
+        assert.equal(selectionB.candidates.length, 4)
+
+        // A's renames succeed for the first two, then A is interrupted.
+        const stagingA = await maintenance.createGenerationStagingDirectory(root, sessionId)
+        await assert.rejects(() =>
+            maintenance.detachFrozenSelection(selectionA, stagingA, {
+                afterIdentityCheck: async (_candidate, index) => {
+                    if (index === 2) throw new Error("A is interrupted mid-loop")
+                },
+            }),
+        )
+        assert.deepEqual((await readdir(stagingA)).sort(), [`${keys[0]}.json`, `${keys[1]}.json`])
+
+        // B follows its frozen list and meets ENOENT on the first member A moved.
+        const stagingB = await maintenance.createGenerationStagingDirectory(root, sessionId)
+        const blocked = await maintenance.detachFrozenSelection(selectionB, stagingB)
+        assert.equal(blocked.status, "recompute-required")
+        assert.equal(blocked.reason, "source-vanished")
+        assert.equal(blocked.failedName, `${keys[0]}.json`)
+        assert.deepEqual(blocked.detached, [], "B stops rather than skipping the hole")
+
+        // B recomputes against what remains and detaches into its OWN staging.
+        const rescan = await maintenance.scanSnapshotSession(scanOptions)
+        const recomputed = maintenance.selectSnapshotGeneration(rescan)!
+        const detachedB = await maintenance.detachFrozenSelection(recomputed, stagingB)
+        assert.equal(detachedB.status, "detached")
+        assert.deepEqual((await readdir(stagingB)).sort(), [`${keys[2]}.json`, `${keys[3]}.json`])
+
+        // No object exists in both places, and the two generations share no member.
+        const membersA = new Set(await readdir(stagingA))
+        for (const name of await readdir(stagingB)) {
+            assert.equal(membersA.has(name), false, `${name} is in exactly one generation`)
+        }
+
+        // They archive under distinct names, and every snapshot survives.
+        const publish = async (staging: string) => {
+            const result = await maintenance.archiveDetachedGeneration({
+                logRoot: root,
+                contextDirectory: join(root, "context"),
+                stagingDirectory: staging,
+                sessionId,
+                logger: { info: () => {}, error: () => {} },
+            })
+            if (result.status === "failed") assert.fail(result.error)
+            return result
+        }
+        const publishedA = await publish(stagingA)
+        const publishedB = await publish(stagingB)
+        assert.notEqual(publishedA.archiveName, publishedB.archiveName, "distinct names")
+
+        const recovered = new Set<string>()
+        for (const published of [publishedA, publishedB]) {
+            for await (const frame of maintenance.decodeSnapshotArchive(published.finalPath)) {
+                recovered.add(frame.name)
+            }
+        }
+        assert.deepEqual(
+            [...recovered].sort(),
+            keys.map((key) => `${key}.json`).sort(),
+            "no snapshot is lost even though both sweepers proceeded",
+        )
+    })
+
+    it("T-40: a malformed lock is governed by the 60-second grace, failing closed", async () => {
+        const { maintenance, root } = await childRoot("malformed")
+        const lockPath = maintenance.sweepLockPath(root)
+        // The crash between `wx` and the owner-record write: no parseable owner
+        // and no heartbeatAt.
+        await writeFile(lockPath, "")
+        const plantedAt = (await stat(lockPath)).mtimeMs
+
+        const early = await maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 0,
+            clock: () => new Date(plantedAt + 30_000),
+            scheduleHeartbeat: false,
+        })
+        assert.equal(early.status, "not-acquired")
+        if (early.status !== "not-acquired") assert.fail("below the grace the sweeper declines")
+        assert.equal(early.reason, "malformed-within-grace", "fail closed, not fail open")
+        assert.ok(existsSync(lockPath), "and the malformed lock is left alone")
+
+        const late = await maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 0,
+            clock: () => new Date(plantedAt + 90_000),
+            scheduleHeartbeat: false,
+        })
+        assert.equal(late.status, "acquired", "past the grace it is treated as abandoned")
+        if (late.status === "acquired") await late.lock.release()
     })
 })
