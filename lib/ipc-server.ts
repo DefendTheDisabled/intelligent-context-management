@@ -6,6 +6,7 @@ import { handleInitManagement } from "./commands/init-management"
 import { handlePromote } from "./commands/promote"
 import { handleQueueClear } from "./commands/queue-clear"
 import { handleReset } from "./commands/reset"
+import { handleContextStatus } from "./commands/context-status"
 import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
 
 const MAX_PAYLOAD_BYTES = 8 * 1024
@@ -180,6 +181,8 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     })
                 } else if (payload.command === "queue-clear") {
                     result = handleQueueClear(state, payload.args, slog)
+                } else if (payload.command === "context-status") {
+                    result = handleContextStatus({ state, config })
                 } else {
                     return reject(`Unknown ICM CLI command: ${payload.command}`)
                 }

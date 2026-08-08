@@ -5,11 +5,16 @@ import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
     applyOverflowProtection,
+    buildOverflowReplacementNotice,
     projectOverflow,
 } from "../lib/messages/overflow-protection.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { getEffectiveInputBoundary } from "../lib/shared-utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
+import {
+    DEFAULT_ANTHROPIC_TOKEN_FACTOR,
+    resolveOverflowTokenCounter,
+} from "../lib/token-utils.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const createSessionState = (): any => {
@@ -101,6 +106,12 @@ function userMessageWithParts(id: string, parts: any[]): any {
     return message
 }
 
+function userMessageForModel(providerID: string, modelID: string, id = "u-model"): any {
+    const message = userMessage(id)
+    message.info.model = { providerID, modelID }
+    return message
+}
+
 function imageFilePart(base64: string, filename = "image.png"): any {
     return {
         type: "file",
@@ -178,6 +189,200 @@ function injectedText(messages: any[]): string {
 
 const bigOutput = (words: number) => "overflow output ".repeat(words)
 const IMAGE_MEDIA_TOKEN_ALLOWANCE = 16_000
+
+describe("CP-045 C-4 overflow tokenizer currency", () => {
+    const claudeKind = `claude2x${DEFAULT_ANTHROPIC_TOKEN_FACTOR}`
+
+    it("classifies deployed aliases while preserving o200k precedence and bytelen fallthrough", () => {
+        const cases = [
+            ["anthropic", "opus-5-thinking", claudeKind],
+            ["anthropic", "fable-5-thinking", claudeKind],
+            ["anthropic", "sonnet-5-thinking", claudeKind],
+            ["google-vertex-anthropic", "future-family-5-thinking", claudeKind],
+            ["openai", "gpt-5.6-sol", "o200k"],
+            ["openai", "gpt-5.6-terra", "o200k"],
+            ["opencode-go", "kimi-k2.5", "bytelen"],
+            ["opencode-go", "glm-4.7", "bytelen"],
+            ["google", "gemini-2.0-flash", "bytelen"],
+        ] as const
+
+        for (const [providerId, modelId, expected] of cases) {
+            assert.equal(
+                resolveOverflowTokenCounter({ providerId, modelId }).kind,
+                expected,
+                `${providerId}/${modelId}`,
+            )
+        }
+
+        assert.equal(
+            resolveOverflowTokenCounter({
+                providerId: "google-vertex-anthropic",
+                modelId: "gpt-5.6-sol",
+            }).kind,
+            "o200k",
+            "recognized modelId remains primary over the provider signal",
+        )
+    })
+
+    it("makes bytelen's earlier growth trigger visible against the corrected Anthropic counter", () => {
+        const config = makeConfig({
+            compactionAuto: false,
+            overflowProtection: overflowConfig({ reachBackstopPct: 1 }),
+        })
+        const output = bigOutput(1_000)
+        const buildMessages = (providerID: string, modelID: string) => [
+            userMessageForModel(providerID, modelID),
+            assistantWithTokenReading("anchor", 900_000),
+            assistantMessage("post", [toolPart("call-post-read", "read", output)]),
+        ]
+        const anthropic = makeState(900_000, 1_000_000)
+        const bytelen = makeState(900_000, 1_000_000)
+        const anthropicMessages = buildMessages("anthropic", "opus-5-thinking")
+        const bytelenMessages = buildMessages("google", "gemini-2.0-flash")
+        const initialAnthropic = projectOverflow(anthropic, config, anthropicMessages)!
+        const initialBytelen = projectOverflow(bytelen, config, bytelenMessages)!
+
+        assert.ok(
+            initialBytelen.components.postReadingGrowth >
+                initialAnthropic.components.postReadingGrowth,
+            "byte length over-measures post-reading growth",
+        )
+
+        const adjustment =
+            initialAnthropic.triggerThreshold - 1 - initialAnthropic.projected
+        anthropic.contextAwareness.lastTokenCount += adjustment
+        bytelen.contextAwareness.lastTokenCount += adjustment
+        const correctedAnthropic = projectOverflow(anthropic, config, anthropicMessages)!
+        const oldBytelen = projectOverflow(bytelen, config, bytelenMessages)!
+
+        assert.equal(correctedAnthropic.projected, correctedAnthropic.triggerThreshold - 1)
+        assert.ok(
+            oldBytelen.projected >= oldBytelen.triggerThreshold,
+            "the same request crosses the gate earlier under bytelen",
+        )
+    })
+
+    it("uses corrected netSaved currency and selects until cumulative savings meet need", () => {
+        const config = makeConfig({
+            compactionAuto: false,
+            overflowProtection: overflowConfig({ reachBackstopPct: 1 }),
+        })
+        const output = bigOutput(2_000)
+        const anthropicCounter = resolveOverflowTokenCounter({ modelId: "opus-5-thinking" })
+        const bytelenCounter = resolveOverflowTokenCounter({ modelId: "gemini-2.0-flash" })
+        const netSaved = (counter: ReturnType<typeof resolveOverflowTokenCounter>): number => {
+            const outputTokens = counter.count(output)
+            const notice = buildOverflowReplacementNotice("call-read-a", {
+                tool: "read",
+                tier: "rerun-safe",
+                estimatedTokens: outputTokens,
+            })
+            return Math.max(0, outputTokens - counter.count(notice))
+        }
+        const anthropicNetSaved = netSaved(anthropicCounter)
+        const bytelenNetSaved = netSaved(bytelenCounter)
+        assert.ok(
+            bytelenNetSaved > anthropicNetSaved,
+            "bytelen over-credits candidate savings relative to Anthropic currency",
+        )
+        const needed = anthropicNetSaved + Math.floor(anthropicNetSaved / 2)
+        assert.ok(anthropicNetSaved < needed)
+        assert.ok(anthropicNetSaved * 2 >= needed)
+        assert.ok(
+            bytelenNetSaved >= needed,
+            "bytelen over-credits one candidate as sufficient in provider-token terms",
+        )
+
+        const buildMessages = (providerID: string, modelID: string) => [
+            userMessageForModel(providerID, modelID),
+            assistantMessage("a-old", [toolPart("call-read-a", "read", output)]),
+            assistantMessage("a-new", [toolPart("call-read-b", "read", output)]),
+            assistantWithTokenReading("anchor", 990_000),
+        ]
+        const anthropic = makeState(990_000, 1_000_000)
+        const anthropicMessages = buildMessages("anthropic", "opus-5-thinking")
+        const probe = projectOverflow(anthropic, config, anthropicMessages)!
+        anthropic.contextAwareness.lastTokenCount +=
+            needed - (probe.projected - probe.recoveryTarget)
+        const bytelen = makeState(
+            anthropic.contextAwareness.lastTokenCount,
+            1_000_000,
+        )
+        const bytelenMessages = buildMessages("google", "gemini-2.0-flash")
+
+        const corrected = applyOverflowProtection(
+            anthropic,
+            noopLogger,
+            config,
+            anthropicMessages,
+        )
+        const oldCurrency = applyOverflowProtection(
+            bytelen,
+            noopLogger,
+            config,
+            bytelenMessages,
+        )
+        const correctedNeed = corrected.projectedBefore - corrected.recoveryTarget
+        const correctedSaved = corrected.projectedBefore - corrected.projectedAfter
+
+        assert.equal(correctedNeed, needed)
+        assert.equal(corrected.withheldCount, 2, "one corrected candidate is insufficient")
+        assert.equal(correctedSaved, anthropicNetSaved * 2)
+        assert.ok(correctedSaved >= correctedNeed)
+        assert.ok(correctedSaved - anthropicNetSaved < correctedNeed)
+        assert.equal(oldCurrency.withheldCount, 1, "bytelen stops after its inflated first credit")
+        assert.ok(
+            anthropicNetSaved < correctedNeed,
+            "the bytelen-selected single output under-recovers in Anthropic currency",
+        )
+    })
+
+    it("moves the reach floor deeper for Anthropic while preserving rerun-safe tiering", () => {
+        const config = makeConfig({
+            overflowProtection: overflowConfig({ reachBackstopPct: 0.3 }),
+        })
+        const oldRead = bigOutput(400)
+        const filler = bigOutput(1_200)
+        const buildMessages = (providerID: string, modelID: string) => [
+            userMessageForModel(providerID, modelID),
+            assistantMessage("a-old-read", [toolPart("call-old-read", "read", oldRead)]),
+            assistantMessage("a-filler", [{ type: "text", text: filler }]),
+            assistantWithTokenReading("a-anchor", 48_000),
+        ]
+
+        const anthropic = makeState(48_000, 50_000)
+        const corrected = applyOverflowProtection(
+            anthropic,
+            noopLogger,
+            config,
+            buildMessages("anthropic", "opus-5-thinking"),
+        )
+        assert.equal(corrected.triggered, true)
+        assert.equal(
+            anthropic.overflowWithheldCallIds.has("call-old-read"),
+            true,
+            "corrected counter reaches the older read",
+        )
+        assert.equal(
+            anthropic.overflowWithheldOutputs.get("call-old-read")?.tier,
+            "rerun-safe",
+        )
+
+        const bytelen = makeState(48_000, 50_000)
+        const oldCurrency = applyOverflowProtection(
+            bytelen,
+            noopLogger,
+            config,
+            buildMessages("google", "gemini-2.0-flash"),
+        )
+        assert.equal(oldCurrency.triggered, true)
+        assert.equal(
+            bytelen.overflowWithheldCallIds.has("call-old-read"),
+            false,
+            "bytelen consumes the reach budget before the older read",
+        )
+    })
+})
 
 function stagePrune(state: any, callID: string, plannedDelta: number): void {
     stageOperation(state, {

@@ -130,12 +130,14 @@ const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "ut
 
 /**
  * Resolve the OVERFLOW-ONLY token counter for the active model (§8.3). Deterministic from
- * (modelId, anthropicTokenFactor), so independent resolution at the two overflow entries yields the
- * identical counter. Routing prefers stable `modelId` patterns over `providerId` (which varies with
- * the user's provider config):
+ * (modelId, providerId, anthropicTokenFactor), so independent resolution at the two overflow
+ * entries yields the identical counter. Routing still prefers stable `modelId` patterns over
+ * `providerId` (which varies with the user's provider config), but layers an Anthropic provider
+ * alias as a secondary signal for model-family alias drift:
  *   - GPT-5.6 / codex / o-series  → o200k, used DIRECTLY (exactness is the goal — we deliberately
  *                                   drop the accidental Claude-2 over-count cushion for GPT).
- *   - `claude`                    → ceil(claude2 × factor). No accurate local Claude-3/4/5 tokenizer
+ *   - Anthropic family brand (`claude|opus|sonnet|haiku|fable`) or provider alias
+ *                                 → ceil(claude2 × factor). No accurate local Claude-3/4/5 tokenizer
  *                                   exists, so a conservative over-count factor biases SAFE.
  *   - present but UNRECOGNIZED    → Buffer.byteLength — a conservative upper bound that over-projects,
  *                                   never under-projects (§8.3). Also the safe fail-open if a real
@@ -168,6 +170,7 @@ export function resolveOverflowTokenCounter(params: {
             ? rawFactor
             : DEFAULT_ANTHROPIC_TOKEN_FACTOR
     const model = (params.modelId ?? "").toLowerCase().trim()
+    const provider = (params.providerId ?? "").toLowerCase().trim()
 
     if (model === "") {
         return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
@@ -181,7 +184,7 @@ export function resolveOverflowTokenCounter(params: {
             kind: "o200k",
         }
     }
-    if (model.includes("claude")) {
+    if (/claude|opus|sonnet|haiku|fable/.test(model) || provider.includes("anthropic")) {
         return {
             count: (text) => Math.ceil(countTokens(text) * factor),
             countBatch: (texts) => Math.ceil(estimateTokensBatch(texts) * factor),

@@ -94,7 +94,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         modeOptimize: true,
     }
 
-    it("renders the queue mental model, execute-management surfaces, and queue-clear CLI line", () => {
+    it("renders the queue mental model, execute-management surfaces, and exact CLI-list block", () => {
         const rendered = renderSystemPrompt(allTools)
 
         assert.match(
@@ -109,10 +109,38 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
             rendered,
             /- `execute-management`: Apply your queued operations as a single transformation — review the plan first, then commit it\./,
         )
-        assert.match(
-            rendered,
-            /- \*\*`icm-cmd queue-clear \[prune\|extract-distill\|compress\]`\*\* — clear your staged queue \(all of it, or one tool's operations\) during management/,
+        assert.ok(
+            rendered.includes(
+                [
+                    "- **`icm-cmd init-management`** — enter management phase",
+                    "- **`icm-cmd promote <ref> [<ref> ...]`** — make protected outputs eligible during management",
+                    "- **`icm-cmd queue-clear [prune|extract-distill|compress]`** — clear your staged queue (all of it, or one tool's operations) during management",
+                    "- **`icm-cmd context-status`** — read your current context figure and checkpoint distance; the result stays in your context as an anchor you can return to",
+                ].join("\n"),
+            ),
+            "system prompt preserves the four-line agent CLI block byte-exactly",
         )
+    })
+
+    it("renders CP-045 status and position wording byte-exactly", () => {
+        const rendered = renderSystemPrompt(allTools)
+        const positionSentence =
+            "**Sequence by reprocessing cost.** When an item shows a position (`pos ~N%`), it marks how deep it sits from your context's foundation, not how full your context is — a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch."
+        const statusLine =
+            "1. **Environmental status** — `[context: <used>/<limit> tokens (N%) | ~NK before model input limit]`. The current state of your workspace, like a gauge reading. It is *information* — not a directive, and not the result of a call you made. ICM measures your usage every step but shows you this line only at meaningful moments (turn starts, phase transitions, checkpoints, threshold crossings), and the gap between them is unpredictable — a step, or most of a long turn. So it tells you what ICM reported then, and nothing about the steps since. When context capacity is about to change what you do, get a current figure first: `icm-cmd context-status` returns one on demand. Otherwise let it sit in the background."
+
+        assert.ok(rendered.includes(positionSentence), "position-hint disambiguation is exact")
+        assert.ok(rendered.includes(statusLine), "environmental-status passage is exact")
+        assert.doesNotMatch(rendered, /the figure reflects the previous turn and may lag/)
+    })
+
+    it("renders the Attribution exemplar handles byte-exactly", () => {
+        const rendered = renderSystemPrompt(allTools)
+        const exemplarClause =
+            "A bare `WORK PHASE` line, a `[context: ...]` readout, or an `ICM ·` directive is ICM addressing you through its own surfaces"
+
+        assert.ok(rendered.includes(exemplarClause), "Attribution recognition handles are exact")
+        assert.doesNotMatch(rendered, /A bare `WORK PHASE` line, a `\[context: N%\]` readout/)
     })
 
     it("gates the execute-management tools-list line with the derived management-tool flag", () => {

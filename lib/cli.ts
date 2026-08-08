@@ -6,6 +6,7 @@ Commands:
   init-management        Enter management phase
   promote <ref> [...]    Promote protected outputs for this management phase
   queue-clear [tool]     Clear queued management operations
+  context-status         Read current context figure and checkpoint distance
   reset                  Initiate in-session reset`
 
 interface IpcResponse {

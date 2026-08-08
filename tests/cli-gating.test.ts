@@ -6,6 +6,7 @@ import { handleInitManagement } from "../lib/commands/init-management.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { handleQueueClear } from "../lib/commands/queue-clear.js"
+import { handleContextStatus } from "../lib/commands/context-status.js"
 import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { extractFragment } from "../lib/messages/utils.js"
@@ -161,6 +162,7 @@ describe("init-management activation precondition (B2)", () => {
         )
         assert.equal(state.contextAwareness.managementPhaseActive, false)
         assert.equal(state.contextAwareness.activated, false, "no self-activation (F50 removed)")
+        assert.match(result.message, /No usage reading recorded yet for this session\./)
     })
 
     it("accepted when activated (normal path intact)", async () => {
@@ -223,6 +225,176 @@ describe("init-management activation precondition (B2)", () => {
         assert.equal(reopened.success, false)
         assert.match(reopened.message, /management opportunity for this interval has been used/)
         assert.equal(state.contextAwareness.managementPhaseActive, false)
+    })
+})
+
+// ================================================================
+// CP-045 C-1/C-2: read-only status CLI + refusal figures
+// ================================================================
+describe("context-status CLI purity and init-management refusal figures (CP-045)", () => {
+    const setReading = (state: any): void => {
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 250_000
+        state.contextAwareness.lastUsagePct = 25
+    }
+
+    const setPolicy = (
+        state: any,
+        configuredMode: "cyclic" | "optimize" = "optimize",
+        cyclic = 0,
+        optimize = 150_000,
+    ): void => {
+        state.enrolledContextAwareness = Object.freeze({
+            configuredMode,
+            modeSource: "global",
+            thresholds: Object.freeze({ advisory: 0, managementPhase: 90, critical: 94 }),
+            accumulationInterval: Object.freeze({ cyclic, optimize }),
+        })
+        state.resolvedMode = configuredMode
+    }
+
+    it("registers context-status as the fifth agent CLI control", () => {
+        assert.equal(ICM_CLI_COMMANDS.length, 5)
+        assert.ok(ICM_CLI_COMMANDS.includes("context-status"))
+    })
+
+    it("is available before activation and leaves every C-1.5 state field unchanged", () => {
+        const state = createSessionState()
+        const config = makeConfig()
+        setReading(state)
+        setPolicy(state)
+        state.contextAwareness.activated = false
+        state.contextAwareness.managementPhaseActive = false
+        state.managementStatusDueThisStep = false
+        state.phaseReason = null
+        state.checkpointEpoch = 4
+        state.accumulationCounter = 40_000
+        state.assessmentCheckpointActive = false
+        state.assessmentStepCounter = 3
+        state.initManagementUsedThisEpoch = true
+        state.contextAwareness.advisoryShown = true
+        state.contextAwareness.managementPhaseShown = false
+        state.contextAwareness.criticalShown = true
+        state.persistPending = false
+        const before = {
+            activated: state.contextAwareness.activated,
+            managementPhaseActive: state.contextAwareness.managementPhaseActive,
+            managementStatusDueThisStep: state.managementStatusDueThisStep,
+            phaseReason: state.phaseReason,
+            checkpointEpoch: state.checkpointEpoch,
+            accumulationCounter: state.accumulationCounter,
+            assessmentCheckpointActive: state.assessmentCheckpointActive,
+            assessmentStepCounter: state.assessmentStepCounter,
+            initManagementUsedThisEpoch: state.initManagementUsedThisEpoch,
+            advisoryShown: state.contextAwareness.advisoryShown,
+            managementPhaseShown: state.contextAwareness.managementPhaseShown,
+            criticalShown: state.contextAwareness.criticalShown,
+            persistPending: state.persistPending,
+        }
+
+        const result = handleContextStatus({ state, config })
+
+        assert.equal(result.success, true)
+        assert.match(result.message, /^\[context: 250K\/1000K tokens \(25%\)/)
+        assert.match(result.message, /Next assessment checkpoint: ~110K more tokens/)
+        assert.deepEqual(
+            {
+                activated: state.contextAwareness.activated,
+                managementPhaseActive: state.contextAwareness.managementPhaseActive,
+                managementStatusDueThisStep: state.managementStatusDueThisStep,
+                phaseReason: state.phaseReason,
+                checkpointEpoch: state.checkpointEpoch,
+                accumulationCounter: state.accumulationCounter,
+                assessmentCheckpointActive: state.assessmentCheckpointActive,
+                assessmentStepCounter: state.assessmentStepCounter,
+                initManagementUsedThisEpoch: state.initManagementUsedThisEpoch,
+                advisoryShown: state.contextAwareness.advisoryShown,
+                managementPhaseShown: state.contextAwareness.managementPhaseShown,
+                criticalShown: state.contextAwareness.criticalShown,
+                persistPending: state.persistPending,
+            },
+            before,
+        )
+    })
+
+    it("all five init-management refusal branches append the pure context figure", async () => {
+        const config = makeConfig()
+        const cases: { label: string; state: any; reason: RegExp }[] = []
+
+        const alreadyActive = createSessionState()
+        setReading(alreadyActive)
+        alreadyActive.contextAwareness.managementPhaseActive = true
+        cases.push({ label: "already active", state: alreadyActive, reason: /already in management/ })
+
+        const notActivated = createSessionState()
+        setReading(notActivated)
+        cases.push({ label: "not activated", state: notActivated, reason: /no assessment checkpoint/ })
+
+        const policyAbsent = createSessionState()
+        setReading(policyAbsent)
+        policyAbsent.contextAwareness.activated = true
+        policyAbsent.agentName = undefined
+        cases.push({ label: "policy absent", state: policyAbsent, reason: /policy is absent/ })
+
+        const zeroInterval = createSessionState()
+        setReading(zeroInterval)
+        setPolicy(zeroInterval, "cyclic", 0)
+        zeroInterval.contextAwareness.activated = true
+        zeroInterval.initManagementUsedThisEpoch = true
+        cases.push({ label: "zero interval", state: zeroInterval, reason: /No accumulation checkpoint/ })
+
+        const epochUsed = createSessionState()
+        setReading(epochUsed)
+        setPolicy(epochUsed)
+        epochUsed.contextAwareness.activated = true
+        epochUsed.initManagementUsedThisEpoch = true
+        cases.push({ label: "epoch used", state: epochUsed, reason: /management opportunity/ })
+
+        for (const testCase of cases) {
+            const result = await handleInitManagement(cmdCtx(testCase.state, config))
+            assert.equal(result.success, false, testCase.label)
+            assert.match(result.message, testCase.reason, testCase.label)
+            assert.match(
+                result.message,
+                /\n\[context: 250K\/1000K tokens \(25%\)/,
+                `${testCase.label}: figure appended`,
+            )
+            assert.equal(
+                testCase.state.managementStatusDueThisStep,
+                false,
+                `${testCase.label}: no follow-on status injection armed`,
+            )
+        }
+    })
+
+    it("both early null-reading refusals append the truthful no-reading fallback", async () => {
+        const config = makeConfig()
+        const notActivated = createSessionState()
+        const first = await handleInitManagement(cmdCtx(notActivated, config))
+        assert.match(first.message, /No usage reading recorded yet for this session\.$/)
+
+        const policyAbsent = createSessionState()
+        policyAbsent.contextAwareness.activated = true
+        policyAbsent.agentName = undefined
+        const second = await handleInitManagement(cmdCtx(policyAbsent, config))
+        assert.match(second.message, /enrolled context-awareness policy is absent/)
+        assert.match(second.message, /No usage reading recorded yet for this session\.$/)
+    })
+
+    it("a disabled session refusal reports the disabled condition rather than a pending reading", async () => {
+        const state = createSessionState()
+        const config = makeConfig()
+        config.contextAwareness.enabled = false
+
+        const result = await handleInitManagement(cmdCtx(state, config))
+
+        assert.match(result.message, /no assessment checkpoint/)
+        assert.match(
+            result.message,
+            /Context status unavailable: context awareness is disabled for this session\.$/,
+        )
+        assert.doesNotMatch(result.message, /No usage reading recorded yet/)
     })
 })
 

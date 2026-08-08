@@ -180,6 +180,8 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
             "gpt-5.6",
             "gpt-5",
             "openai/gpt-5.6-sol",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
             "gpt-5-codex",
             "codex",
             "o1",
@@ -194,6 +196,59 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
                 `${modelId} uses o200k encode length`,
             )
         }
+    })
+
+    it("environment Anthropic aliases route to the Claude counter without a claude prefix", () => {
+        for (const modelId of [
+            "opus-5-thinking",
+            "fable-5-thinking",
+            "sonnet-5-thinking",
+            "haiku-5-thinking",
+        ]) {
+            const c = resolveOverflowTokenCounter({ modelId })
+            assert.equal(
+                c.kind,
+                `claude2x${DEFAULT_ANTHROPIC_TOKEN_FACTOR}`,
+                `${modelId} → Claude counter`,
+            )
+        }
+    })
+
+    it("the non-letter o-series anchor prevents embedded oN aliases from preempting opus/sonnet", () => {
+        const anchored = /gpt-5|codex|(?:^|[^a-z])o[0-9]/
+        const anchorDropped = /gpt-5|codex|o[0-9]/
+
+        for (const modelId of ["opuso5-thinking", "sonneto3-thinking"]) {
+            assert.match(modelId, anchorDropped, `${modelId}: unanchored mutation would match o-series`)
+            assert.doesNotMatch(modelId, anchored, `${modelId}: production boundary rejects embedded oN`)
+            assert.equal(
+                resolveOverflowTokenCounter({ modelId }).kind,
+                `claude2x${DEFAULT_ANTHROPIC_TOKEN_FACTOR}`,
+                `${modelId}: brand routing survives because o-series does not preempt it`,
+            )
+        }
+    })
+
+    it("providerId is an Anthropic secondary signal while a recognized modelId stays primary", () => {
+        for (const providerId of ["anthropic", "google-vertex-anthropic"]) {
+            assert.equal(
+                resolveOverflowTokenCounter({
+                    providerId,
+                    modelId: "future-family-5-thinking",
+                }).kind,
+                `claude2x${DEFAULT_ANTHROPIC_TOKEN_FACTOR}`,
+                `${providerId} catches model-family alias drift`,
+            )
+        }
+
+        assert.equal(
+            resolveOverflowTokenCounter({
+                providerId: "google-vertex-anthropic",
+                modelId: "gpt-5.6-sol",
+            }).kind,
+            "o200k",
+            "recognized modelId routing remains primary over the provider fallback",
+        )
     })
 
     it("claude routes to ceil(claude2 × factor); default 1.35; NEVER mis-matched to o200k", () => {
@@ -224,13 +279,15 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
         assert.equal(c2.kind, "claude2x2")
     })
 
-    it("T4: a PRESENT-but-unrecognized model → bytelen (conservative upper bound, over-projects)", () => {
-        const c = resolveOverflowTokenCounter({ modelId: "gemini-2.0-flash" })
-        assert.equal(c.kind, "bytelen")
+    it("T4: kimi / glm / gemini keep the bytelen fallthrough", () => {
         const txt = tabular(30)
-        assert.equal(c.count(txt), Buffer.byteLength(txt, "utf8"))
-        // Byte length is a true upper bound on any BPE token count.
-        assert.ok(c.count(txt) >= o200kEncode(txt).length)
+        for (const modelId of ["kimi-k2.5", "glm-4.7", "gemini-2.0-flash"]) {
+            const c = resolveOverflowTokenCounter({ modelId })
+            assert.equal(c.kind, "bytelen", modelId)
+            assert.equal(c.count(txt), Buffer.byteLength(txt, "utf8"), modelId)
+            // Byte length is a true upper bound on any BPE token count.
+            assert.ok(c.count(txt) >= o200kEncode(txt).length, modelId)
+        }
     })
 
     it("T4: an ABSENT model (undefined / empty) → shared Claude-2, pre-§8 parity", () => {
