@@ -1,8 +1,7 @@
 import { appendFile, link, mkdir, open, unlink } from "fs/promises"
 import { join, dirname } from "path"
 import { existsSync } from "fs"
-import { homedir } from "os"
-import { createSnapshotPublicationNames } from "./log-paths.js"
+import { createSnapshotPublicationNames, resolveIcmLogRoot } from "./log-paths.js"
 
 // === Per-file write serialization (DD-2 / R4) ===
 // Appends are chained per log-file PATH at module scope, so that ALL Logger
@@ -104,8 +103,7 @@ export class Logger {
     ) {
         this.enabled = enabled
         this.snapshotMode = snapshotMode
-        const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
-        this.logDir = join(configHome, "opencode", "logs", "icm")
+        this.logDir = resolveIcmLogRoot()
     }
 
     /**
@@ -123,7 +121,11 @@ export class Logger {
             startDate = new Date().toISOString().split("T")[0]
             sessionStartDates.set(sessionId, startDate)
         }
-        const scoped = new Logger(this.enabled, this.snapshotMode)
+        // Do not run the constructor again: the base logger resolved and validated
+        // the root once, and every scoped logger remains confined to that root.
+        const scoped = Object.create(Logger.prototype) as Logger
+        scoped.enabled = this.enabled
+        scoped.snapshotMode = this.snapshotMode
         scoped.logDir = this.logDir
         scoped.sessionId = sessionId
         scoped.startDate = startDate

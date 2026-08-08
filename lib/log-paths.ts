@@ -1,9 +1,75 @@
 import { randomUUID } from "node:crypto"
+import { lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { homedir } from "node:os"
+import { join, parse, resolve } from "node:path"
 
 export const SNAPSHOT_KEY_LENGTH = 24
 
 const SNAPSHOT_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/
 const SNAPSHOT_NAME_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)\.json$/
+
+function isErrorCode(error: unknown, code: string): boolean {
+    return (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as NodeJS.ErrnoException).code === code
+    )
+}
+
+function comparablePath(path: string): string {
+    const normalized = resolve(path).replace(/[\\/]+$/, "")
+    return process.platform === "win32" ? normalized.toLowerCase() : normalized
+}
+
+/** Refuse every existing link/reparse component on the route to target. */
+function assertNoLinkedComponents(target: string): void {
+    const absolute = resolve(target)
+    const root = parse(absolute).root
+    const remainder = absolute
+        .slice(root.length)
+        .split(/[\\/]+/)
+        .filter(Boolean)
+    let current = root
+
+    for (const component of remainder) {
+        current = join(current, component)
+        let stats
+        try {
+            stats = lstatSync(current)
+        } catch (error) {
+            if (isErrorCode(error, "ENOENT")) continue
+            throw error
+        }
+
+        if (stats.isSymbolicLink()) {
+            throw new Error(`ICM log root refuses linked path component: ${current}`)
+        }
+
+        // Junctions and other directory reparse points can resolve elsewhere even
+        // when a runtime does not classify them as symbolic links.
+        const canonical = realpathSync.native(current)
+        if (comparablePath(canonical) !== comparablePath(current)) {
+            throw new Error(`ICM log root refuses reparse-point path component: ${current}`)
+        }
+    }
+}
+
+/**
+ * Single authority for the ICM log root. The synchronous shape is intentional:
+ * Logger is constructed synchronously during plugin initialization.
+ */
+export function resolveIcmLogRoot(): string {
+    const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+    const candidate = resolve(configHome, "opencode", "logs", "icm")
+
+    // Check existing ancestors before recursive creation so mkdir cannot traverse
+    // a pre-existing link, then check the complete path again before canonicalizing.
+    assertNoLinkedComponents(candidate)
+    mkdirSync(candidate, { recursive: true })
+    assertNoLinkedComponents(candidate)
+    return realpathSync.native(candidate)
+}
 
 export interface SnapshotPublicationNames {
     key: string

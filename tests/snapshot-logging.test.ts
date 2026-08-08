@@ -1,7 +1,15 @@
 import { after, before, describe, it, mock } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { mkdir, open, readFile, readdir, rename, writeFile } from "node:fs/promises"
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs"
+import { mkdir, open, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -470,5 +478,62 @@ describe("CP-044 step 3 — atomic publication and shared name grammar", () => {
         assert.equal(generated.finalName, "2026-08-08T12-34-56-789Z.json")
         assert.equal(logPathsApi.parseSnapshotName(generated.finalName), generated.key)
         assert.equal(logPathsApi.parseSnapshotName(generated.partName), null)
+    })
+})
+
+describe("CP-044 step 4 — canonical log-root resolution", () => {
+    it("T-56 Logger half: create then realpath, reject linked components, and retain one root", async () => {
+        const priorConfigHome = process.env.XDG_CONFIG_HOME
+        const freshHome = join(TEST_ROOT, "t56-fresh-home")
+        const alternateHome = join(TEST_ROOT, "t56-alternate-home")
+        const expectedRoot = join(freshHome, "opencode", "logs", "icm")
+
+        try {
+            await mkdir(freshHome, { recursive: true })
+            process.env.XDG_CONFIG_HOME = freshHome
+            assert.equal(existsSync(expectedRoot), false, "fixture starts without the log root")
+
+            const resolved = logPathsApi.resolveIcmLogRoot()
+            assert.equal(existsSync(expectedRoot), true, "resolver creates the absent root")
+            assert.equal(
+                resolved,
+                realpathSync.native(expectedRoot),
+                "resolver returns the real path",
+            )
+
+            const logger = new loggerApi.Logger(false, "all")
+            process.env.XDG_CONFIG_HOME = alternateHome
+            await logger.forSession("ses_t56").saveContext("ses_t56", sampleMessages())
+
+            assert.equal(
+                existsSync(join(resolved, "context", "ses_t56")),
+                true,
+                "scoped logger stays under the base logger's resolved root",
+            )
+            assert.equal(
+                existsSync(join(alternateHome, "opencode", "logs", "icm")),
+                false,
+                "forSession does not resolve or create a second root",
+            )
+
+            const realHome = join(TEST_ROOT, "t56-real-home")
+            const linkedHome = join(TEST_ROOT, "t56-linked-home")
+            await mkdir(realHome, { recursive: true })
+            await symlink(realHome, linkedHome, process.platform === "win32" ? "junction" : "dir")
+            process.env.XDG_CONFIG_HOME = linkedHome
+
+            assert.throws(
+                () => logPathsApi.resolveIcmLogRoot(),
+                /refuses (?:linked|reparse-point) path component/,
+            )
+            assert.throws(
+                () => new loggerApi.Logger(false, "all"),
+                /refuses (?:linked|reparse-point) path component/,
+                "Logger consumes the same rejecting resolver",
+            )
+        } finally {
+            if (priorConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
+            else process.env.XDG_CONFIG_HOME = priorConfigHome
+        }
     })
 })
