@@ -358,10 +358,9 @@ function compareManifestFields(actual: ArchiveManifest, expected: ArchiveManifes
 }
 
 /**
- * Full independent verification gate. It decodes the complete archive through
- * the real decoder, verifies every frame and the ordered manifest digest, and
- * (when supplied) compares each decoded frame byte-for-byte with the detached
- * original while both representations still exist.
+ * Production verification gate. It decodes the complete archive through the
+ * real decoder and verifies every frame plus the ordered manifest digest. The
+ * runtime sweeper deliberately does not re-read detached originals here.
  */
 export async function verifySnapshotArchive(
     archivePath: string,
@@ -394,9 +393,6 @@ export async function verifySnapshotArchive(
                 `Decoded frame[${index}] differs from the frozen manifest`,
             )
         }
-        if (options.detachedDirectory !== undefined) {
-            await compareFrameToDetachedOriginal(options.detachedDirectory, frame)
-        }
         decoded.push({ name: frame.name, bytes: frame.bytes, sha256: frame.sha256 })
         rawBytes += frame.bytes
         index += 1
@@ -415,6 +411,38 @@ export async function verifySnapshotArchive(
     if (digest !== expected.manifestSha256) {
         throw new SnapshotArchiveError(
             `Decoded manifest sha256 ${digest} does not match ${expected.manifestSha256}`,
+        )
+    }
+}
+
+/**
+ * Implementation-time source-association oracle for T-4, T-21, and C-38's
+ * isolated-corpus dry run. This is intentionally separate from the production
+ * VERIFY path: it pays the additional detached-source read only at validation
+ * gates that can catch a correlated name-to-frame association defect.
+ */
+export async function verifySnapshotArchiveAgainstDetachedOriginals(
+    archivePath: string,
+    expected: ArchiveManifest,
+    detachedDirectory: string,
+    options: ArchiveVerifierOptions = {},
+): Promise<void> {
+    await verifySnapshotArchive(archivePath, expected, options)
+
+    let index = 0
+    for await (const frame of decodeSnapshotArchive(archivePath, options)) {
+        const wanted = expected.files[index]
+        if (wanted === undefined || frame.name !== wanted.name) {
+            throw new SnapshotArchiveError(
+                `Source-association oracle found unexpected frame[${index}] ${frame.name}`,
+            )
+        }
+        await compareFrameToDetachedOriginal(detachedDirectory, frame)
+        index += 1
+    }
+    if (index !== expected.files.length) {
+        throw new SnapshotArchiveError(
+            `Source-association oracle decoded ${index} frames; manifest requires ${expected.files.length}`,
         )
     }
 }

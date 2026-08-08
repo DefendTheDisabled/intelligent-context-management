@@ -945,8 +945,21 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         const fixture = await requirePublished(
             await archiveFixture("step7-t4", "ses_t4", snapshots),
         )
+        await fixture.maintenance.verifySnapshotArchiveAgainstDetachedOriginals(
+            fixture.result.finalPath,
+            fixture.result.manifest,
+            fixture.stagingDirectory,
+        )
         const decoded = await decodedFrames(fixture.maintenance, fixture.result.finalPath)
         await assertSnapshotBytes(decoded, snapshots)
+        assert.equal(existsSync(fixture.result.tempPath), false, "promoted temp name is removed")
+        assert.equal(existsSync(fixture.result.recoveryPath), true, "recovery hardlink remains")
+        assert.equal(existsSync(fixture.result.finalPath), true, "final hardlink remains")
+        assert.deepEqual(
+            (await readdir(fixture.stagingDirectory)).sort(),
+            snapshots.map(([name]) => name).sort(),
+            "normal success leaves only detached originals in staging",
+        )
         assert.equal(fixture.logger.errors.length, 0)
     })
 
@@ -1107,6 +1120,11 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         for (const [name, content] of snapshots) {
             assert.deepEqual(await readFile(join(extractedDirectory, name)), content)
         }
+        await fixture.maintenance.verifySnapshotArchiveAgainstDetachedOriginals(
+            fixture.result.finalPath,
+            fixture.result.manifest,
+            fixture.stagingDirectory,
+        )
 
         const reader: any = await import(pathToFileURL(readerPath).href)
         assert.equal(
@@ -1474,8 +1492,8 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         assert.equal(existsSync(collision.finalPath ?? ""), true, "the occupant final is untouched")
         assert.equal(
             existsSync(collision.tempPath ?? ""),
-            true,
-            "verified temp remains recoverable",
+            false,
+            "successful promotion removed the redundant temp name before publication collided",
         )
         for (const [name, content] of contender) {
             assert.deepEqual(await readFile(join(contenderStage, name)), content)

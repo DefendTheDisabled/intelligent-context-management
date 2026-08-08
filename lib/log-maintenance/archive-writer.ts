@@ -435,8 +435,8 @@ async function assertAttemptPaths(options: ArchiveDetachedOptions): Promise<void
 
 /**
  * C-12/C-26 step-7 pipeline: stage → fsync → verify → promote → publish.
- * It never reaps detached originals and leaves successful temps for step 8's
- * dominated-artifact reconciliation, so success itself removes nothing.
+ * It never reaps detached originals. A successful promotion removes only the
+ * redundant temp pathname after its recovery hardlink exists.
  */
 export async function archiveDetachedGeneration(
     options: ArchiveDetachedOptions,
@@ -482,10 +482,7 @@ export async function archiveDetachedGeneration(
     const recoveryPath = join(options.contextDirectory, formatRecoveryName(archiveName))
     const finalPath = join(options.contextDirectory, archiveName)
     const common = { archiveName, finalPath, recoveryPath, tempPath, manifest }
-    const verifier = {
-        ...options.verifier,
-        detachedDirectory: options.stagingDirectory,
-    }
+    const verifier = options.verifier ?? {}
 
     try {
         await writeArchiveTemp(options.logRoot, options.stagingDirectory, tempPath, manifest)
@@ -580,6 +577,25 @@ export async function archiveDetachedGeneration(
                 error: error instanceof Error ? error.message : String(error),
                 ...common,
                 promotion: { kind: "failed" },
+            })
+        }
+    }
+
+    if (promotion.kind === "createdByThisAttempt") {
+        try {
+            await assertExistingPathConfined(options.logRoot, tempPath)
+            const currentTemp = await lstat(tempPath, { bigint: true })
+            if (currentTemp.dev !== promotion.dev || currentTemp.ino !== promotion.ino) {
+                throw new Error("Promoted temp identity changed before pathname cleanup")
+            }
+            await unlink(tempPath)
+        } catch (error) {
+            return fail(options.logger, {
+                status: "failed",
+                reason: "promotion-failed",
+                error: `Recovery copy exists but promoted temp cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+                ...common,
+                promotion,
             })
         }
     }

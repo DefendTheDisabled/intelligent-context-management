@@ -30,11 +30,6 @@ export interface DecodedArchiveFrame extends ArchiveManifestFile {
 export interface ArchiveVerifierOptions {
     /** Test seam for T-7. Production omits it and uses the real brotli decoder. */
     createDecompressor?: () => Transform
-    /**
-     * CP-044's implementation-time oracle, also required by the step-7 owner
-     * brief: compare decoded bytes with the detached source while both exist.
-     */
-    detachedDirectory?: string
 }
 
 export interface MaintenanceLogger {

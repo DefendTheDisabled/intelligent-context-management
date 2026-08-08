@@ -16,6 +16,7 @@ export {
     readArchiveHeaderIndex,
     SnapshotArchiveError,
     verifySnapshotArchive,
+    verifySnapshotArchiveAgainstDetachedOriginals,
 } from "./log-maintenance/archive-verifier"
 export {
     createGenerationStagingDirectory,
