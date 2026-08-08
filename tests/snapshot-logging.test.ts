@@ -2651,12 +2651,15 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         //    different object at the recovery pathname first.
         await unlink(fixture.recoveryPath)
         await writeFile(fixture.recoveryPath, Buffer.from("a foreign generation's bytes"))
+        const foreignIdentity = await maintenance.readIdentity(fixture.recoveryPath)
+        assert.ok(foreignIdentity !== null)
         const repair = await maintenance.performGuardedRemoval({
             class: "wrong-object-occupant",
             logRoot: root,
             contextDirectory,
             generation: fixture.generation,
             finalPath: fixture.finalPath,
+            occupantIdentity: foreignIdentity,
         })
         assert.equal(repair.status, "removed", "the gate admits postcondition 1's repair")
         await link(fixture.finalPath, fixture.recoveryPath)
@@ -2810,12 +2813,18 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         //      the decisive refusal: a published-generation recovery name is
         //      never unlinked outside expiry, and the two forbidden classes
         //      present the identical pathname as the one permitted repair.
+        //      The grant is truthful here — it names the object actually at the
+        //      pathname — so the refusal comes from the class guard, not the
+        //      identity binding.
+        const pairedIdentity = await maintenance.readIdentity(fixture.recoveryPath)
+        assert.ok(pairedIdentity !== null)
         const paired = await maintenance.performGuardedRemoval({
             class: "wrong-object-occupant",
             logRoot: root,
             contextDirectory,
             generation: fixture.generation,
             finalPath: fixture.finalPath,
+            occupantIdentity: pairedIdentity,
         })
         assert.equal(paired.status, "refused")
         assert.match(paired.status === "refused" ? paired.reason : "", /same object|only by expiry/)
@@ -2918,6 +2927,60 @@ describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
         for (const name of fixture.snapshots) {
             assert.ok(existsSync(join(stagingDirectory, name)), `${name} survives`)
         }
+    })
+
+    it("T-9 barrier: an object swapped in after authorization is not the authorized object", async () => {
+        const fixture = await publishFixture("barrier")
+        const { maintenance, root, contextDirectory } = fixture
+
+        // The caller inspects a foreign occupant and decides on the repair.
+        // That inspection is the authorization, and it names THIS object.
+        await unlink(fixture.recoveryPath)
+        await writeFile(fixture.recoveryPath, Buffer.from("the occupant that was inspected"))
+        const authorized = await maintenance.readIdentity(fixture.recoveryPath)
+        assert.ok(authorized !== null)
+
+        // THE SWAP — between the authorization and the unlink, the pathname
+        // comes to hold a different object. Nothing about the *name* changed,
+        // which is exactly why a name-derived grant cannot see this.
+        await unlink(fixture.recoveryPath)
+        await writeFile(fixture.recoveryPath, Buffer.from("a different object entirely"))
+        const arrived = await maintenance.readIdentity(fixture.recoveryPath)
+        assert.ok(arrived !== null)
+        assert.equal(
+            maintenance.sameObject(authorized, arrived),
+            false,
+            "the fixture really did swap the object",
+        )
+
+        const stale = await maintenance.performGuardedRemoval({
+            class: "wrong-object-occupant",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            finalPath: fixture.finalPath,
+            occupantIdentity: authorized,
+        })
+        assert.equal(stale.status, "refused", "a grant naming a departed object licenses nothing")
+        assert.match(stale.status === "refused" ? stale.reason : "", /changed since/)
+        assert.deepEqual(
+            await readFile(fixture.recoveryPath),
+            Buffer.from("a different object entirely"),
+            "the object that arrived is untouched",
+        )
+
+        // And the same grant, offered truthfully against the object that is
+        // actually there, is admitted — the binding refuses staleness, not the
+        // repair itself.
+        const truthful = await maintenance.performGuardedRemoval({
+            class: "wrong-object-occupant",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            finalPath: fixture.finalPath,
+            occupantIdentity: arrived,
+        })
+        assert.equal(truthful.status, "removed", "the repair itself is not impeded")
     })
 })
 

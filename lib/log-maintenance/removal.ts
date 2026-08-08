@@ -75,6 +75,13 @@ export type RemovalRequest =
           contextDirectory: string
           generation: string
           finalPath: string
+          /**
+           * The occupant the caller actually inspected and found foreign. The
+           * pathname alone does not carry that finding forward: a peer may
+           * repair the pair between the caller's read and this call, and the
+           * repair must not then unlink the correct copy.
+           */
+          occupantIdentity: Identity
       }
     | {
           class: "archive"
@@ -196,12 +203,63 @@ function authorizationSatisfied(
     return null
 }
 
-async function unlinkConfined(logRoot: string, path: string): Promise<RemovalOutcome> {
+/**
+ * The destructive call. **Two** things are re-established here rather than once
+ * at classification: the resolved path's **confinement** (§5.3 step 5), and —
+ * wherever an identity authorized the removal — the **object** itself.
+ *
+ * Binding the object is not a refinement of the path check; it closes a
+ * different hole. Every other term a caller can hold is *reusable*: a pathname,
+ * a generation, an age and a `retainDays` all name a **slot**, so an
+ * authorization built from those alone licenses unlinking whatever currently
+ * occupies the slot. That is the ABA — a sweeper suspended mid-operation
+ * resumes after its object was removed and a *different* incarnation was
+ * published under the same name — and it is what makes D-12's claim
+ * unconditional rather than probable: "if exclusion failed completely, neither
+ * could delete an unverified generation" is only true if authority names the
+ * object, not the name.
+ *
+ * **This narrows the window; it does not close it, and it must not pretend
+ * to.** §5.3.4 established that no portable handle-relative deletion exists —
+ * `unlinkat` is undefined here and no remover accepts a dirfd — so the gap
+ * between this `lstat` and this `unlink` is unclosable without a lease or a
+ * nonce, both deliberately removed (F5/D-10). What remains is a
+ * microsecond-scale gap in place of an unbounded one, which is the whole of
+ * what is claimed.
+ */
+async function unlinkConfined(
+    logRoot: string,
+    path: string,
+    expected?: Identity,
+): Promise<RemovalOutcome> {
     try {
-        // Re-validate the resolved path immediately at the destructive call
-        // rather than once at classification (§5.3 step 5). This narrows a race
-        // it cannot close; §5.3.4 states that bound rather than claiming more.
         await assertExistingPathConfined(logRoot, path)
+        if (expected !== undefined) {
+            const current = await readIdentity(path)
+            if (current === null) {
+                // Absent and unreadable are different outcomes and must not be
+                // collapsed. A peer's completed removal is reclassification, and
+                // reporting it as a refusal would strand every caller that
+                // legitimately races one. An identity that cannot be read while
+                // the name *is* occupied fails closed.
+                let present = true
+                try {
+                    await lstat(path)
+                } catch (error) {
+                    if (isErrno(error, "ENOENT")) present = false
+                    else throw error
+                }
+                if (!present) return { status: "absent" }
+                return refuse(
+                    "identity is unavailable at the destructive call — fail closed rather than unlink a name",
+                )
+            }
+            if (!sameObject(current, expected)) {
+                return refuse(
+                    "the object at this pathname is not the object this removal was authorized against — reclassify and report",
+                )
+            }
+        }
         await unlink(path)
         return { status: "removed" }
     } catch (error) {
@@ -278,21 +336,26 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                 // A Boolean is insufficient under concurrency: between (e) and
                 // this cleanup a peer may unlink and re-create the pathname, so
                 // compare the captured identity rather than a flag.
+                const promoted: Identity = {
+                    dev: request.provenance.dev,
+                    ino: request.provenance.ino,
+                }
                 const current = await readIdentity(path)
                 if (current === null) {
                     return refuse(
                         "recovery name is absent or its identity is unavailable — reclassify and report",
                     )
                 }
-                if (
-                    current.dev !== request.provenance.dev ||
-                    current.ino !== request.provenance.ino
-                ) {
+                if (!sameObject(current, promoted)) {
                     return refuse(
                         "recovery name identity no longer matches the object promoted at (e) — reclassify and report",
                     )
                 }
-                return await unlinkConfined(request.logRoot, path)
+                // The comparison above classifies; the one inside `unlinkConfined`
+                // is the syscall-adjacent floor. They are not one check written
+                // twice — this one produces the reclassification signal the
+                // caller reports, and that one is what the `unlink` stands on.
+                return await unlinkConfined(request.logRoot, path, promoted)
             }
 
             case "wrong-object-occupant": {
@@ -323,6 +386,16 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                         "occupant identity is unavailable or zero — fail closed, never treat as established sameness",
                     )
                 }
+                // The caller inspected an object and concluded it was foreign.
+                // If what is here now is not that object, the caller's finding
+                // no longer describes this pathname — most importantly when the
+                // replacement is the correct paired copy a peer just published,
+                // which this repair would otherwise unlink.
+                if (!sameObject(occupant, request.occupantIdentity)) {
+                    return refuse(
+                        "the occupant changed since the repair was decided — reclassify and report",
+                    )
+                }
                 // A correctly paired copy is by definition not a different
                 // object, so this rule cannot reach a published-generation
                 // recovery name. Expiry remains its only unlink.
@@ -331,7 +404,7 @@ export async function performGuardedRemoval(request: RemovalRequest): Promise<Re
                         "occupant is the same object as its final — a published-generation recovery name is unlinked only by expiry",
                     )
                 }
-                return await unlinkConfined(request.logRoot, path)
+                return await unlinkConfined(request.logRoot, path, occupant)
             }
 
             case "archive": {

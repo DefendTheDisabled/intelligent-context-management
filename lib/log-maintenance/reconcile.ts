@@ -472,6 +472,7 @@ async function ensurePairInvariant(
         contextDirectory: context.contextDirectory,
         generation: artifacts.generation,
         finalPath: artifacts.finalPath,
+        occupantIdentity: occupant,
     })
     if (removal.status === "refused") {
         context.reportFailure("pair-invariant repair refused by the destructive gate", {
