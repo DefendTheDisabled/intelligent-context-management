@@ -19,7 +19,8 @@
         "test:host:cp042": "node scripts/run-cp-042-host-gate.mjs",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
-        "icm": "tsx scripts/print.ts"
+        "icm": "tsx scripts/print.ts",
+        "verify-snapshot-archive-dry-run": "tsx scripts/verify-snapshot-archive-dry-run.ts"
     },
     "keywords": [
         "opencode",
