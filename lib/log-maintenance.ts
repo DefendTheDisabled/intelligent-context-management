@@ -72,6 +72,7 @@ export {
     RESIDUAL_REVERSAL_SHARE,
     RESIDUAL_REVERSAL_SWEEPS,
     STALE_LOCK_MINUTES,
+    STALE_STAGING_TEMP_MINUTES,
 } from "./log-maintenance/constants"
 export { detectKeyAnomalies, findDuplicateInteriorKeys } from "./log-maintenance/detectors"
 export type { CorpusAnomaly, DuplicateInteriorKey } from "./log-maintenance/detectors"

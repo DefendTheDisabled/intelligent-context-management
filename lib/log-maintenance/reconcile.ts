@@ -9,7 +9,7 @@ import {
 } from "../log-paths"
 import { archiveDetachedGeneration, hashFile } from "./archive-writer"
 import { readArchiveHeaderIndex, verifySnapshotArchive } from "./archive-verifier"
-import { MILLISECONDS_PER_DAY, STALE_LOCK_MINUTES } from "./constants"
+import { MILLISECONDS_PER_DAY, STALE_STAGING_TEMP_MINUTES } from "./constants"
 import { findDuplicateInteriorKeys } from "./detectors"
 import { assertExistingPathConfined, assertLexicallyInside, isErrno } from "./path-confinement"
 import type { QuarantineRegistry } from "./quarantine"
@@ -617,7 +617,7 @@ async function clearDominatedArtifacts(
 async function isStale(path: string, now: Date): Promise<boolean> {
     try {
         const stats = await stat(path)
-        return now.getTime() - stats.mtimeMs > STALE_LOCK_MINUTES * 60 * 1000
+        return now.getTime() - stats.mtimeMs > STALE_STAGING_TEMP_MINUTES * 60 * 1000
     } catch {
         return false
     }

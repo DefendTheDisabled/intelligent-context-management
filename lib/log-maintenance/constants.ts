@@ -15,6 +15,27 @@
  */
 export const STALE_LOCK_MINUTES = 15
 
+/**
+ * How long an unverified `<gen>.<pid>.<rand>.tmp` must go untouched before
+ * §5.3.7 row 4 discards it and retries the archive from the surviving
+ * originals.
+ *
+ * **Deliberately a separate constant from `STALE_LOCK_MINUTES`, despite the
+ * equal value.** They are semantically independent: one is an economy-only
+ * *stale-lease* threshold expressed in missed heartbeats (D-10, D-12), the
+ * other is a *quiescence heuristic* for an abandoned compression temp. Sharing
+ * one binding meant tuning the lock silently retimed reconciliation, and the
+ * lock constant's own documentation describes only the lease — so a reader
+ * changing it had nothing telling them what else moved.
+ *
+ * Age is a sound criterion *here* and nowhere else in this design: discarding a
+ * temp another process is still writing costs recompression, never data,
+ * because the detached originals are intact beside it. D-17/D-18 forbid age
+ * standing in for writer quiescence only where the consequence is destroying
+ * the only copy.
+ */
+export const STALE_STAGING_TEMP_MINUTES = 15
+
 /** Scheduled heartbeat cadence; also beaten explicitly at phase boundaries. */
 export const HEARTBEAT_SECONDS = 30
 
