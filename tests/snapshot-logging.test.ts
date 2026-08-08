@@ -1436,6 +1436,29 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         assert.deepEqual(await readFile(join(barrierB, barrierKey)), barrierReplacement)
     })
 
+    it("C-36: a zero identity never compares equal — selection fails closed like readIdentity", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        // The 64-bit inode D-15 probed on the target volume, outside the safe
+        // Number range — the reason these are BigInts at all.
+        const real = { dev: 42n, ino: 34621422138024444n }
+        assert.equal(maintenance.frozenIdentityMatches(real, { ...real }), true)
+        assert.equal(
+            maintenance.frozenIdentityMatches(real, { dev: 42n, ino: 34621422138024445n }),
+            false,
+        )
+        assert.equal(maintenance.frozenIdentityMatches(real, { dev: 43n, ino: real.ino }), false)
+        // The defect. Where a filesystem or runtime reports unavailable inode
+        // identity as zero, two UNRELATED objects both carry ino 0n, and the
+        // bare `!==` this replaces found them equal — so detach would rename an
+        // object the frozen list never selected, and the sweep would archive
+        // and reap it as if it had. `readIdentity` already fails closed here.
+        assert.equal(
+            maintenance.frozenIdentityMatches({ dev: 42n, ino: 0n }, { dev: 42n, ino: 0n }),
+            false,
+            "zero identity is unavailable identity, never established sameness",
+        )
+    })
+
     it("C-26: link EEXIST reconciles exact manifests and guarded cleanup removes only attempt-owned recovery", async () => {
         const snapshots: SnapshotFixture[] = [
             ["2026-07-08T00-00-00-000Z.json", Buffer.from("occupant K")],

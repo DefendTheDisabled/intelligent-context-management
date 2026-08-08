@@ -105,6 +105,28 @@ function freezeIdentity(entry: ScannedSnapshot): FrozenSnapshotIdentity {
 }
 
 /**
+ * **A zero identity is *unavailable* identity, never established sameness.**
+ *
+ * `removal.ts`'s `readIdentity` already fails closed on `ino === 0n`, and the
+ * same rule has to hold here or C-36's re-check is unsound in the one case it
+ * cannot detect: on a filesystem or runtime that reports unavailable inode
+ * identity as **zero**, two *unrelated* objects both carry `ino = 0n`, a bare
+ * `!==` comparison finds them equal, and detach renames an object the frozen
+ * list never selected — which is then archived and reaped as if it had been.
+ *
+ * Single-homed as a predicate rather than repeated inline, because the rule is
+ * shared with `readIdentity` and an inline `!==` is exactly the form that reads
+ * correct while failing open.
+ */
+export function frozenIdentityMatches(
+    candidate: { dev: bigint; ino: bigint },
+    current: { dev: bigint; ino: bigint },
+): boolean {
+    if (candidate.ino === 0n || current.ino === 0n) return false
+    return candidate.dev === current.dev && candidate.ino === current.ino
+}
+
+/**
  * Enumerate a session exactly once and freeze one immutable trigger decision.
  * No later phase receives `now`, `plainDays`, or `sessionCapGiB`, so it cannot
  * silently re-evaluate a cap-triggered directory as dormant mid-sweep.
@@ -132,6 +154,13 @@ export async function scanSnapshotSession(options: ScanSessionOptions): Promise<
         const stats = await lstat(path, { bigint: true })
         if (stats.isSymbolicLink() || !stats.isFile()) {
             throw new Error(`Refusing non-regular snapshot entry: ${path}`)
+        }
+        // Fail closed on unavailable identity, exactly as `readIdentity` does.
+        // Freezing `ino = 0n` into a candidate list would make the pre-rename
+        // re-check compare equal against any other zero-identity object.
+        // The sweeper catches this per session, reports it, and moves on.
+        if (stats.ino === 0n) {
+            throw new Error(`Refusing snapshot entry with unavailable identity: ${path}`)
         }
         await assertExistingPathConfined(options.logRoot, path)
         snapshots.push(
@@ -291,8 +320,7 @@ export async function detachFrozenSelection(
         if (
             current.isSymbolicLink() ||
             !current.isFile() ||
-            current.dev !== candidate.dev ||
-            current.ino !== candidate.ino
+            !frozenIdentityMatches(candidate, current)
         ) {
             return {
                 status: "recompute-required",

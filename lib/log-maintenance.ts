@@ -22,6 +22,7 @@ export {
     createGenerationStagingDirectory,
     detachFrozenSelection,
     findPostScanDaySplits,
+    frozenIdentityMatches,
     scanSnapshotSession,
     selectSnapshotGeneration,
     SESSION_CAP_TARGET_FRACTION,
