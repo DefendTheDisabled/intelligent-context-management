@@ -9,6 +9,7 @@ import {
 } from "../log-paths"
 import { archiveDetachedGeneration, hashFile } from "./archive-writer"
 import { readArchiveHeaderIndex, verifySnapshotArchive } from "./archive-verifier"
+import type { ArchiveHeaderReadResult } from "./archive-verifier"
 import { MILLISECONDS_PER_DAY, STALE_STAGING_TEMP_MINUTES } from "./constants"
 import { findDuplicateInteriorKeys } from "./detectors"
 import { assertExistingPathConfined, assertLexicallyInside, isErrno } from "./path-confinement"
@@ -438,9 +439,36 @@ export async function gatherGenerations(
  * operation on a rare path — and costs nothing at all on the common one, where
  * the pair is already intact and this returns `paired` without writing.
  */
+/**
+ * **`expectedFinal` binds this pairing to a *particular archive*.** Row 1 reads
+ * a manifest, verifies the archive that manifest came out of, and proves its
+ * surviving originals against it — then reaps on the strength of all three.
+ * Every one of those steps addresses the final by **pathname**, so without an
+ * object term the pairing and the reap are performed against whatever occupies
+ * that pathname *now*, which need not be what was verified.
+ *
+ * **The window is not the §5.3.4 residual.** That residual is the unclosable
+ * gap between one `lstat` and the `unlink` beside it. This one spans full
+ * archive verification — every frame decompressed and hashed — plus the digest
+ * proof, the duplicate-key scan, and the heartbeats between them: unbounded in
+ * the archive's size, and wide enough for an ordinary peer to expire the
+ * verified archive and for a successor to be published at the identical
+ * bounds-derived name. The reap that follows then destroys detached originals
+ * that matched the archive which is no longer there.
+ *
+ * Checking it *here* is not incidental placement. The final's identity is
+ * already read on this line for the pairing itself, so the binding costs no
+ * syscall; this runs immediately before the reap and its `failed` result
+ * already gates it; and the same check protects the pair operation below, which
+ * would otherwise unlink the verified archive's recovery name and re-link the
+ * successor's — destroying D-15's redundancy in the window D-15 exists to hold.
+ * Row 2 has no reap and no verified archive to name, so it passes nothing and
+ * is unchanged.
+ */
 async function ensurePairInvariant(
     artifacts: GenerationArtifacts,
     context: ReconcileContext,
+    expectedFinal?: Identity,
 ): Promise<"paired" | "restored" | "replaced" | "failed"> {
     if (artifacts.finalPath === null) return "failed"
 
@@ -450,6 +478,15 @@ async function ensurePairInvariant(
         context.reportFailure("pair invariant could not read the final's identity — failing closed", {
             generation: artifacts.generation,
         })
+        return "failed"
+    }
+    if (expectedFinal !== undefined && !sameObject(finalIdentity, expectedFinal)) {
+        // Refuse and reclassify: the next sweep re-reads the header, re-verifies
+        // whatever is published, and re-proves the originals against *that*.
+        context.reportFailure(
+            "the object published at this generation is not the archive that was verified — refusing to pair or reap against it",
+            { generation: artifacts.generation },
+        )
         return "failed"
     }
 
@@ -860,9 +897,9 @@ async function applyPublishedRow(
     context: ReconcileContext,
 ): Promise<RowAction> {
     const finalPath = artifacts.finalPath!
-    let manifest: ArchiveManifest
+    let header: ArchiveHeaderReadResult
     try {
-        manifest = (await readArchiveHeaderIndex(finalPath)).manifest
+        header = await readArchiveHeaderIndex(finalPath)
     } catch (error) {
         await quarantineGeneration(
             artifacts,
@@ -871,6 +908,20 @@ async function applyPublishedRow(
             `published archive header is unreadable: ${error instanceof Error ? error.message : String(error)}`,
         )
         return { status: "unresolved", detail: "unreadable final" }
+    }
+    const manifest = header.manifest
+    // The object this manifest was read out of, from the same handle. Every
+    // step below addresses the final by pathname; this is the only term that
+    // says *which archive* they are addressing.
+    const verifiedFinal = header.identity
+    if (verifiedFinal === null) {
+        // Nothing to bind the verification and the reap to. Retain and report
+        // rather than reap against a pathname.
+        context.reportFailure(
+            "the published archive's identity could not be established — retaining the detached originals rather than reaping",
+            { generation: artifacts.generation },
+        )
+        return { status: "unresolved", detail: "no final identity" }
     }
 
     // A published archive must be verified **in full** before a surviving subset
@@ -952,7 +1003,11 @@ async function applyPublishedRow(
     // redundancy in exactly the window it exists to hold. Every non-`failed`
     // outcome leaves the pair standing, so the reap below is gated on an
     // established pair and never on an assumption about one.
-    const pairing = await ensurePairInvariant(artifacts, context)
+    //
+    // It is also where the archive verified above is re-established as the
+    // archive still published here — closing the whole span from the header
+    // read to the reap, not merely narrowing it.
+    const pairing = await ensurePairInvariant(artifacts, context, verifiedFinal)
     if (pairing === "failed") {
         context.reportFailure(
             "pair invariant could not be established — retaining the detached originals rather than reaping",

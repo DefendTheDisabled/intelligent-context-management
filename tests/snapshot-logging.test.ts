@@ -2205,6 +2205,103 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         // here is what T-9 ABA's object binding would then faithfully confirm.
     })
 
+    it("T-77: the archive verified before a REAP must still be the archive published at it", async () => {
+        // The middle of the property. Row 1 reads a manifest, verifies the
+        // archive it came from, and proves its surviving originals against it —
+        // all by pathname. Nothing carried *which archive* that was into the
+        // pair check and the reap.
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const keyK = keyAt(daysBefore(now, 30))
+        const keyL = keyAt(daysBefore(now, 29))
+        const body = (key: string) => Buffer.from(`{"archived":"${key}"}`)
+
+        // A successor for the SAME generation: identical bounds, identical
+        // frame names, different frame bytes. Publishing it at the
+        // bounds-derived pathname is the ordinary expire-then-republish
+        // schedule, and it is a fully valid archive — the reap is not stopped
+        // by anything about the successor itself.
+        const donor = await makeCorpus("verify-reap-successor")
+        await addSession(donor, "ses_bind", [keyK, keyL], (key) =>
+            Buffer.from(`{"successor":"${key}"}`),
+        )
+        await seedState(donor, { activity: seedContinuousActivityClock(keyK, now) })
+        assert.equal((await sweep(donor, { now })).summary.archived, 1)
+        const [donorName] = await archiveNames(donor)
+        const successorBytes = await readFile(join(donor.contextDirectory, donorName))
+
+        const corpus = await makeCorpus("verify-reap-binding")
+        await addSession(corpus, "ses_bind", [keyK, keyL], body)
+        await seedState(corpus, { activity: seedContinuousActivityClock(keyK, now) })
+        assert.equal((await sweep(corpus, { now })).summary.archived, 1)
+        const [archiveName] = await archiveNames(corpus)
+        assert.equal(archiveName, donorName, "the successor really does take the same name")
+        const finalPath = join(corpus.contextDirectory, archiveName)
+        const generation = archiveName.slice(0, -".icmsnap".length)
+        const recoveryPath = join(corpus.contextDirectory, `${generation}.verified`)
+        const verified = await corpus.maintenance.readIdentity(finalPath)
+        assert.ok(verified !== null)
+
+        // A genuine crash-recovery join — the staged bytes ARE the archived
+        // bytes — so the digest proof passes and the reap gate is truly reached.
+        const staging = await corpus.maintenance.createGenerationStagingDirectory(
+            corpus.root,
+            "ses_bind",
+        )
+        await writeFile(join(staging, `${keyK}.json`), body(keyK))
+
+        // The barrier: the first `checking` beat that follows an `archiving`
+        // beat is `applyPublishedRow`'s own, between full verification and the
+        // pair check. Reconciliation runs before step 3, so no earlier
+        // `archiving` beat exists in this sweep.
+        let seenArchiving = false
+        let swapped = false
+        const run = await sweep(corpus, {
+            now,
+            hooks: {
+                afterPhase: async (phase) => {
+                    if (phase === "archiving") seenArchiving = true
+                    if (phase !== "checking" || !seenArchiving || swapped) return
+                    swapped = true
+                    await unlink(finalPath)
+                    await writeFile(finalPath, successorBytes)
+                },
+            },
+        })
+        assert.ok(swapped, "the barrier fired between verification and the pair check")
+
+        const published = await corpus.maintenance.readIdentity(finalPath)
+        assert.equal(
+            corpus.maintenance.sameObject(verified, published),
+            false,
+            "the fixture really did replace the verified archive",
+        )
+        assert.equal(
+            run.summary.reaped,
+            0,
+            "no reap once the archive verified for it is no longer the one published",
+        )
+        assert.deepEqual(
+            await readFile(join(staging, `${keyK}.json`)),
+            body(keyK),
+            "the detached original survives — no published archive holds its bytes",
+        )
+        assert.ok(
+            run.errors.some((entry) => /not the archive that was verified/.test(entry.message)),
+            "and the mismatch is reported rather than absorbed",
+        )
+        // The same binding protects the pair repair, which would otherwise
+        // unlink the verified archive's recovery name and re-link the
+        // successor's — destroying D-15's redundancy in D-15's own window.
+        assert.equal(
+            corpus.maintenance.sameObject(
+                await corpus.maintenance.readIdentity(recoveryPath),
+                verified,
+            ),
+            true,
+            "D-15's recovery name still names the archive that was verified",
+        )
+    })
+
     it("§5.3.7 postcondition 1: a past-retention generation that will NOT expire is still paired", async () => {
         // The discriminator for the removed age-only exception. `isPastRetention`
         // is age alone, while actual expiry additionally requires that no
