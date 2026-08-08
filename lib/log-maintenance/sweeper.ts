@@ -688,14 +688,29 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
         // --- Step 4: expire — archives only, and only after all reconciliation -
         await beat("expiring")
         const survivingMembers = new Set<string>()
+        /**
+         * A staging directory whose own **name** does not parse cannot be
+         * attributed to a session, so its members cannot be keyed
+         * `<sessionId>/<name>`. Skipping it made those members invisible to
+         * rule B below — expiry proceeded while a member of the manifest
+         * demonstrably survived unreaped, which is exactly what rule B forbids.
+         * Such a directory is row 8: quarantined and reported under its own
+         * name, which never equals the archive's generation, so nothing else
+         * held expiry back either.
+         *
+         * Fail toward retention. The names are collected without a session and
+         * block expiry for **any** session's manifest that contains one. Two
+         * sessions sharing a snapshot name is an exact-millisecond coincidence,
+         * and its only cost is over-retention.
+         */
+        const unattributedSurvivors = new Set<string>()
         for (const entry of await safeReaddir(stagingRoot)) {
             if (!entry.isDirectory()) continue
             const parsed = parseStagingDirectoryName(entry.name)
-            if (parsed === null) continue
             for (const child of await safeReaddir(join(stagingRoot, entry.name))) {
-                if (child.isFile() && parseSnapshotName(child.name) !== null) {
-                    survivingMembers.add(`${parsed.sessionId}/${child.name}`)
-                }
+                if (!child.isFile() || parseSnapshotName(child.name) === null) continue
+                if (parsed === null) unattributedSurvivors.add(child.name)
+                else survivingMembers.add(`${parsed.sessionId}/${child.name}`)
             }
         }
 
@@ -769,6 +784,16 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
                 survivingMembers.has(`${bounds.sessionId}/${file.name}`),
             )
             if (anySurvives) continue
+            const unattributed = archive.manifest.files.filter((file) =>
+                unattributedSurvivors.has(file.name),
+            )
+            if (unattributed.length > 0) {
+                options.logger.info(
+                    "ICM retained an archive whose manifest member survives in an unattributable staging directory",
+                    { generation, members: unattributed.map((file) => file.name) },
+                )
+                continue
+            }
 
             const authorization: ExpiryAuthorization = {
                 kind: "expiry",

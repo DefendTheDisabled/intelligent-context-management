@@ -2074,6 +2074,45 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         assert.deepEqual(await readdir(genuine.stagingRoot).catch(() => []), [])
         assert.equal((await archiveNames(genuine)).length, 1)
     })
+
+    it("§5.3 step 4 rule B: an unattributable staging survivor suppresses expiry", async () => {
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const lastKey = keyAt(daysBefore(now, 60))
+
+        async function archived(label: string): Promise<Corpus> {
+            const corpus = await makeCorpus(label)
+            await addSession(corpus, "ses_ruleb", [lastKey])
+            await seedState(corpus, { activity: seedContinuousActivityClock(lastKey, now) })
+            await sweep(corpus, { now })
+            assert.equal((await archiveNames(corpus)).length, 1, `${label}: archive exists`)
+            return corpus
+        }
+
+        // Control: with staging clear this archive expires on the next sweep,
+        // so the case below is a suppression rather than a fixture that could
+        // never have expired.
+        const control = await archived("ruleb-control")
+        assert.equal((await sweep(control, { now })).summary.expired, 1)
+
+        // A staging directory whose own NAME does not parse still holds a
+        // member of that archive's manifest. It is row 8 — quarantined and
+        // reported — but it was invisible to the survivor test, so rule B
+        // ("no member of its manifest survives unreaped") was evaluated
+        // against an incomplete survivor set and expiry proceeded anyway.
+        const blocked = await archived("ruleb-malformed")
+        const malformed = join(blocked.stagingRoot, "ses_ruleb")
+        await mkdir(malformed, { recursive: true })
+        await writeFile(join(malformed, `${lastKey}.json`), Buffer.from("unattributed survivor"))
+
+        const run = await sweep(blocked, { now })
+        assert.equal(run.summary.expired, 0, "an unattributable survivor must suppress expiry")
+        assert.equal((await archiveNames(blocked)).length, 1)
+        assert.deepEqual(
+            await readdir(malformed),
+            [`${lastKey}.json`],
+            "and the survivor itself is never deleted",
+        )
+    })
 })
 
 describe("CP-044 step 8 — the economy-only lock protocol", () => {
