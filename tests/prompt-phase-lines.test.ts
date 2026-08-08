@@ -134,6 +134,15 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         assert.doesNotMatch(rendered, /the figure reflects the previous turn and may lag/)
     })
 
+    it("renders the Attribution exemplar handles byte-exactly", () => {
+        const rendered = renderSystemPrompt(allTools)
+        const exemplarClause =
+            "A bare `WORK PHASE` line, a `[context: ...]` readout, or an `ICM ·` directive is ICM addressing you through its own surfaces"
+
+        assert.ok(rendered.includes(exemplarClause), "Attribution recognition handles are exact")
+        assert.doesNotMatch(rendered, /A bare `WORK PHASE` line, a `\[context: N%\]` readout/)
+    })
+
     it("gates the execute-management tools-list line with the derived management-tool flag", () => {
         const withoutTools = renderSystemPrompt({
             distill: false,

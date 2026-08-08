@@ -17,7 +17,7 @@ import { getLastUserMessage } from "../lib/shared-utils.js"
 // ================================================================
 // CP-ICM-cache-injection-gating: event-gated context-status injection
 //
-// The bare ambient `[context: N%]` status line was the only per-step injection
+// The bare ambient `[context: ...]` status line was the only per-step injection
 // surface; injected every post-activation step it poisons OpenCode's tail cache
 // breakpoints (no durable boundary forms in agentic loops → zero-read regime →
 // full-context rewrites). This CP gates the status line to meaningful events so
