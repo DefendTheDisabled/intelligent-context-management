@@ -13,6 +13,9 @@ function makeConfig(): any {
             thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
             accumulationInterval: { cyclic: 0, optimize: 175_000 },
             modeAutoThreshold: 300_000,
+            agentOverrides: {},
+            agentModes: {},
+            modelModes: {},
         },
     }
 }
@@ -117,7 +120,57 @@ describe("CP-045 context-status command output", () => {
         assert.equal(state.managementStatusDueThisStep, false)
     })
 
-    it("reports the established interval-zero truth for effective cyclic mode", () => {
+    it("reports disabled context awareness without implying a future reading", () => {
+        const state = makeState()
+        const config = makeConfig()
+        config.contextAwareness.enabled = false
+
+        const result = handleContextStatus({ state, config })
+
+        assert.deepEqual(result, {
+            success: true,
+            message: "Context status unavailable: context awareness is disabled for this session.",
+        })
+        assert.doesNotMatch(result.message, /yet|reading recorded/)
+    })
+
+    it("purely resolves a missing enrolled policy through the full override precedence chain", () => {
+        const state = makeState()
+        const config = makeConfig()
+        state.enrolledContextAwareness = undefined
+        state.resolvedMode = undefined
+        state.accumulationCounter = 60_000
+        config.contextAwareness.agentOverrides = {
+            "test-agent": {
+                mode: "optimize",
+                accumulationInterval: { optimize: 210_000 },
+            },
+        }
+
+        const result = handleContextStatus({ state, config })
+
+        assert.match(result.message, /Next assessment checkpoint: ~150K more tokens/)
+        assert.equal(
+            state.enrolledContextAwareness,
+            undefined,
+            "pure resolution does not reconstruct policy into session state",
+        )
+    })
+
+    it("omits checkpoint distance when neither enrolled policy nor agent identity is available", () => {
+        const state = makeState()
+        state.enrolledContextAwareness = undefined
+        state.agentName = undefined
+
+        const result = handleContextStatus({ state, config: makeConfig() })
+
+        assert.deepEqual(result, {
+            success: true,
+            message: "[context: 240K/1000K tokens (24%) | ~760K before model input limit]",
+        })
+    })
+
+    it("reports interval-zero sessions without exposing the internal mode name", () => {
         const state = makeState()
         state.enrolledContextAwareness = Object.freeze({
             configuredMode: "cyclic",
@@ -131,9 +184,7 @@ describe("CP-045 context-status command output", () => {
 
         assert.equal(result.success, true)
         assert.match(result.message, /^\[context: 240K\/1000K tokens \(24%\)/)
-        assert.match(
-            result.message,
-            /No accumulation checkpoint is scheduled for the effective cyclic mode\.$/,
-        )
+        assert.match(result.message, /No assessment checkpoint is scheduled for this session\.$/)
+        assert.doesNotMatch(result.message, /cyclic|effective mode|accumulation checkpoint/)
     })
 })

@@ -20,6 +20,10 @@ import type { Logger } from "../logger"
 // Feedback goes via IPC JSON response (immediate) and hook injection (next step).
 // TUI rejection in hooks.ts handles its own notification.
 import type { CommandResult } from "./types"
+import {
+    CONTEXT_STATUS_DISABLED_MESSAGE,
+    NO_USAGE_READING_MESSAGE,
+} from "./context-status"
 import { saveSessionState } from "../state/persistence"
 import { formatContextFigure } from "../messages/inject"
 
@@ -36,7 +40,10 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     const { state, config, logger } = ctx
     const appendContextReadout = (message: string): string => {
         const figure = formatContextFigure(state, config)
-        return `${message}\n${figure || "No usage reading recorded yet for this session."}`
+        const readout = !config.contextAwareness.enabled
+            ? CONTEXT_STATUS_DISABLED_MESSAGE
+            : figure || NO_USAGE_READING_MESSAGE
+        return `${message}\n${readout}`
     }
 
     // === VALIDATION ===

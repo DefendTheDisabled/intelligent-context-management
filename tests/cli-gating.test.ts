@@ -381,6 +381,21 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         assert.match(second.message, /enrolled context-awareness policy is absent/)
         assert.match(second.message, /No usage reading recorded yet for this session\.$/)
     })
+
+    it("a disabled session refusal reports the disabled condition rather than a pending reading", async () => {
+        const state = createSessionState()
+        const config = makeConfig()
+        config.contextAwareness.enabled = false
+
+        const result = await handleInitManagement(cmdCtx(state, config))
+
+        assert.match(result.message, /no assessment checkpoint/)
+        assert.match(
+            result.message,
+            /Context status unavailable: context awareness is disabled for this session\.$/,
+        )
+        assert.doesNotMatch(result.message, /No usage reading recorded yet/)
+    })
 })
 
 // ================================================================

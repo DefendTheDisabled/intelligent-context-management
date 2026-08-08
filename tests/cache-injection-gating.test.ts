@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
-import { insertManagementContext } from "../lib/messages/inject.js"
+import { formatContextFigure, insertManagementContext } from "../lib/messages/inject.js"
 import {
     createChatMessageTransformHandler,
     observeTerminalAssistant,
@@ -1062,6 +1062,111 @@ describe('"every-step" restores per-step injection (e)', () => {
 // injected on a crossing step under event-gated — the management-phase notice is the
 // PRIMARY cyclic trigger. A bug here regresses the primary objective.
 // ================================================================
+describe("CP-045 PT-4 byte-exact buildContextStatus composition", () => {
+    const injectStatus = (state: any, config: any): string => {
+        const messages = inLoopMessages()
+        insertManagementContext(state, config, noopLogger, messages)
+        const statuses = collectInjectedText(messages).match(/\[context:[^\n]+\]/g) ?? []
+        assert.equal(statuses.length, 1, "real injection path emits exactly one context status")
+        return statuses[0]
+    }
+
+    it("pins the critical first-fire branch byte-exactly", () => {
+        const state = makeActivatedState(950_000)
+        const status = injectStatus(state, makeConfig("event-gated"))
+
+        assert.equal(
+            status,
+            "[context: 950K/1000K tokens (95%) | ~50K before model input limit — approaching the model input limit (the hard ceiling past which a request cannot be sent). Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]",
+        )
+        assert.equal(state.contextAwareness.criticalShown, true)
+    })
+
+    it("pins the critical re-shown branch to the plain figure", () => {
+        const state = makeActivatedState(950_000)
+        const config = makeConfig("event-gated")
+        state.contextAwareness.criticalShown = true
+        state.isNewTurnThisStep = true
+
+        assert.equal(injectStatus(state, config), formatContextFigure(state, config))
+    })
+
+    it("pins the management-phase threshold branch to the plain figure", () => {
+        const state = makeActivatedState(920_000)
+        const config = makeConfig("event-gated")
+        const expected = formatContextFigure(state, config)
+
+        assert.equal(injectStatus(state, config), expected)
+        assert.equal(state.contextAwareness.managementPhaseShown, true)
+    })
+
+    it("pins the advisory composition byte-exactly, including the complete figureBody", () => {
+        const state = makeActivatedState(880_000)
+        const config = makeConfig("event-gated")
+        config.contextAwareness.thresholds.advisory = 85
+        const figure = formatContextFigure(state, config)
+        const status = injectStatus(state, config)
+        const advisorySeparator = " — context approaching the advisory threshold."
+
+        assert.equal(
+            status,
+            "[context: 880K/1000K tokens (88%) | ~120K before model input limit — context approaching the advisory threshold. Remaining before the model input limit: ~120K tokens (a hard ceiling — a request that reaches it cannot be sent). Consider whether your current context allocation serves your goals.]",
+        )
+        assert.equal(
+            status.slice(0, status.indexOf(advisorySeparator)),
+            figure.slice(0, -1),
+            "the advisory prefix is the complete pure figure with only its closing bracket removed",
+        )
+        assert.equal(state.contextAwareness.advisoryShown, true)
+    })
+
+    it("pins the ordinary plain branch byte-exactly", () => {
+        const state = makeActivatedState(200_000)
+        state.isNewTurnThisStep = true
+
+        assert.equal(
+            injectStatus(state, makeConfig("event-gated")),
+            "[context: 200K/1000K tokens (20%) | ~800K before model input limit]",
+        )
+    })
+
+    it("pins every empty branch to no injected context status", () => {
+        const cases: { label: string; state: any; config: any }[] = []
+
+        const disabled = makeActivatedState(200_000)
+        const disabledConfig = makeConfig("event-gated")
+        disabledConfig.contextAwareness.enabled = false
+        cases.push({ label: "disabled", state: disabled, config: disabledConfig })
+
+        const noCount = makeActivatedState(200_000)
+        noCount.contextAwareness.lastTokenCount = null
+        cases.push({ label: "no token count", state: noCount, config: makeConfig("event-gated") })
+
+        const noPct = makeActivatedState(200_000)
+        noPct.contextAwareness.lastUsagePct = null
+        cases.push({ label: "no usage percentage", state: noPct, config: makeConfig("event-gated") })
+
+        const noLimit = makeActivatedState(200_000)
+        noLimit.modelContextLimit = undefined
+        cases.push({ label: "no model limit", state: noLimit, config: makeConfig("event-gated") })
+
+        const zeroLimit = makeActivatedState(200_000)
+        zeroLimit.modelContextLimit = 0
+        cases.push({ label: "zero model limit", state: zeroLimit, config: makeConfig("event-gated") })
+
+        for (const testCase of cases) {
+            testCase.state.isNewTurnThisStep = true
+            const messages = inLoopMessages()
+            insertManagementContext(testCase.state, testCase.config, noopLogger, messages)
+            assert.doesNotMatch(
+                collectInjectedText(messages),
+                STATUS,
+                `${testCase.label}: no status`,
+            )
+        }
+    })
+})
+
 describe("threshold-notice protection under event-gated (f / must-have #1)", () => {
     it("management-phase crossing fires the MANAGEMENT PHASE notice with NO event flags set", () => {
         const state = makeActivatedState(920_000) // 92% ≥ managementPhase 90, < critical 94

@@ -6,7 +6,7 @@
  * consume status latches, trigger injection, or persist anything.
  */
 
-import type { PluginConfig } from "../config"
+import { resolveEnrolledContextAwarenessPolicy, type PluginConfig } from "../config"
 import type { ManagementMode, SessionState } from "../state"
 import { formatContextFigure, formatTokenCount } from "../messages/inject"
 import type { CommandResult } from "./types"
@@ -16,10 +16,15 @@ export interface ContextStatusContext {
     config: PluginConfig
 }
 
-function getEffectiveMode(state: SessionState, config: PluginConfig): ManagementMode {
-    const configuredMode =
-        state.enrolledContextAwareness?.configuredMode ??
-        (config.contextAwareness.mode === "active" ? "cyclic" : config.contextAwareness.mode)
+export const CONTEXT_STATUS_DISABLED_MESSAGE =
+    "Context status unavailable: context awareness is disabled for this session."
+export const NO_USAGE_READING_MESSAGE = "No usage reading recorded yet for this session."
+
+function getEffectiveMode(
+    state: SessionState,
+    config: PluginConfig,
+    configuredMode: ManagementMode,
+): ManagementMode {
     const mode = state.resolvedMode ?? configuredMode
     if (mode !== "auto") return mode
     return (state.modelContextLimit ?? 0) >= config.contextAwareness.modeAutoThreshold
@@ -29,26 +34,38 @@ function getEffectiveMode(state: SessionState, config: PluginConfig): Management
 
 export function handleContextStatus(ctx: ContextStatusContext): CommandResult {
     const { state, config } = ctx
-    const figure = formatContextFigure(state, config)
-    if (!figure) {
-        return {
-            success: true,
-            message: "No usage reading recorded yet for this session.",
-        }
+    if (!config.contextAwareness.enabled) {
+        return { success: true, message: CONTEXT_STATUS_DISABLED_MESSAGE }
     }
 
-    const effectiveMode = getEffectiveMode(state, config)
+    const figure = formatContextFigure(state, config)
+    if (!figure) {
+        return { success: true, message: NO_USAGE_READING_MESSAGE }
+    }
+
+    const enrolledPolicy =
+        state.enrolledContextAwareness ??
+        (state.agentName
+            ? resolveEnrolledContextAwarenessPolicy(
+                  config.contextAwareness,
+                  state.agentName,
+                  state.modelId,
+              )
+            : undefined)
+    if (!enrolledPolicy) {
+        return { success: true, message: figure }
+    }
+
+    const effectiveMode = getEffectiveMode(state, config, enrolledPolicy.configuredMode)
     const accumulationInterval =
         effectiveMode === "optimize"
-            ? (state.enrolledContextAwareness?.accumulationInterval.optimize ??
-              config.contextAwareness.accumulationInterval.optimize)
-            : (state.enrolledContextAwareness?.accumulationInterval.cyclic ??
-              config.contextAwareness.accumulationInterval.cyclic)
+            ? enrolledPolicy.accumulationInterval.optimize
+            : enrolledPolicy.accumulationInterval.cyclic
 
     if (accumulationInterval === 0) {
         return {
             success: true,
-            message: `${figure}\nNo accumulation checkpoint is scheduled for the effective ${effectiveMode} mode.`,
+            message: `${figure}\nNo assessment checkpoint is scheduled for this session.`,
         }
     }
 
