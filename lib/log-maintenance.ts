@@ -4,12 +4,59 @@ import { ARCHIVE_READER_FILES } from "./log-maintenance/_codegen/reader.generate
 import { resolveIcmLogRoot } from "./log-paths"
 import type { Logger } from "./logger"
 
+export {
+    archiveDetachedGeneration,
+    buildDetachedManifest,
+    checkExistingArchiveFrameNames,
+    computeManifestSha256,
+} from "./log-maintenance/archive-writer"
+export {
+    decodeSnapshotArchive,
+    manifestsEqual,
+    readArchiveHeaderIndex,
+    SnapshotArchiveError,
+    verifySnapshotArchive,
+} from "./log-maintenance/archive-verifier"
+export {
+    createGenerationStagingDirectory,
+    detachFrozenSelection,
+    findPostScanDaySplits,
+    scanSnapshotSession,
+    selectSnapshotGeneration,
+    SESSION_CAP_TARGET_FRACTION,
+} from "./log-maintenance/selection"
+export type {
+    ArchiveDetachedOptions,
+    ArchiveDetachedResult,
+    ExistingArchiveCheck,
+    InteriorFrameCollision,
+} from "./log-maintenance/archive-writer"
+export type { ArchiveHeaderReadResult } from "./log-maintenance/archive-verifier"
+export type {
+    DetachHooks,
+    DetachResult,
+    FrozenGenerationSelection,
+    FrozenSnapshotIdentity,
+    ScanSessionOptions,
+    SelectionTrigger,
+    SessionScanRecord,
+} from "./log-maintenance/selection"
+export type {
+    ArchiveManifest,
+    ArchiveManifestFile,
+    ArchiveVerifierOptions,
+    DecodedArchiveFrame,
+    MaintenanceLogger,
+    PromotionProvenance,
+} from "./log-maintenance/types"
+
 /**
  * ICM log maintenance.
  *
- * This module is the root of the sweeper subsystem (CP-044 C-12). It currently
- * carries only the archive-reader installer (C-21, §5.5); the sweep itself
- * arrives with §10 step 7/8.
+ * This module is the root of the sweeper subsystem (CP-044 C-12). It carries
+ * the archive-reader installer (C-21) and exports step 7's non-destructive
+ * select/detach/write/verify/publish primitives. Step 8 adds the invoking
+ * sweeper, reconciliation, REAP, and EXPIRY.
  *
  * Import direction is an invariant: `logger.ts` must stay free of ICM-internal
  * imports, because `logger.ts` -> `log-maintenance.ts` -> `logger.ts` is a real

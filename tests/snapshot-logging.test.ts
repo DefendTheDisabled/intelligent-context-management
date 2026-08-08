@@ -10,9 +10,20 @@ import {
     statSync,
     writeFileSync,
 } from "node:fs"
-import { mkdir, open, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises"
+import {
+    link,
+    mkdir,
+    open,
+    readFile,
+    readdir,
+    rename,
+    symlink,
+    unlink,
+    writeFile,
+} from "node:fs/promises"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { Transform } from "node:stream"
 import { brotliCompressSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -752,6 +763,779 @@ describe("CP-044 steps 5-6 — the archive reader and its self-install", () => {
             assert.equal(parsed.sessionId, testCase.sessionId)
             assert.equal(parsed.firstKey, testCase.firstKey)
             assert.equal(parsed.lastKey, testCase.lastKey)
+        }
+    })
+})
+
+describe("CP-044 step 7 — select, detach, verify, and publish without deletion", () => {
+    type Maintenance = typeof import("../lib/log-maintenance.js")
+    type SnapshotFixture = readonly [name: string, content: Buffer]
+
+    interface CapturedLogger {
+        logger: {
+            info(message: string, data?: unknown): void
+            error(message: string, data?: unknown): void
+        }
+        info: { message: string; data?: unknown }[]
+        errors: { message: string; data?: unknown }[]
+    }
+
+    interface ArchivedFixture {
+        maintenance: Maintenance
+        root: string
+        contextDirectory: string
+        sessionDirectory: string
+        stagingDirectory: string
+        snapshots: SnapshotFixture[]
+        logger: CapturedLogger
+        result: Exclude<
+            Awaited<ReturnType<Maintenance["archiveDetachedGeneration"]>>,
+            { status: "failed" }
+        >
+    }
+
+    const GIB_BYTES = 1024 ** 3
+
+    function captureLogger(): CapturedLogger {
+        const info: { message: string; data?: unknown }[] = []
+        const errors: { message: string; data?: unknown }[] = []
+        return {
+            logger: {
+                info(message, data) {
+                    info.push({ message, data })
+                },
+                error(message, data) {
+                    errors.push({ message, data })
+                },
+            },
+            info,
+            errors,
+        }
+    }
+
+    function runArchiveReader(
+        readerPath: string,
+        args: string[],
+    ): { status: number; output: string } {
+        const result = spawnSync(process.execPath, [readerPath, ...args], { encoding: "utf8" })
+        return {
+            status: result.status ?? -1,
+            output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+        }
+    }
+
+    async function createSession(
+        label: string,
+        sessionId: string,
+        snapshots: readonly SnapshotFixture[],
+    ): Promise<{ root: string; contextDirectory: string; sessionDirectory: string }> {
+        const root = join(TEST_ROOT, label)
+        const contextDirectory = join(root, "context")
+        const sessionDirectory = join(contextDirectory, sessionId)
+        await mkdir(sessionDirectory, { recursive: true })
+        for (const [name, content] of snapshots) {
+            await writeFile(join(sessionDirectory, name), content)
+        }
+        return { root, contextDirectory, sessionDirectory }
+    }
+
+    async function archiveFixture(
+        label: string,
+        sessionId: string,
+        snapshots: readonly SnapshotFixture[],
+        verifier?: Parameters<Maintenance["archiveDetachedGeneration"]>[0]["verifier"],
+    ): Promise<
+        | ArchivedFixture
+        | {
+              maintenance: Maintenance
+              root: string
+              contextDirectory: string
+              sessionDirectory: string
+              stagingDirectory: string
+              snapshots: SnapshotFixture[]
+              logger: CapturedLogger
+              result: Extract<
+                  Awaited<ReturnType<Maintenance["archiveDetachedGeneration"]>>,
+                  { status: "failed" }
+              >
+          }
+    > {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const paths = await createSession(label, sessionId, snapshots)
+        const scan = await maintenance.scanSnapshotSession({
+            logRoot: paths.root,
+            sessionId,
+            plainDays: 1,
+            sessionCapGiB: 0,
+            now: new Date("2026-08-20T00:00:00.000Z"),
+        })
+        const selection = maintenance.selectSnapshotGeneration(scan)
+        assert.ok(selection !== null)
+        assert.equal(selection.trigger, "dormancy")
+        const stagingDirectory = await maintenance.createGenerationStagingDirectory(
+            paths.root,
+            sessionId,
+        )
+        const detached = await maintenance.detachFrozenSelection(selection, stagingDirectory)
+        assert.equal(detached.status, "detached")
+        assert.equal(detached.detached.length, snapshots.length)
+        const logger = captureLogger()
+        const result = await maintenance.archiveDetachedGeneration({
+            logRoot: paths.root,
+            contextDirectory: paths.contextDirectory,
+            stagingDirectory,
+            sessionId,
+            logger: logger.logger,
+            verifier,
+        })
+        return {
+            maintenance,
+            ...paths,
+            stagingDirectory,
+            snapshots: [...snapshots],
+            logger,
+            result: result as any,
+        }
+    }
+
+    async function requirePublished(
+        fixture: Awaited<ReturnType<typeof archiveFixture>>,
+    ): Promise<ArchivedFixture> {
+        if (fixture.result.status === "failed") {
+            assert.fail(`archive failed: ${fixture.result.reason}: ${fixture.result.error}`)
+        }
+        assert.equal(fixture.result.status, "published")
+        return fixture as ArchivedFixture
+    }
+
+    async function decodedFrames(
+        maintenance: Maintenance,
+        archivePath: string,
+    ): Promise<Map<string, Buffer>> {
+        const frames = new Map<string, Buffer>()
+        for await (const frame of maintenance.decodeSnapshotArchive(archivePath)) {
+            frames.set(frame.name, frame.content)
+        }
+        return frames
+    }
+
+    async function assertSnapshotBytes(
+        actual: Map<string, Buffer>,
+        expected: readonly SnapshotFixture[],
+    ): Promise<void> {
+        assert.equal(actual.size, expected.length)
+        for (const [name, content] of expected) {
+            assert.deepEqual(actual.get(name), content, `${name} is byte-identical`)
+        }
+    }
+
+    async function atomicPublishReplacement(path: string, content: Buffer): Promise<void> {
+        const temp = `${path}.producer-${process.pid}-${Math.random().toString(16).slice(2)}.part`
+        await writeFile(temp, content)
+        await link(temp, path)
+        await unlink(temp)
+    }
+
+    it("T-4: a varied synthetic generation round-trips byte-identically through the internal decoder", async () => {
+        const snapshots: SnapshotFixture[] = [
+            ["2026-07-01T00-00-00-000Z.json", Buffer.from('{"small":true}')],
+            ["2026-07-01T01-00-00-000Z.json", Buffer.alloc(4097, 0xab)],
+            ["2026-07-01T02-00-00-000Z.json", Buffer.from([0, 1, 2, 3, 255, 0, 254])],
+        ]
+        const fixture = await requirePublished(
+            await archiveFixture("step7-t4", "ses_t4", snapshots),
+        )
+        const decoded = await decodedFrames(fixture.maintenance, fixture.result.finalPath)
+        await assertSnapshotBytes(decoded, snapshots)
+        assert.equal(fixture.logger.errors.length, 0)
+    })
+
+    it("T-5: declared frame length defeats an adversarial delimiter inside snapshot bytes", async () => {
+        const snapshots: SnapshotFixture[] = [
+            [
+                "2026-07-02T00-00-00-000Z.json",
+                Buffer.from(
+                    "before\n===ICM-SNAPSHOT 2020-01-01T00-00-00-000Z.json 999 deadbeef===\nafter",
+                ),
+            ],
+            ["2026-07-02T01-00-00-000Z.json", Buffer.from("ordinary tail")],
+        ]
+        const fixture = await requirePublished(
+            await archiveFixture("step7-t5", "ses_t5", snapshots),
+        )
+        await assertSnapshotBytes(
+            await decodedFrames(fixture.maintenance, fixture.result.finalPath),
+            snapshots,
+        )
+    })
+
+    it("T-6: shrinking sawtooth snapshots all survive; no last-or-largest reduction occurs", async () => {
+        const sizes = [8192, 1536, 7168, 256, 4096, 64]
+        const snapshots: SnapshotFixture[] = sizes.map((size, index) => [
+            `2026-07-03T${String(index).padStart(2, "0")}-00-00-000Z.json`,
+            Buffer.alloc(size, index + 1),
+        ])
+        const fixture = await requirePublished(
+            await archiveFixture("step7-t6", "ses_t6", snapshots),
+        )
+        const decoded = await decodedFrames(fixture.maintenance, fixture.result.finalPath)
+        await assertSnapshotBytes(decoded, snapshots)
+        assert.deepEqual(
+            fixture.result.manifest.files.map((file) => file.bytes),
+            sizes,
+            "the manifest preserves the full shrinking sawtooth",
+        )
+    })
+
+    it("T-7: a corrupt decoder removes only its own temp and leaves every detached original", async () => {
+        const snapshots: SnapshotFixture[] = [
+            ["2026-07-04T00-00-00-000Z.json", Buffer.from("alpha")],
+            ["2026-07-04T01-00-00-000Z.json", Buffer.from("beta")],
+        ]
+        const fixture = await archiveFixture("step7-t7", "ses_t7", snapshots, {
+            createDecompressor: () =>
+                new Transform({
+                    transform(_chunk, _encoding, callback) {
+                        callback()
+                    },
+                    flush(callback) {
+                        this.push(Buffer.from("corrupt decoded payload"))
+                        callback()
+                    },
+                }),
+        })
+        assert.equal(fixture.result.status, "failed")
+        if (fixture.result.status !== "failed") assert.fail("expected verification failure")
+        assert.equal(fixture.result.reason, "verification-failed")
+        assert.equal(
+            existsSync(fixture.result.tempPath ?? ""),
+            false,
+            "own unverified temp removed",
+        )
+        assert.equal(
+            (await readdir(fixture.contextDirectory)).some(
+                (name) => logPathsApi.parseArchiveName(name) !== null,
+            ),
+            false,
+            "no final archive is published",
+        )
+        for (const [name, content] of snapshots) {
+            assert.deepEqual(
+                await readFile(join(fixture.stagingDirectory, name)),
+                content,
+                `${name} remains recoverable in staging`,
+            )
+        }
+        assert.ok(
+            fixture.logger.errors.some(
+                (entry) => (entry.data as any)?.reason === "verification-failed",
+            ),
+            "the failure is logged at error",
+        )
+    })
+
+    it("T-17: a corrupt header is only a damaged index; reader payload commands still work", async () => {
+        const snapshots: SnapshotFixture[] = [
+            ["2026-07-05T00-00-00-000Z.json", Buffer.from("needle first payload")],
+            ["2026-07-05T01-00-00-000Z.json", Buffer.from("second payload")],
+        ]
+        const fixture = await requirePublished(
+            await archiveFixture("step7-t17", "ses_t17", snapshots),
+        )
+        const readerDirectory = join(fixture.root, "archive-reader")
+        await fixture.maintenance.syncArchiveReaderFiles(readerDirectory)
+        const readerPath = join(readerDirectory, "read-archive.mjs")
+
+        const handle = await open(fixture.result.finalPath, "r+")
+        try {
+            const prefix = Buffer.alloc(9)
+            await handle.read(prefix, 0, prefix.length, 0)
+            assert.ok(prefix.readUInt32BE(5) > 0)
+            await handle.write(Buffer.from("!"), 0, 1, 9)
+        } finally {
+            await handle.close()
+        }
+
+        const verified = runArchiveReader(readerPath, ["verify", fixture.result.finalPath])
+        assert.equal(verified.status, 1)
+        assert.match(verified.output, /verify: DAMAGED/)
+        assert.match(verified.output, /index regenerated from the payload/)
+
+        const extractedDirectory = join(fixture.root, "t17-extracted")
+        const extracted = runArchiveReader(readerPath, [
+            "extract",
+            fixture.result.finalPath,
+            extractedDirectory,
+        ])
+        assert.equal(extracted.status, 0, extracted.output)
+        for (const [name, content] of snapshots) {
+            assert.deepEqual(await readFile(join(extractedDirectory, name)), content)
+        }
+
+        const cat = runArchiveReader(readerPath, ["cat", fixture.result.finalPath, snapshots[0][0]])
+        assert.equal(cat.status, 0, cat.output)
+        assert.match(cat.output, /needle first payload/)
+        const search = runArchiveReader(readerPath, [
+            "search",
+            "needle",
+            "--root",
+            fixture.contextDirectory,
+        ])
+        assert.equal(search.status, 0, search.output)
+        assert.match(search.output, /ses_t17/)
+        assert.match(search.output, /needle first payload/)
+    })
+
+    it("T-21: the installed read-archive.mjs extracts writer output byte-for-byte", async () => {
+        const snapshots: SnapshotFixture[] = [
+            ["2026-07-06T00-00-00-000Z.json", Buffer.from("line one\nline two\n")],
+            ["2026-07-06T01-00-00-000Z.json", Buffer.alloc(3137, 0x5a)],
+        ]
+        const fixture = await requirePublished(
+            await archiveFixture("step7-t21", "ses_t21", snapshots),
+        )
+        const readerDirectory = join(fixture.root, "archive-reader")
+        await fixture.maintenance.syncArchiveReaderFiles(readerDirectory)
+        const readerPath = join(readerDirectory, "read-archive.mjs")
+        const extractedDirectory = join(fixture.root, "reader-extract")
+        const extracted = runArchiveReader(readerPath, [
+            "extract",
+            fixture.result.finalPath,
+            extractedDirectory,
+        ])
+        assert.equal(extracted.status, 0, extracted.output)
+        for (const [name, content] of snapshots) {
+            assert.deepEqual(await readFile(join(extractedDirectory, name)), content)
+        }
+
+        const reader: any = await import(pathToFileURL(readerPath).href)
+        assert.equal(
+            fixture.maintenance.computeManifestSha256(fixture.result.manifest.files),
+            reader.computeManifestSha256(fixture.result.manifest.files),
+            "writer and independent reader hash the same canonical manifest bytes",
+        )
+    })
+
+    it("T-66: cap selection takes oldest whole days to 75%, preserves two days, and stays disjoint", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const sessionId = "ses_t66"
+        const snapshots: SnapshotFixture[] = []
+        for (const day of ["04", "05", "06", "07", "08"]) {
+            for (const hour of ["00", "12"]) {
+                snapshots.push([
+                    `2026-08-${day}T${hour}-00-00-000Z.json`,
+                    Buffer.alloc(50, Number(day)),
+                ])
+            }
+        }
+        const paths = await createSession("step7-t66", sessionId, snapshots)
+        const capGiB = 400 / GIB_BYTES
+        const firstScan = await maintenance.scanSnapshotSession({
+            logRoot: paths.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: capGiB,
+            now: new Date("2026-08-08T23:59:00.000Z"),
+        })
+        const first = maintenance.selectSnapshotGeneration(firstScan)
+        assert.ok(first !== null)
+        assert.equal(first.trigger, "cap")
+        assert.deepEqual(first.selectedDays, ["2026-08-04", "2026-08-05"])
+        assert.deepEqual(first.protectedDays, ["2026-08-07", "2026-08-08"])
+        assert.equal(first.capUnmet, false)
+        for (const day of first.selectedDays) {
+            assert.equal(
+                first.candidates.filter((candidate) => candidate.name.startsWith(day)).length,
+                2,
+                `${day} is selected whole at scan time`,
+            )
+        }
+
+        const forwardWrite = "2026-08-08T23-00-00-000Z.json"
+        await writeFile(join(paths.sessionDirectory, forwardWrite), Buffer.alloc(0))
+        const firstStage = await maintenance.createGenerationStagingDirectory(paths.root, sessionId)
+        const firstDetach = await maintenance.detachFrozenSelection(first, firstStage)
+        assert.equal(firstDetach.status, "detached")
+        assert.equal(
+            firstDetach.detached.some((candidate) => candidate.name === forwardWrite),
+            false,
+            "post-scan write is absent from the frozen triples",
+        )
+        const firstLogger = captureLogger()
+        const firstArchive = await maintenance.archiveDetachedGeneration({
+            logRoot: paths.root,
+            contextDirectory: paths.contextDirectory,
+            stagingDirectory: firstStage,
+            sessionId,
+            logger: firstLogger.logger,
+        })
+        if (firstArchive.status === "failed") {
+            assert.fail(`${firstArchive.reason}: ${firstArchive.error}`)
+        }
+        assert.equal(
+            firstArchive.archiveName,
+            `${sessionId}.${first.candidates[0].name.slice(0, -5)}__${first.candidates.at(-1)?.name.slice(0, -5)}.icmsnap`,
+        )
+        const liveAfterFirst = (await readdir(paths.sessionDirectory)).filter(
+            (name) => logPathsApi.parseSnapshotName(name) !== null,
+        )
+        assert.ok(liveAfterFirst.includes(forwardWrite))
+        for (const candidate of first.candidates)
+            assert.equal(liveAfterFirst.includes(candidate.name), false)
+        assert.equal(
+            liveAfterFirst.reduce(
+                (total, name) => total + statSync(join(paths.sessionDirectory, name)).size,
+                0,
+            ),
+            300,
+            "scan-time bytes remaining are at the 75% target",
+        )
+
+        const readerDirectory = join(paths.root, "archive-reader")
+        await maintenance.syncArchiveReaderFiles(readerDirectory)
+        const extractedDirectory = join(paths.root, "t66-extracted")
+        const extraction = runArchiveReader(join(readerDirectory, "read-archive.mjs"), [
+            "extract",
+            firstArchive.finalPath,
+            extractedDirectory,
+        ])
+        assert.equal(extraction.status, 0, extraction.output)
+        for (const candidate of first.candidates) {
+            assert.deepEqual(
+                await readFile(join(extractedDirectory, candidate.name)),
+                snapshots.find(([name]) => name === candidate.name)?.[1],
+            )
+        }
+
+        for (const day of ["09", "10"]) {
+            for (const hour of ["00", "12"]) {
+                await writeFile(
+                    join(paths.sessionDirectory, `2026-08-${day}T${hour}-00-00-000Z.json`),
+                    Buffer.alloc(50, Number(day)),
+                )
+            }
+        }
+        const secondScan = await maintenance.scanSnapshotSession({
+            logRoot: paths.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: capGiB,
+            now: new Date("2026-08-10T23:59:00.000Z"),
+        })
+        const second = maintenance.selectSnapshotGeneration(secondScan)
+        assert.ok(second !== null)
+        assert.equal(second.trigger, "cap")
+        assert.deepEqual(second.selectedDays, ["2026-08-06", "2026-08-07"])
+        assert.equal(
+            second.candidates.some((candidate) =>
+                first.candidates.some((prior) => prior.name === candidate.name),
+            ),
+            false,
+            "later cap generation is disjoint",
+        )
+        const secondStage = await maintenance.createGenerationStagingDirectory(
+            paths.root,
+            sessionId,
+        )
+        assert.equal(
+            (await maintenance.detachFrozenSelection(second, secondStage)).status,
+            "detached",
+        )
+        const secondArchive = await maintenance.archiveDetachedGeneration({
+            logRoot: paths.root,
+            contextDirectory: paths.contextDirectory,
+            stagingDirectory: secondStage,
+            sessionId,
+            logger: captureLogger().logger,
+        })
+        if (secondArchive.status === "failed") {
+            assert.fail(`${secondArchive.reason}: ${secondArchive.error}`)
+        }
+        assert.notEqual(secondArchive.archiveName, firstArchive.archiveName)
+        assert.equal(
+            (await readdir(paths.contextDirectory)).filter(
+                (name) => logPathsApi.parseArchiveName(name) !== null,
+            ).length,
+            2,
+            "disjoint generations coexist",
+        )
+
+        await writeFile(
+            join(paths.sessionDirectory, "2026-08-04T23-00-00-000Z.json"),
+            Buffer.alloc(0),
+        )
+        assert.deepEqual(
+            await maintenance.findPostScanDaySplits(first),
+            ["2026-08-04"],
+            "a post-scan backdated write is reported but never added to membership",
+        )
+    })
+
+    it("T-67: cap disabled, two-day floor bound, and dormancy subsumption are fixed at scan", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const sessionId = "ses_t67"
+        const snapshots: SnapshotFixture[] = [
+            ["2026-08-07T00-00-00-000Z.json", Buffer.alloc(200, 7)],
+            ["2026-08-08T00-00-00-000Z.json", Buffer.alloc(200, 8)],
+        ]
+        const paths = await createSession("step7-t67", sessionId, snapshots)
+
+        const disabled = await maintenance.scanSnapshotSession({
+            logRoot: paths.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: 0,
+            now: new Date("2026-08-08T12:00:00.000Z"),
+        })
+        assert.equal(disabled.trigger, "none")
+        assert.equal(maintenance.selectSnapshotGeneration(disabled), null)
+
+        const floorBound = await maintenance.scanSnapshotSession({
+            logRoot: paths.root,
+            sessionId,
+            plainDays: 14,
+            sessionCapGiB: 300 / GIB_BYTES,
+            now: new Date("2026-08-08T12:00:00.000Z"),
+        })
+        const floorSelection = maintenance.selectSnapshotGeneration(floorBound)
+        assert.ok(floorSelection !== null)
+        assert.equal(floorSelection.trigger, "cap")
+        assert.equal(
+            floorSelection.candidates.length,
+            0,
+            "the protected two-day window is untouched",
+        )
+        assert.equal(floorSelection.capUnmet, true, "the unmet target is explicitly reported")
+
+        const dormant = await maintenance.scanSnapshotSession({
+            logRoot: paths.root,
+            sessionId,
+            plainDays: 1,
+            sessionCapGiB: 300 / GIB_BYTES,
+            now: new Date("2026-08-20T00:00:00.000Z"),
+        })
+        const dormantSelection = maintenance.selectSnapshotGeneration(dormant)
+        assert.ok(dormantSelection !== null)
+        assert.equal(dormant.trigger, "dormancy")
+        assert.equal(dormantSelection.trigger, "dormancy")
+        assert.equal(dormantSelection.candidates.length, snapshots.length)
+        assert.equal(dormantSelection.capUnmet, false)
+    })
+
+    it("T-70: identity mismatch stops detach; the barrier honestly permits replacement transfer", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+
+        async function seed(label: string): Promise<{
+            paths: Awaited<ReturnType<typeof createSession>>
+            selection: NonNullable<ReturnType<Maintenance["selectSnapshotGeneration"]>>
+        }> {
+            const sessionId = `ses_${label.replace(/[^a-z0-9]/g, "")}`
+            const snapshots: SnapshotFixture[] = [
+                ["2026-08-01T00-00-00-000Z.json", Buffer.alloc(100, 1)],
+                ["2026-08-01T12-00-00-000Z.json", Buffer.alloc(100, 2)],
+                ["2026-08-02T00-00-00-000Z.json", Buffer.alloc(100, 3)],
+                ["2026-08-03T00-00-00-000Z.json", Buffer.alloc(100, 4)],
+                ["2026-08-04T00-00-00-000Z.json", Buffer.alloc(100, 5)],
+            ]
+            const paths = await createSession(label, sessionId, snapshots)
+            const scan = await maintenance.scanSnapshotSession({
+                logRoot: paths.root,
+                sessionId,
+                plainDays: 14,
+                sessionCapGiB: 400 / GIB_BYTES,
+                now: new Date("2026-08-04T12:00:00.000Z"),
+            })
+            const selection = maintenance.selectSnapshotGeneration(scan)
+            assert.ok(selection !== null)
+            assert.equal(selection.trigger, "cap")
+            assert.deepEqual(
+                selection.candidates.map((candidate) => candidate.name),
+                ["2026-08-01T00-00-00-000Z.json", "2026-08-01T12-00-00-000Z.json"],
+            )
+            return { paths, selection }
+        }
+
+        const first = await seed("step7-t70-first")
+        const firstA = await maintenance.createGenerationStagingDirectory(
+            first.paths.root,
+            first.selection.scan.sessionId,
+        )
+        const firstB = await maintenance.createGenerationStagingDirectory(
+            first.paths.root,
+            first.selection.scan.sessionId,
+        )
+        assert.equal(
+            (await maintenance.detachFrozenSelection(first.selection, firstA)).status,
+            "detached",
+        )
+        const firstKey = first.selection.candidates[0].name
+        const replacement = Buffer.from("replacement object after A vacated K")
+        await atomicPublishReplacement(join(first.paths.sessionDirectory, firstKey), replacement)
+        const mismatch = await maintenance.detachFrozenSelection(first.selection, firstB)
+        assert.equal(mismatch.status, "recompute-required")
+        assert.equal(mismatch.reason, "identity-mismatch")
+        assert.equal(mismatch.detached.length, 0)
+        assert.deepEqual(await readFile(join(first.paths.sessionDirectory, firstKey)), replacement)
+
+        const barrier = await seed("step7-t70-barrier")
+        const barrierA = await maintenance.createGenerationStagingDirectory(
+            barrier.paths.root,
+            barrier.selection.scan.sessionId,
+        )
+        const barrierB = await maintenance.createGenerationStagingDirectory(
+            barrier.paths.root,
+            barrier.selection.scan.sessionId,
+        )
+        const barrierKey = barrier.selection.candidates[0].name
+        const barrierReplacement = Buffer.from("replacement transferred after B checked identity")
+        let barrierRan = false
+        const barrierResult = await maintenance.detachFrozenSelection(barrier.selection, barrierB, {
+            afterIdentityCheck: async (_candidate, index) => {
+                if (index !== 0 || barrierRan) return
+                barrierRan = true
+                assert.equal(
+                    (await maintenance.detachFrozenSelection(barrier.selection, barrierA)).status,
+                    "detached",
+                )
+                await atomicPublishReplacement(
+                    join(barrier.paths.sessionDirectory, barrierKey),
+                    barrierReplacement,
+                )
+            },
+        })
+        assert.equal(barrierRan, true)
+        assert.equal(barrierResult.status, "recompute-required")
+        assert.equal(barrierResult.reason, "source-vanished")
+        assert.deepEqual(
+            barrierResult.detached.map((candidate) => candidate.name),
+            [barrierKey],
+            "B may transfer the replacement after its check; step 7 does not claim prevention",
+        )
+        assert.deepEqual(await readFile(join(barrierB, barrierKey)), barrierReplacement)
+    })
+
+    it("C-26: link EEXIST reconciles exact manifests and guarded cleanup removes only attempt-owned recovery", async () => {
+        const snapshots: SnapshotFixture[] = [
+            ["2026-07-08T00-00-00-000Z.json", Buffer.from("occupant K")],
+            ["2026-07-08T01-00-00-000Z.json", Buffer.from("occupant L")],
+        ]
+        const fixture = await requirePublished(
+            await archiveFixture("step7-c26", "ses_c26", snapshots),
+        )
+
+        const exactStage = await fixture.maintenance.createGenerationStagingDirectory(
+            fixture.root,
+            "ses_c26",
+        )
+        for (const [name, content] of snapshots) await writeFile(join(exactStage, name), content)
+        const exact = await fixture.maintenance.archiveDetachedGeneration({
+            logRoot: fixture.root,
+            contextDirectory: fixture.contextDirectory,
+            stagingDirectory: exactStage,
+            sessionId: "ses_c26",
+            logger: captureLogger().logger,
+        })
+        if (exact.status === "failed") assert.fail(`${exact.reason}: ${exact.error}`)
+        assert.equal(exact.status, "already-published")
+        assert.equal(exact.promotion.kind, "preexisting")
+
+        // Seed the final-present/recovery-absent state that step 8 will later
+        // reconcile, then collide with a different manifest at the same bounds.
+        // Test-fixture unlink is not a production step-7 capability.
+        await unlink(fixture.result.recoveryPath)
+        const contenderStage = await fixture.maintenance.createGenerationStagingDirectory(
+            fixture.root,
+            "ses_c26",
+        )
+        const contender: SnapshotFixture[] = [
+            [snapshots[0][0], Buffer.from("contender K differs")],
+            [snapshots[1][0], Buffer.from("contender L differs")],
+        ]
+        for (const [name, content] of contender) {
+            await writeFile(join(contenderStage, name), content)
+        }
+        const logger = captureLogger()
+        const collision = await fixture.maintenance.archiveDetachedGeneration({
+            logRoot: fixture.root,
+            contextDirectory: fixture.contextDirectory,
+            stagingDirectory: contenderStage,
+            sessionId: "ses_c26",
+            logger: logger.logger,
+        })
+        assert.equal(collision.status, "failed")
+        if (collision.status !== "failed") assert.fail("expected publication collision")
+        assert.equal(collision.reason, "publication-collision")
+        assert.equal(collision.promotion.kind, "createdByThisAttempt")
+        assert.equal(
+            existsSync(collision.recoveryPath ?? ""),
+            false,
+            "captured dev/ino authorizes cleanup of this attempt's prepublication name",
+        )
+        assert.equal(existsSync(collision.finalPath ?? ""), true, "the occupant final is untouched")
+        assert.equal(
+            existsSync(collision.tempPath ?? ""),
+            true,
+            "verified temp remains recoverable",
+        )
+        for (const [name, content] of contender) {
+            assert.deepEqual(await readFile(join(contenderStage, name)), content)
+        }
+    })
+
+    it("C-36: interior duplicate detection uses header indexes and fails before publication", async () => {
+        const originalSnapshots: SnapshotFixture[] = [
+            ["2026-07-07T00-00-00-000Z.json", Buffer.from("original K")],
+            ["2026-07-07T01-00-00-000Z.json", Buffer.from("original L")],
+        ]
+        const fixture = await requirePublished(
+            await archiveFixture("step7-c36", "ses_c36", originalSnapshots),
+        )
+
+        // Damage only the compressed payload of the existing archive. The
+        // duplicate check must still succeed from its uncompressed header and
+        // therefore proves it did not decompress the old payload.
+        const existing = await open(fixture.result.finalPath, "r+")
+        try {
+            const { payloadOffset } = await fixture.maintenance.readArchiveHeaderIndex(
+                fixture.result.finalPath,
+            )
+            await existing.truncate(payloadOffset + 1)
+        } finally {
+            await existing.close()
+        }
+
+        const secondStage = await fixture.maintenance.createGenerationStagingDirectory(
+            fixture.root,
+            "ses_c36",
+        )
+        const secondSnapshots: SnapshotFixture[] = [
+            [originalSnapshots[0][0], Buffer.from("replacement K")],
+            ["2026-07-07T02-00-00-000Z.json", Buffer.from("new M")],
+        ]
+        for (const [name, content] of secondSnapshots) {
+            await writeFile(join(secondStage, name), content)
+        }
+        const logger = captureLogger()
+        const second = await fixture.maintenance.archiveDetachedGeneration({
+            logRoot: fixture.root,
+            contextDirectory: fixture.contextDirectory,
+            stagingDirectory: secondStage,
+            sessionId: "ses_c36",
+            logger: logger.logger,
+        })
+        assert.equal(second.status, "failed")
+        if (second.status !== "failed") assert.fail("duplicate generation should fail closed")
+        assert.equal(second.reason, "duplicate-frame-name")
+        assert.match(second.error, new RegExp(originalSnapshots[0][0]))
+        assert.equal(
+            (await readdir(fixture.contextDirectory)).filter(
+                (name) => logPathsApi.parseArchiveName(name) !== null,
+            ).length,
+            1,
+            "no second final is published",
+        )
+        for (const [name, content] of secondSnapshots) {
+            assert.deepEqual(await readFile(join(secondStage, name)), content)
         }
     })
 })
