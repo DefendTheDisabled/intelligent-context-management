@@ -62,14 +62,9 @@ const formatCompactionSuffix = (state: SessionState, config: PluginConfig): stri
     return ` | ~${formatTokenCount(remaining)} before model input limit${estimateNote}`
 }
 
-// Build context status string. Uses displayPct (display ceiling: limit.input || contextLimit)
-// for model-facing text, but thresholdPct (usableCapacity) for threshold comparisons.
-const buildContextStatus = (
-    state: SessionState,
-    config: PluginConfig,
-    thresholds: EnrolledContextAwarenessPolicy["thresholds"],
-    thresholdPct: number,
-): string => {
+// Format the model-facing context figure without mutating session state. Threshold notices and
+// their one-shot latches are layered on top by buildContextStatus only when status is injected.
+export const formatContextFigure = (state: SessionState, config: PluginConfig): string => {
     if (!config.contextAwareness.enabled) return ""
     if (
         state.contextAwareness.lastTokenCount === null ||
@@ -89,6 +84,24 @@ const buildContextStatus = (
     // models (e.g. 84K/258K (33%), not 84K/400K (33%)) — CP-ICM-displaypct-input-ceiling.
     const limit = formatTokenCount(getDisplayCeiling(state))
     const compactionSuffix = formatCompactionSuffix(state, config)
+
+    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
+}
+
+// Build context status string. Uses displayPct (display ceiling: limit.input || contextLimit)
+// for model-facing text, but thresholdPct (usableCapacity) for threshold comparisons.
+const buildContextStatus = (
+    state: SessionState,
+    config: PluginConfig,
+    thresholds: EnrolledContextAwarenessPolicy["thresholds"],
+    thresholdPct: number,
+): string => {
+    const contextFigure = formatContextFigure(state, config)
+    if (!contextFigure) return ""
+    const lastTokenCount = state.contextAwareness.lastTokenCount
+    const modelContextLimit = state.modelContextLimit
+    if (lastTokenCount === null || modelContextLimit === undefined) return ""
+    const figureBody = contextFigure.slice(0, -1)
     const advisoryThreshold = thresholds.advisory
 
     // M2 (CP-ICM-injection-redesign): phase state is owned solely by the byte-stable phase
@@ -107,10 +120,10 @@ const buildContextStatus = (
         }
         if (!state.contextAwareness.criticalShown) {
             state.contextAwareness.criticalShown = true
-            return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — approaching the model input limit (the hard ceiling past which a request cannot be sent). Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]`
+            return `${figureBody} — approaching the model input limit (the hard ceiling past which a request cannot be sent). Consider whether any completed work can be optimized now — to keep your context serving the work ahead, and to recover capacity. Otherwise, continue with your task.]`
         }
         // Near-limit already shown this crossing — just show status
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
+        return contextFigure
     }
 
     // Management-phase notice (uses thresholdPct for threshold check)
@@ -126,7 +139,7 @@ const buildContextStatus = (
         // management-entry directive (fires on managementPhaseEntryThisStep). The status stays a
         // PLAIN bracket; the latch set above still gates the status-injection event
         // (thresholdStatusDue reads managementPhaseShown) and preserves re-fire-on-settle (H1).
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
+        return contextFigure
     }
 
     // Advisory notice (uses thresholdPct for threshold check)
@@ -140,11 +153,11 @@ const buildContextStatus = (
         const remainingStr =
             remaining !== null
                 ? formatTokenCount(remaining)
-                : formatTokenCount(state.modelContextLimit - state.contextAwareness.lastTokenCount)
-        return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix} — context approaching the advisory threshold. Remaining before the model input limit: ~${remainingStr} tokens (a hard ceiling — a request that reaches it cannot be sent). Consider whether your current context allocation serves your goals.]`
+                : formatTokenCount(modelContextLimit - lastTokenCount)
+        return `${figureBody} — context approaching the advisory threshold. Remaining before the model input limit: ~${remainingStr} tokens (a hard ceiling — a request that reaches it cannot be sent). Consider whether your current context allocation serves your goals.]`
     }
 
-    return `[context: ${used}/${limit} tokens (${approx}${displayPct}%)${compactionSuffix}]`
+    return contextFigure
 }
 
 // XML wrappers
