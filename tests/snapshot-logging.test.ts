@@ -2494,6 +2494,50 @@ describe("CP-044 step 8 — the economy-only lock protocol", () => {
         assert.equal(/createHash|digest/.test(lockSource), false, "no hostname hash anywhere")
     })
 
+    it("the two 15-minute thresholds are separately bound, so tuning one cannot retime the other", async () => {
+        // The claim is about the *consumers*, not the declarations: two
+        // constants both exist even while a consumer reads the wrong one, so an
+        // export-side check would pass against the very coupling this pins. The
+        // equal values also mean no behavioural test can separate them — a
+        // recoupling changes nothing observable until someone tunes the lock and
+        // silently retimes reconciliation. That is what makes the source the
+        // right surface here, as it is for the accelerator check above.
+        const moduleDir = fileURLToPath(new URL("../lib/log-maintenance/", import.meta.url))
+        const bodyOf = async (name: string): Promise<string> =>
+            (await readFile(join(moduleDir, name), "utf8"))
+                .replace(/\/\*[\s\S]*?\*\//g, "")
+                .replace(/^\s*\/\/.*$/gm, "")
+
+        const reconcileSource = await bodyOf("reconcile.ts")
+        assert.ok(
+            /STALE_STAGING_TEMP_MINUTES/.test(reconcileSource),
+            "reconciliation times its abandoned temps on the staging-temp threshold",
+        )
+        assert.equal(
+            /STALE_LOCK_MINUTES/.test(reconcileSource),
+            false,
+            "and never on the lock's stale-lease threshold",
+        )
+
+        const lockBody = await bodyOf("lock.ts")
+        assert.ok(/STALE_LOCK_MINUTES/.test(lockBody), "the lock times its lease on its own")
+        assert.equal(
+            /STALE_STAGING_TEMP_MINUTES/.test(lockBody),
+            false,
+            "and never on reconciliation's quiescence heuristic",
+        )
+
+        // Neither may reach past its own constant to the other's value.
+        const constantsSource = await bodyOf("constants.ts")
+        for (const name of ["STALE_LOCK_MINUTES", "STALE_STAGING_TEMP_MINUTES"]) {
+            assert.equal(
+                (constantsSource.match(new RegExp(`export const ${name}\\b`, "g")) ?? []).length,
+                1,
+                `${name} is declared exactly once`,
+            )
+        }
+    })
+
     it("T-29: staging temps are process-unique, so two writers can never interleave into one", async () => {
         const maintenance = await import("../lib/log-maintenance.js")
         const root = join(TEST_ROOT, `lock-${++lockCounter}-unique-temp`)
