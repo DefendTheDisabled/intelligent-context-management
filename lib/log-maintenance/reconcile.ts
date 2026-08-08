@@ -90,8 +90,6 @@ export interface ReconcileContext {
     quarantine: QuarantineRegistry
     logger: MaintenanceLogger
     verifier?: ArchiveVerifierOptions
-    /** Postcondition 1's exception: a generation already past `retainDays`. */
-    isPastRetention: (lastKey: string) => boolean
     reportFailure: (message: string, data?: unknown) => void
     beat: (phase: "archiving" | "expiring" | "checking") => Promise<void>
     /**
@@ -381,36 +379,30 @@ export async function gatherGenerations(
  * expiry remains its only unlink.
  */
 /**
- * Whether an absent recovery copy is best explained by an expiry already under
- * way, which is the only condition §5.3.7's exception describes.
+ * **There is no expiry-eligible exception, and one must not be re-added on an
+ * age predicate.** §5.3.7's rationale for skipping restoration — "a *missing*
+ * copy there is expiry in progress, and restoring it would resurrect a name the
+ * same sweep is about to remove" — presumes the generation really is about to
+ * be expired. Age alone does not establish that. Actual expiry (§5.3 step 4)
+ * additionally requires that the generation is **not quarantined**, that **no
+ * manifest member survives unreaped**, and that the archive's **manifest is
+ * readable**; the last two are computed later in the sweep, after
+ * reconciliation's own reaps have changed which members survive, so they are
+ * not available here and cannot be guessed at.
  *
- * **`isPastRetention` is age alone**, while actual expiry additionally requires
- * that the generation is **not quarantined**, that **no manifest member
- * survives unreaped**, and that the archive's **manifest is readable** (§5.3
- * step 4). Age is therefore necessary but not sufficient, and a generation that
- * is permanently non-expirable for one of the other reasons would otherwise sit
- * permanently "past retention" and never have its pairing maintained at all.
- *
- * Quarantine is the one further conjunct available at this point in the sweep
- * and is checked here, so a quarantined generation — which step 4 skips
- * outright — keeps its recovery name maintained. The survivor and manifest
- * conditions are computed later in the sweep and are deliberately **not**
- * guessed at; the residual is that a generation held back only by those two can
- * still miss a pairing repair for as long as it is held back. Erring that way
- * costs a redundancy repair, never data.
+ * A predicate holding only the available conjuncts therefore skips restoration
+ * for generations that will *not* expire, leaving them final-only. That is not
+ * merely "a redundancy repair deferred": it is the D-15 pair standing down for
+ * exactly as long as the generation is held back, and D-15 exists to survive
+ * the loss of the final. Restoring unconditionally instead costs one `link()`
+ * that step 4 unlinks moments later on the genuinely-expiring path — a metadata
+ * operation on a rare path — and costs nothing at all on the common one, where
+ * the pair is already intact and this returns `paired` without writing.
  */
-function isExpiryInProgress(
-    artifacts: GenerationArtifacts,
-    context: ReconcileContext,
-): boolean {
-    if (context.quarantine.has(artifacts.generation)) return false
-    return context.isPastRetention(artifacts.lastKey)
-}
-
 async function ensurePairInvariant(
     artifacts: GenerationArtifacts,
     context: ReconcileContext,
-): Promise<"paired" | "restored" | "replaced" | "skipped-expiry-eligible" | "failed"> {
+): Promise<"paired" | "restored" | "replaced" | "failed"> {
     if (artifacts.finalPath === null) return "failed"
 
     const recoveryPath = join(context.contextDirectory, formatRecoveryName(`${artifacts.generation}${ARCHIVE_SUFFIX}`))
@@ -442,16 +434,8 @@ async function ensurePairInvariant(
             )
             return "failed"
         }
-        // **The expiry-eligible exception belongs here, below the split.**
-        // §5.3.7's rationale is specifically about an *absent* copy: "a
-        // **missing** copy there is expiry in progress, and restoring it would
-        // resurrect a name the same sweep is about to remove." Applied before
-        // the absent/wrong-object split it also suppressed postcondition 1's
-        // **wrong-object repair**, which that rationale does not cover — a
-        // foreign object sitting at the recovery name is not an expiry in
-        // progress, and leaving it there leaves exactly the condition
-        // postcondition 1 was added to repair.
-        if (isExpiryInProgress(artifacts, context)) return "skipped-expiry-eligible"
+        // Restored unconditionally — see the note on this function for why no
+        // age-derived expiry exception belongs here.
         try {
             await link(artifacts.finalPath, recoveryPath)
             return "restored"
@@ -925,9 +909,9 @@ async function applyPublishedRow(
     // throughout the window it was created to cover — and its **result is
     // load-bearing**. Discarding it meant the reap proceeded even when the
     // recovery name could be neither confirmed nor repaired, destroying the
-    // redundancy in exactly the window it exists to hold. `skipped-expiry-eligible`
-    // is not a failure: that generation is past `retainDays` and step 4 is about
-    // to remove both names, so the redundancy is moot.
+    // redundancy in exactly the window it exists to hold. Every non-`failed`
+    // outcome leaves the pair standing, so the reap below is gated on an
+    // established pair and never on an assumption about one.
     const pairing = await ensurePairInvariant(artifacts, context)
     if (pairing === "failed") {
         context.reportFailure(

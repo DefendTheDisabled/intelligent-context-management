@@ -530,14 +530,6 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             }
         }
 
-        const isPastRetention = (lastKey: string): boolean => {
-            try {
-                return ageResolution(lastKey).eligible
-            } catch {
-                return false
-            }
-        }
-
         // --- Reconcile all staging before any new detachment (C-33, rule B) ---
         // One set for the whole sweep: step 3 archives *between* the two
         // `reconcileCorpus` calls, so the second call must see what the first
@@ -554,7 +546,6 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             quarantine,
             logger: options.logger,
             verifier: options.verifier,
-            isPastRetention,
             reportFailure,
             beat,
             sameAttemptArchives,

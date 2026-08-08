@@ -2141,7 +2141,48 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         )
     })
 
-    it("§5.3.7 postcondition 1: the expiry-eligible exception does not suppress wrong-object repair", async () => {
+    it("§5.3.7 postcondition 1: a past-retention generation that will NOT expire is still paired", async () => {
+        // The discriminator for the removed age-only exception. `isPastRetention`
+        // is age alone, while actual expiry additionally requires that no
+        // manifest member survives unreaped — a condition computed later in the
+        // sweep and unavailable to postcondition 1. Here the two disagree: the
+        // generation is 60 days old against retainDays 45, so an age-only
+        // predicate reads "expiry in progress", but an unattributable staging
+        // survivor holds expiry off indefinitely. Skipping restoration on that
+        // predicate leaves the generation final-only for as long as it is held
+        // back — no D-15 redundancy in exactly the window D-15 exists to cover.
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const lastKey = keyAt(daysBefore(now, 60))
+
+        const corpus = await makeCorpus("pair-absent-copy-past-retention")
+        await addSession(corpus, "ses_f5", [lastKey])
+        await seedState(corpus, { activity: seedContinuousActivityClock(lastKey, now) })
+        assert.equal((await sweep(corpus, { now })).summary.archived, 1)
+        const [archive] = await archiveNames(corpus)
+        const generation = archive.slice(0, -".icmsnap".length)
+
+        const malformed = join(corpus.stagingRoot, "ses_f5")
+        await mkdir(malformed, { recursive: true })
+        await writeFile(join(malformed, `${lastKey}.json`), Buffer.from("unattributed survivor"))
+
+        const recoveryPath = join(corpus.contextDirectory, `${generation}.verified`)
+        await rm(recoveryPath, { force: true })
+
+        const run = await sweep(corpus, { now })
+        assert.equal(run.summary.expired, 0, "the generation is held back, not expiring")
+        assert.equal((await archiveNames(corpus)).length, 1, "so its final still stands")
+        assert.ok(
+            existsSync(recoveryPath),
+            "and postcondition 1 restored the pair rather than skipping on age",
+        )
+        assert.deepEqual(
+            await readFile(recoveryPath),
+            await readFile(join(corpus.contextDirectory, archive)),
+            "the restored copy is a second name for this final",
+        )
+    })
+
+    it("§5.3.7 postcondition 1: a foreign occupant past retention is repaired, never left", async () => {
         const now = new Date("2026-08-01T00:00:00.000Z")
         const lastKey = keyAt(daysBefore(now, 60))
 
@@ -2154,15 +2195,15 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
 
         // Hold expiry off so the repair is observable at all: an unattributable
         // staging survivor suppresses it (rule B) without quarantining the
-        // generation, so this stays a pure test of the exception's scope.
+        // generation.
         const malformed = join(corpus.stagingRoot, "ses_f2")
         await mkdir(malformed, { recursive: true })
         await writeFile(join(malformed, `${lastKey}.json`), Buffer.from("unattributed survivor"))
 
         // A FOREIGN REGULAR FILE at the recovery name — a wrong-object
         // occupant, not an absent copy. This generation is 60 days old against
-        // retainDays 45, so it is "past retention", and the exception used to
-        // fire before the absent/wrong-object split and leave the occupant.
+        // retainDays 45; no age-derived condition may leave a foreign object
+        // standing at a name that must be a second name for this final.
         const recoveryPath = join(corpus.contextDirectory, `${generation}.verified`)
         const foreign = Buffer.from("a foreign generation's bytes under this generation's name")
         await rm(recoveryPath, { force: true })
@@ -2178,7 +2219,7 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         assert.notDeepEqual(
             await readFile(recoveryPath),
             foreign,
-            "§5.3.7's rationale covers a MISSING copy, never a foreign one",
+            "a foreign occupant is never left standing at the recovery name",
         )
     })
 
@@ -3155,9 +3196,11 @@ describe("CP-044 step 8 — T-63 the staging disposition partition", () => {
         assert.equal(existsSync(empty.stagingDirectory), false, "the empty residue is removed")
     })
 
-    it("T-63: mid-EXPIRY takes postcondition 1's expiry-eligible exception", async () => {
-        // final + NO copy + NO originals, already past retainDays: a build that
-        // restores here resurrects a name it is about to delete.
+    it("T-63: mid-EXPIRY pairs first and expiry then removes both names", async () => {
+        // final + NO copy + NO originals, already past retainDays. Postcondition
+        // 1 restores the pair unconditionally; on this path step 4 unlinks both
+        // names moments later, so the restore costs one `link()` and the end
+        // state is exactly as before.
         const midExpiry = await buildTuple("mid-expiry", { copy: false, originals: false })
         assert.equal(await rowOf(midExpiry), 2)
         const lastKey = logPathsApi.parseArchiveName(`${midExpiry.generation}.icmsnap`)!.lastKey
@@ -3167,9 +3210,9 @@ describe("CP-044 step 8 — T-63 the staging disposition partition", () => {
             "utf8",
         )
         const run = await sweepTuple(midExpiry)
-        assert.equal(existsSync(midExpiry.recoveryPath), false, "the copy is NOT restored")
         assert.equal(run.summary.expired, 1, "expiry removes the archive")
         assert.equal(existsSync(midExpiry.finalPath), false)
+        assert.equal(existsSync(midExpiry.recoveryPath), false, "and the restored copy with it")
     })
 
     it("T-63: the residual denominator is invariant under representation change", async () => {
