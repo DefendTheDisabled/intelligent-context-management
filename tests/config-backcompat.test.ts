@@ -215,3 +215,16 @@ describe("overflowProtection config", () => {
         )
     })
 })
+
+describe("CP-044 snapshot config back-compat", () => {
+    it("loads documented defaults when both snapshot keys are omitted", () => {
+        const cfg = deepCloneConfig(defaultConfig)
+        assert.equal(cfg.snapshots, "all")
+        assert.deepEqual(cfg.snapshotRetention, {
+            plainDays: 14,
+            retainDays: 45,
+            sweepIntervalHours: 24,
+            sessionCapGiB: 4,
+        })
+    })
+})

@@ -148,6 +148,38 @@ describe("C1 — per-session daily files", () => {
     })
 })
 
+describe("CP-044 C-18 — independent daily and snapshot gates", () => {
+    it("forSession propagates both gates; the one-argument disabled stub disables both", () => {
+        const scoped = new Logger(true, "management").forSession("ses_propagation")
+        assert.equal(scoped.enabled, true)
+        assert.equal(scoped.snapshotMode, "management")
+
+        const disabled = new Logger(false).forSession("ses_disabled")
+        assert.equal(disabled.enabled, false)
+        assert.equal(disabled.snapshotMode, "off")
+    })
+
+    it("a snapshot-enabled debug-disabled logger writes only the snapshot stream", async () => {
+        const home = freshHome()
+        const date = today()
+        const logger = new Logger(false, "all").forSession("ses_snapshot_only")
+        logger.info("daily line must remain absent")
+        await logger.saveContext("ses_snapshot_only", [
+            {
+                info: { role: "user", id: "removed" },
+                parts: [{ type: "text", text: "kept" }],
+            },
+        ])
+        await flushLogs()
+
+        assert.equal(existsSync(sessionLogPath(home, date, "ses_snapshot_only")), false)
+        assert.equal(
+            existsSync(join(home, "opencode", "logs", "icm", "context", "ses_snapshot_only")),
+            true,
+        )
+    })
+})
+
 // ================================================================
 // C2 — serialized, non-lossy writes + drain + error visibility
 //

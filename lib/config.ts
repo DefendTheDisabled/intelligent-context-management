@@ -165,6 +165,13 @@ export interface HostAgentPermissions {
 export interface PluginConfig {
     enabled: boolean
     debug: boolean
+    snapshots: "off" | "management" | "all"
+    snapshotRetention: {
+        plainDays: number
+        retainDays: number
+        sweepIntervalHours: number
+        sessionCapGiB: number
+    }
     manageNotification: "off" | "minimal" | "detailed"
     manageNotificationType: "chat" | "toast"
     commands: Commands
@@ -202,6 +209,12 @@ export const VALID_CONFIG_KEYS = new Set([
     "$schema",
     "enabled",
     "debug",
+    "snapshots",
+    "snapshotRetention",
+    "snapshotRetention.plainDays",
+    "snapshotRetention.retainDays",
+    "snapshotRetention.sweepIntervalHours",
+    "snapshotRetention.sessionCapGiB",
     "showUpdateToasts", // Deprecated but kept for backwards compatibility
     "manageNotification",
     "manageNotificationType",
@@ -511,6 +524,66 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
     }
     if (config.debug !== undefined && typeof config.debug !== "boolean") {
         errors.push({ key: "debug", expected: "boolean", actual: typeof config.debug })
+    }
+    if (config.snapshots !== undefined) {
+        const validValues = ["off", "management", "all"]
+        if (!validValues.includes(config.snapshots)) {
+            errors.push({
+                key: "snapshots",
+                expected: '"off" | "management" | "all"',
+                actual: JSON.stringify(config.snapshots),
+            })
+        }
+    }
+    if (config.snapshotRetention !== undefined) {
+        const retention = config.snapshotRetention
+        if (!isObjectRecord(retention)) {
+            errors.push({
+                key: "snapshotRetention",
+                expected: "object",
+                actual: Array.isArray(retention) ? "array" : typeof retention,
+            })
+        } else {
+            const positiveIntegerFields = ["plainDays", "retainDays", "sweepIntervalHours"] as const
+            for (const key of positiveIntegerFields) {
+                if (!Object.hasOwn(retention, key)) continue
+                const value = retention[key]
+                if (!Number.isInteger(value) || value <= 0) {
+                    errors.push({
+                        key: `snapshotRetention.${key}`,
+                        expected: "positive integer",
+                        actual: String(value),
+                    })
+                }
+            }
+
+            if (Object.hasOwn(retention, "sessionCapGiB")) {
+                const value = retention.sessionCapGiB
+                if (!Number.isFinite(value) || value < 0) {
+                    errors.push({
+                        key: "snapshotRetention.sessionCapGiB",
+                        expected: "finite number >= 0",
+                        actual: String(value),
+                    })
+                }
+            }
+
+            const plainDays = retention.plainDays ?? 14
+            const retainDays = retention.retainDays ?? 45
+            if (
+                Number.isInteger(plainDays) &&
+                plainDays > 0 &&
+                Number.isInteger(retainDays) &&
+                retainDays > 0 &&
+                plainDays > retainDays
+            ) {
+                errors.push({
+                    key: "snapshotRetention",
+                    expected: `plainDays (${plainDays}) <= retainDays (${retainDays})`,
+                    actual: `plainDays (${plainDays}) > retainDays (${retainDays})`,
+                })
+            }
+        }
     }
     // CP-ICM-schema-coherence: accept the deprecated pruneNotification* aliases (also validated)
     const manageNotif = config.manageNotification ?? config.pruneNotification
@@ -1138,6 +1211,13 @@ function showConfigValidationWarnings(
 export const defaultConfig: PluginConfig = {
     enabled: true,
     debug: false,
+    snapshots: "all",
+    snapshotRetention: {
+        plainDays: 14,
+        retainDays: 45,
+        sweepIntervalHours: 24,
+        sessionCapGiB: 4,
+    },
     manageNotification: "detailed",
     manageNotificationType: "chat",
     commands: {
@@ -2069,6 +2149,7 @@ export function loadHostPermissions(directory?: string): HostAgentPermissions {
 export function deepCloneConfig(config: PluginConfig): PluginConfig {
     return {
         ...config,
+        snapshotRetention: { ...config.snapshotRetention },
         commands: {
             enabled: config.commands.enabled,
             protectedTools: [...config.commands.protectedTools],
@@ -2121,6 +2202,40 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
     }
 }
 
+function mergeSnapshotMode(
+    current: PluginConfig["snapshots"],
+    candidate: unknown,
+): PluginConfig["snapshots"] {
+    return candidate === "off" || candidate === "management" || candidate === "all"
+        ? candidate
+        : current
+}
+
+function mergeSnapshotRetention(
+    current: PluginConfig["snapshotRetention"],
+    candidate: unknown,
+): PluginConfig["snapshotRetention"] {
+    if (!isObjectRecord(candidate)) return { ...current }
+    const errors = validateConfigTypes({ snapshotRetention: candidate })
+    if (errors.some((error) => error.key.startsWith("snapshotRetention"))) {
+        return { ...current }
+    }
+    return {
+        plainDays: candidate.plainDays ?? current.plainDays,
+        retainDays: candidate.retainDays ?? current.retainDays,
+        sweepIntervalHours: candidate.sweepIntervalHours ?? current.sweepIntervalHours,
+        sessionCapGiB: candidate.sessionCapGiB ?? current.sessionCapGiB,
+    }
+}
+
+function globalOnlyRetentionWarning(configData: Record<string, any>): string[] {
+    return Object.hasOwn(configData, "snapshotRetention")
+        ? [
+              "snapshotRetention is global config only; this configDir/project occurrence was ignored because the snapshot corpus is shared",
+          ]
+        : []
+}
+
 export function getConfig(ctx: PluginInput): PluginConfig {
     let config = deepCloneConfig(defaultConfig)
     const configPaths = getConfigPaths(ctx)
@@ -2154,6 +2269,11 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
+                snapshots: mergeSnapshotMode(config.snapshots, result.data.snapshots),
+                snapshotRetention: mergeSnapshotRetention(
+                    config.snapshotRetention,
+                    result.data.snapshotRetention,
+                ),
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,
@@ -2201,17 +2321,16 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             }, 7000)
         } else if (result.data) {
             // Validate config keys and types
-            showConfigValidationWarnings(
-                ctx,
-                configPaths.configDir,
-                result.data,
-                true,
-                result.normalizationWarnings,
-            )
+            showConfigValidationWarnings(ctx, configPaths.configDir, result.data, true, [
+                ...(result.normalizationWarnings ?? []),
+                ...globalOnlyRetentionWarning(result.data),
+            ])
             migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
+                snapshots: mergeSnapshotMode(config.snapshots, result.data.snapshots),
+                snapshotRetention: config.snapshotRetention,
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,
@@ -2256,17 +2375,16 @@ export function getConfig(ctx: PluginInput): PluginConfig {
             }, 7000)
         } else if (result.data) {
             // Validate config keys and types
-            showConfigValidationWarnings(
-                ctx,
-                configPaths.project,
-                result.data,
-                true,
-                result.normalizationWarnings,
-            )
+            showConfigValidationWarnings(ctx, configPaths.project, result.data, true, [
+                ...(result.normalizationWarnings ?? []),
+                ...globalOnlyRetentionWarning(result.data),
+            ])
             migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
                 debug: result.data.debug ?? config.debug,
+                snapshots: mergeSnapshotMode(config.snapshots, result.data.snapshots),
+                snapshotRetention: config.snapshotRetention,
                 manageNotification: result.data.manageNotification ?? config.manageNotification,
                 manageNotificationType:
                     result.data.manageNotificationType ?? config.manageNotificationType,

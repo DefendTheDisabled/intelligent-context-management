@@ -187,8 +187,10 @@ describe("computeLiveRemoved (§1.3.2)", () => {
     it("T15 log silence: estimate path completes with a disabled logger (no session-log pollution)", () => {
         // The internal applyManagement() pass runs with `new Logger(false)`. A removed message that anchors a
         // prior summary triggers filterCompressedRanges' logger.info path inside the clone — which
-        // must stay silent. We exercise that path and assert the disabled-logger invariant.
-        assert.equal(new Logger(false).enabled, false, "Logger(false) is disabled (logger.ts gates writes on enabled)")
+        // must stay silent. The one-argument constructor disables both daily logs and snapshots.
+        const disabledLogger = new Logger(false)
+        assert.equal(disabledLogger.enabled, false, "Logger(false) disables daily log writes")
+        assert.equal(disabledLogger.snapshotMode, "off", "Logger(false) disables snapshot writes")
         const state = createSessionState()
         state.compressSummaries = [
             { blockId: 1, anchorMessageId: "m1", summary: "prior summary at the removed anchor" },

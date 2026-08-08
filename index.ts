@@ -26,6 +26,7 @@ import type { SessionForkInfo } from "./lib/fork"
 import { createSessionDeletedHandler } from "./lib/session-delete"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
+import { installArchiveReader, runMaintenanceSweep } from "./lib/log-maintenance"
 
 type ShellEnvHook = (
     input: { cwd: string; sessionID?: string; callID?: string },
@@ -44,7 +45,7 @@ const plugin: Plugin = (async (ctx) => {
         return {}
     }
 
-    const logger = new Logger(config.debug)
+    const logger = new Logger(config.debug, config.snapshots)
     const pluginDir = dirname(fileURLToPath(import.meta.url))
     const cliPath = join(pluginDir, "lib", "cli.js")
     const shimDir = join(pluginDir, "..", "bin")
@@ -100,6 +101,34 @@ const plugin: Plugin = (async (ctx) => {
         disabledAgents,
         ipcUrl: ipcServer.url,
     })
+
+    // CP-044 C-21 (§5.5, D-U4): install the co-located archive reader exactly
+    // once per process, at initialization, ordered BEFORE the sweeper and
+    // deliberately NOT gated on `snapshots` — the trigger is the existence of a
+    // reader-needing corpus, not the decision to keep writing to it. Called
+    // fire-and-forget so initialization is not delayed; install failure is
+    // non-fatal and logged once.
+    //
+    // CP-044 C-13 (§5.3): the sweeper is chained onto the installer's promise,
+    // so an archive is never created without a reader beside it. Fire-and-forget
+    // — plugin initialization returns without awaiting the sweep — and wrapped in
+    // `.catch()` so a rejection cannot become an unhandled rejection (M-5).
+    //
+    // Deliberately NOT gated on `snapshots`: an existing corpus still needs
+    // archiving and expiry after a user stops writing new snapshots. Debounce
+    // returns in one file read on all but one start per `sweepIntervalHours`.
+    void installArchiveReader(logger)
+        .then(() =>
+            runMaintenanceSweep({
+                logger,
+                retention: config.snapshotRetention,
+            }),
+        )
+        .catch((error: unknown) => {
+            logger.error("ICM log maintenance sweep failed", {
+                error: error instanceof Error ? error.message : String(error),
+            })
+        })
 
     return {
         "experimental.chat.system.transform": createSystemPromptHandler(sessions, logger, config),

@@ -1,0 +1,144 @@
+# ICM archive reader
+
+`read-archive.mjs` reads `.icmsnap` archives of ICM's debug **context snapshots**.
+
+It is dependency-free — it imports only Node built-ins — so it runs as-is:
+
+```
+node read-archive.mjs <command> [...]
+bun read-archive.mjs <command> [...]
+```
+
+## Read this first: most snapshots need no reader at all
+
+ICM writes one snapshot — the full minimized conversation — per model transform step, into
+`../context/<sessionID>/<ISO-ms>.json`. **While a session's snapshots are still plain `.json`
+files in their own directory, grep them, `jq` them, or `ConvertFrom-Json` them directly. This
+reader is irrelevant to them.**
+
+The reader exists for the _archived_ tier. Once a session has been idle long enough, ICM's
+maintenance sweep packs that session's whole directory into a single compressed archive beside
+it, in `../context/`. The snapshots are still there and still byte-exact — they are just inside
+a container now, and this is the tool that opens it.
+
+## The three names you will see in `../context/`
+
+| Name                                         | What it is                                                                                                                                                                       |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<sessionID>/`                               | A live or recent session. Plain `<ISO-ms>.json` snapshots. No reader needed.                                                                                                     |
+| `<sessionId>.<firstKey>__<lastKey>.icmsnap`  | An archived **generation**. This is what the reader opens.                                                                                                                       |
+| `<sessionId>.<firstKey>__<lastKey>.verified` | **Ignore this.** An ICM-internal recovery name — a second name for the very same file as its `.icmsnap`. Enumerating it as an archive would report every archived session twice. |
+
+There is exactly **one** snapshot-name form, `<ISO-ms>.json` — for example
+`2026-07-02T04-11-07-882Z.json`. There is no sequence suffix and no legacy form. The stem is a
+fixed-width 24-character key, so plain alphabetical sorting is chronological order.
+
+There is exactly **one** archive-name form,
+`<sessionId>.<firstKey>__<lastKey>.icmsnap`, where each endpoint is the filename stem of that
+generation's first and last snapshot.
+
+A `*.part` file is an **unpublished write** — it may or may not be complete. Ignore it when
+grepping; ICM never reads, publishes, or deletes one.
+
+## The six commands
+
+Run these from this directory. `--root` defaults to the sibling `../context` directory, so you
+normally do not need it.
+
+### `search` — the usual starting point
+
+You have a symptom — a tool name, a callID, an `msgNNNN` ref, an error string, a phase
+transition — and you do not know which session it lives in. `search` spans every archive and
+reports session, snapshot, and matching line.
+
+```
+node read-archive.mjs search "Overflow phase entered" --since 2026-07-01 --context 2
+```
+
+`<pattern>` is a **JavaScript regular expression**, so escape regex metacharacters if you mean
+them literally. `--since`/`--until` take `YYYY-MM-DD` or a full snapshot key; they use each
+archive's header index to skip out-of-range archives **without decompressing them at all**.
+`--session <glob>` narrows by session id (`*` and `?`). `--max N` bounds the output.
+`--context N` prints N lines either side of each hit. Matching lines are marked `N:` and
+context lines `N-`. A very long line — snapshots are often one long line of JSON — is reported
+as a window around the match.
+
+### `sessions` — orientation before searching
+
+```
+node read-archive.mjs sessions --since 2026-06-01
+```
+
+Which sessions are archived, how many snapshots each holds, how large they are raw and
+compressed, and over what dates. Header-only, so it is effectively instant across the whole
+corpus. It also reports any **quarantined** generations: raw snapshots whose archiving was
+attempted and failed. Those are retained on disk and are never deleted — if any appear, that is
+worth looking into.
+
+### `list` — the step sequence inside one archive
+
+```
+node read-archive.mjs list ../context/ses_abc123.2026-07-02T04-11-07-882Z__2026-07-02T09-48-31-104Z.icmsnap
+```
+
+Snapshot keys, byte sizes, and names in order, so you can pick the snapshot bracketing an
+event. Header-only.
+
+### `cat` — one snapshot, whole, on stdout
+
+```
+node read-archive.mjs cat ../context/ses_abc123.2026-07-02T04-11-07-882Z__2026-07-02T09-48-31-104Z.icmsnap 2026-07-02T04-11-07-882Z.json | jq .
+```
+
+Byte-identical to what ICM originally wrote. Pipe it into `jq` or `ConvertFrom-Json`.
+
+### `extract` — back to plain files
+
+```
+node read-archive.mjs extract ../context/ses_abc123.2026-07-02T04-11-07-882Z__2026-07-02T09-48-31-104Z.icmsnap ./ses_abc123
+```
+
+Restores every snapshot as a byte-identical plain `.json` file, for when you would rather use
+ordinary tooling — ripgrep across files, per-file diffing, or handing the session to another
+tool. With no output directory, it writes to a directory named after the generation. Every
+extracted path is confined to the output directory.
+
+### `verify` — is the archive bad, or is the reader wrong?
+
+```
+node read-archive.mjs verify ../context/ses_abc123.2026-07-02T04-11-07-882Z__2026-07-02T09-48-31-104Z.icmsnap
+```
+
+Walks the framing, checks every declared byte length, recomputes every frame's SHA-256 against
+the digest recorded while the original file still existed, and regenerates the header index
+from the payload to compare against the stored one. This matters because an archive outlives
+its originals by several weeks, during which it is the only copy.
+
+`verify` reports one of three outcomes:
+
+- **PASS** — content integrity and structure both hold.
+- **DAMAGED** — the stored header index is damaged but the payload is intact and fully
+  recoverable. `extract`, `cat`, and `search` still work normally. The header is an index, not
+  an authority: every field in it is recomputable from the payload.
+- **FAIL** — a structural or content problem, naming the frame and which integrity property
+  failed.
+
+`verify` proves that every frame's bytes still hash to the digest recorded while the originals
+existed. It does **not** prove those digests were correct at capture — that comes from ICM
+verifying each archive against the live originals before it deletes them.
+
+Exit codes across all commands: `0` success, `1` failure or integrity problem, `2` usage error.
+
+## These two files are ICM-owned and will be overwritten
+
+ICM reinstalls `read-archive.mjs` and this `README.md` whenever their shipped content changes,
+so **do not annotate them** — your edits will be replaced. This is deliberate: the reader must
+be able to parse the archives the installed ICM writes, and a preserved README would go stale
+against a changed reader and then quietly misinform.
+
+**Put local notes in a sibling `NOTES.md` in this directory. ICM never reads, writes, or
+deletes `NOTES.md`.**
+
+If this reader meets an archive written in a newer container format than it understands, it
+refuses to parse it and says so. Start OpenCode once with ICM enabled — that refreshes this
+reader — and retry.

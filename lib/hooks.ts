@@ -1029,6 +1029,29 @@ export function createSystemPromptHandler(
     }
 }
 
+/**
+ * Decide whether this step belongs to the configured snapshot stream.
+ *
+ * The management-mode fields are sampled immediately before
+ * insertManagementContext(). That preserves an exiting phase/checkpoint step even
+ * when insertion consumes its pending notice and clears the underlying state.
+ */
+export function shouldSaveContextSnapshot(
+    snapshots: PluginConfig["snapshots"],
+    state: SessionState,
+): boolean {
+    if (snapshots === "off") return false
+    if (snapshots === "all") return true
+
+    return (
+        state.contextAwareness.managementPhaseActive ||
+        state.managementPhaseEntryThisStep ||
+        state.assessmentCheckpointActive ||
+        state.assessmentCompletePending ||
+        state.overflowEventThisStep
+    )
+}
+
 export function createChatMessageTransformHandler(
     client: any,
     sessions: Map<string, SessionState>,
@@ -1187,6 +1210,10 @@ export function createChatMessageTransformHandler(
         const overflowResult = applyOverflowProtection(state, slog, config, output.messages)
         pendingUserWarnings.push(...overflowResult.warnings)
 
+        // CP-044 C-23 decision table: sample before insertion, which may consume an
+        // assessment-close notice or close an exiting management phase.
+        const saveSnapshotThisStep = shouldSaveContextSnapshot(config.snapshots, state)
+
         insertManagementContext(state, config, slog, output.messages)
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
@@ -1210,7 +1237,7 @@ export function createChatMessageTransformHandler(
             pendingUserWarnings,
         )
 
-        if (state.sessionId) {
+        if (state.sessionId && saveSnapshotThisStep) {
             await slog.saveContext(state.sessionId, output.messages)
         }
 

@@ -18,7 +18,44 @@
         "debug": {
             "type": "boolean",
             "default": false,
-            "description": "Enable debug logging"
+            "description": "Enable debug logging (daily structured logs)"
+        },
+        "snapshots": {
+            "type": "string",
+            "enum": ["off", "management", "all"],
+            "default": "all",
+            "description": "When to write full-conversation debug snapshots. Independent of `debug`: 'all' writes one per model step, 'management' only at management-relevant steps, 'off' disables them. Snapshots dominate log disk usage; daily logs are unaffected by this setting."
+        },
+        "snapshotRetention": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Age-tiered lifecycle for debug snapshots. GLOBAL CONFIG ONLY: the snapshot corpus is shared by every project on this machine, so a project-level or configDir-level occurrence of this key is rejected with a validation error rather than applied. Set `snapshots` per project to control whether that project writes snapshots; retention destroys data other projects own.",
+            "properties": {
+                "plainDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 14,
+                    "description": "Days since a session's newest snapshot before its whole directory is archived; older snapshots in a still-active session may remain plain longer. This is the setting that costs disk: the plain tier is essentially the entire footprint"
+                },
+                "retainDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 45,
+                    "description": "Days an archive is retained before removal. Must be >= plainDays. Counted as both ACTIVE days (dates on which snapshots were written) and ordinary wall-clock days -- an archive expires only when it has reached this value on both clocks, so an idle machine does not age its history toward deletion. Expiry removes an already-compressed archive, so extending this is cheap"
+                },
+                "sweepIntervalHours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 24,
+                    "description": "Minimum hours between maintenance sweeps"
+                },
+                "sessionCapGiB": {
+                    "type": "number",
+                    "minimum": 0,
+                    "default": 4,
+                    "description": "Size at which a single LIVE session directory has its oldest whole calendar days archived, down to 75% of the cap. Never archives within the most recent 2 days. Set to 0 to disable; 0 is a valid value, not an error"
+                }
+            }
         },
         "manageNotification": {
             "type": "string",

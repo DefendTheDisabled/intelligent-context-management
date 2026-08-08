@@ -240,6 +240,21 @@ describe("DD-2 config shim: legacy pruneNotification* keys accepted + migrated",
     })
 })
 
+describe("CP-044 snapshot config schema compatibility", () => {
+    it("recognizes both new keys without Unknown keys warnings", () => {
+        const invalid = getInvalidConfigKeys({
+            snapshots: "all",
+            snapshotRetention: {
+                plainDays: 14,
+                retainDays: 45,
+                sweepIntervalHours: 24,
+                sessionCapGiB: 4,
+            },
+        })
+        assert.deepEqual(invalid, [])
+    })
+})
+
 // ----------------------------------------------------------------
 // Value-preservation guard — REMOVED_* stub strings are byte-identical
 // ----------------------------------------------------------------
