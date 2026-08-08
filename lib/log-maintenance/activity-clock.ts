@@ -26,6 +26,30 @@ import { ACTIVITY_LOG_MARGIN_DAYS } from "./constants"
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
+/**
+ * A **real calendar date**, not merely a well-shaped one.
+ *
+ * The bare pattern accepts `2026-02-31`, and the runtime does not catch it
+ * either: `Date.parse("2026-02-31T00:00:00.000Z")` silently *rolls over* to
+ * March 3 rather than rejecting, so a date that never existed passes the regex
+ * **and** yields a plausible instant. A rolled-over date still compares
+ * lexically where its written form sits, not where its instant does, so it can
+ * order between two real neighbours and slip past every ascending predicate
+ * while denoting a different day than it appears to.
+ *
+ * The round-trip is the predicate rollover cannot fool: reconstruct the instant
+ * from the fields and require it to render back to the identical string.
+ */
+function isActivityDate(value: string): boolean {
+    if (!DATE_PATTERN.test(value)) return false
+    const stamp = Date.UTC(
+        Number(value.slice(0, 4)),
+        Number(value.slice(5, 7)) - 1,
+        Number(value.slice(8, 10)),
+    )
+    return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 10) === value
+}
+
 export interface ActivityCheckpoint {
     date: string
     day: number
@@ -62,7 +86,7 @@ function isCheckpoint(value: unknown): value is ActivityCheckpoint {
     const record = value as Record<string, unknown>
     return (
         typeof record.date === "string" &&
-        DATE_PATTERN.test(record.date) &&
+        isActivityDate(record.date) &&
         typeof record.day === "number" &&
         Number.isSafeInteger(record.day) &&
         record.day > 0
@@ -88,7 +112,7 @@ export function validateActivityBlock(value: unknown, now: Date): ActivityBlockS
     if (!Number.isSafeInteger(record.activityDay) || (record.activityDay as number) <= 0) {
         return { status: "invalid", reason: "activityDay is not a positive safe integer" }
     }
-    if (typeof record.lastObservedDate !== "string" || !DATE_PATTERN.test(record.lastObservedDate)) {
+    if (typeof record.lastObservedDate !== "string" || !isActivityDate(record.lastObservedDate)) {
         return { status: "invalid", reason: "lastObservedDate is not an ISO calendar date" }
     }
     if (!Number.isSafeInteger(record.floorDay) || (record.floorDay as number) <= 0) {
@@ -115,6 +139,24 @@ export function validateActivityBlock(value: unknown, now: Date): ActivityBlockS
             return {
                 status: "invalid",
                 reason: `log day is not strictly ascending at index ${index}`,
+            }
+        }
+        // **Adjacent retained checkpoints increase by exactly one.** The writer
+        // only ever appends `activityDay += 1` per distinct new date, and the
+        // bound keeps a contiguous *suffix* of that run, so a gap between two
+        // retained checkpoints is structurally impossible — no legitimately
+        // produced block can be rejected here. Strict ascent alone does not
+        // catch an interior jump, and the consequence is not cosmetic:
+        // `activityAge = activityDay − dayAt(date)` reads the tail against an
+        // older checkpoint, so a jump inflates the age of every generation at
+        // or before it by the size of the jump, which is an arbitrarily large
+        // activity age and therefore premature expiry. This goes one predicate
+        // beyond C-34's list deliberately: it can only cause *more* retention,
+        // and C-34's governing rule is "any violation ⇒ retain and report".
+        if (log[index].day !== log[index - 1].day + 1) {
+            return {
+                status: "invalid",
+                reason: `log day jumps from ${log[index - 1].day} to ${log[index].day} at index ${index}`,
             }
         }
     }
@@ -170,7 +212,7 @@ export function foldActiveDates(
         floorDay: 0,
     }
     const fresh = [...new Set(observed)]
-        .filter((date) => DATE_PATTERN.test(date) && date > base.lastObservedDate)
+        .filter((date) => isActivityDate(date) && date > base.lastObservedDate)
         .sort()
 
     const log = base.log.map((entry) => ({ ...entry }))
@@ -183,7 +225,7 @@ export function foldActiveDates(
 
     const bound = Math.max(1, Math.floor(retainDays) + ACTIVITY_LOG_MARGIN_DAYS)
     let start = Math.max(0, log.length - bound)
-    if (retainThroughDate !== undefined && DATE_PATTERN.test(retainThroughDate)) {
+    if (retainThroughDate !== undefined && isActivityDate(retainThroughDate)) {
         // Keep the checkpoint that resolves `retainThroughDate` — the newest one
         // at or before it — and everything after.
         let needed = -1
@@ -211,7 +253,7 @@ export function foldActiveDates(
  * unresolved. Both retain and report.
  */
 export function resolveActivityAge(block: ActivityBlock, date: string): ActivityAgeResolution {
-    if (!DATE_PATTERN.test(date)) {
+    if (!isActivityDate(date)) {
         return { status: "unresolved", reason: `generation date is malformed: ${date}` }
     }
     if (date < block.log[0].date) {

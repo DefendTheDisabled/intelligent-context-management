@@ -1650,6 +1650,8 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         | "non-ascending-date"
         | "duplicate-date"
         | "non-ascending-day"
+        | "interior-day-jump"
+        | "impossible-calendar-date"
         | "floor-mismatch"
         | "tail-date-mismatch"
         | "tail-day-mismatch"
@@ -1669,6 +1671,27 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
             case "non-ascending-day":
                 log[2] = { ...log[2], day: log[1].day }
                 return { ...healthy, log }
+            case "interior-day-jump": {
+                // Otherwise fully coherent: dates ascend, days ascend, floorDay
+                // equals log[0].day, lastObservedDate equals the tail date, and
+                // the tail day equals activityDay. Every Revision-17 predicate
+                // passes. Only "adjacent retained checkpoints increase by
+                // exactly one" rejects it — and without that rule the jump
+                // inflates `activityDay − dayAt(date)` for every older
+                // generation, which is an arbitrarily large activity age.
+                const jumped = log.map((entry, index) =>
+                    index >= 2 ? { ...entry, day: entry.day + 7 } : entry,
+                )
+                return { ...healthy, log: jumped, activityDay: jumped[jumped.length - 1].day }
+            }
+            case "impossible-calendar-date": {
+                // Lexically ordered between 2026-06-30 and 2026-07-02, so the
+                // ascending predicates cannot see it. June has 30 days.
+                const index = log.findIndex((entry) => entry.date === "2026-07-01")
+                assert.ok(index > 0, "the continuous fixture spans 2026-07-01")
+                log[index] = { ...log[index], date: "2026-06-31" }
+                return { ...healthy, log }
+            }
             case "floor-mismatch":
                 return { ...healthy, log, floorDay: log[0].day + 1 }
             case "tail-date-mismatch":
@@ -1745,6 +1768,8 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
             "non-ascending-date",
             "duplicate-date",
             "non-ascending-day",
+            "interior-day-jump",
+            "impossible-calendar-date",
             "floor-mismatch",
             "tail-date-mismatch",
             "tail-day-mismatch",
