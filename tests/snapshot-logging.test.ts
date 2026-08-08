@@ -1,8 +1,10 @@
 import { after, before, describe, it, mock } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdir, open, readFile, readdir, rename, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), "icm-snapshot-logging-"))
 const TEST_CONFIG_HOME = join(TEST_ROOT, "xdg-config")
@@ -16,6 +18,7 @@ let configApi: typeof import("../lib/config.js")
 let loggerApi: typeof import("../lib/logger.js")
 let hooksApi: typeof import("../lib/hooks.js")
 let stateApi: typeof import("../lib/state/state.js")
+let logPathsApi: typeof import("../lib/log-paths.js")
 let projectCounter = 0
 
 before(async () => {
@@ -27,6 +30,7 @@ before(async () => {
     loggerApi = await import("../lib/logger.js")
     hooksApi = await import("../lib/hooks.js")
     stateApi = await import("../lib/state/state.js")
+    logPathsApi = await import("../lib/log-paths.js")
 })
 
 after(() => {
@@ -317,5 +321,154 @@ describe("CP-044 step 2 — independent snapshot gate", () => {
             }),
             true,
         )
+    })
+})
+
+interface SnapshotGrammarCase {
+    name: string
+    accepted: boolean
+    key?: string
+    sortOrder?: number
+}
+
+interface ArchiveGrammarCase {
+    name: string
+    accepted: boolean
+    sessionId?: string
+    firstKey?: string
+    lastKey?: string
+}
+
+const grammarFixturePath = fileURLToPath(
+    new URL("./fixtures/snapshot-name-grammar.json", import.meta.url),
+)
+
+describe("CP-044 step 3 — atomic publication and shared name grammar", () => {
+    it("T-57 negative: direct-to-final producer permits post-detach open-handle mutation", async () => {
+        const dir = join(TEST_ROOT, "t57-old-producer")
+        await mkdir(dir, { recursive: true })
+        const key = "2026-08-08T01-02-03-004Z"
+        const finalPath = join(dir, `${key}.json`)
+        const detachedPath = join(dir, `${key}.detached`)
+        const handle = await open(finalPath, "w")
+
+        try {
+            await handle.writeFile("bytes-at-detach")
+            assert.equal(
+                logPathsApi.parseSnapshotName(`${key}.json`),
+                key,
+                "the old producer exposes a selectable final while its handle is open",
+            )
+            await rename(finalPath, detachedPath)
+            await handle.write("-late-write")
+        } finally {
+            await handle.close()
+        }
+
+        assert.equal(
+            await readFile(detachedPath, "utf8"),
+            "bytes-at-detach-late-write",
+            "negative control: detach did not revoke the old producer's open handle",
+        )
+    })
+
+    it("T-59: link publication skips EEXIST without overwrite; rename negative control overwrites", async () => {
+        loggerApi.__resetSessionLogState()
+        const sessionId = "ses_t59"
+        const date = new Date("2026-08-08T02:03:04.005Z")
+        const key = logPathsApi.formatSnapshotKey(date)
+        const contextDir = contextSessionDir(sessionId)
+        const finalPath = join(contextDir, `${key}.json`)
+        const captured: string[] = []
+        const originalError = console.error
+
+        mock.timers.enable({ apis: ["Date"], now: date.getTime() })
+        console.error = (...args: unknown[]) => {
+            captured.push(args.map(String).join(" "))
+        }
+        try {
+            const first = new loggerApi.Logger(false, "all")
+            const second = new loggerApi.Logger(false, "all")
+            await first.saveContext(sessionId, [
+                { info: { role: "user" }, parts: [{ type: "text", text: "first snapshot" }] },
+            ])
+            const firstBytes = await readFile(finalPath)
+            await second.saveContext(sessionId, [
+                { info: { role: "user" }, parts: [{ type: "text", text: "second snapshot" }] },
+            ])
+
+            assert.deepEqual(await readFile(finalPath), firstBytes, "first-published bytes survive")
+        } finally {
+            console.error = originalError
+            mock.timers.reset()
+        }
+
+        const names = await readdir(contextDir)
+        assert.deepEqual(names, [`${key}.json`], "EEXIST skip leaves one final and no .part")
+        assert.equal(
+            captured.filter((line) => line.includes("snapshot publication skipped")).length,
+            1,
+            "the collision is reported once",
+        )
+
+        const negativeDir = join(TEST_ROOT, "t59-rename-negative")
+        await mkdir(negativeDir, { recursive: true })
+        const negativeFinal = join(negativeDir, `${key}.json`)
+        const negativePart = join(negativeDir, `${key}.negative.part`)
+        await writeFile(negativeFinal, "first-published")
+        await writeFile(negativePart, "second-published")
+        await rename(negativePart, negativeFinal)
+        assert.equal(
+            await readFile(negativeFinal, "utf8"),
+            "second-published",
+            "negative control: rename silently destroys the first snapshot",
+        )
+        assert.equal(existsSync(negativePart), false)
+    })
+
+    it("T-60: shared fixture pins the one snapshot form, lexical order, and archive exclusions", () => {
+        const fixture = JSON.parse(readFileSync(grammarFixturePath, "utf8")) as {
+            snapshotNames: SnapshotGrammarCase[]
+            archiveNames: ArchiveGrammarCase[]
+        }
+
+        for (const testCase of fixture.snapshotNames) {
+            const key = logPathsApi.parseSnapshotName(testCase.name)
+            assert.equal(key !== null, testCase.accepted, testCase.name)
+            if (testCase.accepted) assert.equal(key, testCase.key, testCase.name)
+        }
+
+        const ordered = fixture.snapshotNames
+            .filter((testCase) => testCase.accepted)
+            .map((testCase) => ({
+                name: testCase.name,
+                key: logPathsApi.parseSnapshotName(testCase.name)!,
+                sortOrder: testCase.sortOrder!,
+            }))
+            .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+        assert.deepEqual(
+            ordered.map((testCase) => testCase.sortOrder),
+            [1, 2, 3, 4, 5],
+            "plain lexical key comparison is chronological, including same-second neighbours",
+        )
+
+        for (const testCase of fixture.archiveNames) {
+            const parsed = logPathsApi.parseArchiveName(testCase.name)
+            assert.equal(parsed !== null, testCase.accepted, testCase.name)
+            if (testCase.accepted) {
+                assert.deepEqual(parsed, {
+                    sessionId: testCase.sessionId,
+                    firstKey: testCase.firstKey,
+                    lastKey: testCase.lastKey,
+                })
+            }
+        }
+
+        const generated = logPathsApi.createSnapshotPublicationNames(
+            new Date("2026-08-08T12:34:56.789Z"),
+        )
+        assert.equal(generated.finalName, "2026-08-08T12-34-56-789Z.json")
+        assert.equal(logPathsApi.parseSnapshotName(generated.finalName), generated.key)
+        assert.equal(logPathsApi.parseSnapshotName(generated.partName), null)
     })
 })

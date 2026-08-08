@@ -1,0 +1,110 @@
+{
+    "snapshotNames": [
+        {
+            "name": "2026-08-07T23-38-59-999Z.json",
+            "accepted": true,
+            "key": "2026-08-07T23-38-59-999Z",
+            "sortOrder": 1
+        },
+        {
+            "name": "2026-08-07T23-39-00-001Z.json",
+            "accepted": true,
+            "key": "2026-08-07T23-39-00-001Z",
+            "sortOrder": 2
+        },
+        {
+            "name": "2026-08-07T23-39-00-010Z.json",
+            "accepted": true,
+            "key": "2026-08-07T23-39-00-010Z",
+            "sortOrder": 3
+        },
+        {
+            "name": "2026-08-07T23-39-01-000Z.json",
+            "accepted": true,
+            "key": "2026-08-07T23-39-01-000Z",
+            "sortOrder": 4
+        },
+        {
+            "name": "2026-08-08T00-00-00-000Z.json",
+            "accepted": true,
+            "key": "2026-08-08T00-00-00-000Z",
+            "sortOrder": 5
+        },
+        {
+            "name": "2026-08-07T23-39-00-001Z.01234567.part",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-39-00-001Z.part",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-39-00-001Z.json.part",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-39-00-001Z.tmp",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23:39:00.001Z.json",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-39-00Z.json",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-39-00-01Z.json",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-39-00-0001Z.json",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-39-00-001Z-0000.json",
+            "accepted": false
+        },
+        {
+            "name": "prefix-2026-08-07T23-39-00-001Z.json",
+            "accepted": false
+        }
+    ],
+    "archiveNames": [
+        {
+            "name": "ses_example.2026-08-07T23-38-59-999Z__2026-08-08T00-00-00-000Z.icmsnap",
+            "accepted": true,
+            "sessionId": "ses_example",
+            "firstKey": "2026-08-07T23-38-59-999Z",
+            "lastKey": "2026-08-08T00-00-00-000Z"
+        },
+        {
+            "name": "ses.with.dot.2026-08-07T23-39-00-001Z__2026-08-07T23-39-01-000Z.icmsnap",
+            "accepted": true,
+            "sessionId": "ses.with.dot",
+            "firstKey": "2026-08-07T23-39-00-001Z",
+            "lastKey": "2026-08-07T23-39-01-000Z"
+        },
+        {
+            "name": "ses_example.2026-08-07T23-38-59-999Z__2026-08-08T00-00-00-000Z.verified",
+            "accepted": false
+        },
+        {
+            "name": "ses_example.2026-08-07T23-38-59-999Z__2026-08-08T00-00-00-000Z.deadbeef.icmsnap",
+            "accepted": false
+        },
+        {
+            "name": "ses_example.2026-08-07T23-38-59-999Z_2026-08-08T00-00-00-000Z.icmsnap",
+            "accepted": false
+        },
+        {
+            "name": "ses_example.2026-08-07T23-38-59-99Z__2026-08-08T00-00-00-000Z.icmsnap",
+            "accepted": false
+        },
+        {
+            "name": "2026-08-07T23-38-59-999Z__2026-08-08T00-00-00-000Z.icmsnap",
+            "accepted": false
+        }
+    ]
+}

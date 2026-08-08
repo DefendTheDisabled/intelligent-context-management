@@ -1,7 +1,8 @@
-import { writeFile, appendFile, mkdir } from "fs/promises"
+import { appendFile, link, mkdir, open, unlink } from "fs/promises"
 import { join, dirname } from "path"
 import { existsSync } from "fs"
 import { homedir } from "os"
+import { createSnapshotPublicationNames } from "./log-paths.js"
 
 // === Per-file write serialization (DD-2 / R4) ===
 // Appends are chained per log-file PATH at module scope, so that ALL Logger
@@ -20,6 +21,7 @@ const ensuredLogDirs = new Set<string>()
 // territory — see CP-ICM-state-persistence).
 const sessionStartDates = new Map<string, string>()
 let writeFailureReported = false
+let snapshotCollisionReported = false
 let exitDrainRegistered = false
 
 async function ensureLogFileDir(dir: string): Promise<void> {
@@ -37,6 +39,23 @@ function reportLogWriteFailure(error: unknown): void {
     writeFailureReported = true
     const message = error instanceof Error ? error.message : String(error)
     console.error(`[ICM logger] debug-log write failed (further failures suppressed): ${message}`)
+}
+
+function reportSnapshotCollision(finalName: string): void {
+    if (snapshotCollisionReported) return
+    snapshotCollisionReported = true
+    console.error(
+        `[ICM logger] snapshot publication skipped because the final already exists (further collisions suppressed): ${finalName}`,
+    )
+}
+
+function isErrorCode(error: unknown, code: string): boolean {
+    return (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as NodeJS.ErrnoException).code === code
+    )
 }
 
 /**
@@ -57,6 +76,7 @@ export function __resetSessionLogState(): void {
     writeChains.clear()
     ensuredLogDirs.clear()
     writeFailureReported = false
+    snapshotCollisionReported = false
 }
 
 // Best-effort flush on natural process exit (DD-2 / R5). `beforeExit` does NOT
@@ -315,9 +335,33 @@ export class Logger {
             }
 
             const minimized = this.minimizeForDebug(messages)
-            const timestamp = new Date().toISOString().replace(/[:.]/g, "-")
-            const contextFile = join(contextDir, `${timestamp}.json`)
-            await writeFile(contextFile, JSON.stringify(minimized, null, 2))
+            const names = createSnapshotPublicationNames()
+            const partPath = join(contextDir, names.partName)
+            const finalPath = join(contextDir, names.finalName)
+            const handle = await open(partPath, "wx")
+
+            try {
+                await handle.writeFile(JSON.stringify(minimized, null, 2))
+            } finally {
+                // D-17: no final name may exist until the producer's write handle
+                // is closed. A close failure leaves only the non-selectable part.
+                await handle.close()
+            }
+
+            try {
+                await link(partPath, finalPath)
+            } catch (error) {
+                if (isErrorCode(error, "EEXIST")) {
+                    await unlink(partPath)
+                    reportSnapshotCollision(names.finalName)
+                    return
+                }
+                // A non-collision publication failure retains the closed `.part`.
+                throw error
+            }
+
+            // The producer owns this unlink. The sweeper never deletes `.part` files.
+            await unlink(partPath)
         } catch (error) {
             // LOW (scope-adjacent): surface snapshot write failures rather than
             // swallowing them — the same anti-pattern C2 removed from the daily path.
