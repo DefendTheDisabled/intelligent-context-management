@@ -7,7 +7,7 @@ import {
     parseArchiveName,
     parseSnapshotName,
 } from "../log-paths"
-import { archiveDetachedGeneration } from "./archive-writer"
+import { archiveDetachedGeneration, hashFile } from "./archive-writer"
 import { readArchiveHeaderIndex, verifySnapshotArchive } from "./archive-verifier"
 import { MILLISECONDS_PER_DAY, STALE_LOCK_MINUTES } from "./constants"
 import { findDuplicateInteriorKeys } from "./detectors"
@@ -94,6 +94,26 @@ export interface ReconcileContext {
     isPastRetention: (lastKey: string) => boolean
     reportFailure: (message: string, data?: unknown) => void
     beat: (phase: "archiving" | "expiring" | "checking") => Promise<void>
+    /**
+     * `attemptKey()` entries for every `(generation, stagingDirectory)` pair
+     * whose manifest **this run** built from **those very objects** — the only
+     * provenance under which the name-only staging↔archive join is sound. The
+     * sweeper owns the set and adds to it as it archives, so the same object
+     * survives both `reconcileCorpus` calls in one sweep.
+     */
+    sameAttemptArchives: Set<string>
+}
+
+/**
+ * Keyed on the staging directory, never the generation alone. Two staging
+ * directories can resolve to one generation (that is the collision case), and
+ * exempting the second because this run archived the first is precisely the
+ * mistake this check exists to catch. `<sessionId>.<uuid>` makes the pair
+ * unique per attempt. **The key is exact and never normalised**: a miss costs
+ * one hash per surviving original, while a false hit skips the check.
+ */
+export function attemptKey(generation: string, stagingDirectory: string | null): string {
+    return `${generation}\u0000${stagingDirectory ?? ""}`
 }
 
 export interface GenerationOutcome {
@@ -440,6 +460,81 @@ async function ensurePairInvariant(
 }
 
 /**
+ * **Prove the join before REAP — on the *recovery* join only.**
+ *
+ * `manifestCovers()` attributes a staging directory to an archive by **name
+ * membership**, and `applyPublishedRow`'s pre-REAP `foreign` test is name-only
+ * too. Within a single attempt that is sound: this run detached these very
+ * objects, hashed them, and wrote the manifest *from* them (D-14), so the
+ * name → bytes binding is one it established itself. **Across a crash-recovery
+ * join it is not.** There the manifest comes from an *archive header* while the
+ * objects come from a *directory scan*, and nothing establishes that the
+ * surviving object's bytes are the bytes in the archived frame.
+ *
+ * **The schedule needs no adversary — two ordinary sweepers.** A and B freeze
+ * object X at pathname K; B passes its identity check and pauses (the window
+ * T-70 asserts is real and permitted); A detaches X, vacating K; a
+ * backward-clock producer publishes a *different* object Y at the now-free K;
+ * B's authorised rename transfers Y into B's staging; A publishes the archive
+ * holding X; B crashes. The next sweep maps B's staging to A's archive
+ * **because Y's name is in its manifest**, verifies that archive — which passes,
+ * being internally consistent — finds no foreign *filename*, and reaps Y: bytes
+ * that were never archived and exist nowhere else. A second route needs no
+ * backward clock at all: after a differing-manifest `EEXIST` the attempt
+ * correctly retains its colliding staging originals, and the next
+ * reconciliation maps them back to the occupant final by name.
+ *
+ * **This is not the pre-unlink re-hash Revision 18 retired (D-6), and must not
+ * be deleted on its reasoning.** That check ran on *every* reap, immediately
+ * before `unlink`, inside the attempt that had just built the manifest, and its
+ * only load-bearing rationale was **staging-root tampering** — a same-user
+ * adversary explicitly outside the threat model. This one runs *only* where
+ * provenance is absent, and closes a **legitimate ambiguity between two
+ * ordinary ICM sweepers**. The scoping is what keeps Revision 18's economics on
+ * the steady-state path, where every reap is same-attempt.
+ *
+ * **Stated at its actual strength.** `verifySnapshotArchive` has already proven
+ * the manifest describes the archive's real contents, so a digest match against
+ * the manifest *is* a match against the archived bytes. It remains
+ * check-then-act and claims no more: the only actor that could swap bytes
+ * underneath it is one already able to write inside the staging root — the same
+ * out-of-model adversary above. A peer *sweeper* cannot make it wrong; if a
+ * peer reaps the object first the unlink returns `ENOENT`, which reconciliation
+ * already treats as reclassification rather than loss.
+ */
+async function findDivergentOriginals(
+    artifacts: GenerationArtifacts,
+    manifest: ArchiveManifest,
+): Promise<string[]> {
+    const expected = new Map(manifest.files.map((file) => [file.name, file]))
+    const divergent: string[] = []
+    for (const name of artifacts.survivingOriginals) {
+        const entry = expected.get(name)
+        if (entry === undefined) {
+            divergent.push(`${name}: not a manifest member`)
+            continue
+        }
+        let actual: { bytes: number; sha256: string }
+        try {
+            actual = await hashFile(join(artifacts.stagingDirectory!, name))
+        } catch (error) {
+            // A peer's completed reap is reclassification, not divergence.
+            if (isErrno(error, "ENOENT")) continue
+            divergent.push(
+                `${name}: unreadable (${error instanceof Error ? error.message : String(error)})`,
+            )
+            continue
+        }
+        if (actual.bytes !== entry.bytes || actual.sha256 !== entry.sha256) {
+            divergent.push(
+                `${name}: staging holds ${actual.bytes}B/${actual.sha256.slice(0, 12)} but the archived frame is ${entry.bytes}B/${entry.sha256.slice(0, 12)}`,
+            )
+        }
+    }
+    return divergent
+}
+
+/**
  * **Postcondition 2 — dominated artifacts are debris.** Rank
  * `final > verified copy > unverified temp`. Detached originals are **never**
  * debris — they are governed by the reap gate alone. Debris removal never runs
@@ -656,7 +751,12 @@ async function applyRow(
                 )
                 return { status: "unresolved", detail: result.reason }
             }
-            context.quarantine.clear(result.archiveName.slice(0, -ARCHIVE_SUFFIX.length))
+            const published = result.archiveName.slice(0, -ARCHIVE_SUFFIX.length)
+            context.quarantine.clear(published)
+            // This run built `published`'s manifest by hashing exactly the
+            // objects in this staging directory, so the reap that follows the
+            // reclassify needs no digest proof.
+            context.sameAttemptArchives.add(attemptKey(published, artifacts.stagingDirectory))
             return { status: "reclassify" }
         }
 
@@ -726,6 +826,27 @@ async function applyPublishedRow(
             `staging holds ${foreign.length} object(s) outside this generation's manifest`,
         )
         return { status: "unresolved", detail: "staging holds non-members" }
+    }
+
+    // The membership test above is by *name*. That is sound only where this run
+    // built the manifest from these very objects; on a recovery join the bytes
+    // must be proven. See `findDivergentOriginals` for the schedule this closes
+    // and for why it is not the re-hash D-6 retired.
+    if (!context.sameAttemptArchives.has(attemptKey(artifacts.generation, artifacts.stagingDirectory))) {
+        await context.beat("checking")
+        const divergent = await findDivergentOriginals(artifacts, manifest)
+        if (divergent.length > 0) {
+            await quarantineGeneration(
+                artifacts,
+                context,
+                "malformed-staging-entry",
+                `${divergent.length} surviving original(s) diverge from the archived frame of the same name — ${divergent.join("; ")}`,
+            )
+            // Retain both: the originals are the only copy of their bytes, and
+            // a quarantined generation is not expiry-eligible, so its archive
+            // stands too.
+            return { status: "unresolved", detail: "recovery join divergence" }
+        }
     }
 
     // The post-publication duplicate-key scan. Final links linearize, so a fresh

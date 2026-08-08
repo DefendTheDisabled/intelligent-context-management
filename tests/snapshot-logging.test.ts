@@ -1974,6 +1974,81 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
         assert.equal(third.summary.expired, 1, "expiry follows the activity clock reaching retainDays")
         assert.deepEqual(await archiveNames(corpus), [])
     })
+
+    it("D-14/§5.3.7 row 1: a recovery join proves name→bytes before REAP; same-attempt is unchanged", async () => {
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        // 30 and 29 days: dormant (> plainDays 14) but nowhere near retainDays,
+        // so this fixture exercises reconciliation with expiry held out of it.
+        const keyK = keyAt(daysBefore(now, 30))
+        const keyL = keyAt(daysBefore(now, 29))
+        const archivedBody = (key: string) => Buffer.from(`{"archived":"${key}"}`)
+
+        // Sweep 1 is the SAME-ATTEMPT path: this run detaches, hashes, archives
+        // and reaps its own objects, so the name → bytes binding is one it
+        // established itself. Nothing here may regress — that is the half a
+        // check scoped too widely would break.
+        async function publishedCorpus(label: string): Promise<Corpus> {
+            const corpus = await makeCorpus(label)
+            await addSession(corpus, "ses_join", [keyK, keyL], archivedBody)
+            await seedState(corpus, { activity: seedContinuousActivityClock(keyK, now) })
+            const run = await sweep(corpus, { now })
+            assert.equal(run.summary.archived, 1, `${label}: the generation publishes`)
+            assert.equal(run.summary.reaped, 1, `${label}: the same-attempt reap still runs`)
+            assert.deepEqual(
+                await readdir(corpus.stagingRoot).catch(() => []),
+                [],
+                `${label}: staging is clear`,
+            )
+            return corpus
+        }
+
+        // The schedule, seeded at the state it leaves behind. B froze K; A
+        // detached it and vacated the pathname; a backward-clock producer
+        // republished a DIFFERENT object at K; B's authorised rename transferred
+        // that replacement into B's staging (T-70 asserts exactly this transfer
+        // is permitted); A published the archive holding the original K; B
+        // crashed before archiving. The next sweep inherits a valid archive
+        // whose manifest names K, and a staging object named K that was never
+        // in it.
+        const foreign = await publishedCorpus("join-foreign")
+        const foreignStaging = await foreign.maintenance.createGenerationStagingDirectory(
+            foreign.root,
+            "ses_join",
+        )
+        const replacement = Buffer.from(`{"replacement":"published at K after A vacated it"}`)
+        await writeFile(join(foreignStaging, `${keyK}.json`), replacement)
+
+        const foreignRun = await sweep(foreign, { now })
+        assert.equal(foreignRun.summary.reaped, 0, "bytes the archive does not hold are never reaped")
+        assert.deepEqual(
+            await readFile(join(foreignStaging, `${keyK}.json`)),
+            replacement,
+            "the surviving original is retained intact — it is the only copy of its bytes",
+        )
+        assert.ok(
+            foreignRun.errors.some((entry) => /diverge from the archived frame/.test(entry.message)),
+            "the divergence is quarantined and reported, naming the cause",
+        )
+        assert.equal(
+            (await archiveNames(foreign)).length,
+            1,
+            "a quarantined generation is not expiry-eligible, so its archive stands too",
+        )
+
+        // The liveness half: a genuine crash-recovery join, where the staging
+        // objects ARE the archived bytes, must still reap. A check that refused
+        // every recovery join would be safe and useless.
+        const genuine = await publishedCorpus("join-genuine")
+        const genuineStaging = await genuine.maintenance.createGenerationStagingDirectory(
+            genuine.root,
+            "ses_join",
+        )
+        await writeFile(join(genuineStaging, `${keyK}.json`), archivedBody(keyK))
+        const genuineRun = await sweep(genuine, { now })
+        assert.equal(genuineRun.summary.reaped, 1, "a matching recovery join reaps normally")
+        assert.deepEqual(await readdir(genuine.stagingRoot).catch(() => []), [])
+        assert.equal((await archiveNames(genuine)).length, 1)
+    })
 })
 
 describe("CP-044 step 8 — the economy-only lock protocol", () => {

@@ -91,7 +91,14 @@ function safeNumber(value: bigint, label: string): number {
     return Number(value)
 }
 
-async function hashFile(path: string): Promise<{ bytes: number; sha256: string }> {
+/**
+ * Exported so reconciliation's recovery-join check hashes a staging object with
+ * the *same* primitive that built the manifest it is compared against. Deriving
+ * a second digest routine would be exactly the drift C-22 single-homes against:
+ * two implementations that agree until they do not, on a comparison whose false
+ * negative deletes data.
+ */
+export async function hashFile(path: string): Promise<{ bytes: number; sha256: string }> {
     const hash = createHash("sha256")
     let bytes = 0n
     for await (const rawChunk of createReadStream(path)) {

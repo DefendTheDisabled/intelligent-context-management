@@ -30,7 +30,7 @@ import {
 import { acquireSweepLock, type LockHooks, type NotAcquiredReason, type SweepPhase } from "./lock"
 import { assertExistingPathConfined, isErrno } from "./path-confinement"
 import { QuarantineRegistry } from "./quarantine"
-import { indexContextArtifacts, reconcileCorpus, type ReconcileResult } from "./reconcile"
+import { attemptKey, indexContextArtifacts, reconcileCorpus, type ReconcileResult } from "./reconcile"
 import { performGuardedRemoval, parseStagingDirectoryName, type ExpiryAuthorization } from "./removal"
 import {
     createGenerationStagingDirectory,
@@ -539,6 +539,12 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
         }
 
         // --- Reconcile all staging before any new detachment (C-33, rule B) ---
+        // One set for the whole sweep: step 3 archives *between* the two
+        // `reconcileCorpus` calls, so the second call must see what the first
+        // could not. Membership means "this run built that generation's
+        // manifest from that staging directory's objects" — the only provenance
+        // under which reconciliation's name-only join is sound.
+        const sameAttemptArchives = new Set<string>()
         const reconcileContext = {
             logRoot,
             contextDirectory,
@@ -551,6 +557,7 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
             isPastRetention,
             reportFailure,
             beat,
+            sameAttemptArchives,
         }
         let reconciliation: ReconcileResult = await reconcileCorpus(reconcileContext)
         summary.reaped += reconciliation.reaped
@@ -659,6 +666,10 @@ export async function runMaintenanceSweep(options: SweepOptions): Promise<SweepS
                     const generation = archived.archiveName.slice(0, -ARCHIVE_SUFFIX.length)
                     quarantine.clear(generation)
                     archivedThisSweep.add(generation)
+                    // This run hashed exactly these staged objects to build the
+                    // manifest, so the reap in the reconciliation below needs no
+                    // digest proof of the name → bytes binding.
+                    sameAttemptArchives.add(attemptKey(generation, stagingDirectory))
                 }
             }
         }
