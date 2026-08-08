@@ -26,6 +26,7 @@ import type { SessionForkInfo } from "./lib/fork"
 import { createSessionDeletedHandler } from "./lib/session-delete"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
+import { installArchiveReader } from "./lib/log-maintenance"
 
 type ShellEnvHook = (
     input: { cwd: string; sessionID?: string; callID?: string },
@@ -100,6 +101,18 @@ const plugin: Plugin = (async (ctx) => {
         disabledAgents,
         ipcUrl: ipcServer.url,
     })
+
+    // CP-044 C-21 (§5.5, D-U4): install the co-located archive reader exactly
+    // once per process, at initialization, ordered BEFORE the sweeper and
+    // deliberately NOT gated on `snapshots` — the trigger is the existence of a
+    // reader-needing corpus, not the decision to keep writing to it. Called
+    // fire-and-forget so initialization is not delayed; install failure is
+    // non-fatal and logged once.
+    //
+    // CP-044 §10 step 8 adds C-13's sweeper invocation by chaining it onto this
+    // promise, so an archive is never created without a reader beside it:
+    //     void installArchiveReader(logger).then(() => void runMaintenanceSweep(...))
+    void installArchiveReader(logger)
 
     return {
         "experimental.chat.system.transform": createSystemPromptHandler(sessions, logger, config),

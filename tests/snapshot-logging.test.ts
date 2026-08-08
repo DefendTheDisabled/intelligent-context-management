@@ -7,12 +7,16 @@ import {
     readFileSync,
     realpathSync,
     rmSync,
+    statSync,
     writeFileSync,
 } from "node:fs"
 import { mkdir, open, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises"
+import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { brotliCompressSync } from "node:zlib"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), "icm-snapshot-logging-"))
 const TEST_CONFIG_HOME = join(TEST_ROOT, "xdg-config")
@@ -534,6 +538,220 @@ describe("CP-044 step 4 — canonical log-root resolution", () => {
         } finally {
             if (priorConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
             else process.env.XDG_CONFIG_HOME = priorConfigHome
+        }
+    })
+})
+
+describe("CP-044 steps 5-6 — the archive reader and its self-install", () => {
+    /** Build a minimal but format-exact archive (§5.2) at a chosen version. */
+    function buildArchive(sessionId: string, snapshots: [string, string][], version = 1): Buffer {
+        const files = snapshots.map(([name, content]) => ({
+            name,
+            bytes: Buffer.byteLength(content),
+            sha256: createHash("sha256").update(Buffer.from(content)).digest("hex"),
+        }))
+        const framed: Buffer[] = []
+        for (const [name, content] of snapshots) {
+            const raw = Buffer.from(content)
+            const digest = createHash("sha256").update(raw).digest("hex")
+            framed.push(
+                Buffer.from(`\n===ICM-SNAPSHOT ${name} ${raw.length} ${digest}===\n`, "latin1"),
+                raw,
+            )
+        }
+        const manifest = createHash("sha256")
+        for (const file of files) manifest.update(`${file.name}\t${file.bytes}\t${file.sha256}\n`)
+        const header = Buffer.from(
+            JSON.stringify({
+                sessionId,
+                count: files.length,
+                firstKey: files[0].name.replace(/\.json$/, ""),
+                lastKey: files[files.length - 1].name.replace(/\.json$/, ""),
+                rawBytes: files.reduce((total, file) => total + file.bytes, 0),
+                manifestSha256: manifest.digest("hex"),
+                files,
+            }),
+            "utf8",
+        )
+        const prefix = Buffer.alloc(9)
+        prefix.write("ICMS", 0, "latin1")
+        prefix[4] = version
+        prefix.writeUInt32BE(header.length, 5)
+        return Buffer.concat([
+            prefix,
+            header,
+            Buffer.from("\n#ICMPAY\n", "latin1"),
+            brotliCompressSync(Buffer.concat(framed)),
+        ])
+    }
+
+    it("T-15: syncFile installs when absent, skips byte-identical without writing, overwrites when different", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const directory = join(TEST_ROOT, "t15-reader")
+        const target = join(directory, "read-archive.mjs")
+        await mkdir(directory, { recursive: true })
+
+        assert.equal(await maintenance.syncFile(target, "alpha"), "installed")
+        assert.equal(
+            readFileSync(target, "utf8"),
+            "alpha",
+            "installed content matches the template",
+        )
+
+        // Byte-identical must be a true no-op: assert no write occurred at all
+        // rather than merely that the content still matches.
+        const beforeSkip = statSync(target).mtimeMs
+        await new Promise((resolve) => setTimeout(resolve, 12))
+        assert.equal(await maintenance.syncFile(target, "alpha"), "skipped")
+        assert.equal(statSync(target).mtimeMs, beforeSkip, "skipped branch performs no write")
+
+        assert.equal(await maintenance.syncFile(target, "beta"), "updated")
+        assert.equal(readFileSync(target, "utf8"), "beta", "updated content matches the template")
+    })
+
+    it("T-16: three consecutive installs yield installed, skipped, skipped with exactly one write", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const directory = join(TEST_ROOT, "t16-reader")
+
+        const first = await maintenance.syncArchiveReaderFiles(directory)
+        assert.deepEqual(
+            Object.values(first).sort(),
+            ["installed", "installed"],
+            "both shipped files install on a fresh directory",
+        )
+        const reader = join(directory, "read-archive.mjs")
+        const readme = join(directory, "README.md")
+        assert.equal(existsSync(reader) && existsSync(readme), true)
+
+        const written = [statSync(reader).mtimeMs, statSync(readme).mtimeMs]
+        await new Promise((resolve) => setTimeout(resolve, 12))
+
+        for (const pass of ["second", "third"]) {
+            const actions = await maintenance.syncArchiveReaderFiles(directory)
+            assert.deepEqual(
+                Object.values(actions).sort(),
+                ["skipped", "skipped"],
+                `${pass} run rewrites nothing`,
+            )
+        }
+        assert.deepEqual(
+            [statSync(reader).mtimeMs, statSync(readme).mtimeMs],
+            written,
+            "repeated starts perform exactly one write per file",
+        )
+    })
+
+    it("T-16b: a sibling NOTES.md is never read, written, or deleted", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const directory = join(TEST_ROOT, "t16b-reader")
+        await mkdir(directory, { recursive: true })
+        const notes = join(directory, "NOTES.md")
+        const authored = "# my notes\nlocal annotations ICM must not touch\n"
+        writeFileSync(notes, authored, "utf8")
+        const before = statSync(notes).mtimeMs
+
+        await new Promise((resolve) => setTimeout(resolve, 12))
+        await maintenance.syncArchiveReaderFiles(directory)
+        await maintenance.syncArchiveReaderFiles(directory)
+
+        assert.equal(readFileSync(notes, "utf8"), authored, "NOTES.md is byte-identical")
+        assert.equal(statSync(notes).mtimeMs, before, "no NOTES.md write occurs")
+        assert.equal(
+            maintenanceTouchedNames(await readdir(directory)),
+            true,
+            "the installer adds only its own two files beside NOTES.md",
+        )
+    })
+
+    function maintenanceTouchedNames(entries: string[]): boolean {
+        return entries.sort().join(",") === "NOTES.md,README.md,read-archive.mjs"
+    }
+
+    it("T-20: a newer container version fails with a named mismatch instead of mis-parsing", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const directory = join(TEST_ROOT, "t20-reader")
+        await maintenance.syncArchiveReaderFiles(directory)
+        const readerPath = join(directory, "read-archive.mjs")
+
+        const snapshots: [string, string][] = [
+            ["2026-07-02T04-11-07-882Z.json", '{"step":1}'],
+            ["2026-07-02T09-48-31-104Z.json", '{"step":2}'],
+        ]
+        const generation = "ses_t20.2026-07-02T04-11-07-882Z__2026-07-02T09-48-31-104Z.icmsnap"
+        const supported = join(directory, generation)
+        const newer = join(directory, `newer-${generation}`)
+        writeFileSync(supported, buildArchive("ses_t20", snapshots, 1))
+        writeFileSync(newer, buildArchive("ses_t20", snapshots, 2))
+
+        // The supported version must pass, so the guard is shown to reject on
+        // version rather than on some unrelated defect in the fixture.
+        const good = runReader(readerPath, ["verify", supported])
+        assert.equal(good.status, 0, `supported version verifies:\n${good.output}`)
+
+        const stale = runReader(readerPath, ["verify", newer])
+        assert.notEqual(stale.status, 0, "a newer container is refused")
+        assert.match(
+            stale.output,
+            /version mismatch: archive is version 2, this reader supports version 1/,
+            "the failure names the version mismatch",
+        )
+        assert.match(
+            stale.output,
+            /Start OpenCode once with ICM enabled to refresh this reader/,
+            "the failure directs the user to refresh the reader",
+        )
+        assert.doesNotMatch(
+            stale.output,
+            /"step"/,
+            "the reader refuses rather than mis-parsing the payload",
+        )
+    })
+
+    function runReader(readerPath: string, args: string[]): { status: number; output: string } {
+        const result = spawnSync(process.execPath, [readerPath, ...args], { encoding: "utf8" })
+        return {
+            status: result.status ?? -1,
+            output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+        }
+    }
+
+    it("C-32: the installed reader satisfies the shared name-grammar fixture", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const directory = join(TEST_ROOT, "c32-reader")
+        await maintenance.syncArchiveReaderFiles(directory)
+        const grammar: any = await import(pathToFileURL(join(directory, "read-archive.mjs")).href)
+        const fixture = JSON.parse(
+            readFileSync(
+                join(
+                    fileURLToPath(new URL(".", import.meta.url)),
+                    "fixtures",
+                    "snapshot-name-grammar.json",
+                ),
+                "utf8",
+            ),
+        )
+
+        for (const testCase of fixture.snapshotNames) {
+            const key = grammar.snapshotKey(testCase.name)
+            assert.equal(key !== null, testCase.accepted, `snapshot verdict for ${testCase.name}`)
+            if (testCase.accepted) assert.equal(key, testCase.key, `key for ${testCase.name}`)
+        }
+
+        const accepted = fixture.snapshotNames.filter((c: any) => c.accepted)
+        const lexical = [...accepted].sort((a: any, b: any) => (a.key < b.key ? -1 : 1))
+        assert.deepEqual(
+            lexical.map((c: any) => c.sortOrder),
+            [...accepted.map((c: any) => c.sortOrder)].sort((a: number, b: number) => a - b),
+            "plain lexical comparison of the fixed-width key is chronological order",
+        )
+
+        for (const testCase of fixture.archiveNames) {
+            const parsed = grammar.parseArchiveName(testCase.name)
+            assert.equal(parsed !== null, testCase.accepted, `archive verdict for ${testCase.name}`)
+            if (!testCase.accepted) continue
+            assert.equal(parsed.sessionId, testCase.sessionId)
+            assert.equal(parsed.firstKey, testCase.firstKey)
+            assert.equal(parsed.lastKey, testCase.lastKey)
         }
     })
 })
