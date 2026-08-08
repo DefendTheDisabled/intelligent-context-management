@@ -5515,3 +5515,78 @@ describe("CP-044 step 8 — cross-process mechanism (real O_EXCL, real handles, 
         if (late.status === "acquired") await late.lock.release()
     })
 })
+
+describe("CP-044 step 8 — the partition is total and disjoint by construction", () => {
+    it("§5.3.7: every artifact tuple yields exactly one row, and every §5.3.1 state maps as documented", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const generation = "ses_map.2026-06-01T00-00-00-000Z__2026-06-01T02-00-00-000Z"
+
+        function artifacts(spec: {
+            malformed?: boolean
+            final?: boolean
+            copy?: boolean
+            temp?: boolean
+            originals?: boolean
+        }) {
+            return {
+                generation,
+                sessionId: "ses_map",
+                firstKey: "2026-06-01T00-00-00-000Z",
+                lastKey: "2026-06-01T02-00-00-000Z",
+                finalPath: spec.final === true ? "/final.icmsnap" : null,
+                recoveryPath: spec.copy === true ? "/gen.verified" : null,
+                stagingDirectory: "/staging/ses_map.uuid",
+                survivingOriginals: spec.originals === true ? ["2026-06-01T00-00-00-000Z.json"] : [],
+                tempNames: spec.temp === true ? ["gen.1.rand.tmp"] : [],
+                malformedReason: spec.malformed === true ? "unclassifiable" : null,
+            }
+        }
+
+        // Totality: all 32 combinations of the five independent axes resolve to a
+        // single row in 1..8. The classifier is a rank-ordered exhaustive switch,
+        // so disjointness holds by construction rather than by inspection — the
+        // property Revision 12 proved of its table while the defect survived,
+        // because the ambiguity was in the STATE LIST, not the table.
+        const seen = new Set<number>()
+        for (let mask = 0; mask < 32; mask += 1) {
+            const row = maintenance.classifyGeneration(
+                artifacts({
+                    malformed: (mask & 1) !== 0,
+                    final: (mask & 2) !== 0,
+                    copy: (mask & 4) !== 0,
+                    temp: (mask & 8) !== 0,
+                    originals: (mask & 16) !== 0,
+                }) as any,
+            )
+            assert.ok(Number.isInteger(row) && row >= 1 && row <= 8, `mask ${mask} -> row ${row}`)
+            seen.add(row)
+        }
+        assert.deepEqual([...seen].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8], "every row is reachable")
+
+        // §5.3.7's own state -> row mapping, encoded so a future edit that drifts
+        // from it fails here rather than in production.
+        const mapping: [string, Parameters<typeof artifacts>[0], number][] = [
+            ["DETACHED", { originals: true }, 6],
+            ["FROZEN", { originals: true }, 6],
+            ["STAGED", { originals: true, temp: true }, 4],
+            ["VERIFIED", { originals: true, copy: true }, 3],
+            ["VERIFIED + crash before temp unlink", { originals: true, temp: true, copy: true }, 3],
+            ["PUBLISHED", { originals: true, copy: true, final: true }, 1],
+            ["partial REAP", { originals: true, copy: true, final: true }, 1],
+            ["PUBLISHED + surviving temp", { originals: true, temp: true, copy: true, final: true }, 1],
+            ["ARCHIVED", { copy: true, final: true }, 2],
+            ["REAP complete, final entry lost", { copy: true }, 3],
+            ["mid-EXPIRY", { final: true }, 2],
+            ["empty staging directory", {}, 7],
+            ["temp without originals (unmodelled)", { temp: true }, 5],
+            ["malformed staging entry", { malformed: true, originals: true }, 8],
+        ]
+        for (const [state, spec, expected] of mapping) {
+            assert.equal(
+                maintenance.classifyGeneration(artifacts(spec) as any),
+                expected,
+                `${state} maps to row ${expected}`,
+            )
+        }
+    })
+})
