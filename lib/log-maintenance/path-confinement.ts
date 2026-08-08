@@ -101,3 +101,18 @@ export async function ensureConfinedChildDirectory(
 export function isErrno(error: unknown, code: string): boolean {
     return isErrnoCode(error, code)
 }
+
+/**
+ * The one allowlist entry that is a replacement rather than a removal: the two
+ * durable maintenance files, at their exact fixed paths, at the resolved root
+ * (§5.3 step 5). Anything else is refused before a temp is even written.
+ */
+export function assertFixedStateFilePath(root: string, target: string): void {
+    const canonicalRoot = resolve(root)
+    const permitted = [".sweep-state.json", ".quarantine.json"].map((name) =>
+        comparable(join(canonicalRoot, name)),
+    )
+    if (!permitted.includes(comparable(target))) {
+        throw new Error(`Refusing atomic replacement outside the fixed state paths: ${target}`)
+    }
+}

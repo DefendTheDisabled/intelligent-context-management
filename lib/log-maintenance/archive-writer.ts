@@ -19,6 +19,7 @@ import {
     assertSafePathSegment,
     isErrno,
 } from "./path-confinement"
+import { performGuardedRemoval } from "./removal"
 import {
     ARCHIVE_MAGIC,
     ARCHIVE_VERSION,
@@ -346,8 +347,24 @@ async function detachedOriginalsSurvive(
     return true
 }
 
+/**
+ * Step 3f's quarantining branch — the **attempt-owned prepublication name**,
+ * one of the three occupants of the `<gen>.verified` pathname (D-15's
+ * recovery-name taxonomy). It is routed through the shared class-directed gate
+ * rather than unlinking here, so the mechanical check stays *"every
+ * recovery-name unlink is one of three, at its own site."*
+ *
+ * The two guards live in the gate: this attempt must have created the name at
+ * (e) **in this run** — compared by the `bigint` identity captured then, never a
+ * Boolean a peer's interleaving would falsify — and this generation's detached
+ * originals must survive, so the removal discards reproducible work rather than
+ * the last representation. After a crash, provenance is not reconstructible, so
+ * the cleanup is simply not available: a recovering sweep never takes it.
+ */
 async function cleanupAttemptOwnedRecovery(
     logRoot: string,
+    contextDirectory: string,
+    generation: string,
     recoveryPath: string,
     provenance: PromotionProvenance,
     stagingDirectory: string,
@@ -355,35 +372,24 @@ async function cleanupAttemptOwnedRecovery(
     logger: MaintenanceLogger,
 ): Promise<void> {
     if (provenance.kind !== "createdByThisAttempt") return
-    if (!(await detachedOriginalsSurvive(logRoot, stagingDirectory, manifest))) {
-        logger.error(
-            "ICM left attempt-owned recovery in place because detached originals are incomplete",
-            {
-                recoveryPath,
-            },
-        )
-        return
-    }
-    try {
-        await assertExistingPathConfined(logRoot, recoveryPath)
-        const current = await lstat(recoveryPath, { bigint: true })
-        if (current.dev !== provenance.dev || current.ino !== provenance.ino) {
-            logger.error("ICM left attempt-owned recovery in place after identity changed", {
-                recoveryPath,
-            })
-            return
-        }
-        await unlink(recoveryPath)
-    } catch (error) {
-        if (isErrno(error, "ENOENT")) {
-            logger.error("ICM attempt-owned recovery disappeared before guarded cleanup", {
-                recoveryPath,
-            })
-            return
-        }
-        logger.error("ICM attempt-owned recovery cleanup failed", {
+    const outcome = await performGuardedRemoval({
+        class: "attempt-owned-prepublication",
+        logRoot,
+        contextDirectory,
+        generation,
+        provenance,
+        detachedOriginalsSurvive: await detachedOriginalsSurvive(
+            logRoot,
+            stagingDirectory,
+            manifest,
+        ),
+    })
+    if (outcome.status === "refused") {
+        // A stranded recovery name is a reconciliation input; a wrongly removed
+        // one is unrecoverable. Leave it in place and report.
+        logger.error("ICM left the attempt-owned recovery name in place", {
             recoveryPath,
-            error: error instanceof Error ? error.message : String(error),
+            reason: outcome.reason,
         })
     }
 }
@@ -611,6 +617,8 @@ export async function archiveDetachedGeneration(
             }
             await cleanupAttemptOwnedRecovery(
                 options.logRoot,
+                options.contextDirectory,
+                generation,
                 recoveryPath,
                 promotion,
                 options.stagingDirectory,
@@ -627,6 +635,8 @@ export async function archiveDetachedGeneration(
         }
         await cleanupAttemptOwnedRecovery(
             options.logRoot,
+            options.contextDirectory,
+            generation,
             recoveryPath,
             promotion,
             options.stagingDirectory,

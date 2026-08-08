@@ -12,17 +12,21 @@ import {
 } from "node:fs"
 import {
     link,
+    lstat,
     mkdir,
     open,
     readFile,
     readdir,
     rename,
+    rm,
+    stat,
     symlink,
     unlink,
+    utimes,
     writeFile,
 } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { Transform } from "node:stream"
 import { brotliCompressSync } from "node:zlib"
 import { tmpdir } from "node:os"
@@ -1554,6 +1558,1043 @@ describe("CP-044 step 7 — select, detach, verify, and publish without deletion
         )
         for (const [name, content] of secondSnapshots) {
             assert.deepEqual(await readFile(join(secondStage, name)), content)
+        }
+    })
+})
+
+describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
+    type Maintenance = typeof import("../lib/log-maintenance.js")
+    type ActivityBlock = import("../lib/log-maintenance.js").ActivityBlock
+    type SweepSummary = import("../lib/log-maintenance.js").SweepSummary
+    type RetentionPolicy = import("../lib/log-maintenance.js").SnapshotRetentionPolicy
+
+    const DAY_MS = 24 * 60 * 60 * 1000
+    let corpusCounter = 0
+
+    interface Corpus {
+        maintenance: Maintenance
+        root: string
+        contextDirectory: string
+        stagingRoot: string
+    }
+
+    interface SweepRun {
+        summary: SweepSummary
+        channel: string[]
+        info: { message: string; data?: unknown }[]
+        errors: { message: string; data?: unknown }[]
+    }
+
+    function keyAt(instant: Date): string {
+        return logPathsApi.formatSnapshotKey(instant)
+    }
+
+    function daysBefore(now: Date, days: number): Date {
+        return new Date(now.getTime() - days * DAY_MS)
+    }
+
+    async function makeCorpus(label: string): Promise<Corpus> {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `sweep-${++corpusCounter}-${label}`)
+        const contextDirectory = join(root, "context")
+        await mkdir(contextDirectory, { recursive: true })
+        return { maintenance, root, contextDirectory, stagingRoot: join(root, "staging") }
+    }
+
+    async function addSession(
+        corpus: Corpus,
+        sessionId: string,
+        keys: readonly string[],
+        body = (key: string) => Buffer.from(`{"key":"${key}"}`),
+    ): Promise<string> {
+        const directory = join(corpus.contextDirectory, sessionId)
+        await mkdir(directory, { recursive: true })
+        for (const key of keys) await writeFile(join(directory, `${key}.json`), body(key))
+        return directory
+    }
+
+    // ---- C-37: the expiry fixture helpers, single-homed -------------------
+    // Every expiry-dependent test invokes one of these EXPLICITLY at the
+    // fixture, so the discriminant is executable rather than inherited from
+    // prose. An expiry-capable fixture that seeds no block must expire nothing.
+
+    /** One active day per calendar day across the span — the default fixture. */
+    function seedContinuousActivityClock(lastKey: string, now: Date): ActivityBlock {
+        const start = Date.parse(`${lastKey.slice(0, 10)}T00:00:00.000Z`)
+        const end = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`)
+        const log: { date: string; day: number }[] = []
+        for (let stamp = start; stamp <= end; stamp += DAY_MS) {
+            log.push({ date: new Date(stamp).toISOString().slice(0, 10), day: log.length + 1 })
+        }
+        assert.ok(log.length > 0, "continuous clock fixture must span at least one day")
+        return {
+            activityDay: log.length,
+            lastObservedDate: log[log.length - 1].date,
+            floorDay: log[0].day,
+            log,
+        }
+    }
+
+    /** Explicit, deliberately sparse active dates — T-64 and T-68's second seed. */
+    function seedSparseActivityClock(dates: readonly string[]): ActivityBlock {
+        const log = dates.map((date, index) => ({ date, day: index + 1 }))
+        return {
+            activityDay: log.length,
+            lastObservedDate: log[log.length - 1].date,
+            floorDay: log[0].day,
+            log,
+        }
+    }
+
+    type ClockFault =
+        | "non-ascending-date"
+        | "duplicate-date"
+        | "non-ascending-day"
+        | "floor-mismatch"
+        | "tail-date-mismatch"
+        | "tail-day-mismatch"
+        | "future-observation"
+
+    /** One structural violation per fault — T-65 and T-69. */
+    function seedFaultedActivityClock(fault: ClockFault, now: Date): unknown {
+        const healthy = seedContinuousActivityClock(keyAt(daysBefore(now, 60)), now)
+        const log = healthy.log.map((entry) => ({ ...entry }))
+        switch (fault) {
+            case "non-ascending-date":
+                log[2] = { ...log[2], date: log[0].date < log[1].date ? "2000-01-01" : log[2].date }
+                return { ...healthy, log }
+            case "duplicate-date":
+                log[2] = { ...log[2], date: log[1].date }
+                return { ...healthy, log }
+            case "non-ascending-day":
+                log[2] = { ...log[2], day: log[1].day }
+                return { ...healthy, log }
+            case "floor-mismatch":
+                return { ...healthy, log, floorDay: log[0].day + 1 }
+            case "tail-date-mismatch":
+                return { ...healthy, log, lastObservedDate: "1999-12-31" }
+            case "tail-day-mismatch":
+                return { ...healthy, log, activityDay: healthy.activityDay + 7 }
+            case "future-observation": {
+                const future = new Date(now.getTime() + 5 * DAY_MS).toISOString().slice(0, 10)
+                log[log.length - 1] = { ...log[log.length - 1], date: future }
+                return { ...healthy, log, lastObservedDate: future }
+            }
+        }
+    }
+
+    async function seedState(corpus: Corpus, patch: Record<string, unknown>): Promise<void> {
+        const current = await corpus.maintenance.loadSweepState(corpus.root)
+        await writeFile(
+            corpus.maintenance.sweepStatePath(corpus.root),
+            JSON.stringify({ ...current, ...patch }, null, 2),
+            "utf8",
+        )
+    }
+
+    async function sweep(
+        corpus: Corpus,
+        options: {
+            now: Date
+            retention?: Partial<RetentionPolicy>
+            hooks?: Parameters<Maintenance["runMaintenanceSweep"]>[0]["hooks"]
+            verifier?: Parameters<Maintenance["runMaintenanceSweep"]>[0]["verifier"]
+        },
+    ): Promise<SweepRun> {
+        const channel: string[] = []
+        const info: { message: string; data?: unknown }[] = []
+        const errors: { message: string; data?: unknown }[] = []
+        const summary = await corpus.maintenance.runMaintenanceSweep({
+            logger: {
+                info: (message, data) => info.push({ message, data }),
+                error: (message, data) => errors.push({ message, data }),
+            },
+            logRoot: corpus.root,
+            retention: {
+                plainDays: 14,
+                retainDays: 45,
+                sweepIntervalHours: 0,
+                sessionCapGiB: 0,
+                ...options.retention,
+            },
+            clock: () => options.now,
+            channel: (line) => channel.push(line),
+            scheduleHeartbeat: false,
+            hooks: options.hooks,
+            verifier: options.verifier,
+        })
+        return { summary, channel, info, errors }
+    }
+
+    async function archiveNames(corpus: Corpus): Promise<string[]> {
+        return (await readdir(corpus.contextDirectory))
+            .filter((name) => logPathsApi.parseArchiveName(name) !== null)
+            .sort()
+    }
+
+    async function recoveryNames(corpus: Corpus): Promise<string[]> {
+        return (await readdir(corpus.contextDirectory)).filter((name) => name.endsWith(".verified")).sort()
+    }
+
+    // ---- The activity clock ------------------------------------------------
+
+    it("T-69: every structural predicate invalidates the whole block before a value is used", async () => {
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const maintenance = await import("../lib/log-maintenance.js")
+        const faults: ClockFault[] = [
+            "non-ascending-date",
+            "duplicate-date",
+            "non-ascending-day",
+            "floor-mismatch",
+            "tail-date-mismatch",
+            "tail-day-mismatch",
+            "future-observation",
+        ]
+        for (const fault of faults) {
+            const state = maintenance.validateActivityBlock(seedFaultedActivityClock(fault, now), now)
+            assert.equal(state.status, "invalid", `${fault} must invalidate the block`)
+        }
+        // The test cannot pass by rejecting everything.
+        const healthy = seedContinuousActivityClock(keyAt(daysBefore(now, 60)), now)
+        const accepted = maintenance.validateActivityBlock(healthy, now)
+        assert.equal(accepted.status, "valid")
+        assert.equal(maintenance.validateActivityBlock(undefined, now).status, "absent")
+    })
+
+    it("T-65: every clock failure defers expiry and none advances it", async () => {
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const lastKey = keyAt(daysBefore(now, 60))
+
+        async function corpusThatWouldExpire(label: string): Promise<Corpus> {
+            const corpus = await makeCorpus(label)
+            await addSession(corpus, "ses_expiry", [lastKey])
+            await seedState(corpus, { activity: seedContinuousActivityClock(lastKey, now) })
+            // Sweep 1 archives it; a generation archived on a sweep is never
+            // expired by that same sweep (D-16).
+            await sweep(corpus, { now })
+            assert.equal((await archiveNames(corpus)).length, 1, `${label}: archive exists`)
+            return corpus
+        }
+
+        // Control: a healthy clock DOES expire it, so each seed below is a
+        // deferral rather than a fixture that could never have expired.
+        const control = await corpusThatWouldExpire("clock-control")
+        const controlRun = await sweep(control, { now })
+        assert.equal(controlRun.summary.expired, 1)
+        assert.deepEqual(await archiveNames(control), [])
+
+        // (a) absent
+        const absent = await corpusThatWouldExpire("clock-absent")
+        await seedState(absent, { activity: undefined })
+        await writeFile(
+            absent.maintenance.sweepStatePath(absent.root),
+            JSON.stringify({ lastCompletedAt: undefined }, null, 2),
+            "utf8",
+        )
+        const absentRun = await sweep(absent, { now })
+        assert.equal(absentRun.summary.expired, 0)
+        assert.equal((await archiveNames(absent)).length, 1)
+
+        // (b) truncated / unreadable
+        const truncated = await corpusThatWouldExpire("clock-truncated")
+        await writeFile(
+            truncated.maintenance.sweepStatePath(truncated.root),
+            '{"activity": {"activityDay": 4',
+            "utf8",
+        )
+        const truncatedRun = await sweep(truncated, { now })
+        assert.equal(truncatedRun.summary.expired, 0)
+        assert.equal((await archiveNames(truncated)).length, 1)
+
+        // (c) genuine lost update — stale but internally consistent
+        const stale = await corpusThatWouldExpire("clock-stale")
+        const rolledBack = seedContinuousActivityClock(lastKey, daysBefore(now, 30))
+        await seedState(stale, { activity: rolledBack })
+        const staleRun = await sweep(stale, { now })
+        assert.equal(staleRun.summary.expired, 0, "an under-counting clock defers expiry")
+        assert.equal((await archiveNames(stale)).length, 1)
+
+        // (d) incoherent — activityDay rolled back while the log tail stands
+        const incoherent = await corpusThatWouldExpire("clock-incoherent")
+        const healthy = seedContinuousActivityClock(lastKey, now)
+        await seedState(incoherent, {
+            activity: { ...healthy, activityDay: healthy.activityDay - 10 },
+        })
+        const incoherentRun = await sweep(incoherent, { now })
+        assert.equal(incoherentRun.summary.expired, 0)
+        assert.equal((await archiveNames(incoherent)).length, 1)
+        assert.ok(
+            incoherentRun.channel.some((line) => /structurally invalid/.test(line)),
+            "an incoherent block is reported on the debug-independent channel",
+        )
+
+        // (e) below the floor — the Revision 16 data-loss schedule, seeded directly
+        const belowFloor = await makeCorpus("clock-below-floor")
+        const backdated = keyAt(new Date("2026-01-02T00:00:00.000Z"))
+        await addSession(belowFloor, "ses_backdated", [backdated])
+        const floorStart = new Date("2026-06-15T00:00:00.000Z")
+        const healthyLog = seedContinuousActivityClock(keyAt(floorStart), now)
+        assert.ok(
+            healthyLog.activityDay - healthyLog.floorDay >= 45,
+            "the seeded log satisfies the Revision 16 'provable lower bound' it wrongly trusted",
+        )
+        await seedState(belowFloor, { activity: healthyLog })
+        await sweep(belowFloor, { now })
+        assert.equal((await archiveNames(belowFloor)).length, 1)
+        const belowFloorRun = await sweep(belowFloor, { now })
+        assert.equal(
+            belowFloorRun.summary.expired,
+            0,
+            "a below-floor date is unresolved, not old — a Revision 16 build deletes this",
+        )
+        assert.equal((await archiveNames(belowFloor)).length, 1)
+    })
+
+    it("T-68: expiry is a conjunction of activity and wall age, never max over the two", async () => {
+        const evaluateAt = new Date("2026-02-15T00:00:00.001Z")
+        const lastKey = "2026-01-01T23-59-59-999Z"
+        const maintenance = await import("../lib/log-maintenance.js")
+
+        // Counting dates outruns elapsed time: 45 active days against 44.000 wall days.
+        const block = seedContinuousActivityClock(lastKey, evaluateAt)
+        const resolved = maintenance.resolveActivityAge(block, "2026-01-01")
+        assert.equal(resolved.status, "resolved")
+        if (resolved.status !== "resolved") assert.fail("activity age must resolve")
+        assert.equal(resolved.activityAge, 45)
+        const wallAge =
+            (evaluateAt.getTime() - logPathsApi.snapshotKeyToInstantMs(lastKey)) / DAY_MS
+        assert.ok(wallAge > 44 && wallAge < 44.001, `wall age is ~44.000 days, got ${wallAge}`)
+
+        // Seed 1: activity age has reached retainDays, the wall conjunct has not.
+        const first = await makeCorpus("conjunct-wall")
+        await addSession(first, "ses_conj", [lastKey])
+        await seedState(first, { activity: block })
+        await sweep(first, { now: evaluateAt })
+        assert.equal((await archiveNames(first)).length, 1)
+        const held = await sweep(first, { now: evaluateAt })
+        assert.equal(held.summary.expired, 0, "the unmet wall conjunct holds the archive")
+        assert.equal((await archiveNames(first)).length, 1)
+
+        const past = new Date("2026-02-16T00:00:00.001Z")
+        await seedState(first, { activity: seedContinuousActivityClock(lastKey, past) })
+        const expired = await sweep(first, { now: past })
+        assert.equal(expired.summary.expired, 1, "both conjuncts met, so it expires")
+        assert.deepEqual(await archiveNames(first), [])
+
+        // Seed 2 — the one that catches the inverted formula: wall age is far
+        // past retainDays while activity age is not. `max` expires this.
+        const second = await makeCorpus("conjunct-activity")
+        const sparseKey = keyAt(new Date("2026-01-01T00:00:00.000Z"))
+        await addSession(second, "ses_sparse", [sparseKey])
+        await seedState(second, {
+            activity: seedSparseActivityClock([
+                "2026-01-01",
+                "2026-01-20",
+                "2026-02-08",
+                "2026-02-14",
+            ]),
+        })
+        await sweep(second, { now: evaluateAt })
+        assert.equal((await archiveNames(second)).length, 1)
+        const sparseRun = await sweep(second, { now: evaluateAt })
+        assert.equal(
+            sparseRun.summary.expired,
+            0,
+            "sparse activity defers expiry although wall age is 45 days — a max build deletes this",
+        )
+        assert.equal((await archiveNames(second)).length, 1)
+    })
+
+    it("T-64: a 90-day dormant directory archives, survives the next sweep, and expires only on activity", async () => {
+        const now = new Date("2026-08-01T00:00:00.000Z")
+        const corpus = await makeCorpus("dormancy-clock")
+        const lastKey = keyAt(daysBefore(now, 90))
+        await addSession(corpus, "ses_dormant", [keyAt(daysBefore(now, 91)), lastKey])
+        // A handful of active days across a 90-day span.
+        await seedState(corpus, {
+            activity: seedSparseActivityClock([
+                lastKey.slice(0, 10),
+                "2026-06-01",
+                "2026-07-01",
+                "2026-07-31",
+            ]),
+        })
+
+        const first = await sweep(corpus, { now })
+        assert.equal(first.summary.archived, 1, "a dormant directory archives normally")
+        assert.equal((await archiveNames(corpus)).length, 1)
+
+        const second = await sweep(corpus, { now })
+        assert.equal(
+            second.summary.expired,
+            0,
+            "archive on one sweep, delete on the next is exactly the Revision 15 failure",
+        )
+        assert.equal((await archiveNames(corpus)).length, 1)
+
+        // Advance the clock by activity rather than by wall time.
+        const later = new Date("2026-09-30T00:00:00.000Z")
+        await seedState(corpus, { activity: seedContinuousActivityClock(lastKey, later) })
+        const third = await sweep(corpus, { now: later })
+        assert.equal(third.summary.expired, 1, "expiry follows the activity clock reaching retainDays")
+        assert.deepEqual(await archiveNames(corpus), [])
+    })
+})
+
+describe("CP-044 step 8 — the economy-only lock protocol", () => {
+    type Maintenance = typeof import("../lib/log-maintenance.js")
+    type LockRecord = import("../lib/log-maintenance.js").LockOwnerRecord
+
+    const MINUTE_MS = 60 * 1000
+    let lockCounter = 0
+
+    // Determinism comes from the protocol's state transitions, which are
+    // deterministic. No racing processes, no timers, no sleeps, no subprocesses:
+    // a flaky test on a data-loss guard is worse than none, because it trains
+    // people to re-run it.
+    async function lockRoot(label: string): Promise<{ maintenance: Maintenance; root: string }> {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `lock-${++lockCounter}-${label}`)
+        await mkdir(join(root, "context"), { recursive: true })
+        return { maintenance, root }
+    }
+
+    function acquire(
+        maintenance: Maintenance,
+        root: string,
+        now: Date,
+        extra: Partial<Parameters<Maintenance["acquireSweepLock"]>[0]> = {},
+    ) {
+        return maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 0,
+            clock: () => now,
+            scheduleHeartbeat: false,
+            ...extra,
+        })
+    }
+
+    async function plantLock(
+        maintenance: Maintenance,
+        root: string,
+        record: Partial<LockRecord>,
+    ): Promise<string> {
+        const path = maintenance.sweepLockPath(root)
+        await writeFile(
+            path,
+            JSON.stringify(
+                {
+                    pid: 4242,
+                    host: "peer-host",
+                    startedAt: "2026-08-01T00:00:00.000Z",
+                    heartbeatAt: "2026-08-01T00:00:00.000Z",
+                    phase: "archiving",
+                    ...record,
+                },
+                null,
+                2,
+            ),
+            "utf8",
+        )
+        return path
+    }
+
+    it("T-22: a second acquisition without an intervening release reports not-acquired", async () => {
+        const { maintenance, root } = await lockRoot("exclusion")
+        const now = new Date("2026-08-01T12:00:00.000Z")
+        const first = await acquire(maintenance, root, now)
+        assert.equal(first.status, "acquired")
+        const second = await acquire(maintenance, root, now)
+        assert.equal(second.status, "not-acquired")
+        if (second.status !== "not-acquired") assert.fail("second acquisition must be refused")
+        assert.equal(second.reason, "held-by-live-owner")
+        if (first.status === "acquired") await first.lock.release()
+    })
+
+    it("T-23: a lock past the stale threshold is taken over with one line naming the prior owner", async () => {
+        const { maintenance, root } = await lockRoot("stale-takeover")
+        const now = new Date("2026-08-01T12:00:00.000Z")
+        await plantLock(maintenance, root, {
+            heartbeatAt: new Date(now.getTime() - 16 * MINUTE_MS).toISOString(),
+        })
+        const takeovers: { pid: number; host: string }[] = []
+        const result = await acquire(maintenance, root, now, {
+            onTakeover: (prior) => takeovers.push(prior),
+        })
+        assert.equal(result.status, "acquired")
+        assert.equal(takeovers.length, 1, "exactly one takeover line")
+        assert.deepEqual(takeovers[0], { pid: 4242, host: "peer-host" })
+        if (result.status === "acquired") {
+            assert.deepEqual(result.lock.tookOverFrom, { pid: 4242, host: "peer-host" })
+            await result.lock.release()
+        }
+    })
+
+    it("T-24: a fresh heartbeat is never stolen and the lock file is byte-unchanged", async () => {
+        const { maintenance, root } = await lockRoot("fresh-lock")
+        const now = new Date("2026-08-01T12:00:00.000Z")
+        const path = await plantLock(maintenance, root, { heartbeatAt: now.toISOString() })
+        const before = await readFile(path)
+        const result = await acquire(maintenance, root, now)
+        assert.equal(result.status, "not-acquired")
+        if (result.status !== "not-acquired") assert.fail("a live lock must not be taken")
+        assert.equal(result.reason, "held-by-live-owner")
+        assert.deepEqual(await readFile(path), before)
+    })
+
+    it("T-25: the post-unlink retry is bounded to exactly one", async () => {
+        const { maintenance, root } = await lockRoot("bounded-retry")
+        const now = new Date("2026-08-01T12:00:00.000Z")
+        await plantLock(maintenance, root, {
+            heartbeatAt: new Date(now.getTime() - 20 * MINUTE_MS).toISOString(),
+        })
+        let recreated = 0
+        const result = await acquire(maintenance, root, now, {
+            hooks: {
+                afterStaleUnlink: async () => {
+                    // A competing takeover wins the race exactly once.
+                    recreated += 1
+                    await plantLock(maintenance, root, { pid: 9999, host: "competitor" })
+                },
+            },
+        })
+        assert.equal(recreated, 1, "the stale unlink is attempted once, not in a loop")
+        assert.equal(result.status, "not-acquired")
+        if (result.status !== "not-acquired") assert.fail("losing the race is a normal outcome")
+        assert.equal(result.reason, "lost-takeover-race")
+    })
+
+    it("T-27: a failed release cannot deadlock the sweeper permanently", async () => {
+        const { maintenance, root } = await lockRoot("failed-release")
+        const now = new Date("2026-08-01T12:00:00.000Z")
+        const failures: string[] = []
+        const first = await acquire(maintenance, root, now, {
+            onFailure: (message) => failures.push(message),
+            hooks: {
+                beforeReleaseUnlink: () => {
+                    throw new Error("simulated unlink failure")
+                },
+            },
+        })
+        assert.equal(first.status, "acquired")
+        if (first.status === "acquired") await first.lock.release()
+        assert.equal(failures.length, 1, "recorded once and not retried")
+        assert.match(failures[0], /release failed/)
+        assert.ok(existsSync(maintenance.sweepLockPath(root)), "the lock survives a failed release")
+
+        // Still held immediately afterwards...
+        const blocked = await acquire(maintenance, root, now)
+        assert.equal(blocked.status, "not-acquired")
+        // ...and reclaimable once past the stale threshold: a delayed sweep,
+        // never a permanent one.
+        const later = new Date(now.getTime() + 16 * MINUTE_MS)
+        const recovered = await acquire(maintenance, root, later)
+        assert.equal(recovered.status, "acquired")
+        if (recovered.status === "acquired") await recovered.lock.release()
+    })
+
+    it("T-28: the debounce decision is post-acquisition, not the cheap pre-check", async () => {
+        const { maintenance, root } = await lockRoot("post-acquire-debounce")
+        const now = new Date("2026-08-01T12:00:00.000Z")
+        await maintenance.saveSweepState(root, {
+            lastCompletedAt: new Date(now.getTime() - 48 * 60 * MINUTE_MS).toISOString(),
+        })
+        const result = await maintenance.acquireSweepLock({
+            logRoot: root,
+            sweepIntervalHours: 24,
+            clock: () => now,
+            scheduleHeartbeat: false,
+            hooks: {
+                afterAcquire: async () => {
+                    // A peer completes a sweep between the pre-check and the
+                    // post-acquisition re-read.
+                    await maintenance.saveSweepState(root, {
+                        lastCompletedAt: new Date(now.getTime() - MINUTE_MS).toISOString(),
+                    })
+                },
+            },
+        })
+        assert.equal(result.status, "not-acquired")
+        if (result.status !== "not-acquired") assert.fail("a fresh completion must debounce")
+        assert.equal(result.reason, "debounced-postacquire")
+        assert.equal(
+            existsSync(maintenance.sweepLockPath(root)),
+            false,
+            "the lock is released when the post-acquisition check debounces",
+        )
+    })
+
+    it("T-30: takeover is heartbeat-only — no process.kill and no hostname comparison", async () => {
+        const { maintenance, root } = await lockRoot("heartbeat-only")
+        const now = new Date("2026-08-01T12:00:00.000Z")
+        // Every accelerator Revisions 4-10 accepted, present at once: this
+        // machine's own host, and a pid that is absent locally.
+        await plantLock(maintenance, root, {
+            pid: 0x7ffffffe,
+            host: (await import("node:os")).hostname(),
+            heartbeatAt: now.toISOString(),
+        })
+
+        const killed: unknown[] = []
+        const realKill = process.kill.bind(process)
+        ;(process as any).kill = (...args: unknown[]) => {
+            killed.push(args)
+            return (realKill as any)(...args)
+        }
+        try {
+            const result = await acquire(maintenance, root, now)
+            assert.equal(result.status, "not-acquired", "a fresh heartbeat is authoritative")
+        } finally {
+            ;(process as any).kill = realKill
+        }
+        assert.deepEqual(killed, [], "acquisition performs no process.kill")
+
+        // The mechanical form of the claim, over the whole subsystem rather than
+        // only the executed path: the accelerator was removed, not merely unused.
+        const moduleDir = fileURLToPath(new URL("../lib/log-maintenance/", import.meta.url))
+        const sources = (await readdir(moduleDir)).filter((name) => name.endsWith(".ts"))
+        assert.ok(sources.length >= 8, "the subsystem source scan found its modules")
+        for (const name of sources) {
+            const text = await readFile(join(moduleDir, name), "utf8")
+            const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")
+            assert.equal(/process\.kill/.test(code), false, `${name} performs no process.kill`)
+            if (name !== "lock.ts") {
+                assert.equal(/hostname/.test(code), false, `${name} reads no hostname`)
+            }
+        }
+        // `host` is a recorded diagnostic in the owner record and nothing else:
+        // it is never compared and never hashed.
+        const lockSource = (await readFile(join(moduleDir, "lock.ts"), "utf8"))
+            .replace(/\/\*[\s\S]*?\*\//g, "")
+            .replace(/^\s*\/\/.*$/gm, "")
+        assert.equal((lockSource.match(/hostname\(\)/g) ?? []).length, 1)
+        assert.equal(/hostname\(\)\s*===|===\s*hostname\(\)/.test(lockSource), false)
+        assert.equal(/createHash|digest/.test(lockSource), false, "no hostname hash anywhere")
+    })
+
+    it("T-29: staging temps are process-unique, so two writers can never interleave into one", async () => {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `lock-${++lockCounter}-unique-temp`)
+        const contextDirectory = join(root, "context")
+        const sessionId = "ses_temp"
+        await mkdir(join(contextDirectory, sessionId), { recursive: true })
+
+        const snapshots = ["2026-07-01T00-00-00-000Z.json", "2026-07-01T01-00-00-000Z.json"]
+        const corrupting = {
+            createDecompressor: () =>
+                new Transform({
+                    transform(_chunk, _encoding, callback) {
+                        callback(null, Buffer.from("corrupt"))
+                    },
+                }),
+        }
+
+        const tempPaths: string[] = []
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            const stagingDirectory = await maintenance.createGenerationStagingDirectory(
+                root,
+                sessionId,
+            )
+            for (const name of snapshots) {
+                await writeFile(join(stagingDirectory, name), Buffer.from(`body-${name}`))
+            }
+            const result = await maintenance.archiveDetachedGeneration({
+                logRoot: root,
+                contextDirectory,
+                stagingDirectory,
+                sessionId,
+                logger: { info: () => {}, error: () => {} },
+                verifier: corrupting,
+            })
+            assert.equal(result.status, "failed")
+            if (result.status !== "failed") assert.fail("the corrupting verifier must reject")
+            assert.ok(result.tempPath !== undefined)
+            tempPaths.push(result.tempPath!)
+        }
+
+        assert.notEqual(tempPaths[0], tempPaths[1], "two invocations never share a temp path")
+        for (const path of tempPaths) {
+            const base = path.slice(path.lastIndexOf("\\") + 1).split("/").pop()!
+            assert.ok(
+                maintenance.parseStagingTempName(base) !== null,
+                `${base} matches <gen>.<pid>.<rand>.tmp`,
+            )
+            assert.ok(base.includes(`.${process.pid}.`), "the temp name carries this pid")
+            assert.equal(existsSync(path), false, "each attempt removes only its own temp")
+        }
+    })
+})
+
+describe("CP-044 step 8 — T-9 class-directed path confinement", () => {
+    type Maintenance = typeof import("../lib/log-maintenance.js")
+
+    let gateCounter = 0
+
+    interface Published {
+        maintenance: Maintenance
+        root: string
+        contextDirectory: string
+        stagingRoot: string
+        stagingDirectory: string
+        sessionId: string
+        generation: string
+        finalPath: string
+        recoveryPath: string
+        snapshots: string[]
+        promotion: import("../lib/log-maintenance.js").PromotionProvenance
+    }
+
+    /** A genuinely published generation: final + hardlinked recovery + surviving originals. */
+    async function publishFixture(label: string, sessionId = "ses_gate"): Promise<Published> {
+        const maintenance = await import("../lib/log-maintenance.js")
+        const root = join(TEST_ROOT, `gate-${++gateCounter}-${label}`)
+        const contextDirectory = join(root, "context")
+        const sessionDirectory = join(contextDirectory, sessionId)
+        await mkdir(sessionDirectory, { recursive: true })
+        const snapshots = ["2026-06-01T00-00-00-000Z.json", "2026-06-01T01-00-00-000Z.json"]
+        for (const name of snapshots) {
+            await writeFile(join(sessionDirectory, name), Buffer.from(`payload ${name}`))
+        }
+        const scan = await maintenance.scanSnapshotSession({
+            logRoot: root,
+            sessionId,
+            plainDays: 1,
+            sessionCapGiB: 0,
+            now: new Date("2026-08-01T00:00:00.000Z"),
+        })
+        const selection = maintenance.selectSnapshotGeneration(scan)
+        assert.ok(selection !== null)
+        const stagingDirectory = await maintenance.createGenerationStagingDirectory(root, sessionId)
+        const detached = await maintenance.detachFrozenSelection(selection, stagingDirectory)
+        assert.equal(detached.status, "detached")
+        const result = await maintenance.archiveDetachedGeneration({
+            logRoot: root,
+            contextDirectory,
+            stagingDirectory,
+            sessionId,
+            logger: { info: () => {}, error: () => {} },
+        })
+        assert.equal(result.status, "published")
+        if (result.status === "failed") assert.fail(result.error)
+        return {
+            maintenance,
+            root,
+            contextDirectory,
+            stagingRoot: join(root, "staging"),
+            stagingDirectory,
+            sessionId,
+            generation: result.archiveName.slice(0, -".icmsnap".length),
+            finalPath: result.finalPath,
+            recoveryPath: result.recoveryPath,
+            snapshots,
+            promotion: result.promotion,
+        }
+    }
+
+    function expiryGrant(generation: string, retainDays = 45) {
+        return {
+            kind: "expiry" as const,
+            generation,
+            activityAge: retainDays + 1,
+            wallAge: retainDays + 1,
+            retainDays,
+        }
+    }
+
+    it("T-9 positive: every legitimate destructive class actually succeeds under confinement", async () => {
+        const fixture = await publishFixture("positive")
+        const { maintenance, root, contextDirectory, stagingRoot, stagingDirectory } = fixture
+
+        // 1. A detached original, under C-30's snapshot grammar.
+        const original = await maintenance.performGuardedRemoval({
+            class: "detached-original",
+            logRoot: root,
+            stagingDirectory,
+            name: fixture.snapshots[0],
+        })
+        assert.equal(original.status, "removed")
+
+        // 2. A stale unverified staging temp.
+        const tempName = `${fixture.generation}.${process.pid}.${randomUUID()}.tmp`
+        await writeFile(join(stagingDirectory, tempName), Buffer.from("partial"))
+        const temp = await maintenance.performGuardedRemoval({
+            class: "staging-temp",
+            logRoot: root,
+            stagingDirectory,
+            name: tempName,
+        })
+        assert.equal(temp.status, "removed")
+
+        // 3. A wrong-object occupant, under postcondition 1's repair. Plant a
+        //    different object at the recovery pathname first.
+        await unlink(fixture.recoveryPath)
+        await writeFile(fixture.recoveryPath, Buffer.from("a foreign generation's bytes"))
+        const repair = await maintenance.performGuardedRemoval({
+            class: "wrong-object-occupant",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            finalPath: fixture.finalPath,
+        })
+        assert.equal(repair.status, "removed", "the gate admits postcondition 1's repair")
+        await link(fixture.finalPath, fixture.recoveryPath)
+
+        // 4. A published-generation recovery name, at EXPIRY only.
+        const expiredCopy = await maintenance.performGuardedRemoval({
+            class: "expiry-recovery-name",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: expiryGrant(fixture.generation),
+        })
+        assert.equal(expiredCopy.status, "removed")
+
+        // 5. The archive itself, at EXPIRY.
+        const expiredArchive = await maintenance.performGuardedRemoval({
+            class: "archive",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: expiryGrant(fixture.generation),
+        })
+        assert.equal(expiredArchive.status, "removed")
+
+        // 6. An empty staging directory.
+        await unlink(join(stagingDirectory, fixture.snapshots[1]))
+        const stagingName = stagingDirectory.slice(stagingRoot.length + 1)
+        const directory = await maintenance.performGuardedRemoval({
+            class: "staging-directory",
+            logRoot: root,
+            stagingRoot,
+            name: stagingName,
+        })
+        assert.equal(directory.status, "removed")
+    })
+
+    it("T-9 negative: wrong class, wrong root, and unclassifiable names are refused, never deleted", async () => {
+        const fixture = await publishFixture("negative")
+        const { maintenance, root, contextDirectory, stagingRoot, stagingDirectory } = fixture
+
+        const tempName = `${fixture.generation}.${process.pid}.${randomUUID()}.tmp`
+        await writeFile(join(stagingDirectory, tempName), Buffer.from("partial"))
+
+        // A `.tmp` name offered to the detached-original unlink.
+        const crossed = await maintenance.performGuardedRemoval({
+            class: "detached-original",
+            logRoot: root,
+            stagingDirectory,
+            name: tempName,
+        })
+        assert.equal(crossed.status, "refused")
+        assert.ok(existsSync(join(stagingDirectory, tempName)), "the temp survives the refusal")
+
+        // A snapshot name offered to the archive unlink.
+        const snapshotAsArchive = await maintenance.performGuardedRemoval({
+            class: "archive",
+            logRoot: root,
+            contextDirectory,
+            generation: "2026-06-01T00-00-00-000Z",
+            authorization: expiryGrant("2026-06-01T00-00-00-000Z"),
+        })
+        assert.equal(snapshotAsArchive.status, "refused")
+
+        // A name matching no artifact class at all.
+        await writeFile(join(stagingDirectory, "notes.txt"), Buffer.from("x"))
+        const unclassified = await maintenance.performGuardedRemoval({
+            class: "detached-original",
+            logRoot: root,
+            stagingDirectory,
+            name: "notes.txt",
+        })
+        assert.equal(unclassified.status, "refused")
+        assert.ok(existsSync(join(stagingDirectory, "notes.txt")))
+
+        // Separators and traversal in a segment.
+        for (const hostile of ["..", "../escape.json", "sub\\escape.json", "sub/escape.json"]) {
+            const refused = await maintenance.performGuardedRemoval({
+                class: "detached-original",
+                logRoot: root,
+                stagingDirectory,
+                name: hostile,
+            })
+            assert.equal(refused.status, "refused", `${hostile} is refused`)
+        }
+
+        // The wrong root: a context directory that is not the C-22 root.
+        const foreignRoot = join(TEST_ROOT, `gate-${++gateCounter}-foreign`)
+        await mkdir(join(foreignRoot, "context"), { recursive: true })
+        const wrongRoot = await maintenance.performGuardedRemoval({
+            class: "expiry-recovery-name",
+            logRoot: foreignRoot,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: expiryGrant(fixture.generation),
+        })
+        assert.equal(wrongRoot.status, "refused")
+        assert.ok(existsSync(fixture.recoveryPath), "nothing outside the resolved root is touched")
+
+        // A staging directory that is not empty is refused.
+        const stagingName = stagingDirectory.slice(stagingRoot.length + 1)
+        const notEmpty = await maintenance.performGuardedRemoval({
+            class: "staging-directory",
+            logRoot: root,
+            stagingRoot,
+            name: stagingName,
+        })
+        assert.equal(notEmpty.status, "refused")
+        assert.match(notEmpty.status === "refused" ? notEmpty.reason : "", /not empty/)
+
+        // A symlinked component in the sweep input is refused via lstat.
+        try {
+            const linkPath = join(stagingDirectory, "2026-06-01T02-00-00-000Z.json")
+            await symlink(fixture.finalPath, linkPath)
+            const linked = await maintenance.performGuardedRemoval({
+                class: "detached-original",
+                logRoot: root,
+                stagingDirectory,
+                name: "2026-06-01T02-00-00-000Z.json",
+            })
+            assert.equal(linked.status, "refused", "a symlink in the input is refused")
+            assert.ok(existsSync(fixture.finalPath), "the link target is untouched")
+        } catch (error) {
+            // Windows symlink creation needs privilege; the lexical and lstat
+            // guards above already carry the confinement assertion.
+            assert.ok((error as NodeJS.ErrnoException).code === "EPERM")
+        }
+    })
+
+    it("T-9 guards: the three recovery-name classes share one grammar, so the guards decide", async () => {
+        const fixture = await publishFixture("guards")
+        const { maintenance, root, contextDirectory, stagingDirectory } = fixture
+
+        // (i) EXPIRY offered for a generation not yet past retainDays.
+        const premature = await maintenance.performGuardedRemoval({
+            class: "expiry-recovery-name",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            authorization: {
+                kind: "expiry",
+                generation: fixture.generation,
+                activityAge: 44,
+                wallAge: 90,
+                retainDays: 45,
+            },
+        })
+        assert.equal(premature.status, "refused", "an unmet conjunct refuses the expiry unlink")
+        assert.ok(existsSync(fixture.recoveryPath))
+
+        // (ii) Postcondition 1 offered where the occupant IS the final. This is
+        //      the decisive refusal: a published-generation recovery name is
+        //      never unlinked outside expiry, and the two forbidden classes
+        //      present the identical pathname as the one permitted repair.
+        const paired = await maintenance.performGuardedRemoval({
+            class: "wrong-object-occupant",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            finalPath: fixture.finalPath,
+        })
+        assert.equal(paired.status, "refused")
+        assert.match(paired.status === "refused" ? paired.reason : "", /same object|only by expiry/)
+        assert.ok(existsSync(fixture.recoveryPath), "a correctly paired copy is never touched")
+
+        // (iii) Attempt-owned offered for a name this attempt did NOT promote.
+        const notOwned = await maintenance.performGuardedRemoval({
+            class: "attempt-owned-prepublication",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            provenance: { kind: "preexisting" },
+            detachedOriginalsSurvive: true,
+        })
+        assert.equal(notOwned.status, "refused")
+        assert.match(notOwned.status === "refused" ? notOwned.reason : "", /not attempt-owned/)
+        assert.ok(existsSync(fixture.recoveryPath))
+
+        // (iv) Attempt-owned whose detached originals no longer survive.
+        const identity = await maintenance.readIdentity(fixture.recoveryPath)
+        assert.ok(identity !== null)
+        const originalsGone = await maintenance.performGuardedRemoval({
+            class: "attempt-owned-prepublication",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            provenance: { kind: "createdByThisAttempt", dev: identity!.dev, ino: identity!.ino },
+            detachedOriginalsSurvive: false,
+        })
+        assert.equal(originalsGone.status, "refused")
+        assert.match(
+            originalsGone.status === "refused" ? originalsGone.reason : "",
+            /originals do not survive/,
+        )
+        assert.ok(existsSync(fixture.recoveryPath))
+
+        // (a) Peer re-creation between (e) and 3f cleanup: a Boolean "I made it"
+        //     would delete another owner's name here; captured identity refuses.
+        await unlink(fixture.recoveryPath)
+        await writeFile(fixture.recoveryPath, Buffer.from("peer re-created this pathname"))
+        const peerRecreated = await maintenance.performGuardedRemoval({
+            class: "attempt-owned-prepublication",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            provenance: { kind: "createdByThisAttempt", dev: identity!.dev, ino: identity!.ino },
+            detachedOriginalsSurvive: true,
+        })
+        assert.equal(peerRecreated.status, "refused")
+        assert.match(
+            peerRecreated.status === "refused" ? peerRecreated.reason : "",
+            /identity no longer matches/,
+        )
+        assert.ok(existsSync(fixture.recoveryPath), "the peer's object survives")
+
+        // (b) Already gone: ENOENT is reclassify-and-report, never an error and
+        //     never a licence to act.
+        await unlink(fixture.recoveryPath)
+        const alreadyGone = await maintenance.performGuardedRemoval({
+            class: "attempt-owned-prepublication",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            provenance: { kind: "createdByThisAttempt", dev: identity!.dev, ino: identity!.ino },
+            detachedOriginalsSurvive: true,
+        })
+        assert.equal(alreadyGone.status, "refused")
+        assert.match(alreadyGone.status === "refused" ? alreadyGone.reason : "", /absent|unavailable/)
+
+        // (c) Post-crash: a recovering sweep has no provenance and cannot derive
+        //     one, so the attempt-owned unlink is simply not available to it.
+        await link(fixture.finalPath, fixture.recoveryPath)
+        const postCrash = await maintenance.performGuardedRemoval({
+            class: "attempt-owned-prepublication",
+            logRoot: root,
+            contextDirectory,
+            generation: fixture.generation,
+            provenance: { kind: "failed" },
+            detachedOriginalsSurvive: true,
+        })
+        assert.equal(postCrash.status, "refused")
+        assert.ok(existsSync(fixture.recoveryPath))
+
+        // No provenance is inferred from name, mtime, age, or manifest
+        // similarity: the only accepted carrier is the captured {dev, ino}.
+        const moduleDir = fileURLToPath(new URL("../lib/log-maintenance/", import.meta.url))
+        const removalSource = (await readFile(join(moduleDir, "removal.ts"), "utf8"))
+            .replace(/\/\*[\s\S]*?\*\//g, "")
+            .replace(/^\s*\/\/.*$/gm, "")
+        for (const inferred of ["mtime", "atime", "birthtime", "manifest"]) {
+            assert.equal(
+                new RegExp(inferred).test(removalSource),
+                false,
+                `the gate never consults ${inferred}`,
+            )
+        }
+        assert.ok(/bigint:\s*true/.test(removalSource), "identity is read as BigInt")
+
+        // Originals are untouched throughout every refusal above.
+        for (const name of fixture.snapshots) {
+            assert.ok(existsSync(join(stagingDirectory, name)), `${name} survives`)
         }
     })
 })

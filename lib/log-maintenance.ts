@@ -50,14 +50,87 @@ export type {
     MaintenanceLogger,
     PromotionProvenance,
 } from "./log-maintenance/types"
+export {
+    activityDateOf,
+    foldActiveDates,
+    resolveActivityAge,
+    utcDateOf,
+    validateActivityBlock,
+} from "./log-maintenance/activity-clock"
+export type {
+    ActivityBlock,
+    ActivityBlockState,
+    ActivityCheckpoint,
+    ActivityAgeResolution,
+} from "./log-maintenance/activity-clock"
+export {
+    ACTIVITY_LOG_MARGIN_DAYS,
+    BACKPRESSURE_UNRESOLVED_SWEEPS,
+    HEARTBEAT_SECONDS,
+    MALFORMED_LOCK_GRACE_SECONDS,
+    RESIDUAL_REVERSAL_SHARE,
+    RESIDUAL_REVERSAL_SWEEPS,
+    STALE_LOCK_MINUTES,
+} from "./log-maintenance/constants"
+export { detectKeyAnomalies, findDuplicateInteriorKeys } from "./log-maintenance/detectors"
+export type { CorpusAnomaly, DuplicateInteriorKey } from "./log-maintenance/detectors"
+export { acquireSweepLock, sweepLockPath } from "./log-maintenance/lock"
+export type { AcquireResult, HeldLock, LockOwnerRecord, SweepPhase } from "./log-maintenance/lock"
+export { QuarantineRegistry } from "./log-maintenance/quarantine"
+export type { QuarantineEntry, QuarantineReasonCode } from "./log-maintenance/quarantine"
+export {
+    classifyGeneration,
+    gatherGenerations,
+    indexContextArtifacts,
+    reconcileCorpus,
+} from "./log-maintenance/reconcile"
+export type {
+    DispositionRow,
+    GenerationArtifacts,
+    GenerationOutcome,
+    ReconcileResult,
+} from "./log-maintenance/reconcile"
+export {
+    parseStagingDirectoryName,
+    parseStagingTempName,
+    performGuardedRemoval,
+    readIdentity,
+    sameObject,
+} from "./log-maintenance/removal"
+export type { ExpiryAuthorization, RemovalOutcome, RemovalRequest } from "./log-maintenance/removal"
+export { runMaintenanceSweep } from "./log-maintenance/sweeper"
+export type {
+    SnapshotRetentionPolicy,
+    SweepHooks,
+    SweepOptions,
+    SweepSummary,
+} from "./log-maintenance/sweeper"
+export {
+    loadSweepState,
+    quarantinePath,
+    saveSweepState,
+    sweepStatePath,
+} from "./log-maintenance/sweep-state"
+export type {
+    ResidualBlock,
+    StagingBlock,
+    SweepResultCounts,
+    SweepStateFile,
+    UnresolvedStagingRecord,
+} from "./log-maintenance/sweep-state"
 
 /**
  * ICM log maintenance.
  *
  * This module is the root of the sweeper subsystem (CP-044 C-12). It carries
- * the archive-reader installer (C-21) and exports step 7's non-destructive
- * select/detach/write/verify/publish primitives. Step 8 adds the invoking
- * sweeper, reconciliation, REAP, and EXPIRY.
+ * the archive-reader installer (C-21) and re-exports the subsystem's surface:
+ * step 7's non-destructive select/detach/write/verify/publish primitives, and
+ * step 8's lock, activity clock, quarantine registry, class-directed removal
+ * gate, staging reconciliation, REAP, and EXPIRY.
+ *
+ * Decomposition into files is the implementer's choice; two constraints bind and
+ * both survive any decomposition — the import-direction invariant below, and the
+ * pure-plugin dependency constraint (no runtime dependency is added here).
  *
  * Import direction is an invariant: `logger.ts` must stay free of ICM-internal
  * imports, because `logger.ts` -> `log-maintenance.ts` -> `logger.ts` is a real

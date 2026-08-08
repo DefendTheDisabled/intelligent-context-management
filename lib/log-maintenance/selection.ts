@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { lstat, readdir, rename } from "node:fs/promises"
 import { join } from "node:path"
-import { parseSnapshotName } from "../log-paths"
+import { parseSnapshotName, snapshotKeyToInstantMs } from "../log-paths"
 import {
     assertExistingPathConfined,
     assertLexicallyInside,
@@ -84,14 +84,9 @@ export interface DetachResult {
     error?: string
 }
 
+/** Delegates to the single-homed grammar owner (C-30) rather than re-deriving. */
 function snapshotKeyToTime(key: string): number {
-    const iso = key.replace(
-        /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
-        "$1T$2:$3:$4.$5Z",
-    )
-    const time = Date.parse(iso)
-    if (!Number.isFinite(time)) throw new Error(`Snapshot key is not a valid instant: ${key}`)
-    return time
+    return snapshotKeyToInstantMs(key)
 }
 
 function capGiBToBytes(value: number): bigint {

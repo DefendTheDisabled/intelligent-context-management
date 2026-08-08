@@ -112,6 +112,21 @@ export function parseSnapshotName(name: string): string | null {
 }
 
 /**
+ * Convert a fixed-width key to its instant. Single-homed here with the rest of
+ * the grammar (C-30) so selection, expiry, and reporting cannot drift on the
+ * one transformation that turns a filename into an age.
+ */
+export function snapshotKeyToInstantMs(key: string): number {
+    const iso = key.replace(
+        /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
+        "$1T$2:$3:$4.$5Z",
+    )
+    const time = Date.parse(iso)
+    if (!Number.isFinite(time)) throw new Error(`Snapshot key is not a valid instant: ${key}`)
+    return time
+}
+
+/**
  * Parse the single archive-name form from the right. Recovery copies ending in
  * `.verified` and every other suffix are rejected.
  */

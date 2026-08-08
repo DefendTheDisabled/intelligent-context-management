@@ -1,0 +1,925 @@
+import { link, lstat, readdir, stat } from "node:fs/promises"
+import { join } from "node:path"
+import {
+    ARCHIVE_SUFFIX,
+    RECOVERY_SUFFIX,
+    formatRecoveryName,
+    parseArchiveName,
+    parseSnapshotName,
+} from "../log-paths"
+import { archiveDetachedGeneration } from "./archive-writer"
+import { readArchiveHeaderIndex, verifySnapshotArchive } from "./archive-verifier"
+import { MILLISECONDS_PER_DAY, STALE_LOCK_MINUTES } from "./constants"
+import { findDuplicateInteriorKeys } from "./detectors"
+import { assertExistingPathConfined, assertLexicallyInside, isErrno } from "./path-confinement"
+import type { QuarantineRegistry } from "./quarantine"
+import {
+    parseStagingDirectoryName,
+    parseStagingTempName,
+    performGuardedRemoval,
+    readIdentity,
+    sameObject,
+} from "./removal"
+import type { UnresolvedStagingRecord } from "./sweep-state"
+import type { ArchiveManifest, ArchiveVerifierOptions, MaintenanceLogger } from "./types"
+
+/**
+ * §5.3.7 — the staging root's lifecycle, its disposition partition, and its two
+ * postconditions.
+ *
+ * **Reconciliation runs first, every sweep**, before any new detachment anywhere
+ * in the corpus. That ordering is not a preference: detaching into a staging
+ * root that already holds unresolved work is how an unbounded set is built one
+ * sweep at a time.
+ *
+ * **A generation's artifacts sit in two places, so reconciliation gathers from
+ * both.** Detached originals and the unverified temp live in
+ * `staging/<sessionId>.<uuid>/`; the recovery copy and the final archive live in
+ * `context/`. The join is required rather than tidy: the R5-B1 window — copy
+ * present, final lost, originals already reaped — leaves *nothing at all* in
+ * staging, so a staging-only enumeration would never see it and the one recovery
+ * path D-15 exists to provide would be unreachable.
+ *
+ * **Classification is by the most advanced durable artifact present** —
+ * `final > verified copy > unverified temp > none` — crossed with whether
+ * detached originals survive. That ordering makes the rows mutually exclusive
+ * *by construction* rather than by inspection. Revision 12 proved its table a
+ * partition and the defect survived anyway, because disjointness was never the
+ * missing property: the ambiguity was in the **state list**, not the table.
+ */
+
+/** Bounded reclassification: row 3 -> row 1 -> done is the longest real chain. */
+const MAX_DISPOSITION_PASSES = 5
+
+export interface GenerationArtifacts {
+    generation: string
+    sessionId: string
+    firstKey: string
+    lastKey: string
+    finalPath: string | null
+    recoveryPath: string | null
+    stagingDirectory: string | null
+    survivingOriginals: string[]
+    tempNames: string[]
+    malformedReason: string | null
+}
+
+export type DispositionRow = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+
+/**
+ * Exactly one row matches any state §5.3.1 can leave behind. The switch is
+ * rank-ordered and exhaustive, so disjointness holds by construction.
+ */
+export function classifyGeneration(artifacts: GenerationArtifacts): DispositionRow {
+    if (artifacts.malformedReason !== null) return 8
+    const originals = artifacts.survivingOriginals.length > 0
+    const temps = artifacts.tempNames.length > 0
+
+    if (artifacts.finalPath !== null) return originals ? 1 : 2
+    if (artifacts.recoveryPath !== null) return 3
+    if (temps) return originals ? 4 : 5
+    return originals ? 6 : 7
+}
+
+export interface ReconcileContext {
+    logRoot: string
+    contextDirectory: string
+    stagingRoot: string
+    retainDays: number
+    now: Date
+    quarantine: QuarantineRegistry
+    logger: MaintenanceLogger
+    verifier?: ArchiveVerifierOptions
+    /** Postcondition 1's exception: a generation already past `retainDays`. */
+    isPastRetention: (lastKey: string) => boolean
+    reportFailure: (message: string, data?: unknown) => void
+    beat: (phase: "archiving" | "expiring" | "checking") => Promise<void>
+}
+
+export interface GenerationOutcome {
+    generation: string
+    sessionId: string
+    row: DispositionRow
+    resolution: "reaped" | "complete" | "retried" | "removed" | "quarantined" | "unresolved"
+    detail?: string
+}
+
+export interface ReconcileResult {
+    outcomes: GenerationOutcome[]
+    unresolved: UnresolvedStagingRecord[]
+    sessionsWithUnresolvedStaging: Set<string>
+    reaped: number
+    archived: number
+    quarantined: number
+    /**
+     * Generations this pass archived. A generation archived while already past
+     * `retainDays` becomes expiry-eligible only on a **later** sweep, never the
+     * one that archived it (D-16), so the caller excludes these from step 4.
+     */
+    archivedGenerations: string[]
+}
+
+interface ContextArtifactIndex {
+    finals: Map<string, { path: string; manifest: ArchiveManifest | null; error: string | null }>
+    recoveries: Map<string, { path: string; manifest: ArchiveManifest | null }>
+}
+
+interface StagingScan {
+    path: string
+    name: string
+    sessionId: string
+    originals: string[]
+    temps: string[]
+    unrecognized: string[]
+}
+
+function generationBounds(generation: string): { sessionId: string; firstKey: string; lastKey: string } | null {
+    const parsed = parseArchiveName(`${generation}${ARCHIVE_SUFFIX}`)
+    return parsed === null
+        ? null
+        : { sessionId: parsed.sessionId, firstKey: parsed.firstKey, lastKey: parsed.lastKey }
+}
+
+export async function indexContextArtifacts(
+    logRoot: string,
+    contextDirectory: string,
+): Promise<ContextArtifactIndex> {
+    await assertExistingPathConfined(logRoot, contextDirectory)
+    const finals: ContextArtifactIndex["finals"] = new Map()
+    const recoveries: ContextArtifactIndex["recoveries"] = new Map()
+
+    for (const entry of await readdir(contextDirectory, { withFileTypes: true })) {
+        if (!entry.isFile()) continue
+        const path = join(contextDirectory, entry.name)
+        assertLexicallyInside(logRoot, path)
+
+        if (parseArchiveName(entry.name) !== null) {
+            const generation = entry.name.slice(0, -ARCHIVE_SUFFIX.length)
+            try {
+                finals.set(generation, {
+                    path,
+                    manifest: (await readArchiveHeaderIndex(path)).manifest,
+                    error: null,
+                })
+            } catch (error) {
+                finals.set(generation, {
+                    path,
+                    manifest: null,
+                    error: error instanceof Error ? error.message : String(error),
+                })
+            }
+            continue
+        }
+
+        if (entry.name.endsWith(RECOVERY_SUFFIX)) {
+            const generation = entry.name.slice(0, -RECOVERY_SUFFIX.length)
+            if (generationBounds(generation) === null) continue
+            let manifest: ArchiveManifest | null = null
+            try {
+                manifest = (await readArchiveHeaderIndex(path)).manifest
+            } catch {
+                manifest = null
+            }
+            recoveries.set(generation, { path, manifest })
+        }
+    }
+    return { finals, recoveries }
+}
+
+async function scanStagingRoot(logRoot: string, stagingRoot: string): Promise<StagingScan[]> {
+    let entries
+    try {
+        await assertExistingPathConfined(logRoot, stagingRoot)
+        entries = await readdir(stagingRoot, { withFileTypes: true })
+    } catch (error) {
+        if (isErrno(error, "ENOENT")) return []
+        throw error
+    }
+
+    const scans: StagingScan[] = []
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        const parsed = parseStagingDirectoryName(entry.name)
+        const path = join(stagingRoot, entry.name)
+        assertLexicallyInside(logRoot, path)
+        if (parsed === null) {
+            scans.push({
+                path,
+                name: entry.name,
+                sessionId: entry.name,
+                originals: [],
+                temps: [],
+                unrecognized: [entry.name],
+            })
+            continue
+        }
+
+        const originals: string[] = []
+        const temps: string[] = []
+        const unrecognized: string[] = []
+        for (const child of await readdir(path, { withFileTypes: true })) {
+            if (!child.isFile()) {
+                unrecognized.push(child.name)
+                continue
+            }
+            if (parseSnapshotName(child.name) !== null) originals.push(child.name)
+            else if (parseStagingTempName(child.name) !== null) temps.push(child.name)
+            else unrecognized.push(child.name)
+        }
+        originals.sort()
+        scans.push({ path, name: entry.name, sessionId: parsed.sessionId, originals, temps, unrecognized })
+    }
+    return scans
+}
+
+function manifestCovers(manifest: ArchiveManifest | null, names: readonly string[]): boolean {
+    if (manifest === null || names.length === 0) return false
+    const members = new Set(manifest.files.map((file) => file.name))
+    return names.every((name) => members.has(name))
+}
+
+/**
+ * Resolve which generation a staging directory belongs to. A partial REAP leaves
+ * a *subset*, so the surviving members' own endpoints are not the generation's —
+ * the join must go through exact manifest membership.
+ */
+function resolveStagingGeneration(scan: StagingScan, index: ContextArtifactIndex): string | null {
+    if (scan.temps.length > 0) {
+        const fromTemps = [...new Set(scan.temps.map((name) => parseStagingTempName(name)!))]
+        const anchored = fromTemps.find(
+            (generation) => index.finals.has(generation) || index.recoveries.has(generation),
+        )
+        return anchored ?? fromTemps[0]
+    }
+    if (scan.originals.length === 0) return null
+
+    for (const [generation, entry] of index.finals) {
+        const bounds = generationBounds(generation)
+        if (bounds?.sessionId !== scan.sessionId) continue
+        if (manifestCovers(entry.manifest, scan.originals)) return generation
+    }
+    for (const [generation, entry] of index.recoveries) {
+        const bounds = generationBounds(generation)
+        if (bounds?.sessionId !== scan.sessionId) continue
+        if (manifestCovers(entry.manifest, scan.originals)) return generation
+    }
+
+    const firstKey = parseSnapshotName(scan.originals[0])
+    const lastKey = parseSnapshotName(scan.originals[scan.originals.length - 1])
+    if (firstKey === null || lastKey === null) return null
+    return `${scan.sessionId}.${firstKey}__${lastKey}`
+}
+
+export async function gatherGenerations(
+    logRoot: string,
+    contextDirectory: string,
+    stagingRoot: string,
+): Promise<{ generations: GenerationArtifacts[]; emptyStagingDirectories: StagingScan[]; index: ContextArtifactIndex }> {
+    const index = await indexContextArtifacts(logRoot, contextDirectory)
+    const staging = await scanStagingRoot(logRoot, stagingRoot)
+    const byGeneration = new Map<string, GenerationArtifacts>()
+    const emptyStagingDirectories: StagingScan[] = []
+
+    const ensure = (generation: string, malformedReason: string | null = null): GenerationArtifacts | null => {
+        const bounds = generationBounds(generation)
+        if (bounds === null) return null
+        const existing = byGeneration.get(generation)
+        if (existing !== undefined) return existing
+        const created: GenerationArtifacts = {
+            generation,
+            sessionId: bounds.sessionId,
+            firstKey: bounds.firstKey,
+            lastKey: bounds.lastKey,
+            finalPath: index.finals.get(generation)?.path ?? null,
+            recoveryPath: index.recoveries.get(generation)?.path ?? null,
+            stagingDirectory: null,
+            survivingOriginals: [],
+            tempNames: [],
+            malformedReason,
+        }
+        byGeneration.set(generation, created)
+        return created
+    }
+
+    for (const generation of index.finals.keys()) ensure(generation)
+    for (const generation of index.recoveries.keys()) ensure(generation)
+
+    for (const scan of staging) {
+        if (scan.unrecognized.length > 0) {
+            const generation = resolveStagingGeneration(scan, index) ?? `${scan.sessionId}.unparsed`
+            const record = ensure(generation, `unclassifiable staging entries: ${scan.unrecognized.join(", ")}`)
+            if (record === null) {
+                // A staging directory whose own name does not parse: row 8, and
+                // it cannot be keyed by generation at all.
+                byGeneration.set(`::malformed::${scan.name}`, {
+                    generation: scan.name,
+                    sessionId: scan.sessionId,
+                    firstKey: "",
+                    lastKey: "",
+                    finalPath: null,
+                    recoveryPath: null,
+                    stagingDirectory: scan.path,
+                    survivingOriginals: scan.originals,
+                    tempNames: scan.temps,
+                    malformedReason: `unclassifiable staging directory: ${scan.name}`,
+                })
+                continue
+            }
+            record.stagingDirectory = scan.path
+            record.survivingOriginals = scan.originals
+            record.tempNames = scan.temps
+            record.malformedReason = `unclassifiable staging entries: ${scan.unrecognized.join(", ")}`
+            continue
+        }
+
+        if (scan.originals.length === 0 && scan.temps.length === 0) {
+            emptyStagingDirectories.push(scan)
+            continue
+        }
+
+        const generation = resolveStagingGeneration(scan, index)
+        if (generation === null) {
+            emptyStagingDirectories.push(scan)
+            continue
+        }
+        const record = ensure(generation)
+        if (record === null) continue
+        record.stagingDirectory = scan.path
+        record.survivingOriginals = scan.originals
+        record.tempNames = scan.temps
+    }
+
+    return { generations: [...byGeneration.values()], emptyStagingDirectories, index }
+}
+
+/**
+ * **Postcondition 1 — the pair invariant.** Any row that leaves a verified final
+ * standing ensures `<gen>.verified` is a second name for `<gen>.icmsnap`:
+ * absent -> `fs.link` from the final; present but a different object -> unlink
+ * and re-link. A correctly paired copy is by definition *not* a different
+ * object, so this rule cannot reach a published-generation recovery name —
+ * expiry remains its only unlink.
+ */
+async function ensurePairInvariant(
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+): Promise<"paired" | "restored" | "replaced" | "skipped-expiry-eligible" | "failed"> {
+    if (artifacts.finalPath === null) return "failed"
+
+    // Exception: a generation already past `retainDays` is left alone. A missing
+    // copy there is expiry in progress, and restoring it would resurrect a name
+    // the same sweep is about to remove.
+    if (context.isPastRetention(artifacts.lastKey)) return "skipped-expiry-eligible"
+
+    const recoveryPath = join(context.contextDirectory, formatRecoveryName(`${artifacts.generation}${ARCHIVE_SUFFIX}`))
+    const finalIdentity = await readIdentity(artifacts.finalPath)
+    if (finalIdentity === null) {
+        context.reportFailure("pair invariant could not read the final's identity — failing closed", {
+            generation: artifacts.generation,
+        })
+        return "failed"
+    }
+
+    const occupant = await readIdentity(recoveryPath)
+    if (occupant !== null && sameObject(occupant, finalIdentity)) return "paired"
+
+    if (occupant === null) {
+        let present = true
+        try {
+            await lstat(recoveryPath)
+        } catch (error) {
+            if (isErrno(error, "ENOENT")) present = false
+            else throw error
+        }
+        if (present) {
+            // Identity unavailable or zero: never treat that as established
+            // sameness, and never unlink on a guess.
+            context.reportFailure(
+                "recovery name identity is unavailable — leaving the occupant in place and reporting",
+                { generation: artifacts.generation },
+            )
+            return "failed"
+        }
+        try {
+            await link(artifacts.finalPath, recoveryPath)
+            return "restored"
+        } catch (error) {
+            if (isErrno(error, "EEXIST")) return "paired"
+            context.reportFailure("pair invariant could not restore the recovery name", {
+                generation: artifacts.generation,
+                error: error instanceof Error ? error.message : String(error),
+            })
+            return "failed"
+        }
+    }
+
+    const removal = await performGuardedRemoval({
+        class: "wrong-object-occupant",
+        logRoot: context.logRoot,
+        contextDirectory: context.contextDirectory,
+        generation: artifacts.generation,
+        finalPath: artifacts.finalPath,
+    })
+    if (removal.status === "refused") {
+        context.reportFailure("pair-invariant repair refused by the destructive gate", {
+            generation: artifacts.generation,
+            reason: removal.reason,
+        })
+        return "failed"
+    }
+    try {
+        await link(artifacts.finalPath, recoveryPath)
+        return "replaced"
+    } catch (error) {
+        context.reportFailure("pair invariant could not re-link the recovery name after repair", {
+            generation: artifacts.generation,
+            error: error instanceof Error ? error.message : String(error),
+        })
+        return "failed"
+    }
+}
+
+/**
+ * **Postcondition 2 — dominated artifacts are debris.** Rank
+ * `final > verified copy > unverified temp`. Detached originals are **never**
+ * debris — they are governed by the reap gate alone. Debris removal never runs
+ * on a quarantine path, where a temp may still be the salvageable remains of an
+ * attempt.
+ */
+async function clearDominatedArtifacts(
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+): Promise<void> {
+    if (artifacts.finalPath === null && artifacts.recoveryPath === null) return
+    if (artifacts.stagingDirectory === null) return
+    for (const name of artifacts.tempNames) {
+        const outcome = await performGuardedRemoval({
+            class: "staging-temp",
+            logRoot: context.logRoot,
+            stagingDirectory: artifacts.stagingDirectory,
+            name,
+        })
+        if (outcome.status === "refused") {
+            context.reportFailure("dominated temp removal refused by the destructive gate", {
+                generation: artifacts.generation,
+                name,
+                reason: outcome.reason,
+            })
+        }
+    }
+    artifacts.tempNames = []
+}
+
+async function isStale(path: string, now: Date): Promise<boolean> {
+    try {
+        const stats = await stat(path)
+        return now.getTime() - stats.mtimeMs > STALE_LOCK_MINUTES * 60 * 1000
+    } catch {
+        return false
+    }
+}
+
+async function removeStagingDirectoryIfEmpty(
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+): Promise<void> {
+    if (artifacts.stagingDirectory === null) return
+    const name = artifacts.stagingDirectory.slice(context.stagingRoot.length + 1)
+    const outcome = await performGuardedRemoval({
+        class: "staging-directory",
+        logRoot: context.logRoot,
+        stagingRoot: context.stagingRoot,
+        name,
+    })
+    if (outcome.status === "removed" || outcome.status === "absent") {
+        artifacts.stagingDirectory = null
+    }
+}
+
+async function quarantineGeneration(
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+    reasonCode: Parameters<QuarantineRegistry["record"]>[0]["reasonCode"],
+    reason: string,
+): Promise<void> {
+    let bytes = 0
+    if (artifacts.stagingDirectory !== null) {
+        for (const name of artifacts.survivingOriginals) {
+            try {
+                bytes += (await stat(join(artifacts.stagingDirectory, name))).size
+            } catch {
+                // Counting is telemetry; a missing member does not block the record.
+            }
+        }
+    }
+    const lastKeyMs = Date.parse(
+        artifacts.lastKey.replace(
+            /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/,
+            "$1T$2:$3:$4.$5Z",
+        ),
+    )
+    context.quarantine.record({
+        generation: artifacts.generation,
+        sessionId: artifacts.sessionId,
+        firstKey: artifacts.firstKey,
+        lastKey: artifacts.lastKey,
+        location: artifacts.stagingDirectory ?? "live-directory",
+        bytes,
+        ageDays: Number.isNaN(lastKeyMs)
+            ? 0
+            : (context.now.getTime() - lastKeyMs) / MILLISECONDS_PER_DAY,
+        reasonCode,
+        reason,
+        at: context.now,
+    })
+    context.reportFailure(`generation quarantined: ${reason}`, {
+        generation: artifacts.generation,
+        reasonCode,
+    })
+}
+
+type RowAction =
+    | { status: "done"; resolution: GenerationOutcome["resolution"]; detail?: string }
+    | { status: "reclassify" }
+    | { status: "unresolved"; detail: string }
+
+async function applyRow(
+    row: DispositionRow,
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+): Promise<RowAction> {
+    switch (row) {
+        case 1:
+            return await applyPublishedRow(artifacts, context)
+
+        case 2: {
+            // ARCHIVED — the generation is complete. Nothing is unlinked here but
+            // debris, and no confirmation step exists.
+            await ensurePairInvariant(artifacts, context)
+            await clearDominatedArtifacts(artifacts, context)
+            await removeStagingDirectoryIfEmpty(artifacts, context)
+            return { status: "done", resolution: "complete" }
+        }
+
+        case 3: {
+            // VERIFIED, or the R5-B1 window after REAP: publish from the recovery
+            // copy, then re-enter the partition.
+            const finalPath = join(context.contextDirectory, `${artifacts.generation}${ARCHIVE_SUFFIX}`)
+            try {
+                await link(artifacts.recoveryPath!, finalPath)
+            } catch (error) {
+                if (!isErrno(error, "EEXIST")) {
+                    await quarantineGeneration(
+                        artifacts,
+                        context,
+                        "archive-attempt-failed",
+                        `could not publish from the recovery name: ${error instanceof Error ? error.message : String(error)}`,
+                    )
+                    return { status: "unresolved", detail: "republish failed" }
+                }
+            }
+            return { status: "reclassify" }
+        }
+
+        case 4: {
+            const staleTemps: string[] = []
+            for (const name of artifacts.tempNames) {
+                if (await isStale(join(artifacts.stagingDirectory!, name), context.now)) {
+                    staleTemps.push(name)
+                }
+            }
+            if (staleTemps.length === 0) {
+                return {
+                    status: "unresolved",
+                    detail: "an unverified staging temp has not reached the stale threshold",
+                }
+            }
+            for (const name of staleTemps) {
+                // Age is a sound criterion *here*: discarding a temp another
+                // process is still writing costs recompression, never data,
+                // because the detached originals are intact beside it. D-17/D-18
+                // forbid age standing in for writer quiescence only where the
+                // consequence is destroying the only copy.
+                const outcome = await performGuardedRemoval({
+                    class: "staging-temp",
+                    logRoot: context.logRoot,
+                    stagingDirectory: artifacts.stagingDirectory!,
+                    name,
+                })
+                if (outcome.status === "refused") {
+                    context.reportFailure("stale temp removal refused by the destructive gate", {
+                        generation: artifacts.generation,
+                        name,
+                        reason: outcome.reason,
+                    })
+                    return { status: "unresolved", detail: "stale temp could not be discarded" }
+                }
+            }
+            artifacts.tempNames = artifacts.tempNames.filter((name) => !staleTemps.includes(name))
+            return { status: "reclassify" }
+        }
+
+        case 5: {
+            // A temp without originals would mean a reap preceded verification,
+            // which §5.3.1 does not permit. Treat it as evidence of an unmodelled
+            // state rather than dispositioning it.
+            await quarantineGeneration(
+                artifacts,
+                context,
+                "malformed-staging-entry",
+                "an unverified temp survives with no detached originals, which no transition can produce",
+            )
+            return { status: "unresolved", detail: "unmodelled staging state" }
+        }
+
+        case 6: {
+            await context.beat("archiving")
+            const result = await archiveDetachedGeneration({
+                logRoot: context.logRoot,
+                contextDirectory: context.contextDirectory,
+                stagingDirectory: artifacts.stagingDirectory!,
+                sessionId: artifacts.sessionId,
+                logger: context.logger,
+                verifier: context.verifier,
+            })
+            if (result.status === "failed") {
+                await quarantineGeneration(
+                    artifacts,
+                    context,
+                    result.reason === "publication-collision" ||
+                        result.reason === "promotion-collision" ||
+                        result.reason === "duplicate-frame-name" ||
+                        result.reason === "existing-archive-unreadable"
+                        ? "archive-identity-collision"
+                        : "archive-attempt-failed",
+                    `${result.reason}: ${result.error}`,
+                )
+                return { status: "unresolved", detail: result.reason }
+            }
+            context.quarantine.clear(result.archiveName.slice(0, -ARCHIVE_SUFFIX.length))
+            return { status: "reclassify" }
+        }
+
+        case 7: {
+            await removeStagingDirectoryIfEmpty(artifacts, context)
+            return { status: "done", resolution: "removed" }
+        }
+
+        case 8: {
+            await quarantineGeneration(
+                artifacts,
+                context,
+                "malformed-staging-entry",
+                artifacts.malformedReason ?? "unclassifiable staging entry",
+            )
+            return { status: "unresolved", detail: "malformed staging entry" }
+        }
+
+        default: {
+            const exhaustive: never = row
+            throw new Error(`unreachable disposition row ${String(exhaustive)}`)
+        }
+    }
+}
+
+async function applyPublishedRow(
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+): Promise<RowAction> {
+    const finalPath = artifacts.finalPath!
+    let manifest: ArchiveManifest
+    try {
+        manifest = (await readArchiveHeaderIndex(finalPath)).manifest
+    } catch (error) {
+        await quarantineGeneration(
+            artifacts,
+            context,
+            "archive-identity-collision",
+            `published archive header is unreadable: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        return { status: "unresolved", detail: "unreadable final" }
+    }
+
+    // A published archive must be verified **in full** before a surviving subset
+    // licenses a reap: a subset match alone cannot prove the archive holds the
+    // frames that did *not* survive.
+    await context.beat("archiving")
+    try {
+        await verifySnapshotArchive(finalPath, manifest, context.verifier)
+    } catch (error) {
+        await quarantineGeneration(
+            artifacts,
+            context,
+            "archive-identity-collision",
+            `published archive failed full verification: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        return { status: "unresolved", detail: "verification failed" }
+    }
+
+    const members = new Set(manifest.files.map((file) => file.name))
+    const foreign = artifacts.survivingOriginals.filter((name) => !members.has(name))
+    if (foreign.length > 0) {
+        await quarantineGeneration(
+            artifacts,
+            context,
+            "malformed-staging-entry",
+            `staging holds ${foreign.length} object(s) outside this generation's manifest`,
+        )
+        return { status: "unresolved", detail: "staging holds non-members" }
+    }
+
+    // The post-publication duplicate-key scan. Final links linearize, so a fresh
+    // scan here closes what the racing pre-publication scan cannot.
+    const duplicates = await findDuplicateInteriorKeys(
+        context.logRoot,
+        context.contextDirectory,
+        artifacts.sessionId,
+    )
+    const involved = duplicates.filter((duplicate) =>
+        duplicate.generations.includes(artifacts.generation),
+    )
+    if (involved.length > 0) {
+        await quarantineGeneration(
+            artifacts,
+            context,
+            "archive-identity-collision",
+            `duplicate interior frame name(s) across this session's archives: ${involved
+                .map((duplicate) => `${duplicate.frameName} in ${duplicate.generations.join(" + ")}`)
+                .join("; ")}`,
+        )
+        // Retain the detached originals rather than reaping them.
+        return { status: "unresolved", detail: "duplicate interior key" }
+    }
+
+    // Postcondition 1 runs *before* the reap, so D-15's recovery name exists
+    // throughout the window it was created to cover.
+    await ensurePairInvariant(artifacts, context)
+
+    for (const name of artifacts.survivingOriginals) {
+        const outcome = await performGuardedRemoval({
+            class: "detached-original",
+            logRoot: context.logRoot,
+            stagingDirectory: artifacts.stagingDirectory!,
+            name,
+        })
+        if (outcome.status === "refused") {
+            context.reportFailure("reap refused by the destructive gate", {
+                generation: artifacts.generation,
+                name,
+                reason: outcome.reason,
+            })
+            return { status: "unresolved", detail: "reap refused" }
+        }
+    }
+    artifacts.survivingOriginals = []
+
+    await clearDominatedArtifacts(artifacts, context)
+    await removeStagingDirectoryIfEmpty(artifacts, context)
+    context.quarantine.clear(artifacts.generation)
+    return { status: "done", resolution: "reaped" }
+}
+
+async function regather(
+    artifacts: GenerationArtifacts,
+    context: ReconcileContext,
+): Promise<GenerationArtifacts> {
+    const { generations } = await gatherGenerations(
+        context.logRoot,
+        context.contextDirectory,
+        context.stagingRoot,
+    )
+    return (
+        generations.find((candidate) => candidate.generation === artifacts.generation) ?? {
+            ...artifacts,
+            finalPath: null,
+            recoveryPath: null,
+            survivingOriginals: [],
+            tempNames: [],
+            stagingDirectory: null,
+        }
+    )
+}
+
+export async function reconcileCorpus(context: ReconcileContext): Promise<ReconcileResult> {
+    const { generations, emptyStagingDirectories } = await gatherGenerations(
+        context.logRoot,
+        context.contextDirectory,
+        context.stagingRoot,
+    )
+
+    for (const scan of emptyStagingDirectories) {
+        // Row 7: post-REAP residue. It holds no data by construction, and an
+        // empty set is not a generation to retry.
+        await performGuardedRemoval({
+            class: "staging-directory",
+            logRoot: context.logRoot,
+            stagingRoot: context.stagingRoot,
+            name: scan.name,
+        })
+    }
+
+    const outcomes: GenerationOutcome[] = []
+    const unresolved: UnresolvedStagingRecord[] = []
+    const sessionsWithUnresolvedStaging = new Set<string>()
+    const archivedGenerations: string[] = []
+    let reaped = 0
+    let archived = 0
+    let quarantined = 0
+
+    for (const initial of generations) {
+        await context.beat("checking")
+        let artifacts = initial
+        let outcome: GenerationOutcome | null = null
+
+        for (let pass = 0; pass < MAX_DISPOSITION_PASSES; pass += 1) {
+            const row = classifyGeneration(artifacts)
+            let action: RowAction
+            try {
+                action = await applyRow(row, artifacts, context)
+            } catch (error) {
+                // An `ENOENT` or vanished artifact during reconciliation is
+                // generation *reclassification*, never generic failure: a peer
+                // sweeper's completion must be idempotent rather than a false
+                // quarantine, which — because unresolved staging feeds
+                // backpressure — could halt detachment corpus-wide over a
+                // generation that completed correctly.
+                if (isErrno(error, "ENOENT") && pass < MAX_DISPOSITION_PASSES - 1) {
+                    artifacts = await regather(artifacts, context)
+                    continue
+                }
+                throw error
+            }
+
+            if (action.status === "reclassify") {
+                if (row === 6) {
+                    archived += 1
+                    archivedGenerations.push(artifacts.generation)
+                }
+                artifacts = await regather(artifacts, context)
+                continue
+            }
+            if (action.status === "unresolved") {
+                outcome = {
+                    generation: artifacts.generation,
+                    sessionId: artifacts.sessionId,
+                    row,
+                    resolution: "unresolved",
+                    detail: action.detail,
+                }
+                break
+            }
+            if (action.resolution === "reaped") reaped += 1
+            outcome = {
+                generation: artifacts.generation,
+                sessionId: artifacts.sessionId,
+                row,
+                resolution: action.resolution,
+                detail: action.detail,
+            }
+            break
+        }
+
+        if (outcome === null) {
+            outcome = {
+                generation: artifacts.generation,
+                sessionId: artifacts.sessionId,
+                row: classifyGeneration(artifacts),
+                resolution: "unresolved",
+                detail: "reclassification did not converge",
+            }
+        }
+        outcomes.push(outcome)
+
+        if (outcome.resolution === "unresolved" && artifacts.stagingDirectory !== null) {
+            let bytes = 0
+            let oldestMs = context.now.getTime()
+            for (const name of [...artifacts.survivingOriginals, ...artifacts.tempNames]) {
+                try {
+                    const stats = await stat(join(artifacts.stagingDirectory, name))
+                    bytes += stats.size
+                    oldestMs = Math.min(oldestMs, stats.mtimeMs)
+                } catch {
+                    // Telemetry only.
+                }
+            }
+            unresolved.push({
+                path: artifacts.stagingDirectory,
+                bytes,
+                oldestAgeDays: (context.now.getTime() - oldestMs) / MILLISECONDS_PER_DAY,
+                reason: outcome.detail ?? "unresolved",
+            })
+            sessionsWithUnresolvedStaging.add(artifacts.sessionId)
+        }
+        if (context.quarantine.has(artifacts.generation)) quarantined += 1
+    }
+
+    return {
+        outcomes,
+        unresolved,
+        sessionsWithUnresolvedStaging,
+        reaped,
+        archived,
+        quarantined,
+        archivedGenerations,
+    }
+}
