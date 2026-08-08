@@ -2180,6 +2180,17 @@ describe("CP-044 step 8 — reap, expiry, and the sweeper", () => {
             await readFile(join(corpus.contextDirectory, archive)),
             "the restored copy is a second name for this final",
         )
+
+        // The hold is not a one-sweep delay. Nothing reads an unparseable
+        // staging directory's children, so the survivor never clears and the
+        // generation stays non-expirable indefinitely — which is what makes the
+        // skipped repair a permanent absence of redundancy rather than a
+        // deferred one, and why it is correlated with stuck generations rather
+        // than independent of them.
+        await rm(recoveryPath, { force: true })
+        const again = await sweep(corpus, { now })
+        assert.equal(again.summary.expired, 0, "still held back on the next sweep")
+        assert.ok(existsSync(recoveryPath), "and repaired again, every sweep it is held")
     })
 
     it("§5.3.7 postcondition 1: a foreign occupant past retention is repaired, never left", async () => {
