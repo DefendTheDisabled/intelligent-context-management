@@ -951,7 +951,7 @@ export const insertManagementContext = (
         state.cooldownPending || // phase exit / cooldown (E.4 / E.4b / E.7)
         (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) || // E.1
         state.assessmentCompletePending || // E.3
-        state.lastStepHadManagementTool || // post-management-op (writeback estimate)
+        state.lastStepHadManagementTool || // management-tool event (may be staging-only)
         state.managementStatusDueThisStep || // CLI management event: promote / reset (audit M1/M2)
         state.overflowEventThisStep || // overflow withholding event (entry or nested active phase)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)

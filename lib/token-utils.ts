@@ -19,7 +19,7 @@ import {
  * tokens (CP-ICM-reasoning-token-overflow-accounting §2.6). Widens the former `output > 0`-only
  * backward-scan predicate so a completed REASONING-ONLY step (stored `output = outputTokens −
  * reasoning = 0` while `reasoning > 0`) is still a selectable omitted-reasoning source. Shared by
- * every backward assistant scan (updateContextUsage, preflightOverflowAccounting,
+ * every ICM accounting scan (updateContextUsage, preflightOverflowAccounting,
  * findLastTokenizedAssistantIndex, and the /icm context diagnostic scan) so they stay in lockstep.
  * Scoped to a one-invariant predicate — it owns NO arithmetic/provenance, so it does not broaden
  * blast radius.

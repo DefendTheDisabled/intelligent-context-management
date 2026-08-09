@@ -611,8 +611,8 @@ export function updateContextUsage(
             if (state.contextAwareness.managementPhaseActive) {
                 // C1 (§3.5): consume the promote-management signal for this step before
                 // exit evaluation. A successful `icm-cmd promote` last step resets the sunset
-                // counter WITHOUT setting lastStepHadManagementTool (which drives the
-                // post-management token writeback guard, hooks.ts:94) or managementCycleCount.
+                // counter WITHOUT setting lastStepHadManagementTool (which drives sunset and
+                // status-event cadence, not count provenance) or managementCycleCount.
                 const cliManaged = state.cliManagementOccurredLastStep
                 state.cliManagementOccurredLastStep = false
                 // Surface 7 (observability-only): the sticky baseline suppressed a stale-high
@@ -1416,7 +1416,9 @@ export function createChatMessageTransformHandler(
         }
         state.lastUserMessageId = currentUserMsgId
 
-        // Per-step management tool detection (for management phase hysteresis)
+        // Per-step management tool detection for Tier-3 sunset, the post-tool status opportunity,
+        // and capacity-list cadence. This flag does not classify lastTokenCount provenance: staging
+        // tools set it without changing the model view.
         const lastAssistant = output.messages.findLast((m) => m.info.role === "assistant")
         state.lastStepHadManagementTool =
             lastAssistant?.parts?.some(
