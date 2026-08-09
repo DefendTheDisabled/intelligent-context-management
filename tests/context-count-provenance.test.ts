@@ -54,6 +54,19 @@ function objectLiteralContainsCountField(node: ts.Expression): boolean {
     )
 }
 
+function objectLiteralContainsProperty(node: ts.Expression, target: string): boolean {
+    return (
+        ts.isObjectLiteralExpression(node) &&
+        node.properties.some((property) => {
+            if (!property.name) return false
+            return (
+                (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) &&
+                property.name.text === target
+            )
+        })
+    )
+}
+
 function objectLiteralContainsPairedCountFields(node: ts.ObjectLiteralExpression): boolean {
     const names = new Set(
         node.properties.flatMap((property) => {
@@ -142,6 +155,51 @@ function findPairedCountObjectLiterals(path: string): string[] {
     return findPairedCountObjectLiteralsFromSource(path, readFileSync(path, "utf8"))
 }
 
+function findContextAwarenessReplacementsInSource(path: string, source: string): string[] {
+    const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const replacements: string[] = []
+    function record(node: ts.Node): void {
+        const { line } = file.getLineAndCharacterOfPosition(node.getStart(file))
+        replacements.push(`${relative(ROOT, path).replaceAll("\\", "/")}:${line + 1}`)
+    }
+    function visit(node: ts.Node): void {
+        if (
+            ts.isBinaryExpression(node) &&
+            isAssignmentOperator(node.operatorToken.kind) &&
+            propertyName(node.left) === "contextAwareness"
+        ) {
+            record(node)
+        } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+            const owner = node.expression.expression.getText(file)
+            const method = node.expression.name.text
+            if (
+                owner === "Object" &&
+                method === "assign" &&
+                node.arguments.slice(1).some((argument) =>
+                    objectLiteralContainsProperty(argument, "contextAwareness"),
+                )
+            ) {
+                record(node)
+            } else if (
+                ((owner === "Object" && method === "defineProperty") ||
+                    (owner === "Reflect" && method === "set")) &&
+                node.arguments[1] &&
+                ts.isStringLiteralLike(node.arguments[1]) &&
+                node.arguments[1].text === "contextAwareness"
+            ) {
+                record(node)
+            }
+        }
+        ts.forEachChild(node, visit)
+    }
+    visit(file)
+    return replacements
+}
+
+function findContextAwarenessReplacements(path: string): string[] {
+    return findContextAwarenessReplacementsInSource(path, readFileSync(path, "utf8"))
+}
+
 describe("CP-046 context-count provenance invariant", () => {
     it("pairs measured, derived, and null updates structurally", () => {
         const state = createSessionState()
@@ -186,12 +244,18 @@ describe("CP-046 context-count provenance invariant", () => {
         const mutations = sourceFiles(LIB).flatMap(findCountMutations)
         const offenderFiles = [...new Set(mutations.map((entry) => entry.split(":").slice(0, -2).join(":")))]
         const pairedConstructions = sourceFiles(LIB).flatMap(findPairedCountObjectLiterals)
+        const awarenessReplacements = sourceFiles(LIB).flatMap(findContextAwarenessReplacements)
 
         assert.deepEqual(offenderFiles, ["lib/state/context-count.ts"], mutations.join("\n"))
         assert.deepEqual(
             pairedConstructions.map((entry) => entry.split(":")[0]),
             ["lib/state/state.ts", "lib/state/state.ts"],
             "only createSessionState and resetSessionState may construct the pair directly",
+        )
+        assert.deepEqual(
+            awarenessReplacements.map((entry) => entry.split(":")[0]),
+            ["lib/state/state.ts"],
+            "only resetSessionState may replace the whole awareness object",
         )
     })
 
@@ -211,8 +275,16 @@ describe("CP-046 context-count provenance invariant", () => {
             join(ROOT, "lib", "synthetic-bypass.ts"),
             "state.contextAwareness = { ...awareness, lastTokenCount: 3, lastTokenCountProvenance: 'derived' }",
         )
+        const singleFieldReplacement = findContextAwarenessReplacementsInSource(
+            join(ROOT, "lib", "synthetic-single-field-bypass.ts"),
+            [
+                "const next = { ...state.contextAwareness, lastTokenCount: 4 }",
+                "state.contextAwareness = next",
+            ].join("\n"),
+        )
 
         assert.equal(mutations.length, 4)
         assert.equal(paired.length, 1)
+        assert.equal(singleFieldReplacement.length, 1)
     })
 })
