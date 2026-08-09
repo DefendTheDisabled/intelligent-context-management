@@ -70,8 +70,10 @@ export function getCurrentParams(
     }
     const userInfo = userMsg.info as UserMessage
     const agent: string = userInfo.agent
-    const providerId: string | undefined = userInfo.model.providerID
-    const modelId: string | undefined = userInfo.model.modelID
+    // Some historical/test message records omit model identity. Callers that require an exact
+    // current tuple must fail closed rather than turning that absence into a transform failure.
+    const providerId: string | undefined = userInfo.model?.providerID
+    const modelId: string | undefined = userInfo.model?.modelID
     const variant: string | undefined = state.variant ?? userInfo.variant
 
     return { providerId, modelId, agent, variant }

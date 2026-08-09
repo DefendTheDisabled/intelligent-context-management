@@ -79,6 +79,7 @@ export function createSessionState(): SessionState {
         variant: undefined,
         modelContextLimit: undefined,
         modelInputLimit: undefined,
+        modelLimitsFor: null,
         contextAwareness: {
             lastTokenCount: null,
             lastUsagePct: null,
@@ -184,6 +185,7 @@ export function resetSessionState(state: SessionState): void {
     state.variant = undefined
     state.modelContextLimit = undefined
     state.modelInputLimit = undefined
+    state.modelLimitsFor = null
     state.contextAwareness = {
         lastTokenCount: null,
         lastUsagePct: null,

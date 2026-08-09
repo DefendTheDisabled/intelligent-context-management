@@ -1,4 +1,12 @@
-import type { OverflowWarning, SessionState, WithParts } from "./state"
+import type {
+    EnrolledContextAwarenessPolicy,
+    ModelLimitIdentity,
+    OverflowWarning,
+    SessionState,
+    WithParts,
+} from "./state"
+import type { PluginInput } from "@opencode-ai/plugin"
+import type { ConfigProvidersResponses, Model, Provider } from "@opencode-ai/sdk/v2"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
 import {
@@ -858,6 +866,238 @@ export function computeUsableCapacity(
     return context - output
 }
 
+export const MODEL_LIMIT_CATALOG_TIMEOUT_MS = 2_000
+
+type CatalogBody = ConfigProvidersResponses[200]
+type CatalogModelLimit = Model["limit"]
+type CatalogLimitIdentity = {
+    providerId: Provider["id"]
+    modelId: Model["id"]
+}
+type CatalogClient = Partial<Pick<PluginInput["client"], "config">>
+
+interface CatalogLimitObservation {
+    identity: CatalogLimitIdentity
+    limit: CatalogModelLimit
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function hasOwn(record: Record<string, unknown>, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(record, key)
+}
+
+function isCatalogDefault(value: unknown): value is CatalogBody["default"] {
+    return isRecord(value) && Object.values(value).every((entry) => typeof entry === "string")
+}
+
+/**
+ * Narrow the legacy client's runtime body against the installed SDK v2 catalog contract, then
+ * copy only the exact selected model identity and three numeric limits. The broader provider
+ * record can contain credentials/options and never escapes this boundary.
+ */
+function narrowCatalogLimit(
+    value: unknown,
+    identity: ModelLimitIdentity,
+): CatalogLimitObservation | null {
+    if (!isRecord(value) || !Array.isArray(value.providers) || !isCatalogDefault(value.default)) {
+        return null
+    }
+
+    const provider = value.providers.find(
+        (candidate): candidate is Record<string, unknown> =>
+            isRecord(candidate) && candidate.id === identity.providerId,
+    )
+    if (!provider || !isRecord(provider.models) || !hasOwn(provider.models, identity.modelId)) {
+        return null
+    }
+
+    const selected = provider.models[identity.modelId]
+    if (
+        !isRecord(selected) ||
+        selected.id !== identity.modelId ||
+        selected.providerID !== identity.providerId ||
+        !isRecord(selected.limit)
+    ) {
+        return null
+    }
+
+    const context = selected.limit.context
+    const output = selected.limit.output
+    const input = selected.limit.input
+    if (
+        typeof context !== "number" ||
+        !Number.isFinite(context) ||
+        context <= 0 ||
+        typeof output !== "number" ||
+        !Number.isFinite(output) ||
+        output < 0 ||
+        (input !== undefined &&
+            (typeof input !== "number" || !Number.isFinite(input) || input < 0))
+    ) {
+        return null
+    }
+
+    const limit: CatalogModelLimit = {
+        context,
+        output,
+        ...(input === undefined ? {} : { input }),
+    }
+    return {
+        identity: { ...identity },
+        limit,
+    }
+}
+
+function resolveModeForLimit(
+    enrolledPolicy: EnrolledContextAwarenessPolicy,
+    contextLimit: number,
+    autoThreshold: number,
+) {
+    if (enrolledPolicy.configuredMode !== "auto") return enrolledPolicy.configuredMode
+    return contextLimit >= autoThreshold ? "optimize" : "cyclic"
+}
+
+function hasCurrentModelLimits(state: SessionState, identity: ModelLimitIdentity): boolean {
+    return (
+        state.modelLimitsFor?.providerId === identity.providerId &&
+        state.modelLimitsFor.modelId === identity.modelId &&
+        typeof state.modelContextLimit === "number" &&
+        Number.isFinite(state.modelContextLimit) &&
+        state.modelContextLimit > 0 &&
+        typeof state.contextAwareness.usableCapacity === "number" &&
+        Number.isFinite(state.contextAwareness.usableCapacity) &&
+        state.contextAwareness.usableCapacity > 0
+    )
+}
+
+type CatalogFetchResult =
+    | { kind: "response"; response: unknown }
+    | { kind: "error" }
+    | { kind: "timeout" }
+
+/**
+ * Supply the missing current-request model limits before the existing accounting gate. This is a
+ * prerequisite resolver only: it neither scans messages for usage nor duplicates accounting.
+ */
+export async function hydrateCurrentModelLimits(
+    client: CatalogClient,
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+    timeoutMs = MODEL_LIMIT_CATALOG_TIMEOUT_MS,
+): Promise<"current" | "hydrated" | "fallback"> {
+    const params = getCurrentParams(state, messages, logger)
+    if (!params.providerId || !params.modelId) return "fallback"
+    const identity: ModelLimitIdentity = {
+        providerId: params.providerId,
+        modelId: params.modelId,
+    }
+    if (hasCurrentModelLimits(state, identity)) return "current"
+
+    if (!client.config || typeof client.config.providers !== "function") {
+        logger.debug("Model-limit catalog hydration unavailable", {
+            providerId: identity.providerId,
+            modelId: identity.modelId,
+            reason: "method-absent",
+        })
+        return "fallback"
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const request = Promise.resolve()
+        .then(() => client.config!.providers())
+        .then(
+            (response): CatalogFetchResult => ({ kind: "response", response }),
+            (): CatalogFetchResult => ({ kind: "error" }),
+        )
+    const timeout = new Promise<CatalogFetchResult>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: "timeout" }), Math.max(0, timeoutMs))
+    })
+    const result = await Promise.race([request, timeout])
+    if (timer !== undefined) clearTimeout(timer)
+
+    if (result.kind === "timeout") {
+        logger.warn("Model-limit catalog hydration timed out", {
+            providerId: identity.providerId,
+            modelId: identity.modelId,
+            timeoutMs,
+        })
+        return "fallback"
+    }
+    if (result.kind === "error") {
+        logger.warn("Model-limit catalog hydration failed", {
+            providerId: identity.providerId,
+            modelId: identity.modelId,
+            reason: "request-error",
+        })
+        return "fallback"
+    }
+    if (!isRecord(result.response) || !("data" in result.response)) {
+        logger.debug("Model-limit catalog hydration returned no data", {
+            providerId: identity.providerId,
+            modelId: identity.modelId,
+        })
+        return "fallback"
+    }
+
+    const observation = narrowCatalogLimit(result.response.data, identity)
+    if (!observation) {
+        logger.debug("Model-limit catalog hydration rejected response", {
+            providerId: identity.providerId,
+            modelId: identity.modelId,
+            reason: "tuple-or-limit-invalid",
+        })
+        return "fallback"
+    }
+    const usableCapacity = computeUsableCapacity(
+        { limit: observation.limit },
+        config.compactionReserved,
+    )
+    if (!Number.isFinite(usableCapacity) || usableCapacity <= 0) {
+        logger.debug("Model-limit catalog hydration rejected capacity", {
+            providerId: identity.providerId,
+            modelId: identity.modelId,
+            reason: "capacity-non-positive",
+        })
+        return "fallback"
+    }
+
+    const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
+        state,
+        config.contextAwareness,
+        (message, details) => logger.warn(message, details),
+    )
+    if (!enrolledPolicy) return "fallback"
+    const resolvedMode = resolveModeForLimit(
+        enrolledPolicy,
+        observation.limit.context,
+        config.contextAwareness.modeAutoThreshold,
+    )
+
+    // No await occurs between validation and this synchronous commit. Explicit undefined clears a
+    // stale input ceiling when switching to a model without a dedicated input limit.
+    state.modelContextLimit = observation.limit.context
+    state.modelInputLimit = observation.limit.input
+    state.contextAwareness.usableCapacity = usableCapacity
+    state.modelLimitsFor = { ...observation.identity }
+    state.resolvedMode = resolvedMode
+    logger.debug("Hydrated current-request model limits", {
+        providerId: identity.providerId,
+        modelId: identity.modelId,
+        source: "provider-catalog",
+        contextLimit: observation.limit.context,
+        inputLimit: observation.limit.input,
+        outputLimit: observation.limit.output,
+        usableCapacity,
+        resolvedMode,
+    })
+    return "hydrated"
+}
+
 export function createSystemPromptHandler(
     sessions: Map<string, SessionState>,
     logger: Logger,
@@ -869,6 +1109,7 @@ export function createSystemPromptHandler(
             model: {
                 modelID?: string
                 id?: string
+                providerID?: string
                 limit: { context: number; output: number; input?: number }
             }
         },
@@ -960,6 +1201,11 @@ export function createSystemPromptHandler(
             // `config` plugin hook (undefined → default fallback inside computeUsableCapacity).
             const usable = computeUsableCapacity(input.model, config.compactionReserved)
             state.contextAwareness.usableCapacity = usable
+            const observedModelId = input.model.modelID ?? input.model.id
+            state.modelLimitsFor =
+                input.model.providerID && observedModelId
+                    ? { providerId: input.model.providerID, modelId: observedModelId }
+                    : null
             slog.debug("Cached model limits", {
                 contextLimit: state.modelContextLimit,
                 usableCapacity: usable,
@@ -981,13 +1227,13 @@ export function createSystemPromptHandler(
         // === AUTO-MODE RESOLUTION (§2.1) ===
         // Resolve the enrolled "auto" policy against the current model context limit on every
         // system hook. Explicit enrolled modes remain pinned for the session.
-        let resolvedMode = enrolledPolicy.configuredMode
-        if (resolvedMode === "auto" && state.modelContextLimit) {
-            resolvedMode =
-                state.modelContextLimit >= config.contextAwareness.modeAutoThreshold
-                    ? "optimize"
-                    : "cyclic"
-        }
+        const resolvedMode = state.modelContextLimit
+            ? resolveModeForLimit(
+                  enrolledPolicy,
+                  state.modelContextLimit,
+                  config.contextAwareness.modeAutoThreshold,
+              )
+            : enrolledPolicy.configuredMode
         state.resolvedMode = resolvedMode
 
         // Host permissions: if host denies a tool for this agent, respect that.
@@ -1170,6 +1416,7 @@ export function createChatMessageTransformHandler(
                         p.tool === "execute-management"),
             ) ?? false
 
+        await hydrateCurrentModelLimits(client, state, config, slog, output.messages)
         updateContextUsage(state, config, slog, output.messages, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
