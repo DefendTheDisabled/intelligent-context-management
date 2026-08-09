@@ -137,13 +137,32 @@ function findCountMutations(path: string): string[] {
     return findCountMutationsInSource(path, readFileSync(path, "utf8"))
 }
 
+function enclosingFunctionName(node: ts.Node): string {
+    for (let current: ts.Node | undefined = node; current; current = current.parent) {
+        if (ts.isFunctionDeclaration(current) && current.name) return current.name.text
+        if (ts.isMethodDeclaration(current) && current.name) return current.name.getText()
+        if (
+            (ts.isArrowFunction(current) || ts.isFunctionExpression(current)) &&
+            current.parent &&
+            ts.isVariableDeclaration(current.parent) &&
+            ts.isIdentifier(current.parent.name)
+        ) {
+            return current.parent.name.text
+        }
+    }
+    return "<top-level>"
+}
+
+function semanticSite(path: string, node: ts.Node): string {
+    return `${relative(ROOT, path).replaceAll("\\", "/")}#${enclosingFunctionName(node)}`
+}
+
 function findPairedCountObjectLiteralsFromSource(path: string, source: string): string[] {
     const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
     const constructions: string[] = []
     function visit(node: ts.Node): void {
         if (ts.isObjectLiteralExpression(node) && objectLiteralContainsPairedCountFields(node)) {
-            const { line } = file.getLineAndCharacterOfPosition(node.getStart(file))
-            constructions.push(`${relative(ROOT, path).replaceAll("\\", "/")}:${line + 1}`)
+            constructions.push(semanticSite(path, node))
         }
         ts.forEachChild(node, visit)
     }
@@ -159,8 +178,7 @@ function findContextAwarenessReplacementsInSource(path: string, source: string):
     const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
     const replacements: string[] = []
     function record(node: ts.Node): void {
-        const { line } = file.getLineAndCharacterOfPosition(node.getStart(file))
-        replacements.push(`${relative(ROOT, path).replaceAll("\\", "/")}:${line + 1}`)
+        replacements.push(semanticSite(path, node))
     }
     function visit(node: ts.Node): void {
         if (
@@ -248,13 +266,16 @@ describe("CP-046 context-count provenance invariant", () => {
 
         assert.deepEqual(offenderFiles, ["lib/state/context-count.ts"], mutations.join("\n"))
         assert.deepEqual(
-            pairedConstructions.map((entry) => entry.split(":")[0]),
-            ["lib/state/state.ts", "lib/state/state.ts"],
+            pairedConstructions,
+            [
+                "lib/state/state.ts#createSessionState",
+                "lib/state/state.ts#resetSessionState",
+            ],
             "only createSessionState and resetSessionState may construct the pair directly",
         )
         assert.deepEqual(
-            awarenessReplacements.map((entry) => entry.split(":")[0]),
-            ["lib/state/state.ts"],
+            awarenessReplacements,
+            ["lib/state/state.ts#resetSessionState"],
             "only resetSessionState may replace the whole awareness object",
         )
     })
