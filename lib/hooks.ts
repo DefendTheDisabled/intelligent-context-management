@@ -1147,9 +1147,10 @@ export function createSystemPromptHandler(
         // Map-based gating: look up session state
         let state = sessions.get(input.sessionID)
 
-        // Compaction-restart recovery: if Map is empty but persisted state exists,
-        // restore from persistence. Only system.transform fires after compaction restart
-        // (no chat.message, no messages.transform).
+        // Compaction-restart recovery: if no managed Map state reaches this accepted system hook,
+        // restore from persistence. Current OpenCode compaction does invoke messages.transform first,
+        // but that handler returns when the Map entry is absent; this system hook remains the
+        // second-chance recovery path rather than the only hook that fires.
         if (!state) {
             const recovered = createSessionState()
             recovered.sessionId = input.sessionID

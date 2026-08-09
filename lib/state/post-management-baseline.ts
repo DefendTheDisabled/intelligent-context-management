@@ -10,7 +10,8 @@ import { setContextCount } from "./context-count"
  *
  * After a management op (prune / compress / extract-distill / sweep) writes its post-op
  * token estimate, that estimate is authoritative for only one step before
- * updateContextUsage() reverts to the backward `output > 0` scan. If the post-op step is
+ * updateContextUsage() reverts to the backward tokenized-assistant scan (`output > 0 ||
+ * reasoning > 0`). If the post-op step is
  * aborted (zero-token), the scan skips it and resurfaces the PRE-management assistant
  * message's stale-high count → ICM mis-reads itself as near-full, fails to close the
  * management phase (PATH A), pollutes the accumulation counter, and over-manages.
@@ -37,7 +38,7 @@ const PER_MESSAGE_OVERHEAD = 4
 
 /**
  * Find the most recent assistant message regardless of token state. Unlike the
- * updateContextUsage backward scan (which requires `tokens.output > 0`), arming MUST select
+ * updateContextUsage backward scan (which requires output or reasoning tokens), arming MUST select
  * the management-step assistant even though its tokens are still the zero placeholder at
  * tool-execution time (finish-step has not fired). Returns null when there is no assistant
  * message (pathological — degradation rung 4).
@@ -152,7 +153,7 @@ export function armPostManagementBaseline(
  * fresh anchor), so summing it raw is correct even though updateContextUsage runs before
  * applyManagement() in the transform. Excludes ICM synthetic / ignored user messages and compacted
  * messages. Growth is RANGE-derived (strictly-post-anchor content summed directly), deliberately
- * independent of any backward `output > 0` token scan.
+ * independent of any backward tokenized-assistant scan.
  */
 export function estimatePostAnchorGrowth(
     state: SessionState,
@@ -195,7 +196,7 @@ export interface ResolvePostManagementInput {
     /** The active baseline (caller guarantees postManagementBaseline.active === true). */
     baseline: PostManagementBaseline
     /** id of the backward-scan-selected assistant message, or null if the scan found no
-     *  `output > 0` message at all (also treated as HOLD — nothing genuine to adopt). */
+     *  assistant with output or reasoning tokens (also treated as HOLD — nothing genuine to adopt). */
     scanMsgId: string | null
     /** time.created of the scan-selected message (null iff scanMsgId is null). */
     scanMsgCreatedAt: number | null

@@ -1,6 +1,7 @@
 # Changelog
 
 Edited by: Principal-GPT 2026-07-31T02:49 — record CP-042 turn-completion and staged-queue lifecycle implementation
+Edited by: Partner-GPT 2026-08-08T23:20-06:00 — record CP-046 context-accounting bootstrap and provenance
 
 All notable changes to ICM (Intelligent Context Management) are documented in this file.
 
@@ -12,16 +13,20 @@ ICM does not yet use semantic versioning — entries are organized by session da
 ## [Unreleased]
 
 ### Added
+- **Current-request model-limit prerequisite**: Before the existing messages-transform accounting scan, ICM can hydrate the exact request model's context/input/output limits from OpenCode's live provider catalog when limits are absent or belong to a different `(providerID, modelID)`. The lookup is exact, runtime-validated, bounded to two seconds, process-local, and no-write on every failure; the accepted system-transform observation remains authoritative. (`lib/hooks.ts`, `lib/state/types.ts`)
+- **Explicit context-count provenance**: Every post-construction `lastTokenCount` mutation now goes through a discriminated setter that pairs the count with `measured` or `derived` provenance. Agent-facing figures use that provenance—rather than management-tool presence—to label ICM-derived estimates, including sticky-baseline and overflow projections. (`lib/state/context-count.ts`, `lib/hooks.ts`, `lib/messages/`, `lib/state/`)
 - **Sparse `contextAwareness.agentOverrides`**: Exact agent names can override canonical mode, individual advisory/management/critical thresholds, and individual cyclic/optimize accumulation intervals. Config layers merge these values by agent and leaf; omitted leaves inherit the fully merged global policy. Dynamic JSONC maps are normalized through the real parser path with forbidden-key and prototype-pollution defenses. (`lib/config.ts`, `icm.schema.json`)
 - **Enrollment-time effective policy**: Each managed session receives one immutable policy for the life of the running process after authoritative agent identity and current model identity are established. Legacy `agentModes` and enrollment-model `modelModes` remain fallback mode sources; later messages do not reselect policy. A process restart reloads current config and re-derives the non-persisted policy during authoritative chat enrollment or cold recovery with persisted agent identity; cold recovery seeds the first observed model only when absent. (`index.ts`, `lib/enrollment.ts`, `lib/hooks.ts`, `lib/state/types.ts`, `lib/state/state.ts`)
 - **Disabled-subagent continuation diagnostic**: When `disabledAgents` is nonempty while OpenCode automatic compaction is explicitly disabled, ICM emits a one-shot error log and toast identifying the unprotected subagents. (`index.ts`)
 
 ### Changed
+- `icm-cmd context-status` and `icm-cmd init-management` now distinguish a missing token reading from a missing model limit, withhold checkpoint-distance numbers until resume accumulation can be derived, and disclose when a successful management entry lacks an entry-relative hard-floor basis. Both commands remain read-only with respect to context accounting; `init-management` retains its existing management-state writes. (`lib/commands/context-status.ts`, `lib/commands/init-management.ts`)
 - Context usage, system-prompt mode, operational injection, overflow's post-withholding critical-state recomputation, and `init-management` now consume the shared enrolled policy rather than independently re-resolving agent/model/global precedence. Overflow projection and candidate selection remain global and unchanged.
 - `disabledAgents` remains a subagent-only hard-off list; all agents are managed by default, the primary remains managed, and an override cannot re-enable a listed subagent.
 - If normal enrollment or cold legacy recovery has no authoritative agent identity, ICM emits a bounded invariant warning and leaves the session outside managed enrollment/recovery without assigning a fallback policy. A later authoritative `chat.message` may enroll normally.
 
 ### Fixed
+- **First-request resume accounting**: With automatic compaction disabled, a resumed process no longer loses its first available context reading and overflow boundary merely because the later system-transform had not yet supplied raw model limits. The same prerequisite refreshes stale limits before accounting on an in-process model switch; the prior model's numerator remains a documented one-request tokenizer trade. (`lib/hooks.ts`)
 - A zero effective accumulation interval now reports `No accumulation checkpoint is scheduled for the effective <mode> mode.` instead of presenting a misleading `~0K` checkpoint estimate.
 - **PowerShell-safe agent CLI address**: Agents now invoke the session controls through the cross-platform `icm-cmd` basename (`bin/icm-cmd` / `bin/icm-cmd.cmd`), avoiding PowerShell's built-in bare `icm` alias while retaining the legacy wrappers unchanged. (`lib/cli.ts`, `lib/messages/inject.ts`, `lib/prompts/`)
 - **Turn-completion and staged-queue lifecycle**: Management phases now distinguish completed assistant outcomes from live tool continuations, grade terminal evidence by whether it can safely discard queued work, and bind that evidence to intervening management activity. Pending operations survive intermediate assistant/tool steps until explicit execution, Tier 1 cannot discard a nonempty queue, reset uses the minimum passive-close mapping needed by CP-036, and a partial replay failure retains only the untouched suffix while snapshotting applied effects and rethrowing the original error. (`lib/hooks.ts`, `lib/messages/inject.ts`, `lib/state/`, `lib/tools/`, `lib/commands/`)
