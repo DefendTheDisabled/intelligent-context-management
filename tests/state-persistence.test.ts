@@ -219,12 +219,27 @@ describe("save/restore round-trip + S38 invariant", () => {
         s.resetCount = 2
         s.capacityManagementOccurred = true
         s.accumulationAnchor = 123_456
+        s.contextAwareness.usableCapacity = 777_777
+        s.modelContextLimit = 1_000_000
+        s.modelInputLimit = 900_000
+        s.modelLimitsFor = { providerId: "provider-a", modelId: "model-a" }
+        ;(s as any).modelOutputLimit = 64_000
         // PT / load-bearing fields that MUST NOT survive restore (Session-38):
         s.contextAwareness.managementPhaseActive = true
         s.contextAwareness.lastTokenCount = 99_999
+        s.contextAwareness.lastTokenCountProvenance = "measured"
         s.stepsSinceManagement = 5
         s.cooldownPending = true
         assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "s38.json"), "utf-8"))
+        assert.equal(raw.contextAwareness.usableCapacity, 777_777, "usableCapacity persists")
+        assert.equal("modelContextLimit" in raw, false)
+        assert.equal("modelInputLimit" in raw, false)
+        assert.equal("modelLimitsFor" in raw, false)
+        assert.equal("modelOutputLimit" in raw, false)
+        assert.equal("lastTokenCount" in raw.contextAwareness, false)
+        assert.equal("lastTokenCountProvenance" in raw.contextAwareness, false)
 
         const r = createSessionState()
         const persisted = await restoreFromPersistence(r, "s38", noopLogger)
@@ -237,6 +252,7 @@ describe("save/restore round-trip + S38 invariant", () => {
         assert.equal(r.resetCount, 2)
         assert.equal(r.capacityManagementOccurred, true)
         assert.equal(r.accumulationAnchor, 123_456)
+        assert.equal(r.contextAwareness.usableCapacity, 777_777)
         assert.equal(
             r.accumulationNeedsDerive,
             true,
@@ -254,6 +270,11 @@ describe("save/restore round-trip + S38 invariant", () => {
             null,
             "lastTokenCount NOT restored (load-bearing)",
         )
+        assert.equal(r.contextAwareness.lastTokenCountProvenance, null)
+        assert.equal(r.modelContextLimit, undefined)
+        assert.equal(r.modelInputLimit, undefined)
+        assert.equal(r.modelLimitsFor, null)
+        assert.equal("modelOutputLimit" in r, false)
         assert.equal(r.stepsSinceManagement, 0, "stepsSinceManagement NOT persisted")
         assert.equal(r.cooldownPending, false, "cooldownPending NOT persisted")
         assert.equal(

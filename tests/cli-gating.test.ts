@@ -420,6 +420,7 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         setPolicy(state)
         state.contextAwareness.activated = true
         state.initManagementUsedThisEpoch = true
+        state.accumulationAnchor = 75_000
         state.accumulationNeedsDerive = true
 
         const result = await handleInitManagement(cmdCtx(state, makeConfig()))

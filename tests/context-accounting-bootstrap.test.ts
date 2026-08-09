@@ -1,11 +1,17 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import {
     createChatMessageTransformHandler,
     createSystemPromptHandler,
     hydrateCurrentModelLimits,
+    MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 } from "../lib/hooks.js"
 import { createSessionState } from "../lib/state/state.js"
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
 function config(mode: "auto" | "optimize" | "cyclic" = "auto"): any {
     return {
@@ -104,6 +110,69 @@ function messages(
         })
     }
     return result
+}
+
+function userMessage(providerID: string, modelID: string, id: string, created: number): any {
+    return {
+        info: {
+            id,
+            sessionID: "ses_bootstrap",
+            role: "user",
+            time: { created },
+            agent: "test-agent",
+            model: { providerID, modelID },
+        },
+        parts: [{ type: "text", text: "continue" }],
+    }
+}
+
+function assistantMessage(id: string, created: number, tokens?: number, parts: any[] = []): any {
+    return {
+        info: {
+            id,
+            sessionID: "ses_bootstrap",
+            role: "assistant",
+            time: { created, completed: created + 1 },
+            finish: "stop",
+            ...(tokens === undefined
+                ? {}
+                : {
+                      tokens: {
+                          input: tokens - 100,
+                          output: 100,
+                          reasoning: 0,
+                          cache: { read: 0, write: 0 },
+                      },
+                  }),
+        },
+        parts,
+    }
+}
+
+function readToolPart(callID: string, output: string): any {
+    return {
+        type: "tool",
+        callID,
+        tool: "read",
+        state: {
+            status: "completed",
+            input: { filePath: "large.txt" },
+            output,
+            time: { start: 1, end: 2 },
+        },
+    }
+}
+
+function catalogState(value: any): any {
+    return structuredClone({
+        modelContextLimit: value.modelContextLimit,
+        modelInputLimit: value.modelInputLimit,
+        usableCapacity: value.contextAwareness.usableCapacity,
+        modelLimitsFor: value.modelLimitsFor,
+        resolvedMode: value.resolvedMode,
+        modelId: value.modelId,
+        enrolledContextAwareness: value.enrolledContextAwareness,
+    })
 }
 
 function body(
@@ -230,9 +299,16 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             clientWith(body({ context: 400_000, output: 10_000 }, { embeddedModelID: "other" })),
             clientWith(body({ context: 400_000, output: 10_000 }, { embeddedProviderID: "other" })),
             clientWith(body({ context: Number.NaN, output: 10_000 })),
+            clientWith(body({ context: Number.POSITIVE_INFINITY, output: 10_000 })),
+            clientWith(body({ context: 0, output: 10_000 })),
+            clientWith(body({ context: -1, output: 10_000 })),
+            clientWith(body({ context: 400_000, output: Number.NaN })),
             clientWith(body({ context: 400_000, output: -1 })),
+            clientWith(body({ context: 400_000, input: -1, output: 10_000 })),
+            clientWith(body({ context: 400_000, input: Number.NaN, output: 10_000 })),
             clientWith(body({ context: 400_000, input: Number.POSITIVE_INFINITY, output: 10_000 })),
             clientWith(body({ context: 10_000, output: 0 })),
+            clientWith(body({ context: 32_000, output: 0 })),
         ]
         for (const candidate of cases) {
             const current = state()
@@ -260,11 +336,42 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         }
     })
 
+    it("accepts schema-valid zero input/output boundaries when derived capacity stays positive", async () => {
+        const zeroInput = state()
+        assert.equal(
+            await hydrateCurrentModelLimits(
+                clientWith(body({ context: 400_000, input: 0, output: 10_000 })),
+                zeroInput,
+                config(),
+                captureLogger(),
+                messages(),
+            ),
+            "hydrated",
+        )
+        assert.equal(zeroInput.modelInputLimit, 0)
+        assert.equal(zeroInput.contextAwareness.usableCapacity, 390_000)
+
+        const zeroOutput = state()
+        assert.equal(
+            await hydrateCurrentModelLimits(
+                clientWith(body({ context: 500_000, input: 500_000, output: 0 })),
+                zeroOutput,
+                config(),
+                captureLogger(),
+                messages(),
+            ),
+            "hydrated",
+        )
+        assert.equal(zeroOutput.contextAwareness.usableCapacity, 480_000)
+    })
+
     it("times out a pending request and a late settlement cannot commit", async () => {
         const current = state()
+        assert.equal(MODEL_LIMIT_CATALOG_TIMEOUT_MS, 2_000)
         let settle!: (value: any) => void
         const pending = new Promise((resolve) => { settle = resolve })
         const client: any = { config: { providers: () => pending } }
+        const before = structuredClone(current)
 
         const started = Date.now()
         assert.equal(
@@ -272,10 +379,41 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             "fallback",
         )
         assert.ok(Date.now() - started < 250, "test timeout remains bounded")
+        assert.deepEqual(current, before, "timeout makes no state write")
         settle({ data: body({ context: 400_000, output: 10_000 }) })
         await new Promise((resolve) => setTimeout(resolve, 0))
-        assert.equal(current.modelContextLimit, undefined)
-        assert.equal(current.modelLimitsFor, null)
+        assert.deepEqual(current, before, "late settlement cannot commit any state")
+    })
+
+    it("continues the real transform tail after a bounded catalog timeout", async () => {
+        const current = state("optimize")
+        current.contextAwareness.activated = true
+        current.managementStatusDueThisStep = true
+        const sessions = new Map([["ses_bootstrap", current]])
+        let settle!: (value: any) => void
+        const pending = new Promise((resolve) => { settle = resolve })
+        const client: any = { config: { providers: () => pending } }
+        const transcript = [userMessage("provider-a", "model-a", "u1", 1)]
+        const handler = createChatMessageTransformHandler(
+            client,
+            sessions,
+            captureLogger(),
+            config("optimize"),
+            10,
+        )
+        const beforeCatalog = catalogState(current)
+
+        const started = Date.now()
+        await handler({}, { messages: transcript })
+        assert.ok(Date.now() - started < 250)
+        assert.equal(current.managementStatusDueThisStep, false, "post-injection tail completed")
+        assert.equal(current.lastUserMessageId, "u1")
+        assert.deepEqual(catalogState(current), beforeCatalog)
+
+        const afterTimeout = catalogState(current)
+        settle({ data: body({ context: 400_000, output: 10_000 }) })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        assert.deepEqual(catalogState(current), afterTimeout, "late catalog result remains inert")
     })
 
     it("clears a stale input ceiling on an exact successful model switch", async () => {
@@ -317,6 +455,147 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.contextAwareness.lastTokenCount, 50_000)
         assert.equal(current.accumulationCounter, 40_000)
         assert.equal(current.accumulationNeedsDerive, false)
+    })
+
+    it("hydrates the first-resume boundary before overflow projection and withholding", async () => {
+        const current = state("optimize")
+        current.contextAwareness.activated = true
+        current.lastUserMessageId = "u-old"
+        const sessions = new Map([["ses_bootstrap", current]])
+        const cfg = config("optimize")
+        cfg.contextAwareness.stepProtection = 0
+        const readPart = readToolPart("call-read", "overflow burst ".repeat(12_000))
+        const transcript = [
+            userMessage("provider-a", "model-a", "u-old", 1),
+            assistantMessage("a-tool", 2, undefined, [readPart]),
+            assistantMessage("a-anchor", 3, 49_000),
+            userMessage("provider-a", "model-a", "u-current", 5),
+        ]
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 50_000, input: 50_000, output: 0 })),
+            sessions,
+            captureLogger(),
+            cfg,
+        )
+
+        await handler({}, { messages: transcript })
+
+        assert.equal(current.modelInputLimit, 50_000, "catalog supplied the missing boundary")
+        assert.equal(current.contextAwareness.lastTokenCount, current.lastOverflowProjection?.projectedTokens)
+        assert.equal(current.overflowEventThisStep, true)
+        assert.ok((current.lastOverflowProjection?.withheldCount ?? 0) >= 1)
+        assert.equal(current.overflowWithheldCallIds.has("call-read"), true)
+        assert.match(readPart.state.output, /ICM withheld this tool output/)
+    })
+
+    it("makes the first switched transform an explicit old-numerator/current-limit trade", async () => {
+        const current = state("optimize")
+        current.contextAwareness.activated = true
+        current.modelContextLimit = 100_000
+        current.modelInputLimit = 100_000
+        current.contextAwareness.usableCapacity = 80_000
+        current.modelLimitsFor = { providerId: "provider-a", modelId: "old-model" }
+        current.resolvedMode = "optimize"
+        current.lastUserMessageId = "u-old"
+        const enrolled = current.enrolledContextAwareness
+        const transcript = [
+            userMessage("provider-a", "old-model", "u-old", 1),
+            assistantMessage("a-old-tokenizer", 2, 80_000),
+            userMessage("provider-a", "new-model", "u-new", 4),
+        ]
+        const handler = createChatMessageTransformHandler(
+            clientWith(
+                body(
+                    { context: 1_000_000, input: 1_000_000, output: 64_000 },
+                    { modelID: "new-model" },
+                ),
+            ),
+            new Map([["ses_bootstrap", current]]),
+            captureLogger(),
+            config("optimize"),
+        )
+
+        await handler({}, { messages: transcript })
+
+        assert.equal(current.contextAwareness.lastTokenCount, 80_000, "numerator is the prior model reading")
+        assert.equal(current.modelInputLimit, 1_000_000, "denominator follows the current request")
+        assert.equal(current.contextAwareness.lastUsagePct, 8, "mixed pair is explicit and direction-pinned")
+        assert.deepEqual(current.modelLimitsFor, { providerId: "provider-a", modelId: "new-model" })
+        assert.equal(current.modelId, "enrollment-model")
+        assert.equal(current.enrolledContextAwareness, enrolled)
+        assert.equal(current.resolvedMode, "optimize", "explicit enrolled mode remains pinned")
+    })
+
+    it("preserves the stale coherent tuple when a switched-model lookup fails", async () => {
+        const current = state("optimize")
+        current.contextAwareness.activated = true
+        current.modelContextLimit = 100_000
+        current.modelInputLimit = 100_000
+        current.contextAwareness.usableCapacity = 80_000
+        current.modelLimitsFor = { providerId: "provider-a", modelId: "old-model" }
+        current.resolvedMode = "optimize"
+        current.lastUserMessageId = "u-old"
+        const enrolled = current.enrolledContextAwareness
+        const before = catalogState(current)
+        const transcript = [
+            userMessage("provider-a", "old-model", "u-old", 1),
+            assistantMessage("a-old-tokenizer", 2, 80_000),
+            userMessage("provider-a", "new-model", "u-new", 4),
+        ]
+        const handler = createChatMessageTransformHandler(
+            { config: { providers: async () => { throw new Error("catalog unavailable") } } },
+            new Map([["ses_bootstrap", current]]),
+            captureLogger(),
+            config("optimize"),
+        )
+
+        await handler({}, { messages: transcript })
+
+        assert.deepEqual(catalogState(current), before, "failed refresh makes no catalog-derived write")
+        assert.equal(current.contextAwareness.lastTokenCount, 80_000)
+        assert.equal(current.contextAwareness.lastUsagePct, 80, "old numerator and old denominator remain coherent")
+        assert.equal(current.enrolledContextAwareness, enrolled)
+    })
+
+    it("pins the full material transform order around the new prerequisite", () => {
+        const source = readFileSync(join(ROOT, "lib", "hooks.ts"), "utf8")
+        const start = source.indexOf("export function createChatMessageTransformHandler")
+        const end = source.indexOf("const ICM_MESSAGE_ID_TAG_REGEX", start)
+        assert.ok(start >= 0 && end > start)
+        const handler = source.slice(start, end)
+        const stages = [
+            "await checkSession(",
+            "validateRestoredBaseline(",
+            "stripHallucinations(",
+            "assignMessageRefs(",
+            "observeTerminalAssistant(",
+            "state.lastStepHadManagementTool =",
+            "await hydrateCurrentModelLimits(",
+            "updateContextUsage(",
+            "preflightOverflowAccounting(",
+            "state.managementPhaseEntryThisStep =",
+            "syncToolCache(",
+            "buildToolIdList(",
+            "syncToolOrigins(",
+            "applyQueueOnOverflowPreflight(",
+            "applyManagement(",
+            "const pendingUserWarnings",
+            "applyOverflowProtection(",
+            "shouldSaveContextSnapshot(",
+            "insertManagementContext(",
+            "state.managementPhaseActiveLastStep =",
+            "state.managementStatusDueThisStep = false",
+            "insertMessageIdContext(",
+            "await emitUserFacingWarnings(",
+            "await slog.saveContext(",
+            "void flushPendingPersistence(",
+        ]
+        let previous = -1
+        for (const stage of stages) {
+            const index = handler.indexOf(stage, previous + 1)
+            assert.ok(index > previous, `missing or reordered transform stage: ${stage}`)
+            previous = index
+        }
     })
 })
 

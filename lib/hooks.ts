@@ -892,6 +892,11 @@ interface CatalogLimitObservation {
     limit: CatalogModelLimit
 }
 
+type SystemObservedModel = Pick<Model, "id" | "providerID" | "limit"> & {
+    /** Legacy host compatibility: some OpenCode hook payloads expose modelID beside id. */
+    modelID?: string
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -1117,12 +1122,7 @@ export function createSystemPromptHandler(
     return async (
         input: {
             sessionID?: string
-            model: {
-                modelID?: string
-                id?: string
-                providerID?: string
-                limit: { context: number; output: number; input?: number }
-            }
+            model: SystemObservedModel
         },
         output: { system: string[] },
     ) => {
@@ -1315,6 +1315,7 @@ export function createChatMessageTransformHandler(
     sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
+    modelLimitCatalogTimeoutMs = MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 ) {
     return async (input: {}, output: { messages: WithParts[] }) => {
         // Extract sessionID from messages — messages.transform input is {}
@@ -1430,7 +1431,14 @@ export function createChatMessageTransformHandler(
                         p.tool === "execute-management"),
             ) ?? false
 
-        await hydrateCurrentModelLimits(client, state, config, slog, output.messages)
+        await hydrateCurrentModelLimits(
+            client,
+            state,
+            config,
+            slog,
+            output.messages,
+            modelLimitCatalogTimeoutMs,
+        )
         updateContextUsage(state, config, slog, output.messages, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 

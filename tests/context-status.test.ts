@@ -154,6 +154,31 @@ describe("CP-045 context-status command output", () => {
         assert.deepEqual(complete.contextAwareness, before)
     })
 
+    it("leaves the complete session state byte-equivalent across every readout class", () => {
+        const enabled = makeConfig()
+        const disabledConfig = makeConfig()
+        disabledConfig.contextAwareness.enabled = false
+        const disabled = makeState()
+        const noReading = createSessionState()
+        const unknownLimit = createSessionState()
+        unknownLimit.contextAwareness.lastTokenCount = 240_000
+        unknownLimit.contextAwareness.lastTokenCountProvenance = "derived"
+        const complete = makeState()
+        complete.manageableIdMap.set("msg0007-aBc123", "toolu_aBc123")
+        complete.messageRefs.byRef.set("msg0007", "raw-message-id")
+
+        for (const [state, config] of [
+            [disabled, disabledConfig],
+            [noReading, enabled],
+            [unknownLimit, enabled],
+            [complete, enabled],
+        ] as const) {
+            const before = structuredClone(state)
+            handleContextStatus({ state, config })
+            assert.deepEqual(state, before)
+        }
+    })
+
     it("reports disabled context awareness without implying a future reading", () => {
         const state = makeState()
         const config = makeConfig()
@@ -225,6 +250,7 @@ describe("CP-045 context-status command output", () => {
     it("withholds checkpoint distance while accumulation remains underived", () => {
         const state = makeState()
         state.accumulationCounter = 0
+        state.accumulationAnchor = 75_000
         state.accumulationNeedsDerive = true
 
         const result = handleContextStatus({ state, config: makeConfig() })
