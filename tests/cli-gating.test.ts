@@ -6,7 +6,11 @@ import { handleInitManagement } from "../lib/commands/init-management.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { handleQueueClear } from "../lib/commands/queue-clear.js"
-import { handleContextStatus } from "../lib/commands/context-status.js"
+import {
+    handleContextStatus,
+    NO_USAGE_READING_MESSAGE,
+    UNKNOWN_CONTEXT_LIMIT_MESSAGE,
+} from "../lib/commands/context-status.js"
 import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { extractFragment } from "../lib/messages/utils.js"
@@ -162,7 +166,7 @@ describe("init-management activation precondition (B2)", () => {
         )
         assert.equal(state.contextAwareness.managementPhaseActive, false)
         assert.equal(state.contextAwareness.activated, false, "no self-activation (F50 removed)")
-        assert.match(result.message, /No usage reading recorded yet for this session\./)
+        assert.ok(result.message.endsWith(NO_USAGE_READING_MESSAGE))
     })
 
     it("accepted when activated (normal path intact)", async () => {
@@ -237,6 +241,7 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         state.contextAwareness.usableCapacity = 1_000_000
         state.contextAwareness.lastTokenCount = 250_000
         state.contextAwareness.lastUsagePct = 25
+        state.contextAwareness.lastTokenCountProvenance = "measured"
     }
 
     const setPolicy = (
@@ -372,14 +377,14 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         const config = makeConfig()
         const notActivated = createSessionState()
         const first = await handleInitManagement(cmdCtx(notActivated, config))
-        assert.match(first.message, /No usage reading recorded yet for this session\.$/)
+        assert.ok(first.message.endsWith(NO_USAGE_READING_MESSAGE))
 
         const policyAbsent = createSessionState()
         policyAbsent.contextAwareness.activated = true
         policyAbsent.agentName = undefined
         const second = await handleInitManagement(cmdCtx(policyAbsent, config))
         assert.match(second.message, /enrolled context-awareness policy is absent/)
-        assert.match(second.message, /No usage reading recorded yet for this session\.$/)
+        assert.ok(second.message.endsWith(NO_USAGE_READING_MESSAGE))
     })
 
     it("a disabled session refusal reports the disabled condition rather than a pending reading", async () => {
@@ -394,7 +399,51 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
             result.message,
             /Context status unavailable: context awareness is disabled for this session\.$/,
         )
-        assert.doesNotMatch(result.message, /No usage reading recorded yet/)
+        assert.doesNotMatch(result.message, /No usable token reading is available/)
+    })
+
+    it("uses the shared unknown-limit readout on init-management rejection", async () => {
+        const state = createSessionState()
+        state.contextAwareness.lastTokenCount = 250_000
+        state.contextAwareness.lastTokenCountProvenance = "derived"
+
+        const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+
+        assert.equal(result.success, false)
+        assert.ok(result.message.endsWith(UNKNOWN_CONTEXT_LIMIT_MESSAGE))
+        assert.doesNotMatch(result.message, /No usable token reading/)
+    })
+
+    it("withholds epoch distance while anchor-backed accumulation derive is pending", async () => {
+        const state = createSessionState()
+        setReading(state)
+        setPolicy(state)
+        state.contextAwareness.activated = true
+        state.initManagementUsedThisEpoch = true
+        state.accumulationNeedsDerive = true
+
+        const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+
+        assert.equal(result.success, false)
+        assert.match(result.message, /The next assessment checkpoint distance is unavailable/)
+        assert.doesNotMatch(result.message, /after ~\d+K/)
+        assert.ok(result.message.endsWith("[context: 250K/1000K tokens (25%) | ~750K before model input limit]"))
+        assert.equal(state.accumulationNeedsDerive, true)
+    })
+
+    it("discloses an unavailable entry-relative floor on degraded successful entry", async () => {
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+
+        const result = await handleInitManagement(cmdCtx(state, makeConfig()))
+
+        assert.equal(result.success, true)
+        assert.equal(state.managementEntryTokenCount, 0)
+        assert.equal(
+            result.message,
+            "Management phase initiated. Entry-relative hard floor unavailable: no usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
+        )
+        assert.doesNotMatch(result.message, /0 tokens|zero/)
     })
 })
 

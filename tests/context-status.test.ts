@@ -1,7 +1,14 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { handleContextStatus } from "../lib/commands/context-status.js"
+import {
+    CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE,
+    CONTEXT_STATUS_DISABLED_MESSAGE,
+    handleContextStatus,
+    formatContextReadout,
+    NO_USAGE_READING_MESSAGE,
+    UNKNOWN_CONTEXT_LIMIT_MESSAGE,
+} from "../lib/commands/context-status.js"
 import { formatContextFigure } from "../lib/messages/inject.js"
 
 function makeConfig(): any {
@@ -119,10 +126,32 @@ describe("CP-045 context-status command output", () => {
 
         assert.deepEqual(result, {
             success: true,
-            message: "No usage reading recorded yet for this session.",
+            message: NO_USAGE_READING_MESSAGE,
         })
         assert.equal(state.contextAwareness.activated, false)
         assert.equal(state.managementStatusDueThisStep, false)
+    })
+
+    it("classifies disabled, no-reading, unknown-limit, and complete readouts without mutation", () => {
+        const config = makeConfig()
+
+        const disabled = makeState()
+        const disabledConfig = makeConfig()
+        disabledConfig.contextAwareness.enabled = false
+        assert.equal(formatContextReadout(disabled, disabledConfig), CONTEXT_STATUS_DISABLED_MESSAGE)
+
+        const absent = createSessionState()
+        assert.equal(formatContextReadout(absent, config), NO_USAGE_READING_MESSAGE)
+
+        const unknownLimit = createSessionState()
+        unknownLimit.contextAwareness.lastTokenCount = 240_000
+        unknownLimit.contextAwareness.lastTokenCountProvenance = "derived"
+        assert.equal(formatContextReadout(unknownLimit, config), UNKNOWN_CONTEXT_LIMIT_MESSAGE)
+
+        const complete = makeState()
+        const before = structuredClone(complete.contextAwareness)
+        assert.match(formatContextReadout(complete, config), /^\[context:/)
+        assert.deepEqual(complete.contextAwareness, before)
     })
 
     it("reports disabled context awareness without implying a future reading", () => {
@@ -191,5 +220,20 @@ describe("CP-045 context-status command output", () => {
         assert.match(result.message, /^\[context: 240K\/1000K tokens \(24%\)/)
         assert.match(result.message, /No assessment checkpoint is scheduled for this session\.$/)
         assert.doesNotMatch(result.message, /cyclic|effective mode|accumulation checkpoint/)
+    })
+
+    it("withholds checkpoint distance while accumulation remains underived", () => {
+        const state = makeState()
+        state.accumulationCounter = 0
+        state.accumulationNeedsDerive = true
+
+        const result = handleContextStatus({ state, config: makeConfig() })
+
+        assert.equal(
+            result.message,
+            `[context: 240K/1000K tokens (24%) | ~760K before model input limit]\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
+        )
+        assert.doesNotMatch(result.message, /~175K/)
+        assert.equal(state.accumulationNeedsDerive, true, "pure read does not consume derive state")
     })
 })

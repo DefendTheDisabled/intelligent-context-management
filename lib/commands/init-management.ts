@@ -21,11 +21,11 @@ import type { Logger } from "../logger"
 // TUI rejection in hooks.ts handles its own notification.
 import type { CommandResult } from "./types"
 import {
-    CONTEXT_STATUS_DISABLED_MESSAGE,
+    formatContextReadout,
+    hasCheckpointDistanceAuthority,
     NO_USAGE_READING_MESSAGE,
 } from "./context-status"
 import { saveSessionState } from "../state/persistence"
-import { formatContextFigure } from "../messages/inject"
 
 export interface InitManagementContext {
     client: any
@@ -39,11 +39,7 @@ export interface InitManagementContext {
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
     const { state, config, logger } = ctx
     const appendContextReadout = (message: string): string => {
-        const figure = formatContextFigure(state, config)
-        const readout = !config.contextAwareness.enabled
-            ? CONTEXT_STATUS_DISABLED_MESSAGE
-            : figure || NO_USAGE_READING_MESSAGE
-        return `${message}\n${readout}`
+        return `${message}\n${formatContextReadout(state, config)}`
     }
 
     // === VALIDATION ===
@@ -108,9 +104,14 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
                 ),
             }
         }
-        const remaining = Math.max(0, accumulationInterval - state.accumulationCounter)
+        const hasDistance = hasCheckpointDistanceAuthority(state)
+        const remaining = hasDistance
+            ? Math.max(0, accumulationInterval - state.accumulationCounter)
+            : null
         const message = appendContextReadout(
-            `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining / 1000)}K additional tokens of accumulated work.`,
+            hasDistance
+                ? `init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~${Math.round(remaining! / 1000)}K additional tokens of accumulated work.`
+                : "init-management unavailable: the management opportunity for this interval has been used. The next assessment checkpoint distance is unavailable until ICM obtains a measured token total.",
         )
         logger.info("init-management rejected — epoch rate limit", {
             remaining,
@@ -133,12 +134,14 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "optimization-checkpoint"
     state.initManagementUsedThisEpoch = true
-    state.managementEntryTokenCount = state.contextAwareness.lastTokenCount ?? 0
+    const entryTokenCount = state.contextAwareness.lastTokenCount
+    state.managementEntryTokenCount = entryTokenCount ?? 0
     // H6: cycle count increments at exit, not entry (§3.6)
 
     logger.info("Management phase initiated via init-management", {
         phaseReason: state.phaseReason,
-        entryTokens: state.managementEntryTokenCount,
+        entryTokens: entryTokenCount,
+        entryFloorAvailable: entryTokenCount !== null,
         cycleCount: state.contextAwareness.managementCycleCount,
     })
 
@@ -150,6 +153,9 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         logger.error("Failed to persist init-management state", { error: err?.message }),
     )
 
-    const message = "Management phase initiated."
+    const message =
+        entryTokenCount === null
+            ? `Management phase initiated. Entry-relative hard floor unavailable: ${NO_USAGE_READING_MESSAGE.charAt(0).toLowerCase()}${NO_USAGE_READING_MESSAGE.slice(1)}`
+            : "Management phase initiated."
     return { success: true, message }
 }

@@ -18,7 +18,27 @@ export interface ContextStatusContext {
 
 export const CONTEXT_STATUS_DISABLED_MESSAGE =
     "Context status unavailable: context awareness is disabled for this session."
-export const NO_USAGE_READING_MESSAGE = "No usage reading recorded yet for this session."
+export const NO_USAGE_READING_MESSAGE =
+    "No usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is."
+export const UNKNOWN_CONTEXT_LIMIT_MESSAGE =
+    "Context usage cannot be reported as a percentage: no context limit is known for this session's model."
+export const CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE =
+    "Next assessment checkpoint: distance unavailable until ICM obtains a measured token total"
+
+/**
+ * Shared pure readout classification for both context-status and init-management. This reads only
+ * already-established live state; it performs no scan, model lookup, derivation, or state write.
+ */
+export function formatContextReadout(state: SessionState, config: PluginConfig): string {
+    if (!config.contextAwareness.enabled) return CONTEXT_STATUS_DISABLED_MESSAGE
+    if (state.contextAwareness.lastTokenCount === null) return NO_USAGE_READING_MESSAGE
+    if (!state.modelContextLimit) return UNKNOWN_CONTEXT_LIMIT_MESSAGE
+    return formatContextFigure(state, config) || NO_USAGE_READING_MESSAGE
+}
+
+export function hasCheckpointDistanceAuthority(state: SessionState): boolean {
+    return state.contextAwareness.lastTokenCount !== null && !state.accumulationNeedsDerive
+}
 
 function getEffectiveMode(
     state: SessionState,
@@ -34,13 +54,9 @@ function getEffectiveMode(
 
 export function handleContextStatus(ctx: ContextStatusContext): CommandResult {
     const { state, config } = ctx
-    if (!config.contextAwareness.enabled) {
-        return { success: true, message: CONTEXT_STATUS_DISABLED_MESSAGE }
-    }
-
-    const figure = formatContextFigure(state, config)
-    if (!figure) {
-        return { success: true, message: NO_USAGE_READING_MESSAGE }
+    const figure = formatContextReadout(state, config)
+    if (!config.contextAwareness.enabled || !figure.startsWith("[context:")) {
+        return { success: true, message: figure }
     }
 
     const enrolledPolicy =
@@ -66,6 +82,13 @@ export function handleContextStatus(ctx: ContextStatusContext): CommandResult {
         return {
             success: true,
             message: `${figure}\nNo assessment checkpoint is scheduled for this session.`,
+        }
+    }
+
+    if (!hasCheckpointDistanceAuthority(state)) {
+        return {
+            success: true,
+            message: `${figure}\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
         }
     }
 
