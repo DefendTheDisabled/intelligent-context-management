@@ -835,6 +835,7 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
         // provisional seed so a resume mid-hold doesn't momentarily expose a stale scan
         assert.equal(r.contextAwareness.lastTokenCount, 771_000)
         assert.equal(r.contextAwareness.lastUsagePct, 77)
+        assert.equal(r.contextAwareness.lastTokenCountProvenance, "derived")
         // MED-2: anchor-presence validation deferred to the first transform
         assert.equal(r.postManagementBaselineNeedsValidation, true)
         // §2.6: managementPhaseActive is NOT restored (accounting continuity, not phase license)
@@ -1086,13 +1087,21 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         state.resolvedMode = "optimize"
         state.accumulationAnchor = 40_000
         state.contextAwareness.lastTokenCount = 300_000 // pre-compaction high
+        state.contextAwareness.lastTokenCountProvenance = "derived"
 
         resetOnCompaction(state)
         assert.equal(state.accumulationAnchorNeedsReset, true, "compaction flags a re-anchor")
         assert.equal(state.accumulationCounter, 0, "compaction zeroed the counter")
+        assert.equal(state.contextAwareness.lastTokenCount, 300_000, "compaction retains count")
+        assert.equal(
+            state.contextAwareness.lastTokenCountProvenance,
+            "derived",
+            "compaction retains paired provenance",
+        )
 
         // Next step: realistic post-compaction LOW count → negative delta, no spurious accumulation.
         updateContextUsage(state, cfg(0), noopLogger, msgs(60_000), false)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
         assert.equal(state.accumulationAnchor, 60_000, "re-anchored at the post-compaction count")
         assert.equal(state.accumulationAnchorNeedsReset, false, "flag cleared")
         assert.equal(state.accumulationCounter, 0, "no spurious accumulation (count dropped)")

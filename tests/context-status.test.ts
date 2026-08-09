@@ -27,6 +27,7 @@ function makeState(tokens = 240_000, usagePct = 24): any {
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = tokens
     state.contextAwareness.lastUsagePct = usagePct
+    state.contextAwareness.lastTokenCountProvenance = "measured"
     state.enrolledContextAwareness = Object.freeze({
         configuredMode: "optimize",
         modeSource: "global",
@@ -69,17 +70,21 @@ describe("CP-045 pure context-figure formatter", () => {
         )
     })
 
-    it("preserves the sticky post-management approximation marker on both hold paths", () => {
+    it("marks only explicit derived provenance, not tool or baseline presence", () => {
         const state = makeState()
         const config = makeConfig()
+        const measured =
+            "[context: 240K/1000K tokens (24%) | ~760K before model input limit]"
         const expected =
-            "[context: ~240K/1000K tokens (~24%) | ~760K before model input limit, post-management estimate]"
+            "[context: ~240K/1000K tokens (~24%) | ~760K before model input limit, ICM-derived estimate]"
 
         state.lastStepHadManagementTool = true
-        assert.equal(formatContextFigure(state, config), expected)
+        state.contextAwareness.postManagementBaseline = { active: true }
+        assert.equal(formatContextFigure(state, config), measured)
 
         state.lastStepHadManagementTool = false
-        state.contextAwareness.postManagementBaseline = { active: true }
+        state.contextAwareness.postManagementBaseline = null
+        state.contextAwareness.lastTokenCountProvenance = "derived"
         assert.equal(formatContextFigure(state, config), expected)
     })
 })

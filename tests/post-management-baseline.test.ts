@@ -244,6 +244,7 @@ describe("armPostManagementBaseline", () => {
             "turn-lag estimate still written",
         )
         assert.equal(state.contextAwareness.lastUsagePct, 50)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
         assert.equal(
             state.persistPending,
             false,
@@ -271,6 +272,7 @@ describe("armPostManagementBaseline", () => {
         )
         assert.equal(state.contextAwareness.lastTokenCount, 120_000, "estimate still written")
         assert.equal(state.contextAwareness.lastUsagePct, 12)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
     })
 
     it("consecutive re-arm replaces the baseline with the new op's estimate + fresh anchor", () => {
@@ -461,6 +463,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         s.contextAwareness.usableCapacity = 1_000_000
         s.resolvedMode = "optimize"
         s.contextAwareness.lastTokenCount = baselineCount
+        s.contextAwareness.lastTokenCountProvenance = "derived"
         s.contextAwareness.postManagementBaseline = {
             active: true,
             baselineCount,
@@ -483,6 +486,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             "held at baseline+growth(0); stale 925K not written",
         )
         assert.ok(s.contextAwareness.postManagementBaseline?.active, "baseline still held")
+        assert.equal(s.contextAwareness.lastTokenCountProvenance, "derived")
     })
 
     // T3 — R1 unconditional release, both directions.
@@ -499,6 +503,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             null,
             "baseline cleared on release",
         )
+        assert.equal(hi.contextAwareness.lastTokenCountProvenance, "measured")
 
         const lo = armed(771_000, "A2", 1_000)
         updateContextUsage(lo, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 600_000)], false)
@@ -508,6 +513,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             "adopted lower post-anchor reading — weak/failed op not masked",
         )
         assert.equal(lo.contextAwareness.postManagementBaseline, null)
+        assert.equal(lo.contextAwareness.lastTokenCountProvenance, "measured")
     })
 
     // T4 — incident reproduction (§1.1): zero-token abort → hold on the anchor, not 925K.

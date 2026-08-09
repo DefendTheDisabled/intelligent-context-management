@@ -19,7 +19,7 @@ import { applyManagement, applyOverflowProtection, insertManagementContext } fro
 import { projectOverflow } from "./messages/overflow-protection"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import { syncToolOrigins } from "./messages/sync"
-import { checkSession } from "./state"
+import { checkSession, setContextCount } from "./state"
 import { renderSystemPrompt, renderResetPrompt } from "./prompts"
 import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
@@ -193,11 +193,13 @@ export function applyQueueOnOverflowPreflight(
     const baseTokens = state.contextAwareness.lastTokenCount
     if (baseTokens !== null) {
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
-        state.contextAwareness.lastTokenCount = adjusted
         const displayCeiling = getDisplayCeiling(state)
-        if (displayCeiling > 0) {
-            state.contextAwareness.lastUsagePct = Math.round((adjusted / displayCeiling) * 100)
-        }
+        setContextCount(state, {
+            count: adjusted,
+            usagePct:
+                displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null,
+            provenance: "derived",
+        })
     }
     state.overflowQueueAppliedThisStep = {
         opCount: applied.opCount,
@@ -348,8 +350,11 @@ export function updateContextUsage(
                 // held/reconciled step can never flip denominators.
                 displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
                 thresholdPct = Math.round((count / usable) * 100)
-                state.contextAwareness.lastTokenCount = count // EFFECTIVE — never the stale raw
-                state.contextAwareness.lastUsagePct = displayPct
+                setContextCount(state, {
+                    count,
+                    usagePct: displayPct,
+                    provenance: resolved.released ? "measured" : "derived",
+                })
                 state.contextAwareness.postManagementBaseline = resolved.newBaseline
                 // CP-ICM-reasoning-token-overflow-accounting (§2.3): update the overflow carry with
                 // provenance. RELEASE adopts the strictly-post-anchor scan message as a genuine
@@ -392,8 +397,11 @@ export function updateContextUsage(
                 })
             } else {
                 // No active baseline — normal clean path (identical to the prior else branch).
-                state.contextAwareness.lastTokenCount = count
-                state.contextAwareness.lastUsagePct = displayPct // What the model sees
+                setContextCount(state, {
+                    count,
+                    usagePct: displayPct,
+                    provenance: "measured",
+                })
                 // CP-ICM-reasoning-token-overflow-accounting (§2.2 clean path): the carry is the
                 // selected assistant's own reasoning — exactly the reasoning absent from D.
                 state.contextAwareness.overflowReasoningCarry = reasoning
@@ -791,10 +799,13 @@ export function preflightOverflowAccounting(
         const count = inputTokens + cacheRead + cacheWrite + outputTokens
         const displayCeiling = getDisplayCeiling(state)
 
-        state.contextAwareness.lastTokenCount = count
+        setContextCount(state, {
+            count,
+            usagePct:
+                displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
+            provenance: "measured",
+        })
         state.contextAwareness.overflowReasoningCarry = reasoning
-        state.contextAwareness.lastUsagePct =
-            displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null
         if (state.contextAwareness.usableCapacity == null) {
             state.contextAwareness.usableCapacity =
                 state.modelInputLimit && state.modelInputLimit > 0

@@ -974,17 +974,24 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
 })
 
 // ================================================================
-// (d) post-management-op step → status with ~ estimate
+// (d) management-tool step → status event; provenance independently controls estimate marker
 // ================================================================
-describe("event-gated: post-op step injects status with estimate (d)", () => {
-    it("lastStepHadManagementTool → status present and marked approximate (~)", () => {
+describe("event-gated: management-tool step injects status (d)", () => {
+    it("lastStepHadManagementTool triggers status but does not mark a measured count derived", () => {
         const state = makeActivatedState(200_000)
         state.lastStepHadManagementTool = true
         const messages = inLoopMessages()
         insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status present after a management op")
-        assert.match(injected, /\[context: ~/, "post-management estimate marked with ~")
+        assert.doesNotMatch(injected, /\[context: ~/, "tool presence does not relabel a measured count")
+
+        state.contextAwareness.lastTokenCountProvenance = "derived"
+        const derivedMessages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, derivedMessages)
+        const derived = collectInjectedText(derivedMessages)
+        assert.match(derived, /\[context: ~/, "derived count is marked with ~")
+        assert.match(derived, /ICM-derived estimate/, "suffix names the count's provenance")
     })
 
     it("CLI management event (managementStatusDueThisStep; promote/reset) → status present", () => {
@@ -1981,6 +1988,8 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
     it("M2: icm-cmd reset → next transform injects status AND the reset manageable-items list", async () => {
         const state = midPhaseState()
         state.resetNoticeShown = true // reset criteria met (E.12 fired earlier)
+        state.contextAwareness.lastTokenCountProvenance = "derived"
+        const retainedCount = state.contextAwareness.lastTokenCount
 
         // Run the real reset command handler — it sets managementStatusDueThisStep + phase state.
         const resetResult = await handleReset({
@@ -1992,6 +2001,12 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
             messages: [],
         })
         assert.equal(resetResult.success, true, "reset accepted")
+        assert.equal(state.contextAwareness.lastTokenCount, retainedCount, "in-session reset retains count")
+        assert.equal(
+            state.contextAwareness.lastTokenCountProvenance,
+            "derived",
+            "in-session reset retains count provenance",
+        )
         assert.equal(state.managementStatusDueThisStep, true, "reset flagged status due")
         assert.equal(state.managementListInitialized, false, "reset re-armed the list")
         assert.equal(
@@ -2290,15 +2305,16 @@ describe("Pass 2b: management-entry directive", () => {
 })
 
 // ================================================================
-// (e) T13 — held-estimate labeling (CP-ICM-sticky-baseline-accounting)
-// During a multi-step hold the one-shot lastStepHadManagementTool has cleared, but the held
-// estimate persists; the status label must track postManagementBaseline.active — WITHOUT
-// adding baseline.active to the injection trigger (cache-safety §2.8/Surface 19).
+// (e) T13 — held-estimate labeling (CP-046 explicit count provenance)
+// During a multi-step hold the one-shot lastStepHadManagementTool has cleared, but the derived
+// count persists. Its provenance retains the label WITHOUT adding either provenance or
+// baseline.active to the injection trigger (cache-safety §2.8/Surface 19).
 // ================================================================
 describe("(e) post-management held-estimate labeling (T13)", () => {
     function heldState(): any {
         const state = makeActivatedState(200_000)
         state.lastStepHadManagementTool = false // mid-hold: the one-shot flag has already cleared
+        state.contextAwareness.lastTokenCountProvenance = "derived"
         state.contextAwareness.postManagementBaseline = {
             active: true,
             baselineCount: 200_000,
@@ -2317,7 +2333,7 @@ describe("(e) post-management held-estimate labeling (T13)", () => {
         const injected = collectInjectedText(messages)
         assert.match(injected, STATUS, "status injected on the turn-start event")
         assert.match(injected, /\[context: ~/, "held estimate marked approximate (~) across the hold")
-        assert.match(injected, /post-management estimate/, "estimate caveat present across the hold")
+        assert.match(injected, /ICM-derived estimate/, "provenance caveat present across the hold")
     })
 
     it("baseline.active alone does NOT force injection on a plain in-loop step (Surface 19)", () => {

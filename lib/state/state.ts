@@ -9,6 +9,7 @@ import {
     resetOnCompaction,
 } from "./utils"
 import { getLastUserMessage } from "../shared-utils"
+import { setContextCount } from "./context-count"
 
 /**
  * Check session state for compaction events and update turn count.
@@ -82,6 +83,7 @@ export function createSessionState(): SessionState {
         modelLimitsFor: null,
         contextAwareness: {
             lastTokenCount: null,
+            lastTokenCountProvenance: null,
             lastUsagePct: null,
             overflowReasoningCarry: 0,
             activated: false,
@@ -188,6 +190,7 @@ export function resetSessionState(state: SessionState): void {
     state.modelLimitsFor = null
     state.contextAwareness = {
         lastTokenCount: null,
+        lastTokenCountProvenance: null,
         lastUsagePct: null,
         overflowReasoningCarry: 0,
         activated: false,
@@ -373,8 +376,11 @@ export async function restoreFromPersistence(
                 anchorCreatedAt: pb.anchorCreatedAt,
                 overflowReasoningCarry: pb.overflowReasoningCarry,
             }
-            state.contextAwareness.lastTokenCount = pb.baselineCount
-            state.contextAwareness.lastUsagePct = pb.baselineUsagePct
+            setContextCount(state, {
+                count: pb.baselineCount,
+                usagePct: pb.baselineUsagePct,
+                provenance: "derived",
+            })
             // Seed the live carry from the baseline's field (present — including a 0 written by
             // this build), rehydrating the normal regime (lastTokenCount + carry = overflow base).
             state.contextAwareness.overflowReasoningCarry = pb.overflowReasoningCarry

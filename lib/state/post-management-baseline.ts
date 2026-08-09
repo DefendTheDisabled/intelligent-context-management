@@ -3,6 +3,7 @@ import { markPersistPending } from "./persistence"
 import { isMessageCompacted } from "../shared-utils"
 import { isIgnoredUserMessage, findMessageIndex } from "../messages/utils"
 import { estimateTokensBatch, extractToolContent } from "../token-utils"
+import { setContextCount } from "./context-count"
 
 /**
  * Sticky post-management baseline accounting (CP-ICM-sticky-baseline-accounting).
@@ -101,7 +102,7 @@ export function validateRestoredBaseline(state: SessionState, messages: WithPart
  *
  * Degradation rung 4 (§2.9): if there is no latest assistant message, the baseline is NOT
  * created, but the estimate writeback still stands so the no-anchor path keeps the one-shot
- * compensation (the lastStepHadManagementTool one-shot guard then covers the first step).
+ * compensation. Explicit count provenance, not tool presence, labels that figure as derived.
  */
 export function armPostManagementBaseline(
     state: SessionState,
@@ -110,8 +111,11 @@ export function armPostManagementBaseline(
     approxNewPct: number,
 ): void {
     // Preserve the immediate post-op estimate (turn-lag compensation) regardless of anchor.
-    state.contextAwareness.lastTokenCount = approxNewTokens
-    state.contextAwareness.lastUsagePct = approxNewPct
+    setContextCount(state, {
+        count: approxNewTokens,
+        usagePct: approxNewPct,
+        provenance: "derived",
+    })
 
     const anchor = findLastAssistantMessage(messages)
     if (anchor === null) {

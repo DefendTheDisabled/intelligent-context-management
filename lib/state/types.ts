@@ -9,6 +9,8 @@ export type ToolStatus = "pending" | "running" | "completed" | "error"
 
 export type ManagementMode = "cyclic" | "optimize" | "auto"
 
+export type ContextUsageProvenance = "measured" | "derived" | null
+
 /** Exact request identity that produced the process-local model-limit cache. */
 export interface ModelLimitIdentity {
     providerId: string
@@ -190,6 +192,9 @@ export interface ContextAwareness {
      *  projection base is lastTokenCount + overflowReasoningCarry. Display/thresholds/accumulation
      *  consume lastTokenCount alone (reasoning-exclusive, TUI-compatible). */
     lastTokenCount: number | null
+    /** Source of lastTokenCount: provider usage (`measured`) or ICM representation arithmetic
+     *  (`derived`). null exactly when lastTokenCount is null. */
+    lastTokenCountProvenance: ContextUsageProvenance
     lastUsagePct: number | null
     /** CP-ICM-reasoning-token-overflow-accounting (§2.1/§2.3): EXACTLY the reasoning (R) absent
      *  from lastTokenCount — no more, no less. Consumed ONLY by the overflow projection (added as
