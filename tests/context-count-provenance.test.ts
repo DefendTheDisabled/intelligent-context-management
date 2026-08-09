@@ -54,6 +54,19 @@ function objectLiteralContainsCountField(node: ts.Expression): boolean {
     )
 }
 
+function objectLiteralContainsPairedCountFields(node: ts.ObjectLiteralExpression): boolean {
+    const names = new Set(
+        node.properties.flatMap((property) => {
+            if (!property.name) return []
+            if (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) {
+                return [property.name.text]
+            }
+            return []
+        }),
+    )
+    return names.has("lastTokenCount") && names.has("lastTokenCountProvenance")
+}
+
 function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
     return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment
 }
@@ -76,6 +89,8 @@ function findCountMutationsInSource(path: string, source: string): string[] {
             record(node)
         } else if (
             (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+            (node.operator === ts.SyntaxKind.PlusPlusToken ||
+                node.operator === ts.SyntaxKind.MinusMinusToken) &&
             assignmentTargetContainsCountField(node.operand)
         ) {
             record(node)
@@ -107,6 +122,24 @@ function findCountMutationsInSource(path: string, source: string): string[] {
 
 function findCountMutations(path: string): string[] {
     return findCountMutationsInSource(path, readFileSync(path, "utf8"))
+}
+
+function findPairedCountObjectLiteralsFromSource(path: string, source: string): string[] {
+    const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const constructions: string[] = []
+    function visit(node: ts.Node): void {
+        if (ts.isObjectLiteralExpression(node) && objectLiteralContainsPairedCountFields(node)) {
+            const { line } = file.getLineAndCharacterOfPosition(node.getStart(file))
+            constructions.push(`${relative(ROOT, path).replaceAll("\\", "/")}:${line + 1}`)
+        }
+        ts.forEachChild(node, visit)
+    }
+    visit(file)
+    return constructions
+}
+
+function findPairedCountObjectLiterals(path: string): string[] {
+    return findPairedCountObjectLiteralsFromSource(path, readFileSync(path, "utf8"))
 }
 
 describe("CP-046 context-count provenance invariant", () => {
@@ -152,8 +185,14 @@ describe("CP-046 context-count provenance invariant", () => {
     it("rejects structural count/provenance mutations outside the setter", () => {
         const mutations = sourceFiles(LIB).flatMap(findCountMutations)
         const offenderFiles = [...new Set(mutations.map((entry) => entry.split(":").slice(0, -2).join(":")))]
+        const pairedConstructions = sourceFiles(LIB).flatMap(findPairedCountObjectLiterals)
 
         assert.deepEqual(offenderFiles, ["lib/state/context-count.ts"], mutations.join("\n"))
+        assert.deepEqual(
+            pairedConstructions.map((entry) => entry.split(":")[0]),
+            ["lib/state/state.ts", "lib/state/state.ts"],
+            "only createSessionState and resetSessionState may construct the pair directly",
+        )
     })
 
     it("detects alias, bracket, Object.assign, and Reflect.set bypass forms", () => {
@@ -165,9 +204,15 @@ describe("CP-046 context-count provenance invariant", () => {
                 'awareness["lastTokenCountProvenance"] = "measured"',
                 "Object.assign(awareness, { lastTokenCount: 2 })",
                 'Reflect.set(awareness, "lastTokenCountProvenance", "derived")',
+                "state.contextAwareness = { ...awareness, lastTokenCount: 3, lastTokenCountProvenance: 'derived' }",
             ].join("\n"),
+        )
+        const paired = findPairedCountObjectLiteralsFromSource(
+            join(ROOT, "lib", "synthetic-bypass.ts"),
+            "state.contextAwareness = { ...awareness, lastTokenCount: 3, lastTokenCountProvenance: 'derived' }",
         )
 
         assert.equal(mutations.length, 4)
+        assert.equal(paired.length, 1)
     })
 })
