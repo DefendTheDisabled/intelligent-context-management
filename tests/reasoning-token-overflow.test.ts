@@ -463,6 +463,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
             41_000,
             "lastTokenCount excludes reasoning (D)",
         )
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
         assert.equal(
             state.contextAwareness.overflowReasoningCarry,
             12_000,

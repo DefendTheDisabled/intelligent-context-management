@@ -94,6 +94,7 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // DO NOT RESET:
     // - state.contextAwareness.activated            (survives compaction — key invariant)
     // - state.contextAwareness.managementCycleCount (compaction doesn't reset refinement level)
+    // - lastTokenCount + lastTokenCountProvenance   (retained as one source-paired reading)
     // - state.modelContextLimit                     (still valid)
     // - state.sessionId                             (still valid)
 

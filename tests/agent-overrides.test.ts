@@ -1375,13 +1375,18 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             zero.message,
-            "No accumulation checkpoint is scheduled for the effective cyclic mode.\nNo usage reading recorded yet for this session.",
+            "No accumulation checkpoint is scheduled for the effective cyclic mode.\nNo usable token reading is available since OpenCode last started. The conversation itself is unchanged; this implies nothing about how full the context is.",
         )
         assert.doesNotMatch(zero.message, /~0K/)
 
         state.enrolledContextAwareness = undefined
         config.contextAwareness.agentOverrides.worker.accumulationInterval!.cyclic = 250_000
         state.accumulationCounter = 50_000
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 100_000
+        state.contextAwareness.lastUsagePct = 10
+        state.contextAwareness.lastTokenCountProvenance = "measured"
         const nonzero = await initManagementApi.handleInitManagement({
             state,
             config,
@@ -1392,7 +1397,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.equal(
             nonzero.message,
-            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200K additional tokens of accumulated work.\nNo usage reading recorded yet for this session.",
+            "init-management unavailable: the management opportunity for this interval has been used. Next assessment checkpoint after ~200K additional tokens of accumulated work.\n[context: 100K/1000K tokens (10%) | ~900K before model input limit]",
         )
     })
 

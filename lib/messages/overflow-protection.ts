@@ -11,6 +11,7 @@ import type {
     SessionState,
     WithParts,
 } from "../state"
+import { setContextCount } from "../state"
 import type { Logger } from "../logger"
 import {
     getDisplayCeiling,
@@ -366,14 +367,15 @@ export function applyOverflowProtection(
             outcome,
         }
         state.overflowEventThisStep = true
-        state.contextAwareness.lastTokenCount = projectedBefore
+        setContextCount(state, {
+            count: projectedBefore,
+            usagePct: Math.round((projectedBefore / getDisplayCeiling(state)) * 100),
+            provenance: "derived",
+        })
         // CP-ICM-reasoning-token-overflow-accounting (§2.4): the written count already contains
         // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
         // double-adding it. The next genuine API reading reconstructs D and R normally.
         state.contextAwareness.overflowReasoningCarry = 0
-        state.contextAwareness.lastUsagePct = Math.round(
-            (projectedBefore / getDisplayCeiling(state)) * 100,
-        )
         if (!state.contextAwareness.managementPhaseActive) {
             enterOverflowPhase(state, projectedBefore, logger)
         }
@@ -450,14 +452,15 @@ export function applyOverflowProtection(
     state.overflowEventThisStep = true
     // Intentional transient for this step's downstream injection: updateContextUsage
     // self-corrects next step from the genuine post-withholding API reading (no sticky baseline).
-    state.contextAwareness.lastTokenCount = projectedAfter
+    setContextCount(state, {
+        count: projectedAfter,
+        usagePct: Math.round((projectedAfter / getDisplayCeiling(state)) * 100),
+        provenance: "derived",
+    })
     // CP-ICM-reasoning-token-overflow-accounting (§2.4): projectedAfter already contains reasoning
     // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step
     // must not add it twice. Next genuine API reading reconstructs D and R.
     state.contextAwareness.overflowReasoningCarry = 0
-    state.contextAwareness.lastUsagePct = Math.round(
-        (projectedAfter / getDisplayCeiling(state)) * 100,
-    )
     const enrolledPolicy = ensureEnrolledContextAwarenessPolicy(
         state,
         config.contextAwareness,

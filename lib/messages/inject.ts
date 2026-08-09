@@ -53,12 +53,8 @@ export const getRemainingBeforeCompaction = (
 const formatCompactionSuffix = (state: SessionState, config: PluginConfig): string => {
     const remaining = getRemainingBeforeCompaction(state, config)
     if (remaining === null) return ""
-    // Track the multi-step hold (CP-ICM-sticky-baseline-accounting): the one-shot flag clears
-    // after step 1, but the held estimate persists across the hold — keep the caveat while held.
-    const isEstimate =
-        state.lastStepHadManagementTool ||
-        (state.contextAwareness.postManagementBaseline?.active ?? false)
-    const estimateNote = isEstimate ? ", post-management estimate" : ""
+    const isEstimate = state.contextAwareness.lastTokenCountProvenance === "derived"
+    const estimateNote = isEstimate ? ", ICM-derived estimate" : ""
     return ` | ~${formatTokenCount(remaining)} before model input limit${estimateNote}`
 }
 
@@ -73,11 +69,9 @@ export const formatContextFigure = (state: SessionState, config: PluginConfig): 
         return ""
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return ""
 
-    // Held estimate stays approximate (~) across a multi-step hold, not just the one-shot step.
-    const isPostManagement =
-        state.lastStepHadManagementTool ||
-        (state.contextAwareness.postManagementBaseline?.active ?? false)
-    const approx = isPostManagement ? "~" : ""
+    // Approximation follows the stored count's source, not the presence of a management tool.
+    const isDerived = state.contextAwareness.lastTokenCountProvenance === "derived"
+    const approx = isDerived ? "~" : ""
     const displayPct = state.contextAwareness.lastUsagePct
     const used = `${approx}${formatTokenCount(state.contextAwareness.lastTokenCount)}`
     // Display ceiling (limit.input || contextLimit) so used/limit/% is coherent for input-limited
@@ -957,7 +951,7 @@ export const insertManagementContext = (
         state.cooldownPending || // phase exit / cooldown (E.4 / E.4b / E.7)
         (state.assessmentCheckpointActive && state.assessmentStepCounter === 1) || // E.1
         state.assessmentCompletePending || // E.3
-        state.lastStepHadManagementTool || // post-management-op (writeback estimate)
+        state.lastStepHadManagementTool || // management-tool event (may be staging-only)
         state.managementStatusDueThisStep || // CLI management event: promote / reset (audit M1/M2)
         state.overflowEventThisStep || // overflow withholding event (entry or nested active phase)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)

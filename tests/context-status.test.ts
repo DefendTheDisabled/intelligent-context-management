@@ -1,7 +1,14 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { handleContextStatus } from "../lib/commands/context-status.js"
+import {
+    CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE,
+    CONTEXT_STATUS_DISABLED_MESSAGE,
+    handleContextStatus,
+    formatContextReadout,
+    NO_USAGE_READING_MESSAGE,
+    UNKNOWN_CONTEXT_LIMIT_MESSAGE,
+} from "../lib/commands/context-status.js"
 import { formatContextFigure } from "../lib/messages/inject.js"
 
 function makeConfig(): any {
@@ -27,6 +34,7 @@ function makeState(tokens = 240_000, usagePct = 24): any {
     state.contextAwareness.usableCapacity = 1_000_000
     state.contextAwareness.lastTokenCount = tokens
     state.contextAwareness.lastUsagePct = usagePct
+    state.contextAwareness.lastTokenCountProvenance = "measured"
     state.enrolledContextAwareness = Object.freeze({
         configuredMode: "optimize",
         modeSource: "global",
@@ -69,17 +77,21 @@ describe("CP-045 pure context-figure formatter", () => {
         )
     })
 
-    it("preserves the sticky post-management approximation marker on both hold paths", () => {
+    it("marks only explicit derived provenance, not tool or baseline presence", () => {
         const state = makeState()
         const config = makeConfig()
+        const measured =
+            "[context: 240K/1000K tokens (24%) | ~760K before model input limit]"
         const expected =
-            "[context: ~240K/1000K tokens (~24%) | ~760K before model input limit, post-management estimate]"
+            "[context: ~240K/1000K tokens (~24%) | ~760K before model input limit, ICM-derived estimate]"
 
         state.lastStepHadManagementTool = true
-        assert.equal(formatContextFigure(state, config), expected)
+        state.contextAwareness.postManagementBaseline = { active: true }
+        assert.equal(formatContextFigure(state, config), measured)
 
         state.lastStepHadManagementTool = false
-        state.contextAwareness.postManagementBaseline = { active: true }
+        state.contextAwareness.postManagementBaseline = null
+        state.contextAwareness.lastTokenCountProvenance = "derived"
         assert.equal(formatContextFigure(state, config), expected)
     })
 })
@@ -114,10 +126,57 @@ describe("CP-045 context-status command output", () => {
 
         assert.deepEqual(result, {
             success: true,
-            message: "No usage reading recorded yet for this session.",
+            message: NO_USAGE_READING_MESSAGE,
         })
         assert.equal(state.contextAwareness.activated, false)
         assert.equal(state.managementStatusDueThisStep, false)
+    })
+
+    it("classifies disabled, no-reading, unknown-limit, and complete readouts without mutation", () => {
+        const config = makeConfig()
+
+        const disabled = makeState()
+        const disabledConfig = makeConfig()
+        disabledConfig.contextAwareness.enabled = false
+        assert.equal(formatContextReadout(disabled, disabledConfig), CONTEXT_STATUS_DISABLED_MESSAGE)
+
+        const absent = createSessionState()
+        assert.equal(formatContextReadout(absent, config), NO_USAGE_READING_MESSAGE)
+
+        const unknownLimit = createSessionState()
+        unknownLimit.contextAwareness.lastTokenCount = 240_000
+        unknownLimit.contextAwareness.lastTokenCountProvenance = "derived"
+        assert.equal(formatContextReadout(unknownLimit, config), UNKNOWN_CONTEXT_LIMIT_MESSAGE)
+
+        const complete = makeState()
+        const before = structuredClone(complete.contextAwareness)
+        assert.match(formatContextReadout(complete, config), /^\[context:/)
+        assert.deepEqual(complete.contextAwareness, before)
+    })
+
+    it("leaves the complete session state byte-equivalent across every readout class", () => {
+        const enabled = makeConfig()
+        const disabledConfig = makeConfig()
+        disabledConfig.contextAwareness.enabled = false
+        const disabled = makeState()
+        const noReading = createSessionState()
+        const unknownLimit = createSessionState()
+        unknownLimit.contextAwareness.lastTokenCount = 240_000
+        unknownLimit.contextAwareness.lastTokenCountProvenance = "derived"
+        const complete = makeState()
+        complete.manageableIdMap.set("msg0007-aBc123", "toolu_aBc123")
+        complete.messageRefs.byRef.set("msg0007", "raw-message-id")
+
+        for (const [state, config] of [
+            [disabled, disabledConfig],
+            [noReading, enabled],
+            [unknownLimit, enabled],
+            [complete, enabled],
+        ] as const) {
+            const before = structuredClone(state)
+            handleContextStatus({ state, config })
+            assert.deepEqual(state, before)
+        }
     })
 
     it("reports disabled context awareness without implying a future reading", () => {
@@ -186,5 +245,21 @@ describe("CP-045 context-status command output", () => {
         assert.match(result.message, /^\[context: 240K\/1000K tokens \(24%\)/)
         assert.match(result.message, /No assessment checkpoint is scheduled for this session\.$/)
         assert.doesNotMatch(result.message, /cyclic|effective mode|accumulation checkpoint/)
+    })
+
+    it("withholds checkpoint distance while accumulation remains underived", () => {
+        const state = makeState()
+        state.accumulationCounter = 0
+        state.accumulationAnchor = 75_000
+        state.accumulationNeedsDerive = true
+
+        const result = handleContextStatus({ state, config: makeConfig() })
+
+        assert.equal(
+            result.message,
+            `[context: 240K/1000K tokens (24%) | ~760K before model input limit]\n${CHECKPOINT_DISTANCE_UNAVAILABLE_MESSAGE}`,
+        )
+        assert.doesNotMatch(result.message, /~175K/)
+        assert.equal(state.accumulationNeedsDerive, true, "pure read does not consume derive state")
     })
 })

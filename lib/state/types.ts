@@ -9,6 +9,14 @@ export type ToolStatus = "pending" | "running" | "completed" | "error"
 
 export type ManagementMode = "cyclic" | "optimize" | "auto"
 
+export type ContextUsageProvenance = "measured" | "derived" | null
+
+/** Exact request identity that produced the process-local model-limit cache. */
+export interface ModelLimitIdentity {
+    providerId: string
+    modelId: string
+}
+
 /** Process-local context policy selected once when an ICM session enrolls. */
 export interface EnrolledContextAwarenessPolicy {
     readonly configuredMode: ManagementMode
@@ -184,6 +192,9 @@ export interface ContextAwareness {
      *  projection base is lastTokenCount + overflowReasoningCarry. Display/thresholds/accumulation
      *  consume lastTokenCount alone (reasoning-exclusive, TUI-compatible). */
     lastTokenCount: number | null
+    /** Source of lastTokenCount: provider usage (`measured`) or ICM representation arithmetic
+     *  (`derived`). null exactly when lastTokenCount is null. */
+    lastTokenCountProvenance: ContextUsageProvenance
     lastUsagePct: number | null
     /** CP-ICM-reasoning-token-overflow-accounting (§2.1/§2.3): EXACTLY the reasoning (R) absent
      *  from lastTokenCount — no more, no less. Consumed ONLY by the overflow projection (added as
@@ -262,6 +273,9 @@ export interface SessionState {
      *  input cap (Anthropic/Google today). Display denominator via getDisplayCeiling()
      *  (CP-ICM-displaypct-input-ceiling) — matches the TUI's `limit.input || limit.context`. */
     modelInputLimit: number | undefined
+    /** Exact request tuple that produced modelContextLimit/modelInputLimit/usableCapacity.
+     *  Process-local only: enrollment identity remains in modelId and is never overwritten. */
+    modelLimitsFor: ModelLimitIdentity | null
     contextAwareness: ContextAwareness
     // === ICM v2.0 State Fields ===
     /** True during assessment checkpoint (mutually exclusive with managementPhaseActive) */
@@ -300,7 +314,8 @@ export interface SessionState {
     /** Immutable per-session context policy selected once at enrollment. Process-local only. */
     enrolledContextAwareness: EnrolledContextAwarenessPolicy | undefined
     /** Runtime-resolved mode: "auto" resolved to "cyclic" or "optimize" based on model context limit.
-     *  undefined before system prompt handler fires. Used by updateContextUsage for accumulation interval. */
+     *  May be resolved by the messages-transform limit prerequisite before the system hook; otherwise
+     *  undefined until an accepted system prompt handler runs. Used by updateContextUsage. */
     resolvedMode: ManagementMode | undefined
     /** Exit tier that triggered management phase exit (1=hard floor, 2=turn-end, 3=sunset). null when not exiting. */
     lastExitTier: number | null

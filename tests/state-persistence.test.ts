@@ -219,12 +219,27 @@ describe("save/restore round-trip + S38 invariant", () => {
         s.resetCount = 2
         s.capacityManagementOccurred = true
         s.accumulationAnchor = 123_456
+        s.contextAwareness.usableCapacity = 777_777
+        s.modelContextLimit = 1_000_000
+        s.modelInputLimit = 900_000
+        s.modelLimitsFor = { providerId: "provider-a", modelId: "model-a" }
+        ;(s as any).modelOutputLimit = 64_000
         // PT / load-bearing fields that MUST NOT survive restore (Session-38):
         s.contextAwareness.managementPhaseActive = true
         s.contextAwareness.lastTokenCount = 99_999
+        s.contextAwareness.lastTokenCountProvenance = "measured"
         s.stepsSinceManagement = 5
         s.cooldownPending = true
         assert.equal(await saveSessionState(s, noopLogger), true)
+
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "s38.json"), "utf-8"))
+        assert.equal(raw.contextAwareness.usableCapacity, 777_777, "usableCapacity persists")
+        assert.equal("modelContextLimit" in raw, false)
+        assert.equal("modelInputLimit" in raw, false)
+        assert.equal("modelLimitsFor" in raw, false)
+        assert.equal("modelOutputLimit" in raw, false)
+        assert.equal("lastTokenCount" in raw.contextAwareness, false)
+        assert.equal("lastTokenCountProvenance" in raw.contextAwareness, false)
 
         const r = createSessionState()
         const persisted = await restoreFromPersistence(r, "s38", noopLogger)
@@ -237,6 +252,7 @@ describe("save/restore round-trip + S38 invariant", () => {
         assert.equal(r.resetCount, 2)
         assert.equal(r.capacityManagementOccurred, true)
         assert.equal(r.accumulationAnchor, 123_456)
+        assert.equal(r.contextAwareness.usableCapacity, 777_777)
         assert.equal(
             r.accumulationNeedsDerive,
             true,
@@ -254,6 +270,11 @@ describe("save/restore round-trip + S38 invariant", () => {
             null,
             "lastTokenCount NOT restored (load-bearing)",
         )
+        assert.equal(r.contextAwareness.lastTokenCountProvenance, null)
+        assert.equal(r.modelContextLimit, undefined)
+        assert.equal(r.modelInputLimit, undefined)
+        assert.equal(r.modelLimitsFor, null)
+        assert.equal("modelOutputLimit" in r, false)
         assert.equal(r.stepsSinceManagement, 0, "stepsSinceManagement NOT persisted")
         assert.equal(r.cooldownPending, false, "cooldownPending NOT persisted")
         assert.equal(
@@ -835,6 +856,7 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
         // provisional seed so a resume mid-hold doesn't momentarily expose a stale scan
         assert.equal(r.contextAwareness.lastTokenCount, 771_000)
         assert.equal(r.contextAwareness.lastUsagePct, 77)
+        assert.equal(r.contextAwareness.lastTokenCountProvenance, "derived")
         // MED-2: anchor-presence validation deferred to the first transform
         assert.equal(r.postManagementBaselineNeedsValidation, true)
         // §2.6: managementPhaseActive is NOT restored (accounting continuity, not phase license)
@@ -1086,13 +1108,21 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         state.resolvedMode = "optimize"
         state.accumulationAnchor = 40_000
         state.contextAwareness.lastTokenCount = 300_000 // pre-compaction high
+        state.contextAwareness.lastTokenCountProvenance = "derived"
 
         resetOnCompaction(state)
         assert.equal(state.accumulationAnchorNeedsReset, true, "compaction flags a re-anchor")
         assert.equal(state.accumulationCounter, 0, "compaction zeroed the counter")
+        assert.equal(state.contextAwareness.lastTokenCount, 300_000, "compaction retains count")
+        assert.equal(
+            state.contextAwareness.lastTokenCountProvenance,
+            "derived",
+            "compaction retains paired provenance",
+        )
 
         // Next step: realistic post-compaction LOW count → negative delta, no spurious accumulation.
         updateContextUsage(state, cfg(0), noopLogger, msgs(60_000), false)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
         assert.equal(state.accumulationAnchor, 60_000, "re-anchored at the post-compaction count")
         assert.equal(state.accumulationAnchorNeedsReset, false, "flag cleared")
         assert.equal(state.accumulationCounter, 0, "no spurious accumulation (count dropped)")

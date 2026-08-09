@@ -1305,6 +1305,7 @@ describe("queue-first overflow preflight", () => {
         assert.equal(applied?.preAnchorDelta, 1_000)
         assert.equal(applied?.postAnchorDelta, 2_000)
         assert.equal(state.contextAwareness.lastTokenCount, 48_000)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
         assert.equal(state.contextAwareness.postManagementBaseline, null)
     })
 
