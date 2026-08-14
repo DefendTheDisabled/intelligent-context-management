@@ -62,9 +62,48 @@ export interface TerminalAssistantObservation {
 }
 
 /**
+ * Chronological order for message records: finite `time.created` first, raw id only as a
+ * same-millisecond (or missing/non-finite timestamp) tie-break.
+ *
+ * Deliberately a local duplicate of OpenCode's `compareChronological` (CP-029), NOT an import:
+ * ICM and OpenCode ship separately, and a cross-repo API dependency is not worth buying to
+ * share five lines. Kept textually identical to OpenCode's copy so the two can be diffed —
+ * the `typeof` guards are redundant with `Number.isFinite` by design, not by oversight.
+ *
+ * Raw `<`/`>` only, NEVER `localeCompare`: locale collation disagrees with raw order on
+ * case-differing id suffixes, and reports 0 for distinct ids differing only by Unicode
+ * normalization, which would let one message silently displace another.
+ */
+function compareChronological(
+    a: { id: string; time?: { created?: number } },
+    b: { id: string; time?: { created?: number } },
+): number {
+    const left = a.time?.created
+    const right = b.time?.created
+    if (
+        typeof left !== "number" ||
+        typeof right !== "number" ||
+        !Number.isFinite(left) ||
+        !Number.isFinite(right)
+    )
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    if (left < right) return -1
+    if (left > right) return 1
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+/**
  * Observe the newest non-summary assistant exactly once and classify durable terminal evidence.
- * Selection uses the monotonic message ID rather than transformed-array position because
+ * Selection is chronological rather than transformed-array position, because
  * compaction/injection may reorder the view presented to the hook (CP-042 P-1).
+ *
+ * It is chronological rather than maximum-ID because message IDs are NOT monotonic (CP-029):
+ * OpenCode's `Identifier` keeps only the low 36 bits of the millisecond clock, so ascending ids
+ * wrap every ~795 days (most recently 2026-08-14T11:19:55.136Z) and post-wrap `msg_000f…` ids
+ * sort below every id from the preceding cycle; January-2026 legacy short ids sort low too.
+ * Under max-ID selection a resumed pre-wrap session would pin this observation to a stale
+ * assistant permanently — the terminal boundary would never arm, a management phase could
+ * outlive its turn, and `finish:"length"` would never set the retry latch.
  */
 export function observeTerminalAssistant(
     state: SessionState,
@@ -74,7 +113,7 @@ export function observeTerminalAssistant(
     let latest: WithParts | undefined
     for (const message of messages) {
         if (message.info.role !== "assistant" || message.info.summary === true) continue
-        if (!latest || String(message.info.id) > String(latest.info.id)) {
+        if (!latest || compareChronological(message.info, latest.info) > 0) {
             latest = message
         }
     }

@@ -15,13 +15,14 @@ function assistant(
         error?: unknown
         structured?: unknown
         parts?: any[]
+        created?: number
     } = {},
 ): any {
     return {
         info: {
             id,
             role: "assistant",
-            time: { created: 1 },
+            time: { created: options.created ?? 1 },
             ...(finish === undefined ? {} : { finish }),
             ...(options.summary ? { summary: true } : {}),
             ...(options.error === undefined ? {} : { error: options.error }),
@@ -438,5 +439,175 @@ describe("CP-042 terminal assistant observation", () => {
             state.stagedOps.map((operation: any) => operation.seq),
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         )
+    })
+})
+
+/**
+ * CP-029. OpenCode's `Identifier.create()` packs `Date.now() * 0x1000 + counter` into six bytes,
+ * keeping only the LOW 36 BITS of the millisecond clock, so ascending ids wrap every 2^36 ms
+ * (~795 days). The most recent wrap was 2026-08-14T11:19:55.136Z: post-wrap `msg_000f…` ids sort
+ * lexicographically BELOW every id of the preceding cycle (`msg_ff…`), and January-2026 legacy
+ * short-format ids (`msg_19bf…`) already sorted below all modern ids.
+ *
+ * Every assertion below fails under the previous `String(a.id) > String(b.id)` selection. The
+ * older suite above cannot discriminate the two implementations: it creates every assistant with
+ * the same `time.created`, so max-id and chronological selection agree on all of it.
+ */
+describe("CP-029 rollover-safe terminal assistant selection", () => {
+    // Realistic identifier shapes: `msg_` + 12 hex chars of the packed six-byte counter + suffix.
+    const LEGACY_ID = "msg_19bf7c1a800JanLegacySuffix"
+    const POST_WRAP_ID = "msg_000f1a2b3c00LmNoPqRsTu"
+    const POST_WRAP_LATER_ID = "msg_000f1a2b3d00VwXyZaBcDe"
+    const PRE_WRAP_ID = "msg_ffde20dcaffeQXzBI4kt0XM"
+
+    const WRAP_MS = Date.parse("2026-08-14T11:19:55.136Z")
+    const BEFORE_WRAP_MS = WRAP_MS - 5 * 60_000
+    const AFTER_WRAP_MS = WRAP_MS + 5 * 60_000
+    const LEGACY_MS = Date.parse("2026-01-31T18:00:00.000Z")
+
+    it("fixture check: newest ids sort lowest, oldest ids sort highest", () => {
+        // If this ever stops holding, every test below silently stops discriminating.
+        assert.ok(POST_WRAP_ID < LEGACY_ID)
+        assert.ok(LEGACY_ID < PRE_WRAP_ID)
+        assert.ok(AFTER_WRAP_MS > LEGACY_MS && AFTER_WRAP_MS > BEFORE_WRAP_MS)
+    })
+
+    it("selects the post-wrap assistant over a lexicographically greater pre-wrap one", () => {
+        const state = activeState()
+        const result = observeTerminalAssistant(
+            state,
+            [
+                assistant(PRE_WRAP_ID, "stop", { created: BEFORE_WRAP_MS }),
+                assistant(POST_WRAP_ID, "stop", { created: AFTER_WRAP_MS }),
+            ],
+            noopLogger,
+        )
+
+        assert.equal(result.assistantId, POST_WRAP_ID)
+        assert.equal(result.observed, true)
+        assert.equal(result.grade, "V")
+        assert.equal(state.lastObservedTerminalAssistantId, POST_WRAP_ID)
+        assert.equal(state.turnBoundaryExit, true)
+    })
+
+    it("selects the post-wrap assistant over a January-2026 legacy short-format id", () => {
+        const state = activeState()
+        const result = observeTerminalAssistant(
+            state,
+            [
+                assistant(LEGACY_ID, "stop", { created: LEGACY_MS }),
+                assistant(POST_WRAP_ID, "unknown", { created: AFTER_WRAP_MS }),
+            ],
+            noopLogger,
+        )
+
+        assert.equal(result.assistantId, POST_WRAP_ID)
+        assert.equal(result.grade, "I")
+    })
+
+    it("ignores array position: newest first, older last, across all three id eras", () => {
+        const state = activeState()
+        const result = observeTerminalAssistant(
+            state,
+            [
+                assistant(POST_WRAP_ID, "stop", { created: AFTER_WRAP_MS }),
+                assistant(PRE_WRAP_ID, "stop", { created: BEFORE_WRAP_MS }),
+                assistant(LEGACY_ID, "stop", { created: LEGACY_MS }),
+            ],
+            noopLogger,
+        )
+
+        assert.equal(result.assistantId, POST_WRAP_ID)
+    })
+
+    it("breaks a same-millisecond tie by raw id order, not locale collation", () => {
+        // "msg_000f1a2b3c00…" vs "msg_000f1a2b3d00…" at one instant: raw `>` picks 3d00.
+        const state = activeState()
+        assert.equal(
+            observeTerminalAssistant(
+                state,
+                [
+                    assistant(POST_WRAP_LATER_ID, "stop", { created: AFTER_WRAP_MS }),
+                    assistant(POST_WRAP_ID, "stop", { created: AFTER_WRAP_MS }),
+                ],
+                noopLogger,
+            ).assistantId,
+            POST_WRAP_LATER_ID,
+        )
+
+        // Case-differing suffixes at one instant: raw order and `localeCompare` DISAGREE.
+        // Raw: "…Qk" < "…qK" (U+0051 < U+0071) → "…qK" wins. localeCompare returns 1 for the
+        // same pair and would select "…Qk". Asserting the raw winner pins the comparator.
+        const upper = "msg_000f1a2b3c00Qk"
+        const lower = "msg_000f1a2b3c00qK"
+        assert.ok(upper < lower)
+        assert.equal(upper.localeCompare(lower), 1)
+        assert.equal(
+            observeTerminalAssistant(
+                activeState(),
+                [
+                    assistant(upper, "stop", { created: AFTER_WRAP_MS }),
+                    assistant(lower, "stop", { created: AFTER_WRAP_MS }),
+                ],
+                noopLogger,
+            ).assistantId,
+            lower,
+        )
+    })
+
+    it("falls back to raw id when either timestamp is missing or non-finite", () => {
+        // Matches OpenCode's comparator exactly: no finite pair, no chronological claim.
+        // `time: {}` covers the missing case; NaN covers the case a `typeof` guard alone misses.
+        const missing = { info: { id: PRE_WRAP_ID, role: "assistant", time: {} }, parts: [] } as any
+        const notFinite = {
+            info: { id: POST_WRAP_ID, role: "assistant", time: { created: Number.NaN } },
+            parts: [],
+        } as any
+
+        assert.equal(
+            observeTerminalAssistant(activeState(), [missing, notFinite], noopLogger).assistantId,
+            PRE_WRAP_ID,
+        )
+        assert.equal(
+            observeTerminalAssistant(
+                activeState(),
+                [notFinite, assistant(PRE_WRAP_ID, "stop", { created: AFTER_WRAP_MS })],
+                noopLogger,
+            ).assistantId,
+            PRE_WRAP_ID,
+        )
+    })
+
+    it("observes the post-wrap assistant exactly once and never re-arms on the stale pre-wrap id", () => {
+        const state = activeState()
+        const messages = [
+            assistant(PRE_WRAP_ID, "stop", { created: BEFORE_WRAP_MS }),
+            assistant(POST_WRAP_ID, "stop", { created: AFTER_WRAP_MS }),
+        ]
+
+        const first = observeTerminalAssistant(state, messages, noopLogger)
+        assert.equal(first.observed, true)
+        assert.equal(first.assistantId, POST_WRAP_ID)
+        assert.equal(state.turnBoundaryGeneration, 7)
+
+        state.turnBoundaryExit = false
+        state.turnBoundaryGeneration = null
+        const duplicate = observeTerminalAssistant(state, messages, noopLogger)
+        assert.equal(duplicate.observed, false)
+        assert.equal(duplicate.assistantId, POST_WRAP_ID)
+        assert.equal(duplicate.grade, null)
+        assert.equal(state.lastObservedTerminalAssistantId, POST_WRAP_ID)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+
+        // A genuinely newer post-wrap assistant is still observed after the duplicate.
+        const next = observeTerminalAssistant(
+            state,
+            [...messages, assistant(POST_WRAP_LATER_ID, "stop", { created: AFTER_WRAP_MS + 1000 })],
+            noopLogger,
+        )
+        assert.equal(next.observed, true)
+        assert.equal(next.assistantId, POST_WRAP_LATER_ID)
+        assert.equal(state.turnBoundaryExit, true)
     })
 })
