@@ -39,7 +39,7 @@ import {
     prepareStagedQueue,
     type ApplyStagedQueueResult,
 } from "./state/staged-queue"
-import { bindPreparedQueue, resolveRequestTailBoundary } from "./state/bind"
+import { bindPreparedQueue, COMMIT_BOUNDARY_UNRESOLVED, resolveRequestTailBoundary } from "./state/bind"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary } from "./state/phase-lifecycle"
@@ -291,7 +291,9 @@ export function applyQueueOnOverflowPreflight(
     // §15 step 7's, which owns overflow's bound effects and withholding.
     const commitBoundary = resolveRequestTailBoundary(messages)
     if (!commitBoundary) {
-        logger.warn("No provable request-tail boundary; applying the queue without journal records", {
+        logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
+            path: "overflow-preflight",
+            reason: "no provable raw request-tail sequence (CB-4)",
             opCount: prepared.ops.length,
         })
     }

@@ -71,6 +71,19 @@ function msgs(total: number, opts: { created?: number; id?: string; reasoning?: 
     return [{ info, parts: [] }]
 }
 
+/**
+ * A user-only conversation: no assistant, therefore no tokenized reading, which is PA-3's
+ * conservative-unknown branch.
+ *
+ * Returns `any[]` for the same reason `msgs()` above does — these fixtures are deliberately
+ * looser than the SDK's `Message` union (no `sessionID`/`time`/`agent`/`model`), because the
+ * accounting scan reads only `info.role` and `info.tokens` and the pinned suites have always
+ * built them that way.
+ */
+function userOnlyMsgs(): any[] {
+    return [{ info: { id: "u1", role: "user" }, parts: [] }]
+}
+
 function reconcile(state: any, config: any = cfg(), messages: any[] = msgs(500_000), isNewTurn = false) {
     return computeReconciliation({ state, config, policy: policyOf(state), messages, isNewTurn })
 }
@@ -416,7 +429,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             state,
             config: cfg(),
             policy: policyOf(state),
-            messages: [{ info: { id: "u1", role: "user" }, parts: [] }],
+            messages: userOnlyMsgs(),
             isNewTurn: false,
         })
 
@@ -426,7 +439,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             growthCharge: 0,
         })
 
-        updateContextUsage(state, cfg(), noopLogger, [{ info: { id: "u1", role: "user" }, parts: [] }], false)
+        updateContextUsage(state, cfg(), noopLogger, userOnlyMsgs(), false)
         const changed = changedFields(before, snapshotFields(state))
         assert.deepEqual(
             changed,

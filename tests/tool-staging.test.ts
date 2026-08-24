@@ -156,7 +156,12 @@ async function runPrune(state: any, messages: any[], config = makeConfig(), ref 
     const client = makeClient(messages, capture)
     const result = await executePruneOperation(
         context(state, client, config),
-        { sessionID: null as any },
+        // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" },
         [ref],
         "noise",
         "Prune",
@@ -172,7 +177,12 @@ async function runRegisteredPrune(
 ) {
     const capture = { prompts: [] as string[] }
     const tool = createPruneTool(context(state, makeClient(messages, capture), config)) as any
-    const result = await tool.execute(args, { sessionID: null as any })
+    const result = await tool.execute(args, // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" })
     return { result, capture }
 }
 
@@ -187,7 +197,12 @@ async function runDistill(
     const tool = createDistillTool(context(state, client, config)) as any
     const result = await tool.execute(
         { targets: [{ id: ref, distillation: "short core" }] },
-        { sessionID: null as any },
+        // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" },
     )
     return { result, capture }
 }
@@ -216,7 +231,12 @@ async function runExecute(state: any, messages: any[], config = makeConfig()) {
     const capture = { prompts: [] as string[] }
     const client = makeClient(messages, capture)
     const tool = createExecuteTool(context(state, client, config)) as any
-    const result = await tool.execute({}, { sessionID: null as any })
+    const result = await tool.execute({}, // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" })
     return { result, capture }
 }
 
@@ -304,7 +324,12 @@ describe("prune tool staging", () => {
             () =>
                 executePruneOperation(
                     context(state, makeClient(messages, { prompts: [] }), config),
-                    { sessionID: null as any },
+                    // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" },
                     [],
                     "noise",
                     "Prune",
@@ -406,13 +431,23 @@ describe("extract-distill tool staging", () => {
 
         const invalid = await tool.execute(
             { targets: [{ id: "missing-ref", distillation: "short" }] },
-            { sessionID: null as any },
+            // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" },
         )
         assert.match(invalid, /Extract-distill failed for all targets:/)
         assert.equal(state.stagedOps.length, 0)
 
         await assert.rejects(
-            () => tool.execute({ targets: [] }, { sessionID: null as any }),
+            () => tool.execute({ targets: [] }, // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" }),
             /Missing targets/,
         )
 
@@ -838,7 +873,12 @@ describe("CP-042 observable retry state", () => {
         ) as any
         const allResult = await allTool.execute(
             { targets: [{ id: "msg9999-badref", distillation: "x" }] },
-            { sessionID: null as any },
+            // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" },
         )
         assert.match(allResult, /failed for all targets/)
         assert.equal(allFailed.turnHasUnresolvedManagementRetry, true)
@@ -856,7 +896,12 @@ describe("CP-042 observable retry state", () => {
                     { id: "msg9999-badref", distillation: "x" },
                 ],
             },
-            { sessionID: null as any },
+            // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" },
         )
         assert.match(mixedResult, /Failed:/)
         assert.equal(mixed.stagedOps.length, 1)
@@ -894,7 +939,12 @@ describe("CP-042 observable retry state", () => {
         const execute = createExecuteTool(context(state, client, makeConfig())) as any
 
         await assert.rejects(
-            () => execute.execute({}, { sessionID: null as any }),
+            () => execute.execute({}, // `messageID` is required since staging began resolving its own §2.14 authored
+        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+        // faithful value here: no message resolves, so the scan returns null and the intent
+        // carries no authored key — legitimate under Strain-1, which makes the key optional
+        // at the intent and required only at bind.
+        { sessionID: null as any, messageID: "" }),
             /fetch failed/,
         )
         assert.equal(state.managementActivityGeneration, 1, "stage only; replay was never attempted")

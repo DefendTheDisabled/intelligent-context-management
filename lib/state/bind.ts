@@ -90,6 +90,26 @@ export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
 }
 
 /**
+ * The ONE log signature for a degraded commit — a queue applied while no commit boundary
+ * could be resolved, so it carries no journal records.
+ *
+ * Single-homed and byte-identical at both commit paths on purpose. This is the observable a
+ * field diagnosis or an audit greps for, and the condition is rare by construction, so two
+ * near-identical hand-written strings would be two things to discover instead of one. The
+ * emitting path travels in the `path` FIELD rather than folded into the message, which keeps
+ * the signature constant across both callers.
+ *
+ * Where it surfaces: WARN in the ICM debug log (`logger.ts` `warn` at :235-238 → `write` at
+ * :199-223, gated by the logger's `enabled` flag, i.e. `debug: true` in `icm.jsonc`).
+ * Deliberately NOT in the agent-visible result text — the queue applied exactly as the agent
+ * asked, and the only consequence, that these compressions are legacy-grade and therefore not
+ * exact-undoable, is one the agent has no available action against. Surfacing it there would
+ * spend the agent's attention on something it cannot act on.
+ */
+export const COMMIT_BOUNDARY_UNRESOLVED =
+    "Commit boundary unresolved — queue applied without journal records"
+
+/**
  * The address-only active view `compileQueue` needs at commit time.
  *
  * The compiler asks the table exactly one question — `parentOf(callID)`, to map a preserve
@@ -363,6 +383,8 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     const inducedRevisions: Array<{ callID: string; authoredKey: AuthoredMutationKey }> = []
     let boundSummaryTokenTotal = 0
     let placeholderSummaryTokenTotal = 0
+    /** seq → the compress summary's token count as COMMITTED (real ID), for the per-intent rebuild. */
+    const boundSummaryTokensBySeq = new Map<number, number>()
 
     for (const draft of compressDrafts) {
         const seq = seqByKey.get(authoredKeyId(draft.authoredKey))
@@ -425,7 +447,15 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
 
         const marginal = [...omitted].filter((messageId) => !preCommitOmitted.has(messageId))
 
-        boundSummaryTokenTotal += countSummaryTokens(storedSummary)
+        // §6.1 "Real-ID effects are authoritative". The staged estimate valued this summary
+        // through `PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE` (999999, `compress.ts:35`);
+        // the committed bytes carry the real ID. Recorded PER INTENT, not only as a running
+        // total, because the execute result renders per-operation line items: a corrected
+        // grand total sitting over placeholder-valued lines would be internally inconsistent
+        // in exactly the surface the agent reads.
+        const boundSummaryTokens = countSummaryTokens(storedSummary)
+        boundSummaryTokensBySeq.set(seq, boundSummaryTokens)
+        boundSummaryTokenTotal += boundSummaryTokens
         placeholderSummaryTokenTotal +=
             op?.tool === "compress" ? (op.newSummaryTokens ?? 0) : 0
 
@@ -484,12 +514,31 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // (999999, `compress.ts:35`); the committed bytes carry the real ID, so the correction
     // is the difference between the two renderings and it is applied ONCE, to the plan's
     // signed total.
+    // Each compress's signed delta shifts by exactly −(boundAfter − placeholderAfter), so the
+    // whole-batch correction is the difference between the two renderings, applied once.
     const summaryCorrection = boundSummaryTokenTotal - placeholderSummaryTokenTotal
     const finalSignedDelta = plan.ordinaryEffects.finalSignedDelta - summaryCorrection
-    const nonnegativeManagedCredit = Math.max(
-        0,
-        plan.ordinaryEffects.nonnegativeManagedCredit - summaryCorrection,
-    )
+
+    // Per-intent is REBUILT rather than corrected in aggregate. A compress intent's `after`
+    // IS the summary it leaves behind, so the committed bytes replace the placeholder
+    // valuation and the credit follows from them; every other intent passes through
+    // untouched, which is what preserves the compiler's `subsumed` zero-credit rule (§6.2 —
+    // a swallowed output must not be counted twice). `nonnegativeManagedCredit` is then the
+    // sum of the rebuilt credits rather than an aggregate subtraction: summing what the
+    // line items actually say cannot drift from them.
+    const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
+    let nonnegativeManagedCredit = 0
+    for (const [seqKey, entry] of Object.entries(plan.ordinaryEffects.perIntent)) {
+        const boundAfter = boundSummaryTokensBySeq.get(Number(seqKey))
+        if (boundAfter === undefined) {
+            ordinaryPerIntent[seqKey] = entry
+            nonnegativeManagedCredit += entry.credit
+            continue
+        }
+        const credit = Math.max(0, entry.before - boundAfter)
+        ordinaryPerIntent[seqKey] = { before: entry.before, after: boundAfter, credit }
+        nonnegativeManagedCredit += credit
+    }
 
     const ordinaryEffects: OrdinaryCurrencyEffects = {
         ...plan.ordinaryEffects,
@@ -497,6 +546,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         finalSignedDelta,
         baselineDelta: finalSignedDelta,
         nonnegativeManagedCredit,
+        perIntent: ordinaryPerIntent,
     }
 
     // Pre/post-reading attribution is a BIND-time property (§6.1): it depends on the exact

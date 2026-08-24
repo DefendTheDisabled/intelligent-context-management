@@ -9,7 +9,7 @@ import {
     resolveAuthoredKey,
 } from "../state/staged-queue"
 import type { BoundCommit } from "../state/bind"
-import { bindPreparedQueue, toolCallBoundaryFromKey } from "../state/bind"
+import { bindPreparedQueue, COMMIT_BOUNDARY_UNRESOLVED, toolCallBoundaryFromKey } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { countTokens } from "../token-utils"
 import { saveSessionState } from "../state/persistence"
@@ -107,11 +107,11 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             // outright is an agent-facing behavioural change this sub-wave
                             // does not own. Recorded for a later increment to close with a
                             // dedicated test.
-                            logger.warn(
-                                "No unique execute-management part resolved; applying the queue " +
-                                    "without journal records (CB-3 fail-closed on the boundary)",
-                                { messageId: toolCtx.messageID },
-                            )
+                            logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
+                                path: "execute-management",
+                                reason: "no unique execute-management part in the authoring message (CB-3)",
+                                messageId: toolCtx.messageID,
+                            })
                         }
                         const bound = authoredKey
                             ? bindPreparedQueue({
@@ -163,7 +163,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         }
                     },
                     install: ({ prepared, bound, now }) => {
-                        const applied = installStagedQueue(state, prepared, bound)
+                        const applied = withBoundEffects(
+                            installStagedQueue(state, prepared, bound),
+                            bound,
+                        )
                         logQueueExecuted(logger, applied)
                         // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
                         // queue application path that records a successful management-tool result
@@ -224,6 +227,47 @@ export class QueuePersistFailedError extends Error {
 }
 
 /**
+ * §6.1 "Real-ID effects are authoritative … never the placeholder estimate."
+ *
+ * Execute result text, stats, the sticky baseline and overflow re-projection must consume
+ * the BOUND effects. The staged estimate values every compress summary through
+ * `PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE` (999999, `compress.ts:35`) while the
+ * committed bytes carry the real block ID, so reporting the prepared candidate's numbers
+ * would report a total the commit did not produce.
+ *
+ * Only COMPRESS line items are rewritten, and that scope is deliberate rather than
+ * cautious: compress is the only intent whose valuation bind recomputed. For a compress,
+ * `before − after` is `plannedDelta`'s own definition (`liveRemoved − newSummaryTokens`), so
+ * the rewrite is exact. Applying the same arithmetic to a prune would NOT be — its `before`
+ * is `max(0, plannedDelta)`, which discards the sign of a growth-heavy operation.
+ *
+ * Falls through unchanged when nothing was bound: the degrade path (no resolvable commit
+ * boundary) has no bound effects, and the prepared candidate's numbers remain the truthful
+ * account of what was applied.
+ */
+export function withBoundEffects(
+    applied: ApplyStagedQueueResult,
+    bound: BoundCommit | null,
+): ApplyStagedQueueResult {
+    if (!bound) return applied
+    const perIntent = bound.ordinaryEffects.perIntent
+    return {
+        ...applied,
+        totalDelta: bound.ordinaryEffects.finalSignedDelta,
+        perOpSummaries: applied.perOpSummaries.map((summary) => {
+            if (summary.tool !== "compress") return summary
+            const entry = perIntent[String(summary.seq)]
+            if (!entry) return summary
+            return {
+                ...summary,
+                afterTokens: entry.after,
+                plannedDelta: entry.before - entry.after,
+            }
+        }),
+    }
+}
+
+/**
  * §6.1's `candidateState`: what live state WILL be once this queue installs.
  *
  * Faithfulness is STRUCTURAL, not remembered. Rather than enumerate the fields install
@@ -271,7 +315,12 @@ export function projectPostInstallState(
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
     }
 
-    const applied = installStagedQueue(projected, prepared, bound)
+    // Routed through the SAME bound effects the live install uses. The projection exists to
+    // produce faithful persistable bytes, so a baseline armed here from the placeholder
+    // estimate while live state armed from the bound total would persist a sticky baseline
+    // that disagrees with the session it models — the exact class of divergence
+    // persist-before-install exists to prevent.
+    const applied = withBoundEffects(installStagedQueue(projected, prepared, bound), bound)
     projected.lastManagementSucceeded = true
     projected.contextAwareness.lastManagementTimestamp = now
     armCumulativeBaseline(projected, config, messages, applied.totalDelta)

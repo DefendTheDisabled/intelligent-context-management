@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
+import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { flushPendingPersistence, markPersistPending } from "../lib/state/persistence.js"
 import type { SessionState } from "../lib/state/types.js"
 
@@ -121,6 +122,110 @@ describe("§9 rule 7: the overflow preflight gates auto-apply on persistence hea
         assert.equal(applied?.opCount, 1)
         assert.equal(state.stagedOps.length, 0, "the queue was consumed")
         assert.equal(state.manage.toolIds.has("c1"), true, "and it reached live state")
+    })
+})
+
+describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact records", () => {
+    // Both-path binding is hollow if the autonomous path routinely degrades. The degrade
+    // branch (no resolvable commit boundary → apply without journal records) is a bounded
+    // deviation for a rare condition; if the normal overflow case took it, exact undo would
+    // be silently absent on precisely the path least under the agent's control.
+    //
+    // This fixture is the production shape: a staged intent carrying its §2.14 authored key
+    // (staging handlers resolve one via `resolveAuthoredKey`), and a newest raw message whose
+    // parts all carry ids, so CB-4's tail sequence is provable.
+
+    const AUTHORED_KEY = {
+        messageOrdinal: 1,
+        messageCreatedAt: 200,
+        messageId: "a1",
+        partIndex: 1,
+        partId: "prt_cmp",
+        callId: "call_cmp",
+    }
+
+    function messagesWithProvableTail(): any[] {
+        const msgs = messages()
+        msgs[1].parts = [
+            { type: "step-finish", id: "sf1" },
+            {
+                type: "tool",
+                id: "prt_cmp",
+                tool: "compress",
+                callID: "call_cmp",
+                state: { status: "completed", output: "ok" },
+            },
+        ]
+        return msgs
+    }
+
+    function seededWithCompress(): SessionState {
+        const state = seededWithQueue()
+        state.stagedOps = []
+        state.stagedPrimaryTargets = new Set()
+        stageOperation(state, {
+            tool: "compress",
+            plannedDelta: 400,
+            origins: new Map(),
+            authoredKey: AUTHORED_KEY,
+            anchorMessageId: "u1",
+            expandedSummary: "SUMMARY BODY",
+            consumedBlockIds: [],
+            manageableToolIds: [],
+            manageableMessageIds: ["u1"],
+            preserveCallIds: [],
+            newSummaryTokens: 20,
+            liveRemoved: 420,
+        } as any)
+        return state
+    }
+
+    it("produces an exact-compress record bound to a request-tail commit", () => {
+        const state = seededWithCompress()
+        const { logger, warnings } = capturingLogger()
+
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messagesWithProvableTail(),
+        )
+
+        assert.notEqual(applied, null, "precondition: the routine path auto-applied")
+        assert.equal(
+            warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED).length,
+            0,
+            "the routine overflow case must NOT take the degrade branch",
+        )
+        assert.equal(state.compressJournal.length, 1, "one record for one compress")
+        const record = state.compressJournal[0]
+        assert.equal(record.kind, "exact-compress", "exact, not legacy-grade")
+        assert.equal(
+            record.commit.kind,
+            "request-tail",
+            "CB-4 — overflow's own boundary, not the execute path's tool-call boundary",
+        )
+        assert.equal(record.createdBlockId, 1)
+    })
+
+    it("NEGATIVE CONTROL: an unprovable tail degrades, proving the assertion above discriminates", () => {
+        // Same inputs, except the newest message carries a part with no id — so the ordered
+        // part sequence CB-4 fingerprints cannot be proven. Without this control, the test
+        // above could pass on a build where the degrade branch is simply unreachable.
+        const state = seededWithCompress()
+        const { logger, warnings } = capturingLogger()
+        const msgs = messagesWithProvableTail()
+        msgs[1].parts.push({ type: "text", text: "no id here" })
+
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, msgs)
+
+        assert.notEqual(applied, null, "the queue still applies — degrade, not refuse")
+        assert.equal(
+            warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED).length,
+            1,
+            "and it says so, once, under the single-homed signature",
+        )
+        assert.equal(state.compressJournal.length, 0, "no records committed without a boundary")
     })
 })
 
