@@ -503,6 +503,11 @@ function buildStagedEstimateState(state: SessionState): SessionState {
         toolIds: new Set(state.manage.toolIds),
         messageIds: new Set(state.manage.messageIds),
         origins: new Map(state.manage.origins),
+        // Speculative valuation must see the SAME output representations the real path
+        // would, so it carries the live journal rather than an empty one. Shallow-copied:
+        // this builder layers staged ops onto its clone, and a future edit that appended a
+        // revision here must not write through to live state.
+        revisions: { ...state.manage.revisions },
     }
     const extractDistillReplacements = new Map(state.extractDistillReplacements)
 

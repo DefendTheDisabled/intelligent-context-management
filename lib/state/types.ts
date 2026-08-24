@@ -80,6 +80,16 @@ export interface Manage {
     toolIds: Set<string>
     messageIds: Set<string>
     origins: Map<string, ManageOrigin>
+    /**
+     * §2.3's append-only per-call output journal — the v4 authority for "what form does
+     * this output have now?". `toolIds` and `extractDistillReplacements` become
+     * process-local DERIVED CACHES of this journal (§2.3), not independent authority.
+     *
+     * Placement follows §2.3's own annotation on `ToolRevisionJournal`
+     * (`// state.manage.revisions`): it is a management record store, so it belongs beside
+     * the other three rather than at the top level.
+     */
+    revisions: ToolRevisionJournal
 }
 
 export type StagedManagementTool = "prune" | "extract-distill" | "compress"
@@ -239,7 +249,25 @@ export interface SessionState {
     /** Cached model ID from chat.message hook — used for per-model mode overrides */
     modelId: string | undefined
     manage: Manage
+    /**
+     * PROCESS-LOCAL DERIVED CACHE of `compressJournal` replay (§2.15 CJ-1), not authority.
+     * Retained because every current renderer/valuation consumer reads it; 1c's
+     * `legacyRecordsFromV3` bridges v3 state into replay until migration lands.
+     */
     compressSummaries: CompressSummary[]
+    /**
+     * §2.15's sibling append-only compression journal. Together with `manage.revisions` it
+     * forms the one management-commit history that undoes atomically per commit (CJ-3).
+     */
+    compressJournal: CompressJournal
+    /**
+     * CJ-2 block-ID high-water. Allocation is `nextCompressBlockId++` in authored order —
+     * NEVER `max(active)+1`, which reuses an ID after undo. Validated integer in
+     * `[1, Number.MAX_SAFE_INTEGER]`.
+     */
+    nextCompressBlockId: number
+    /** CJ-8 legacy floor: v3 `manage.messageIds` seeded once, always unioned into the derived omit set. */
+    legacyCompressedMessageIds: string[]
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>
     toolIdList: string[]
@@ -254,6 +282,15 @@ export interface SessionState {
     extractDistillReplacements: Map<string, string>
     /** Ordered management-operation queue. Process-local / phase-local; NOT persisted. */
     stagedOps: StagedOperation[]
+    /**
+     * §6.1's stored compile result for the current staged queue. Process-local per QF-3
+     * (the queue is already lost on restart, so a persisted plan could only be stale).
+     *
+     * The `{valid:true, empty:true}` variant is the RESTING/CLOSED state, not an absence:
+     * CQ-10 makes it the value stored after ANY queue mutation whose resulting intent set
+     * is empty, so no consumer can read stale effects from a closed phase.
+     */
+    composedPlan: QueueCompileResult
     /** Prune + extract-distill target callIDs already staged. Process-local / phase-local;
      *  NOT persisted. Compress range members are deliberately excluded. */
     stagedPrimaryTargets: Set<string>

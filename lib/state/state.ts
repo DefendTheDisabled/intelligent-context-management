@@ -54,8 +54,14 @@ export function createSessionState(): SessionState {
             toolIds: new Set<string>(),
             messageIds: new Set<string>(),
             origins: new Map(),
+            revisions: {},
         },
         compressSummaries: [],
+        compressJournal: [],
+        // CJ-2: first allocatable block ID. A genuinely new unrelated session starts fresh;
+        // a fork copies the source high-water unchanged.
+        nextCompressBlockId: 1,
+        legacyCompressedMessageIds: [],
         stats: {
             manageTokenCounter: 0,
             totalManageTokens: 0,
@@ -66,6 +72,8 @@ export function createSessionState(): SessionState {
         manageableIdMapFrozen: false,
         extractDistillReplacements: new Map<string, string>(),
         stagedOps: [],
+        // CQ-10: the resting/closed value, never an absence.
+        composedPlan: { valid: true, empty: true, displaySummaries: [] },
         stagedPrimaryTargets: new Set<string>(),
         executeCompletedPendingExit: false,
         messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
@@ -161,8 +169,16 @@ export function resetSessionState(state: SessionState): void {
         toolIds: new Set<string>(),
         messageIds: new Set<string>(),
         origins: new Map(),
+        revisions: {},
     }
     state.compressSummaries = []
+    state.compressJournal = []
+    state.legacyCompressedMessageIds = []
+    // A genuinely new unrelated session starts fresh (CJ-2). This is whole-state reset for a
+    // NEW session — not `icm-cmd reset` and not compaction retirement, both of which must
+    // preserve the high-water.
+    state.nextCompressBlockId = 1
+    state.composedPlan = { valid: true, empty: true, displaySummaries: [] }
     state.stats = {
         manageTokenCounter: 0,
         totalManageTokens: 0,
@@ -310,6 +326,13 @@ export async function restoreFromPersistence(
             string,
             ManageOrigin
         >,
+        // PRE-MIGRATION BOUNDARY. `PERSISTED_VERSION` is still 3, so the sidecar carries no
+        // v4 journal to restore and this is empty by construction, not by loss. Until the
+        // v3→v4 migration (§15 step 8) lands, compression replay continues to reach v3 state
+        // through 1c's `legacyRecordsFromV3(state.compressSummaries)` bridge (CJ-8), and
+        // `manage.toolIds`/`extractDistillReplacements` remain the restored authority rather
+        // than caches derived from `revisions`.
+        revisions: {},
     }
     state.compressSummaries = persisted.compressSummaries || []
     // DD-2/B1: rebuild extract-distill replacements (presence-guarded; absent → empty Map,
