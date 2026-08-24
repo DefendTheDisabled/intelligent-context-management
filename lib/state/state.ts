@@ -124,6 +124,7 @@ export function createSessionState(): SessionState {
         overflowWithheldCallIds: new Set<string>(),
         overflowWithheldOutputs: new Map(),
         overflowEventThisStep: false,
+        overflowBoundEffects: { fullProjectionRequired: false, growthCharge: 0 },
         overflowQueueAppliedThisStep: undefined,
         lastOverflowProjection: undefined,
         compactionMisconfigWarned: false,
@@ -231,6 +232,7 @@ export function resetSessionState(state: SessionState): void {
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
     state.overflowEventThisStep = false
+    state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 }
     state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
     state.compactionMisconfigWarned = false

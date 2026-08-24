@@ -1,4 +1,5 @@
 import type {
+    ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
     ModelLimitIdentity,
     OverflowWarning,
@@ -18,7 +19,11 @@ import { syncToolCache } from "./state/tool-cache"
 import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
 import { projectOverflow } from "./messages/overflow-protection"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
-import { syncToolOrigins } from "./messages/sync"
+import {
+    computeReconciliation,
+    syncToolOrigins,
+    type ReconciliationDiagnostics,
+} from "./messages/sync"
 import { checkSession, setContextCount } from "./state"
 import { renderSystemPrompt, renderResetPrompt } from "./prompts"
 import { handleStatsCommand } from "./commands/stats"
@@ -309,6 +314,9 @@ export function updateContextUsage(
     messages: WithParts[],
     isNewTurn: boolean,
 ): void {
+    // --- guards / preconditions (CP-038 §2.8 PA-1: these STAY here) --------
+    // `ensureEnrolledContextAwarenessPolicy` has an ensure side-effect, so it cannot move
+    // into the pure producer.
     if (!config.contextAwareness.enabled) {
         return
     }
@@ -324,488 +332,237 @@ export function updateContextUsage(
     )
     if (!enrolledPolicy) return
 
-    // Find the last assistant message with token data
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i]
-        if (msg.info.role !== "assistant") continue
+    // --- producer (PURE) ---------------------------------------------------
+    const outcome = computeReconciliation({
+        state,
+        config,
+        policy: enrolledPolicy,
+        messages,
+        isNewTurn,
+    })
 
-        const assistantInfo = msg.info as any
-        // Widened predicate (§2.6): select the last assistant with a genuine tokenized reading —
-        // output > 0 OR reasoning > 0. MUST NOT use input > 0 (Anthropic's input excludes cached
-        // tokens and can be 0 with efficient caching). A completed reasoning-only step (stored
-        // output = outputTokens − reasoning = 0, reasoning > 0) is a valid omitted-reasoning source
-        // and must not be skipped.
-        if (hasTokenizedAssistantUsage(assistantInfo.tokens)) {
-            const inputTokens = assistantInfo.tokens?.input ?? 0
-            const cacheRead = assistantInfo.tokens?.cache?.read ?? 0
-            const cacheWrite = assistantInfo.tokens?.cache?.write ?? 0
-            const outputTokens = assistantInfo.tokens?.output ?? 0
-            const reasoning = assistantInfo.tokens?.reasoning ?? 0
-            // count is the reasoning-EXCLUSIVE base D (§2.1). opencode's stored tokens.output is
-            // already reasoning-exclusive (getUsage subtracts reasoning; PR #21047), so D matches
-            // the TUI + thresholds. The exact reasoning is captured in overflowReasoningCarry below
-            // and added back ONLY in the overflow projection — never here.
-            let count = inputTokens + cacheRead + cacheWrite + outputTokens
+    // §9.3/§9.4 bound effects are carried on BOTH branches — the conservative-unknown
+    // branch is precisely the one overflow must full-project from. Written before the
+    // early return so the transient self-resets every accounting step.
+    state.overflowBoundEffects = outcome.readingUsable
+        ? { ...outcome.transition.overflow }
+        : { ...outcome.overflow }
 
-            // Capture previous token count for accumulation delta (before writeback guard)
-            const previousTokenCount = state.contextAwareness.lastTokenCount
-
-            // Dual-denominator system:
-            // displayPct uses the display ceiling (limit.input || contextLimit; matches TUI,
-            //   shown to model) — input-limited models (codex/GPT-5.x) divide by the input window
-            // thresholdPct uses usableCapacity (internal, for threshold comparisons)
-            const contextLimit = state.modelContextLimit
-            let displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
-            const usable = state.contextAwareness.usableCapacity ?? contextLimit
-            let thresholdPct = Math.round((count / usable) * 100)
-            // Surface 7 (tripwire): the RAW scan thresholdPct, captured before the baseline branch
-            // may overwrite thresholdPct with the effective value. Observability only.
-            const rawThresholdPct = thresholdPct
-
-            // === POST-MANAGEMENT STICKY BASELINE RESOLUTION (CP-ICM-sticky-baseline-accounting) ===
-            // Replaces the one-shot lastStepHadManagementTool writeback guard. While a baseline
-            // is active, a backward-scan reading sourced from the anchor message or older is
-            // provably stale → HOLD the post-op estimate; a strictly-post-anchor reading is
-            // genuine → RELEASE and adopt it (higher OR lower — R1). Here `count` is the raw scan
-            // total (the candidate rawReading) and `msg` is the selected scan message.
-            // (lastStepHadManagementTool is RETAINED for the sunset/inject — only its count-
-            // substitution role is superseded here.)
-            const baseline = state.contextAwareness.postManagementBaseline
-            let ranCleanTotal = false
-            if (baseline && baseline.active) {
-                const growth = estimatePostAnchorGrowth(state, messages, baseline)
-                const resolved = resolvePostManagementUsage({
-                    baseline,
-                    scanMsgId: msg.info.id,
-                    scanMsgCreatedAt: msg.info.time.created,
-                    rawReading: count,
-                    growth,
-                    isNewTurn,
-                    maxRealMessageCreatedAt: maxRealMessageCreatedAt(messages),
-                })
-                count = resolved.effectiveCount
-                // Recompute both pcts from the effective count using the SAME denominators as the
-                // clean-step path (displayPct ÷ getDisplayCeiling, thresholdPct ÷ usable) so a
-                // held/reconciled step can never flip denominators.
-                displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
-                thresholdPct = Math.round((count / usable) * 100)
-                setContextCount(state, {
-                    count,
-                    usagePct: displayPct,
-                    provenance: resolved.released ? "measured" : "derived",
-                })
-                state.contextAwareness.postManagementBaseline = resolved.newBaseline
-                // CP-ICM-reasoning-token-overflow-accounting (§2.3): update the overflow carry with
-                // provenance. RELEASE adopts the strictly-post-anchor scan message as a genuine
-                // clean total, so the carry becomes THAT message's own reasoning (= `reasoning`).
-                // HOLD/RECONCILE keeps the base missing BOTH R_prev (the baseline's source reading)
-                // AND R_anchor (the management anchor's own reasoning), so carry = R_prev (the
-                // baseline's carry, read `?? 0` defensively for a legacy/unpopulated baseline — M2c)
-                // + the anchor's reasoning looked up BY ID (correct even after an R2 reconcile
-                // advances anchorCreatedAt while retaining anchorMessageId). R2 passes the carry
-                // through unchanged — post-anchor growth folds into baselineCount; the carry stays
-                // disjoint.
-                if (resolved.released) {
-                    state.contextAwareness.overflowReasoningCarry = reasoning
-                } else {
-                    state.contextAwareness.overflowReasoningCarry =
-                        (baseline.overflowReasoningCarry ?? 0) +
-                        getAssistantReasoningTokens(messages, baseline.anchorMessageId)
-                }
-                if (resolved.reconciled && resolved.newBaseline) {
-                    // R2: refresh the paired display % on the rolled-forward baseline (the pure
-                    // resolve cannot compute getDisplayCeiling) and persist the new anchor/count.
-                    resolved.newBaseline.baselineUsagePct = displayPct
-                    markPersistPending(state, "baseline-turn-end-reconcile")
-                } else if (resolved.released) {
-                    // Baseline cleared — flush the clear so a resume does not rehydrate a stale one.
-                    markPersistPending(state, "baseline-released")
-                }
-                if (resolved.released) {
-                    // Adopted a genuine post-anchor API total → treat as a clean total below.
-                    ranCleanTotal = true
-                }
-                logger.debug("Post-management baseline", {
-                    held: resolved.held,
-                    released: resolved.released,
-                    reconciled: resolved.reconciled,
-                    growth,
-                    count,
-                    displayPct,
-                    thresholdPct,
-                })
-            } else {
-                // No active baseline — normal clean path (identical to the prior else branch).
-                setContextCount(state, {
-                    count,
-                    usagePct: displayPct,
-                    provenance: "measured",
-                })
-                // CP-ICM-reasoning-token-overflow-accounting (§2.2 clean path): the carry is the
-                // selected assistant's own reasoning — exactly the reasoning absent from D.
-                state.contextAwareness.overflowReasoningCarry = reasoning
-                ranCleanTotal = true
-            }
-
-            // === ACCUMULATION ANCHOR / RESUME DERIVE (CP-ICM-state-persistence DD-1/B5) ===
-            // Runs ONLY on a clean-total step (RELEASE or no-baseline) so `count` is the fresh
-            // API total (§8 / HIGH-2). On HELD/RECONCILED steps `count` is the estimate, so this
-            // is SKIPPED and accumulationNeedsDerive / accumulationAnchorNeedsReset stay pending
-            // until the first clean step (protects mode-optimize checkpoint accounting across a
-            // resume-mid-hold). Precedence: resume-derive > deferred re-anchor > session-start seed.
-            //
-            // Captured BEFORE the derive branch clears the flag: when the resume-derive runs it
-            // reconstructs the FULL `count - accumulationAnchor`, so the positive-delta block below
-            // must be skipped this step — otherwise a resume-mid-hold RELEASE whose genuine reading
-            // is HIGHER than the held estimate double-counts: (count - anchor) + (count - estimate).
-            // Scoped to the resume-derive case only (true iff accumulationNeedsDerive was set); the
-            // anchor-reset and session-start branches do not reconstruct the counter, so they keep
-            // the normal delta behavior.
-            const derivedThisStep = state.accumulationNeedsDerive
-            if (ranCleanTotal) {
-                if (state.accumulationNeedsDerive) {
-                    // First post-resume step: reconstruct the counter from the anchor.
-                    // restoreFromPersistence only sets this flag when the anchor was present,
-                    // so an absent anchor never reaches here (no max(0, count - undefined) → NaN).
-                    if (state.accumulationAnchor !== undefined) {
-                        state.accumulationCounter = Math.max(0, count - state.accumulationAnchor)
-                    }
-                    state.accumulationNeedsDerive = false
-                } else if (state.accumulationAnchorNeedsReset) {
-                    // One-step-deferred capture: a prior reset (inject.ts) or compaction
-                    // (utils.ts) zeroed the counter before `count` was in scope.
-                    state.accumulationAnchor = count
-                    state.accumulationAnchorNeedsReset = false
-                    markPersistPending(state, "accumulation-anchor-reset")
-                } else if (state.accumulationAnchor === undefined) {
-                    // Session-start seed: first valid count of a session that has not yet hit a
-                    // checkpoint/capacity zeroing — the one new once-per-session persist.
-                    state.accumulationAnchor = count
-                    markPersistPending(state, "accumulation-anchor-session-start")
-                }
-            }
-
-            // === ACCUMULATION COUNTER (§3.6) ===
-            // Track token deltas for assessment checkpoint trigger.
-            // Only positive deltas count — management-induced reductions don't reduce counter.
-            if (previousTokenCount !== null && !derivedThisStep) {
-                const delta = count - previousTokenCount
-                if (delta > 0) {
-                    state.accumulationCounter += delta
-                }
-            }
-
-            // === ASSESSMENT CHECKPOINT TRIGGER (§3.3) ===
-            // Fires when accumulation counter reaches the configured interval.
-            // mode-optimize: accumulationInterval.optimize (default 150000)
-            // mode-cyclic: accumulationInterval.cyclic (default 0 = disabled)
-            // Uses state.resolvedMode (runtime-resolved "auto") with enrolled-policy fallback.
-            // Defense-in-depth: resolve "auto" here using modelContextLimit (guaranteed
-            // non-zero by the gate at function entry). The system prompt handler SHOULD
-            // have resolved state.resolvedMode already, but if hook ordering or timing
-            // leaves it unresolved, "auto" would fall through to cyclic interval (0),
-            // permanently preventing checkpoints from firing — a deadlock.
-            let effectiveMode = state.resolvedMode ?? enrolledPolicy.configuredMode
-            if (effectiveMode === "auto") {
-                effectiveMode =
-                    state.modelContextLimit! >= config.contextAwareness.modeAutoThreshold
-                        ? "optimize"
-                        : "cyclic"
-            }
-            const accumulationInterval =
-                effectiveMode === "optimize"
-                    ? enrolledPolicy.accumulationInterval.optimize
-                    : enrolledPolicy.accumulationInterval.cyclic
-
-            // Pre-compute capacity-would-fire for §3.3 simultaneous trigger precedence
-            // and C2 fix (turn-boundary deferral). Computed early so checkpoint trigger
-            // can skip when capacity will take priority.
-            const managementPhaseThreshold = enrolledPolicy.thresholds.managementPhase
-            const wouldCapacityFire =
-                managementPhaseThreshold > 0 &&
-                thresholdPct >= managementPhaseThreshold &&
-                !state.contextAwareness.managementPhaseActive
-
-            if (
-                accumulationInterval > 0 &&
-                !state.contextAwareness.managementPhaseActive &&
-                !state.assessmentCheckpointActive &&
-                !isNewTurn && // C2 fix: defer checkpoint to next step at turn boundary
-                !wouldCapacityFire // M2 fix: capacity takes priority per §3.3
-            ) {
-                if (state.accumulationCounter >= accumulationInterval) {
-                    // Event-driven activation: first checkpoint activates ICM
-                    if (!state.contextAwareness.activated) {
-                        state.contextAwareness.activated = true
-                        logger.info("ICM activated — assessment checkpoint event")
-                    }
-                    state.assessmentCheckpointActive = true
-                    state.assessmentStepCounter = 0
-                    state.assessmentCompletePending = false
-                    state.checkpointEpoch++
-                    state.accumulationCounter = 0
-                    state.accumulationAnchor = count // DD-1/B5: re-anchor at the live zeroing
-                    state.initManagementUsedThisEpoch = false // Reset for new epoch (§3.6)
-                    logger.info("Assessment checkpoint fired", {
-                        epoch: state.checkpointEpoch,
-                        interval: accumulationInterval,
-                    })
-                    markPersistPending(state, "checkpoint-fire")
-                }
-            }
-
-            // === ASSESSMENT CLOSURE (§3.4) ===
-            // Assessment closes on: turn boundary, step limit, capacity threshold.
-            // Capacity threshold closure handled in the MANAGEMENT PHASE section below.
-            if (state.assessmentCheckpointActive) {
-                state.assessmentStepCounter++
-
-                if (isNewTurn) {
-                    state.assessmentCheckpointActive = false
-                    state.assessmentCompletePending = true
-                    logger.info("Assessment closed — turn boundary")
-                } else if (
-                    state.assessmentStepCounter >= config.contextAwareness.assessmentStepLimit
-                ) {
-                    state.assessmentCheckpointActive = false
-                    state.assessmentCompletePending = true
-                    logger.info("Assessment closed — step limit", {
-                        steps: state.assessmentStepCounter,
-                    })
-                }
-            }
-
-            // === ICM EVENT-DRIVEN ACTIVATION ===
-            // Activation fires when the first management-relevant event occurs:
-            // assessment checkpoint (accumulation-driven) or capacity threshold.
-            // Before activation, inject.ts returns early — no operational injection.
-            // After activation (one-way flip), all injection is gated by individual thresholds.
-
-            // === CRITICAL ACTIVE STATE ===
-            // Continuously tracks whether usage >= critical threshold
-            const criticalThreshold = enrolledPolicy.thresholds.critical
-            if (criticalThreshold > 0) {
-                state.contextAwareness.criticalActive = thresholdPct >= criticalThreshold
-            }
-
-            // === MANAGEMENT PHASE — CAPACITY THRESHOLD ENTRY + THREE-TIER EXIT ===
-            // Capacity thresholds apply to both modes (§2.4). Hysteresis and exit
-            // hierarchy are shared. mode-optimize also enters management via
-            // init-management CLI (handled in command handler).
-            // managementPhaseThreshold pre-computed above (for checkpoint guard)
-
-            // Entry-relative hard floor (§11)
-            const hardFloorTokens =
-                config.contextAwareness.hardFloor.enabled && !state.resetActive
-                    ? state.managementEntryTokenCount *
-                      config.contextAwareness.hardFloor.retentionPct
-                    : 0
-            const overManagementFloor = hardFloorTokens > 0 ? (hardFloorTokens / usable) * 100 : 0
-
-            if (managementPhaseThreshold > 0) {
-                // ENTRY: sticky — only set true when crossing UP through threshold
-                if (
-                    thresholdPct >= managementPhaseThreshold &&
-                    !state.contextAwareness.managementPhaseActive
-                ) {
-                    // §3.3: Capacity threshold overrides assessment checkpoint
-                    if (state.assessmentCheckpointActive) {
-                        state.assessmentCheckpointActive = false
-                        state.assessmentStepCounter = 0
-                        logger.info("Assessment closed — capacity threshold override")
-                    }
-                    // C3 fix: unconditionally clear pending assessment notice.
-                    // Turn-boundary closure may have set this before capacity entry runs.
-                    state.assessmentCompletePending = false
-
-                    // Event-driven activation: capacity threshold activates ICM
-                    if (!state.contextAwareness.activated) {
-                        state.contextAwareness.activated = true
-                        logger.info("ICM activated — capacity threshold event")
-                    }
-                    state.contextAwareness.managementPhaseActive = true
-                    state.managementEntryTokenCount = count
-                    state.phaseReason = "capacity-threshold"
-                    // H6: cycle count increments at exit, not entry (§3.6)
-                    // Reset accumulation counter on capacity-triggered management (§3.6)
-                    state.accumulationCounter = 0
-                    state.accumulationAnchor = count // DD-1/B5: re-anchor at the live zeroing
-                    state.initManagementUsedThisEpoch = false
-                    logger.info("Management cycle entered", {
-                        thresholdPct,
-                        cycleCount: state.contextAwareness.managementCycleCount,
-                        phaseReason: "capacity-threshold",
-                    })
-                    markPersistPending(state, "capacity-entry")
-                }
-            }
-
-            // EXIT CONDITIONS — evaluated by pure function for testability.
-            // C3 (defect 13): this is a SIBLING of the capacity-entry gate above, NOT nested
-            // inside it — so an active management phase exits regardless of
-            // managementPhaseThreshold. For threshold > 0, entry then exit still run on the same
-            // step, in the same order, with the same effects (capacity-entered phases unchanged).
-            // For threshold === 0 (capacity management disabled), init-management/reset-entered
-            // phases can still exit via the tiers (PATH A is guarded off in evaluateExitCondition).
-            if (state.contextAwareness.managementPhaseActive) {
-                // C1 (§3.5): consume the promote-management signal for this step before
-                // exit evaluation. A successful `icm-cmd promote` last step resets the sunset
-                // counter WITHOUT setting lastStepHadManagementTool (which drives sunset and
-                // status-event cadence, not count provenance) or managementCycleCount.
-                const cliManaged = state.cliManagementOccurredLastStep
-                state.cliManagementOccurredLastStep = false
-                // Surface 7 (observability-only): the sticky baseline suppressed a stale-high
-                // reading that WOULD have hit PATH A (the no-exit pin) on the raw scan. No behavior
-                // change — purely a tripwire to confirm the fix is doing work in the wild.
-                if (
-                    managementPhaseThreshold > 0 &&
-                    rawThresholdPct >= managementPhaseThreshold &&
-                    thresholdPct < managementPhaseThreshold
-                ) {
-                    logger.debug("Sticky baseline averted a PATH-A stale pin", {
-                        rawThresholdPct,
-                        effectiveThresholdPct: thresholdPct,
-                        managementPhaseThreshold,
-                    })
-                }
-                const exitResult = evaluateExitCondition({
-                    thresholdPct,
-                    managementPhaseThreshold,
-                    overManagementFloor,
-                    turnBoundaryExit: state.turnBoundaryExit,
-                    turnBoundaryGeneration: state.turnBoundaryGeneration,
-                    turnBoundaryVoluntary: state.turnBoundaryVoluntary,
-                    managementActivityGeneration: state.managementActivityGeneration,
-                    lastStepHadManagementTool: state.lastStepHadManagementTool,
-                    lastManagementSucceeded: state.lastManagementSucceeded,
-                    stepsSinceManagement: state.stepsSinceManagement,
-                    sunsetTurns: config.contextAwareness.sunsetSteps,
-                    cliManagementOccurred: cliManaged,
-                    executeCompleted: state.executeCompletedPendingExit,
-                    stagedOpsEmpty: state.stagedOps.length === 0,
-                })
-
-                // Apply exit result to state
-                state.stepsSinceManagement = exitResult.newStepsSinceManagement
-                if (exitResult.turnBoundaryConsumed) {
-                    state.turnBoundaryExit = false
-                    state.turnBoundaryGeneration = null
-                    // A matching Tier-2 candidate carries its grade through overflow to inject;
-                    // stale/non-Tier-2 signals are fully cleared now.
-                    state.turnBoundaryVoluntary =
-                        exitResult.admittedTurnBoundaryGrade === "V"
-                }
-                if (exitResult.executeCompletedConsumed) {
-                    state.executeCompletedPendingExit = false
-                }
-                if (exitResult.shouldExit) {
-                    state.cooldownPending = true
-                    state.lastExitTier = exitResult.exitTier // H2: track for E.7 notice
-                    const tierName =
-                        exitResult.exitTier === 0
-                            ? "execute-management completion"
-                            : exitResult.exitTier === 1
-                              ? "over-management floor"
-                              : exitResult.exitTier === 2
-                                ? "turn-end closure"
-                                : "within-turn sunset"
-                    logger.info(`Management cycle ended — ${tierName}`, {
-                        thresholdPct,
-                        exitTier: exitResult.exitTier,
-                        ...(exitResult.exitTier === 1 ? { overManagementFloor } : {}),
-                        ...(exitResult.exitTier === 3
-                            ? {
-                                  stepsSinceManagement: exitResult.newStepsSinceManagement,
-                              }
-                            : {}),
-                    })
-                }
-
-                // Phase preservation: managementPhaseActive stays true when cooldownPending
-                // is set. This allows the threshold gate in insertManagementContext (§7.5)
-                // to pass so cooldown can fire. inject.ts sets managementPhaseActive = false
-                // after firing the cooldown message.
-            }
-
-            // === DEBUG INVARIANT CHECKS ===
-            // Stale turnBoundaryExit while management phase inactive indicates
-            // a signal leak — the guard at boundary detection should prevent this.
-            if (!state.contextAwareness.managementPhaseActive && state.turnBoundaryExit) {
-                logger.warn("INVARIANT: stale turnBoundaryExit while management phase inactive", {
-                    turnBoundaryExit: state.turnBoundaryExit,
-                    managementPhaseActive: state.contextAwareness.managementPhaseActive,
-                    managementCycleCount: state.contextAwareness.managementCycleCount,
-                })
-            }
-
-            // === ADVISORY RE-ARMING (uses thresholdPct) ===
-            if (
-                state.contextAwareness.advisoryShown &&
-                enrolledPolicy.thresholds.advisory > 0 &&
-                thresholdPct < enrolledPolicy.thresholds.advisory
-            ) {
-                state.contextAwareness.advisoryShown = false
-                logger.debug("Advisory re-armed — utilization dropped below threshold", {
-                    thresholdPct,
-                    threshold: enrolledPolicy.thresholds.advisory,
-                })
-            }
-
-            // === MANAGEMENT-PHASE RE-ARMING (uses thresholdPct) ===
-            if (
-                state.contextAwareness.managementPhaseShown &&
-                managementPhaseThreshold > 0 &&
-                thresholdPct < managementPhaseThreshold
-            ) {
-                state.contextAwareness.managementPhaseShown = false
-                logger.debug("Management-phase re-armed — utilization dropped below threshold", {
-                    thresholdPct,
-                    threshold: managementPhaseThreshold,
-                })
-            }
-
-            // === CRITICAL RE-ARMING (uses thresholdPct) ===
-            if (
-                state.contextAwareness.criticalShown &&
-                criticalThreshold > 0 &&
-                thresholdPct < criticalThreshold
-            ) {
-                state.contextAwareness.criticalShown = false
-                logger.debug("Critical re-armed — utilization dropped below threshold", {
-                    thresholdPct,
-                    threshold: criticalThreshold,
-                })
-            }
-
-            logger.debug("Context usage updated", {
-                count,
-                contextLimit,
-                displayPct,
-                thresholdPct,
-                usableCapacity: usable,
-                activated: state.contextAwareness.activated,
-                criticalActive: state.contextAwareness.criticalActive,
-                accumulationCounter: state.accumulationCounter,
-                configuredMode: enrolledPolicy.configuredMode,
-                modeSource: enrolledPolicy.modeSource,
-                resolvedMode: state.resolvedMode,
-                effectiveAccumulationInterval: accumulationInterval,
-                managementPhaseThreshold,
-                criticalThreshold: enrolledPolicy.thresholds.critical,
-                tkInput: inputTokens,
-                tkCacheRead: cacheRead,
-                tkCacheWrite: cacheWrite,
-                tkOutput: outputTokens,
-                tkReasoning: reasoning,
-                // CP-ICM-reasoning-token-overflow-accounting: the reasoning-exclusive D above
-                // (count) plus the carry the overflow projection adds back — log both for
-                // verifiability. reasoningInclusiveTokens = O = D + R.
-                overflowReasoningCarry: state.contextAwareness.overflowReasoningCarry,
-                reasoningInclusiveTokens: count + state.contextAwareness.overflowReasoningCarry,
-            })
-            return
-        }
+    if (!outcome.readingUsable) {
+        // PA-3 conservative-unknown: no genuine reading, so no accounting or phase write.
+        // Identical to the pre-extraction behaviour of falling out of the backward scan.
+        return
     }
+
+    // --- applier (the ONLY writer of accounting-mutated fields) ------------
+    applyContextUsageTransition(state, outcome.transition)
+
+    // --- observability (fed from the transition, never a rescan) -----------
+    logContextUsage(state, logger, enrolledPolicy, outcome.transition, outcome.diagnostics)
+}
+
+/**
+ * CP-038 PA-1/PA-2 — the mechanical applier. Writes every slice of the transition
+ * verbatim: no provider scan, no phase recomputation, no arithmetic.
+ *
+ * It is the ONLY writer of the accounting-mutated fields during an accounting step.
+ * Two fields the CP's original enumeration listed are deliberately absent and MUST NOT
+ * be added back (corrected 2026-08-23, PA-2 class-1 correction at `68b396e`):
+ *
+ *   - `capacityManagementOccurred` — exit-lifecycle state written by `inject.ts` when a
+ *     capacity-threshold cycle closes. Writing it here every step would clobber the latch
+ *     that gates `icm-cmd reset` eligibility.
+ *   - `postManagementBaselineNeedsValidation` — armed at restore, consumed/cleared by the
+ *     first-use validation in `post-management-baseline.ts`, exactly as PA-3 specifies.
+ *
+ * The phase state applied here is a CANDIDATE, not settled: `resolvePostOverflowDisposition`
+ * (`inject.ts`) may afterwards recheck PATH A or resolve Grade × A/Q/R and hold the phase
+ * open. That site is a second, later writer of the same fields by design.
+ */
+export function applyContextUsageTransition(
+    state: SessionState,
+    transition: ContextUsageTransition,
+): void {
+    const ca = transition.resultingContextAwareness
+    // CP-046: the count/usagePct/provenance triple arrives as ONE discriminated datum and
+    // is handed straight to the sole setter — the applier never destructures the pair.
+    setContextCount(state, ca.count)
+    state.contextAwareness.overflowReasoningCarry = ca.overflowReasoningCarry
+    state.contextAwareness.activated = ca.activated
+    state.contextAwareness.criticalActive = ca.criticalActive
+    state.contextAwareness.managementPhaseActive = ca.managementPhaseActive
+    state.contextAwareness.advisoryShown = ca.advisoryShown
+    state.contextAwareness.managementPhaseShown = ca.managementPhaseShown
+    state.contextAwareness.criticalShown = ca.criticalShown
+    state.contextAwareness.postManagementBaseline = ca.postManagementBaseline
+
+    const acc = transition.resultingAccumulation
+    state.accumulationCounter = acc.counter
+    state.accumulationAnchor = acc.anchor
+    state.accumulationNeedsDerive = acc.needsDerive
+    state.accumulationAnchorNeedsReset = acc.anchorNeedsReset
+
+    const phase = transition.resultingPhaseState
+    state.assessmentCheckpointActive = phase.assessmentCheckpointActive
+    state.checkpointEpoch = phase.checkpointEpoch
+    state.initManagementUsedThisEpoch = phase.initManagementUsedThisEpoch
+    state.managementEntryTokenCount = phase.managementEntryTokenCount
+    state.assessmentStepCounter = phase.assessmentStepCounter
+    state.assessmentCompletePending = phase.assessmentCompletePending
+    state.phaseReason = phase.phaseReason
+    state.stepsSinceManagement = phase.stepsSinceManagement
+    state.turnBoundaryExit = phase.turnBoundaryExit
+    state.turnBoundaryGeneration = phase.turnBoundaryGeneration
+    state.turnBoundaryVoluntary = phase.turnBoundaryVoluntary
+    state.executeCompletedPendingExit = phase.executeCompletedPendingExit
+    state.cooldownPending = phase.cooldownPending
+    state.lastExitTier = phase.lastExitTier
+    state.cliManagementOccurredLastStep = phase.cliManagementOccurredLastStep
+
+    // Durability is a real side effect of the transition, carried as ordered reasons so the
+    // last-writer-wins `persistPendingReason` matches the pre-extraction emission order.
+    for (const reason of transition.application.durableReasons) {
+        markPersistPending(state, reason)
+    }
+}
+
+/**
+ * Observability for one accounting step. Emits the same entries, with the same messages
+ * and in the same order, as the pre-extraction inline logging — but reads only the
+ * transition and its diagnostics, never a rescan of post-apply state (PA-1).
+ */
+function logContextUsage(
+    state: SessionState,
+    logger: Logger,
+    enrolledPolicy: EnrolledContextAwarenessPolicy,
+    transition: ContextUsageTransition,
+    diag: ReconciliationDiagnostics,
+): void {
+    const ca = transition.resultingContextAwareness
+    const phase = transition.resultingPhaseState
+    const count = ca.count.count as number
+
+    if (diag.baseline) {
+        logger.debug("Post-management baseline", {
+            held: diag.baseline.held,
+            released: diag.baseline.released,
+            reconciled: diag.baseline.reconciled,
+            growth: diag.baseline.growth,
+            count,
+            displayPct: diag.displayPct,
+            thresholdPct: diag.thresholdPct,
+        })
+    }
+
+    if (diag.activationReason === "assessment-checkpoint") {
+        logger.info("ICM activated — assessment checkpoint event")
+    }
+    if (diag.checkpointFired) {
+        logger.info("Assessment checkpoint fired", {
+            epoch: phase.checkpointEpoch,
+            interval: diag.accumulationInterval,
+        })
+    }
+    if (diag.assessmentClosed === "turn-boundary") {
+        logger.info("Assessment closed — turn boundary")
+    } else if (diag.assessmentClosed === "step-limit") {
+        logger.info("Assessment closed — step limit", { steps: phase.assessmentStepCounter })
+    } else if (diag.assessmentClosed === "capacity-override") {
+        logger.info("Assessment closed — capacity threshold override")
+    }
+    if (diag.activationReason === "capacity-threshold") {
+        logger.info("ICM activated — capacity threshold event")
+    }
+    if (diag.capacityEntered) {
+        logger.info("Management cycle entered", {
+            thresholdPct: diag.thresholdPct,
+            cycleCount: state.contextAwareness.managementCycleCount,
+            phaseReason: "capacity-threshold",
+        })
+    }
+
+    if (diag.stickyBaselineAvertedPathAPin) {
+        logger.debug("Sticky baseline averted a PATH-A stale pin", {
+            rawThresholdPct: diag.rawThresholdPct,
+            effectiveThresholdPct: diag.thresholdPct,
+            managementPhaseThreshold: diag.managementPhaseThreshold,
+        })
+    }
+
+    if (diag.exited) {
+        const tierName =
+            diag.exitTier === 0
+                ? "execute-management completion"
+                : diag.exitTier === 1
+                  ? "over-management floor"
+                  : diag.exitTier === 2
+                    ? "turn-end closure"
+                    : "within-turn sunset"
+        logger.info(`Management cycle ended — ${tierName}`, {
+            thresholdPct: diag.thresholdPct,
+            exitTier: diag.exitTier,
+            ...(diag.exitTier === 1 ? { overManagementFloor: diag.overManagementFloor } : {}),
+            ...(diag.exitTier === 3
+                ? { stepsSinceManagement: phase.stepsSinceManagement }
+                : {}),
+        })
+    }
+
+    // Stale turnBoundaryExit while the management phase is inactive indicates a signal
+    // leak — the guard at boundary detection should prevent this.
+    if (!ca.managementPhaseActive && phase.turnBoundaryExit) {
+        logger.warn("INVARIANT: stale turnBoundaryExit while management phase inactive", {
+            turnBoundaryExit: phase.turnBoundaryExit,
+            managementPhaseActive: ca.managementPhaseActive,
+            managementCycleCount: state.contextAwareness.managementCycleCount,
+        })
+    }
+
+    if (diag.advisoryRearmed) {
+        logger.debug("Advisory re-armed — utilization dropped below threshold", {
+            thresholdPct: diag.thresholdPct,
+            threshold: enrolledPolicy.thresholds.advisory,
+        })
+    }
+    if (diag.managementPhaseRearmed) {
+        logger.debug("Management-phase re-armed — utilization dropped below threshold", {
+            thresholdPct: diag.thresholdPct,
+            threshold: diag.managementPhaseThreshold,
+        })
+    }
+    if (diag.criticalRearmed) {
+        logger.debug("Critical re-armed — utilization dropped below threshold", {
+            thresholdPct: diag.thresholdPct,
+            threshold: diag.criticalThreshold,
+        })
+    }
+
+    const usage = transition.providerReading?.usage
+    logger.debug("Context usage updated", {
+        count,
+        contextLimit: diag.contextLimit,
+        displayPct: diag.displayPct,
+        thresholdPct: diag.thresholdPct,
+        usableCapacity: diag.usable,
+        activated: ca.activated,
+        criticalActive: ca.criticalActive,
+        accumulationCounter: transition.resultingAccumulation.counter,
+        configuredMode: enrolledPolicy.configuredMode,
+        modeSource: enrolledPolicy.modeSource,
+        resolvedMode: state.resolvedMode,
+        effectiveAccumulationInterval: diag.accumulationInterval,
+        managementPhaseThreshold: diag.managementPhaseThreshold,
+        criticalThreshold: enrolledPolicy.thresholds.critical,
+        tkInput: usage?.input ?? 0,
+        tkCacheRead: usage?.cacheRead ?? 0,
+        tkCacheWrite: usage?.cacheWrite ?? 0,
+        tkOutput: usage?.output ?? 0,
+        tkReasoning: usage?.reasoning ?? 0,
+        // The reasoning-exclusive D above (count) plus the carry the overflow projection
+        // adds back — logged together for verifiability. reasoningInclusiveTokens = O = D + R.
+        overflowReasoningCarry: ca.overflowReasoningCarry,
+        reasoningInclusiveTokens: count + ca.overflowReasoningCarry,
+    })
 }
 
 export function preflightOverflowAccounting(

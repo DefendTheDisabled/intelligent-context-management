@@ -1,4 +1,7 @@
 import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
+// Type-only, therefore erased — `context-count.ts` imports this module back, and a
+// type-only edge carries no runtime cycle.
+import type { ContextCountUpdate } from "./context-count"
 
 export interface WithParts {
     info: Message
@@ -349,6 +352,16 @@ export interface SessionState {
     overflowWithheldOutputs: Map<string, OverflowWithheldEntry>
     /** True on a step where overflow withholding happened under an already-active management phase. */
     overflowEventThisStep: boolean
+    /** CP-038 §9.3/§9.4 — the pre-accounting transition's overflow bound effects for THIS
+     *  step, carried from `ContextUsageTransition.overflow` so the overflow projection
+     *  consumes the reconciled conclusion instead of re-deriving it (PA-1).
+     *  `fullProjectionRequired` records that no usable provider reading was available, so
+     *  the projection must cover the current provider view rather than relax on a guess.
+     *  `growthCharge` is §9.4's conservative pre-projection charge for a larger-predecessor
+     *  selection (a compression undo GROWS context) — folded into the projection base, never
+     *  a new summed component. Written unconditionally each accounting step, so it
+     *  self-resets. Per-step transient — NOT persisted. */
+    overflowBoundEffects: { fullProjectionRequired: boolean; growthCharge: number }
     /** Queue-first overflow preflight applied staged management on this transform step. Transient;
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
     overflowQueueAppliedThisStep?: { opCount: number; totalDelta: number }
@@ -887,11 +900,19 @@ export interface ContextUsageTransition {
     }>
     ordinary: { counterId: string; affectedViewDelta: number; effectiveCount: number | "unknown" }
     overflow: { fullProjectionRequired: boolean; growthCharge: number }
-    resultingContextAwareness: Pick<
+    resultingContextAwareness: {
+        /**
+         * CORRECTED (Wave-1e-ii): PA-2 enumerated `lastTokenCount`, `lastTokenCountProvenance`
+         * and `lastUsagePct` as three loose `Pick` members. That enumeration was pinned before
+         * CP-046 made the count/provenance pair a single discriminated datum, so a loose Pick
+         * re-opens the closed defect class — it can express `{count: null, provenance:
+         * "measured"}`, the exact desync `setContextCount` exists to make unrepresentable.
+         * The triple therefore travels as one `ContextCountUpdate`, which the applier hands
+         * straight to the sole setter. Pinned by `tests/context-count-provenance.test.ts`.
+         */
+        count: ContextCountUpdate
+    } & Pick<
         ContextAwareness,
-        | "lastTokenCount"
-        | "lastTokenCountProvenance"
-        | "lastUsagePct"
         | "overflowReasoningCarry"
         | "activated"
         | "criticalActive"
