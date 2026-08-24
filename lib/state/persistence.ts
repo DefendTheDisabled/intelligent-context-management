@@ -430,6 +430,12 @@ export async function flushPendingPersistence(state: SessionState, logger: Logge
     if (!ok) {
         state.persistPending = true
     }
+    // Persistence HEALTH, which the re-arm above cannot express on its own: `persistPending`
+    // is equally true for ordinary dirtiness, and `persistPendingReason` still carries the
+    // original set-site string because the re-arm never rewrites it. The overflow preflight
+    // reads this synchronously to decide whether auto-applying a queue it cannot persist-first
+    // is safe (§9 rule 7). Cleared on the first success, so health recovers by itself.
+    state.persistFailedOutstanding = !ok
 }
 
 /**

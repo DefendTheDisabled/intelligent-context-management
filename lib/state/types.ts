@@ -442,6 +442,21 @@ export interface SessionState {
     /** Last reason passed to markPersistPending — surfaced in the flush debug log for
      *  live-verification traceability (audit F8). Not persisted; last-writer-wins per step. */
     persistPendingReason: string | undefined
+    /**
+     * A coalesced flush has FAILED and has not since succeeded — persistence is unhealthy.
+     *
+     * Distinct from `persistPending`, which is equally true for ordinary dirtiness, and from
+     * `persistPendingReason`, which the flush's re-arm does NOT update (it still carries the
+     * original set-site string after a failure). Neither can answer "is a write failure
+     * outstanding?", which is the only question the overflow health gate needs.
+     *
+     * Read SYNCHRONOUSLY by `applyQueueOnOverflowPreflight` (§9 rule 7): a synchronous
+     * transform cannot persist-before-apply, so it declines to auto-apply while persistence
+     * is unhealthy and lets overflow withhold instead — its native, always transport-safe
+     * fallback. Transient by design: nothing is outstanding after a restart, so it is not
+     * persisted.
+     */
+    persistFailedOutstanding: boolean
     /** True for the first post-resume step: updateContextUsage reconstructs
      *  accumulationCounter from accumulationAnchor, then clears this (DD-1/B5). */
     accumulationNeedsDerive: boolean

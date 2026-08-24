@@ -228,6 +228,38 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
+    // §9 rule 7 HEALTH GATE — "overflow persistence failure → do not autoapply; withhold."
+    //
+    // The explicit execute path realizes rule 7 by persisting the candidate BEFORE installing
+    // it (`execute.ts`, ML-3). That mechanism is structurally unavailable here: this runs
+    // inside the synchronous region of the message-transform hook, and `hooks.ts` above
+    // depends on that synchrony ("Nothing between updateContextUsage and
+    // insertManagementContext mutates managementPhaseActive"). Introducing an `await` would
+    // open a window for a concurrent tool call or IPC command to mutate state mid-transform,
+    // on every provider request's critical path — a cost out of all proportion to the risk.
+    //
+    // So rule 7's SUBSTANCE is honored synchronously instead: decline to auto-apply while
+    // persistence is unhealthy, and let overflow fall back to WITHHOLDING, which is its
+    // native behaviour and always transport-safe. The request still gets sendable; it simply
+    // recovers capacity by withholding recoverable output rather than by applying a queue
+    // whose result could not be durably recorded.
+    //
+    // `persistFailedOutstanding` is the discriminator because neither existing signal can be
+    // one: `persistPending` is equally true for ordinary dirtiness, and `persistPendingReason`
+    // is not rewritten by the flush's re-arm.
+    //
+    // ACCEPTED RESIDUAL: on the healthy path the post-apply flush is still deferred, so a
+    // crash between apply and flush can lose the record of an applied queue. Bounded by the
+    // re-arm, and by `compileQueue`'s fail-closed validation of any stale queue resurrected
+    // afterwards. Same class as the `flushPendingPersistence` last-step residual.
+    if (state.persistFailedOutstanding) {
+        logger.warn("Overflow queue auto-apply skipped — persistence unhealthy; withholding instead", {
+            opCount: state.stagedOps.length,
+            persistPendingReason: state.persistPendingReason,
+        })
+        return null
+    }
+
     const projection = projectOverflow(state, config, messages)
     if (projection === null || projection.projected <= projection.triggerThreshold) {
         return null

@@ -149,6 +149,7 @@ export function createSessionState(): SessionState {
         // Persistence transients (NOT persisted)
         persistPending: false,
         persistPendingReason: undefined,
+        persistFailedOutstanding: false,
         accumulationNeedsDerive: false,
         accumulationAnchorNeedsReset: false,
         postManagementBaselineNeedsValidation: false,
@@ -265,6 +266,11 @@ export function resetSessionState(state: SessionState): void {
     // Persistence transients (NOT persisted)
     state.persistPending = false
     state.persistPendingReason = undefined
+    // Whole-state reset for a NEW session, so prior persistence health is irrelevant.
+    // Deliberately NOT cleared by the compaction reset (`utils.ts`): compaction does not
+    // repair a failing disk, and clearing health there would falsely claim recovery. It
+    // self-clears on the next successful flush.
+    state.persistFailedOutstanding = false
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = false
     state.postManagementBaselineNeedsValidation = false
