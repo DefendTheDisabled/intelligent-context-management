@@ -623,6 +623,113 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
      *  so these fixtures carry a timestamp the accounting-only fixtures can omit. */
     const overflowMsgs = (): any[] => msgs(500_000, { created: 1_000 })
 
+    // --- §9.3: the reading identity, not a re-derivation ------------------
+    //
+    // The defect this closes: overflow does NOT scan the array reconciliation scanned.
+    // `applyManagement` rebuilds `messages` in place between them, so a backward re-scan
+    // here can select a different message than the one `lastTokenCount` was measured from.
+    //
+    // The fixture makes the two disagree BY CONSTRUCTION. Two tokenized assistants: a
+    // re-derivation picks the newest (a2); the bound reading names the older (a1). Because
+    // `estimatePostReadingGrowthForOverflow` counts every part of messages AFTER the anchor
+    // but only tool parts OF the anchor, the three regimes produce three strictly
+    // increasing growths — which is what makes each assertion discriminating rather than
+    // merely non-crashing.
+    const tokenized = (id: string, created: number, input: number, parts: any[]): any => ({
+        info: {
+            id,
+            role: "assistant",
+            time: { created },
+            tokens: { input, output: 100, cache: { read: 0, write: 0 }, reasoning: 0 },
+        },
+        parts,
+    })
+    const toolPart = (callID: string): any => ({
+        type: "tool",
+        id: `p_${callID}`,
+        tool: "read",
+        callID,
+        state: { status: "completed", output: "TOOL-OUTPUT ".repeat(200) },
+    })
+    /** a1 carries a TEXT part that only a full projection counts (it is skipped on the
+     *  anchor message itself), so full-projection is strictly greater than anchored-at-a1. */
+    const twoReadings = (): any[] => [
+        tokenized("a1", 1_000, 400_000, [
+            { type: "text", id: "t1", text: "PADDING ".repeat(200) },
+            toolPart("call-a1"),
+        ]),
+        tokenized("a2", 2_000, 500_000, [toolPart("call-a2")]),
+    ]
+    const growthOf = (state: any): number =>
+        projectOverflow(state, overflowCfg(), twoReadings())!.components.postReadingGrowth
+
+    const readingOf = (messageId: string): any => ({
+        messageId,
+        stepFinishPartId: `sf_${messageId}`,
+        timeCreated: 0,
+    })
+
+    it("honours the BOUND reading over a fresh backward scan", () => {
+        const rederived = projectionState()
+        delete rederived.overflowBoundEffects
+
+        const bound = projectionState()
+        bound.overflowBoundEffects = {
+            fullProjectionRequired: false,
+            growthCharge: 0,
+            reading: readingOf("a1"),
+        }
+
+        assert.ok(
+            growthOf(bound) > growthOf(rederived),
+            `bound-to-a1 growth (${growthOf(bound)}) must exceed re-derived-to-a2 growth ` +
+                `(${growthOf(rederived)}); equality would mean the identity was ignored`,
+        )
+    })
+
+    it("full-projects when reconciliation had no usable reading", () => {
+        const full = projectionState()
+        full.overflowBoundEffects = {
+            fullProjectionRequired: true,
+            growthCharge: 0,
+            reading: null,
+        }
+        const anchored = projectionState()
+        anchored.overflowBoundEffects = {
+            fullProjectionRequired: false,
+            growthCharge: 0,
+            reading: readingOf("a1"),
+        }
+        assert.ok(
+            growthOf(full) > growthOf(anchored),
+            "a full projection counts a1's text part, which anchoring AT a1 skips",
+        )
+    })
+
+    it("full-projects when the bound reading's message is gone from the array", () => {
+        // The conservative direction: a reading whose message management has since removed
+        // cannot bound growth, so nothing may be treated as already-counted.
+        const missing = projectionState()
+        missing.overflowBoundEffects = {
+            fullProjectionRequired: false,
+            growthCharge: 0,
+            reading: readingOf("a-removed-by-management"),
+        }
+        const full = projectionState()
+        full.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 0, reading: null }
+        assert.equal(growthOf(missing), growthOf(full))
+    })
+
+    it("callers outside the transform path keep the pre-§9.3 derivation", () => {
+        // A standalone `projectOverflow` never ran reconciliation, so there is no identity
+        // to honour and the backward scan remains correct. Guards the regression direction.
+        const absent = projectionState()
+        delete absent.overflowBoundEffects
+        const explicitlyUnbound = projectionState()
+        explicitlyUnbound.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 }
+        assert.equal(growthOf(absent), growthOf(explicitlyUnbound))
+    })
+
     it("a nonzero charge raises the base by exactly that amount", () => {
         const zero = projectionState()
         zero.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 }
@@ -671,13 +778,28 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
 
     it("updateContextUsage carries the transition's bound effects onto state each step", () => {
         const state = projectionState()
-        state.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 999 }
+        // Every field is seeded STALE — including §9.3's reading identity — so the assertion
+        // below proves each one is REPLACED from the transition rather than merely being
+        // present. A fixture that left `reading` absent would let a writer that never sets
+        // it pass.
+        state.overflowBoundEffects = {
+            fullProjectionRequired: true,
+            growthCharge: 999,
+            reading: { messageId: "stale", stepFinishPartId: "stale", timeCreated: 1 },
+        }
 
         updateContextUsage(state, overflowCfg(), noopLogger, msgs(600_000), false)
 
         assert.deepEqual(
             state.overflowBoundEffects,
-            { fullProjectionRequired: false, growthCharge: 0 },
+            {
+                fullProjectionRequired: false,
+                growthCharge: 0,
+                // The identity of the assistant the reading was actually taken from. These
+                // fixtures carry no step-finish part and no `time`, so the identity's other
+                // two fields are the documented absent-values, not placeholders.
+                reading: { messageId: "a1", stepFinishPartId: "", timeCreated: 0 },
+            },
             "the transient must self-reset from the transition, never accumulate",
         )
     })

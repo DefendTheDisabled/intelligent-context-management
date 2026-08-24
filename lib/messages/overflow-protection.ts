@@ -624,13 +624,44 @@ function reapplyWithheldNotices(state: SessionState, messages: WithParts[]): voi
     }
 }
 
+/**
+ * §9.3 — locate the reading this projection must be denominated against.
+ *
+ * Overflow does NOT scan the array reconciliation scanned. `applyManagement` rebuilds
+ * `messages` in place at `hooks.ts:1504`, between `updateContextUsage` (`:1481`) and
+ * `applyOverflowProtection` (`:1518`), so a fresh backward scan here can select a different
+ * message than the one `lastTokenCount` was measured from. Three cases, in order:
+ *
+ *   1. `fullProjectionRequired` — reconciliation had no usable reading at all (PA-3's
+ *      conservative-unknown branch). §9.3: "if no usable reading, overflow full-projects the
+ *      current provider view." `-1` is that instruction in this function's own vocabulary:
+ *      `estimatePostReadingGrowthForOverflow` treats it as "include every part of every
+ *      message."
+ *   2. A bound reading exists — find THAT message in the array overflow actually holds.
+ *      Identity, not position: management may have removed messages after it.
+ *   3. The bound reading's message is gone, or nothing was bound (a caller that never ran
+ *      reconciliation, e.g. a standalone `projectOverflow`) — fall back. Case 3a
+ *      full-projects because a reading whose message no longer exists cannot bound growth;
+ *      3b keeps the pre-§9.3 derivation so callers outside the transform path are unchanged.
+ */
+function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
+    const bound = state.overflowBoundEffects
+    if (bound?.fullProjectionRequired) return -1
+    const reading = bound?.reading
+    if (reading) {
+        const index = messages.findIndex((msg) => msg?.info?.id === reading.messageId)
+        return index >= 0 ? index : -1
+    }
+    return findLastTokenizedAssistantIndex(messages)
+}
+
 function estimateCurrentProjection(
     state: SessionState,
     messages: WithParts[],
     baseTokens: number,
     counter: OverflowTokenCounter,
 ): ProjectionComponents {
-    const anchorIdx = findLastTokenizedAssistantIndex(messages)
+    const anchorIdx = resolveOverflowAnchorIndex(state, messages)
     const {
         tokens: postReadingGrowth,
         imageMediaTokens,

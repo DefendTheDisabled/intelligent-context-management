@@ -411,7 +411,25 @@ export interface SessionState {
      *  selection (a compression undo GROWS context) — folded into the projection base, never
      *  a new summed component. Written unconditionally each accounting step, so it
      *  self-resets. Per-step transient — NOT persisted. */
-    overflowBoundEffects: { fullProjectionRequired: boolean; growthCharge: number }
+    /**
+     * §9.3/§9.4 — the bound effects the pre-accounting transition computed for THIS step,
+     * carried to overflow rather than re-derived by it.
+     *
+     * `reading` is load-bearing and is why this carries an identity at all. Overflow does
+     * not scan the array reconciliation scanned: `applyManagement` rebuilds `messages` in
+     * place (`apply-management.ts` `removeManagedFullTools`/`filterCompressedRanges`) at
+     * `hooks.ts:1504`, BETWEEN `updateContextUsage` (`:1481`) and `applyOverflowProtection`
+     * (`:1518`). So overflow re-deriving "the last tokenized assistant" can select a
+     * different message than the reading the count was denominated against, and
+     * `readingUsable === false` is NOT equivalent to `findLastTokenizedAssistantIndex()
+     * === -1`. Carrying the identity lets overflow locate the SAME reading in the array it
+     * actually sees, and fall back to a full projection when that message is gone.
+     */
+    overflowBoundEffects: {
+        fullProjectionRequired: boolean
+        growthCharge: number
+        reading?: ProviderReadingIdentity | null
+    }
     /** Queue-first overflow preflight applied staged management on this transform step. Transient;
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
     overflowQueueAppliedThisStep?: { opCount: number; totalDelta: number }

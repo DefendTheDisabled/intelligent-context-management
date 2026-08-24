@@ -376,9 +376,15 @@ export function updateContextUsage(
     // §9.3/§9.4 bound effects are carried on BOTH branches — the conservative-unknown
     // branch is precisely the one overflow must full-project from. Written before the
     // early return so the transient self-resets every accounting step.
+    //
+    // The reading IDENTITY travels with them (§9.3). Overflow runs after `applyManagement`
+    // has rebuilt the message array in place, so it cannot re-derive this reading reliably
+    // — it would be scanning a different array than the one this count was denominated
+    // against. `null` on the conservative-unknown branch is the honest value: there was no
+    // usable reading to bind, which is exactly why `fullProjectionRequired` is set.
     state.overflowBoundEffects = outcome.readingUsable
-        ? { ...outcome.transition.overflow }
-        : { ...outcome.overflow }
+        ? { ...outcome.transition.overflow, reading: outcome.transition.providerReading?.identity ?? null }
+        : { ...outcome.overflow, reading: null }
 
     if (!outcome.readingUsable) {
         // PA-3 conservative-unknown: no genuine reading, so no accounting or phase write.
