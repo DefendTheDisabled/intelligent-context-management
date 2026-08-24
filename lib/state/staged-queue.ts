@@ -189,7 +189,7 @@ export function clearStagedOps(state: SessionState, tool?: StagedManagementTool)
  * property those depend on and DD-61's `required` half names: computation completes
  * before any live mutation, so a throw leaves live state untouched.
  */
-interface QueueApplicationCandidate {
+export interface QueueApplicationCandidate {
     perOpSummaries: AppliedStagedOperationSummary[]
     totalDelta: number
     preAnchorDelta: number
@@ -202,6 +202,17 @@ interface QueueApplicationCandidate {
     origins: Array<[string, ManageOrigin]>
     /** Sum of nonnegative planned deltas, folded into stats on install. */
     creditedTokens: number
+}
+
+/**
+ * A prepared, not-yet-installed queue application.
+ *
+ * `ops` is retained alongside the candidate because obligation 2 is gated on the attempt
+ * having been NONEMPTY, and after `clearStagedOps` the queue can no longer answer that.
+ */
+export interface PreparedQueueApplication {
+    ops: StagedOperation[]
+    candidate: QueueApplicationCandidate
 }
 
 /**
@@ -361,15 +372,39 @@ export function applyStagedQueue(
     messages: WithParts[],
     logger: Logger,
 ): ApplyStagedQueueResult {
+    return installStagedQueue(state, prepareStagedQueue(state, messages, logger), logger)
+}
+
+/**
+ * Everything that can throw, plus CP-042 obligations 1 and 3.
+ *
+ * Split out of `applyStagedQueue` so ML-3's persist boundary can sit BETWEEN preparation
+ * and installation: `prepare → persist → install`. The division is not cosmetic — each
+ * §4.7 obligation belongs on a specific side of that boundary, and putting one on the wrong
+ * side changes behaviour that CP-042's tests pin:
+ *
+ *   · Obligation 1 (generation advance, once per NONEMPTY attempt, before replay) belongs
+ *     HERE. It binds evidence, not effects: a terminal signal stamped before the attempt
+ *     must not close the phase over work since applied. Deferring it to install would let a
+ *     persist failure leave the attempt unstamped.
+ *   · Obligation 3 (failure settlement) belongs HERE, because this is where failure can
+ *     occur. Nothing is applied, so there is no partial effect to fold, drop or retain.
+ *   · Obligation 2 (success settlement) belongs in `installStagedQueue` — it may only fire
+ *     once the application actually lands.
+ */
+export function prepareStagedQueue(
+    state: SessionState,
+    messages: WithParts[],
+    logger: Logger,
+): PreparedQueueApplication {
     const ops = [...state.stagedOps].sort((a, b) => a.seq - b.seq)
     if (ops.length > 0) {
         // Obligation 1 — once per nonempty attempt, before replay and before any mutation.
         state.managementActivityGeneration++
     }
 
-    let candidate: QueueApplicationCandidate
     try {
-        candidate = computeQueueApplication(state, ops, messages)
+        return { ops, candidate: computeQueueApplication(state, ops, messages) }
     } catch (error) {
         // Obligation 3. No partial effects exist to settle, so there is nothing to fold,
         // drop, or retain — only the stay-open/retry state the phase machinery consumes.
@@ -387,7 +422,21 @@ export function applyStagedQueue(
 
         throw error
     }
+}
 
+/**
+ * The no-throw live-state application, plus CP-042 obligation 2.
+ *
+ * Pure data movement by construction — every value was computed and validated in
+ * `prepareStagedQueue`. Under `runDurableMutation` this runs only after the candidate has
+ * been durably persisted, which is what makes "did not persist ⇒ did not apply" true.
+ */
+export function installStagedQueue(
+    state: SessionState,
+    prepared: PreparedQueueApplication,
+    logger: Logger,
+): ApplyStagedQueueResult {
+    const { ops, candidate } = prepared
     installQueueApplication(state, candidate)
 
     if (ops.length > 0) {
