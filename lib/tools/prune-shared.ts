@@ -8,7 +8,7 @@ import { markPersistPending, saveSessionState } from "../state/persistence"
 import { calculateTokensSaved, getCurrentParams } from "../token-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount } from "../messages/inject"
-import { stageOperation } from "../state/staged-queue"
+import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
 import {
     buildQueuedProjectionLines,
     formatInlineManagedTargets,
@@ -19,7 +19,10 @@ import {
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
     ctx: ManageToolContext,
-    toolCtx: { sessionID: string },
+    // `messageID` widens the former `{ sessionID }` narrowing so the §2.14 authored key can
+    // be resolved from the authoring message. The sole caller (prune.ts) passes the real
+    // plugin `ToolContext`, where both fields are required.
+    toolCtx: { sessionID: string; messageID: string },
     ids: string[],
     reason: PruneReason,
     toolName: string,
@@ -189,6 +192,9 @@ export async function executePruneOperation(
         callIDs: pruneToolIds,
         plannedDelta: tokensSaved,
         origins,
+        // §2.14 authored position, captured at stage time (Strain-1: optional here,
+        // required at bind). Null on an absent authoring message or 0/≥2 matching parts.
+        authoredKey: resolveAuthoredKey(messages, toolCtx.messageID, "prune") ?? undefined,
     })
     logger.debug("Operation staged", {
         tool: "prune",

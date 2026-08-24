@@ -13,7 +13,7 @@ import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
 import { Logger } from "../logger"
-import { stageOperation } from "../state/staged-queue"
+import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
 import {
     buildQueuedProjectionLines,
     formatCompressCompositionNotes,
@@ -305,6 +305,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 manageableToolIds,
                 manageableMessageIds,
                 preserveCallIds: [...preserveCallIds],
+                // §2.14 authored position, captured at stage time (Strain-1: optional here,
+                // required at bind). Resolved against the same raw fetch this call used.
+                authoredKey:
+                    resolveAuthoredKey(rawMessages, toolCtx.messageID, "compress") ?? undefined,
                 newSummaryTokens,
                 liveRemoved,
                 plannedDelta,

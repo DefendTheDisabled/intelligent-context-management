@@ -1,4 +1,5 @@
 import type {
+    AuthoredMutationKey,
     ManageOrigin,
     SessionState,
     StagedManagementTool,
@@ -46,6 +47,90 @@ export interface ApplyStagedQueueResult {
     preAnchorDelta: number
     postAnchorDelta: number
     perOpSummaries: AppliedStagedOperationSummary[]
+}
+
+/**
+ * Bind refused a staged intent that carries no §2.14 authored key.
+ *
+ * The Strain-1 ruling makes the key optional at the intent and required here, so this is
+ * the fail-closed half of that split. It is not a defensive nicety: §4.7 sorts the bound
+ * candidate by authored key and CJ-1 uses the key as replay position and record identity,
+ * so committing a member without one would produce an unordered, unidentifiable record.
+ */
+export class MissingAuthoredKeyError extends Error {
+    constructor(readonly seq: number, readonly tool: StagedManagementTool) {
+        super(
+            `Staged ${tool} operation (seq ${seq}) has no authored key; ` +
+                `bind requires one to order and identify the committed record (§2.14, §4.7).`,
+        )
+        this.name = "MissingAuthoredKeyError"
+    }
+}
+
+/**
+ * Resolve a mutating tool's own §2.14 authored position from authoritative raw part order.
+ *
+ * ML-1: "Plugin tools resolve the unique expected part within `toolCtx.messageID`." That
+ * indirection is forced, not chosen — the plugin `ToolContext`
+ * (`@opencode-ai/plugin/dist/tool.d.ts`) carries `sessionID` and `messageID` but NO
+ * `callID`, so a tool cannot name its own call directly and must locate its part.
+ *
+ * Fails closed (returns null) on an absent authoring message, or on 0/≥2 matching parts —
+ * §4.2's CB-3 rule. Two same-tool parts in one message (parallel calls) are genuinely
+ * ambiguous: picking either would attribute the mutation to a call that may not be ours.
+ */
+export function resolveAuthoredKey(
+    messages: readonly WithParts[],
+    messageId: string,
+    tool: StagedManagementTool,
+): AuthoredMutationKey | null {
+    if (!messageId) {
+        return null
+    }
+    const messageOrdinal = messages.findIndex((msg) => msg?.info?.id === messageId)
+    if (messageOrdinal < 0) {
+        return null
+    }
+    const message = messages[messageOrdinal]
+    const parts = Array.isArray(message.parts) ? message.parts : []
+
+    let found: { partIndex: number; partId: string; callId: string } | null = null
+    for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+        const part = parts[partIndex] as any
+        if (part?.type !== "tool" || part.tool !== tool) {
+            continue
+        }
+        const callId = part.callID
+        const partId = part.id
+        if (typeof callId !== "string" || !callId || typeof partId !== "string" || !partId) {
+            continue
+        }
+        if (found !== null) {
+            return null // ≥2 candidates — ambiguous, fail closed (CB-3)
+        }
+        found = { partIndex, partId, callId }
+    }
+    if (found === null) {
+        return null // 0 candidates — fail closed (CB-3)
+    }
+
+    return {
+        messageOrdinal,
+        // Validates the ordinal rather than ordering it (§2.14); 0 when the host omits it.
+        messageCreatedAt: (message.info as any)?.time?.created ?? 0,
+        messageId,
+        partIndex: found.partIndex,
+        partId: found.partId,
+        callId: found.callId,
+    }
+}
+
+/** Bind-time gate for the Strain-1 split: required here, optional on the staged intent. */
+export function requireAuthoredKey(op: StagedOperation): AuthoredMutationKey {
+    if (!op.authoredKey) {
+        throw new MissingAuthoredKeyError(op.seq, op.tool)
+    }
+    return op.authoredKey
 }
 
 /**

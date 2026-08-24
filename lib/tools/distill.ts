@@ -11,7 +11,7 @@ import { getLastUserMessage } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { sendDistillNotification } from "../ui/notification"
 import { loadPrompt } from "../prompts"
-import { stageOperation } from "../state/staged-queue"
+import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
 import {
     buildQueuedProjectionLines,
     formatQueuedCompressSubsumptionNotes,
@@ -442,6 +442,12 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             if (successes.length > 0) {
                 state.lastManagementSucceeded = true
 
+                // §2.14 authored position, resolved ONCE for the whole call: one
+                // extract-distill invocation stages one operation per target, and §6.1
+                // expects a single authored key to yield several target revisions.
+                const authoredKey =
+                    resolveAuthoredKey(messages, toolCtx.messageID, "extract-distill") ?? undefined
+
                 for (const s of successes) {
                     const origins = new Map<string, ManageOrigin>()
                     if (originMessageId) {
@@ -458,6 +464,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         replacementTokens: s.replacementTokens,
                         plannedDelta: s.tokensSaved,
                         origins,
+                        authoredKey,
                     })
                     stagedSuperseded.push(...staged.superseded)
                     logger.debug("Operation staged", {

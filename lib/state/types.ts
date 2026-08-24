@@ -92,6 +92,19 @@ export interface StagedOperationBase {
     plannedDelta: number
     /** Manage-origin records captured at queue time, keyed by affected callID. */
     origins: Map<string, ManageOrigin>
+    /**
+     * §2.14 authored position, captured at stage time from authoritative raw part order.
+     *
+     * OPTIONAL here and REQUIRED at bind (Strain-1 ruling, 2026-08-23). Optional at the
+     * intent because capture can legitimately fail closed — `resolveAuthoredKey` returns
+     * null when the authoring message is absent from raw or when 0/≥2 candidate parts
+     * match (§4.2 CB-3) — and because making it required cascades to 75 test sites across
+     * 12 files. Required at bind because §4.7 sorts the bound candidate by it and CJ-1
+     * uses it as replay position and record identity, so a member without one is
+     * unsortable. `requireAuthoredKey` is that gate; absence fails the commit closed
+     * rather than silently committing an unordered member.
+     */
+    authoredKey?: AuthoredMutationKey
 }
 
 export interface StagedPruneOperation extends StagedOperationBase {
