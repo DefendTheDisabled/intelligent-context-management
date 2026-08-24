@@ -3,6 +3,7 @@ import type { ManageToolContext } from "./types"
 import type { ApplyStagedQueueResult, SessionState, WithParts } from "../state"
 import { applyStagedQueue } from "../state/staged-queue"
 import { saveSessionState } from "../state/persistence"
+import { runExclusive } from "../state/mutation-lane"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
@@ -44,18 +45,52 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         ? Math.round((beforeTokens / getDisplayCeiling(state)) * 100)
                         : (state.contextAwareness.lastUsagePct ?? 0)
 
-                const applied = applyStagedQueue(state, messages, logger)
-                // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only queue
-                // application path that records a successful management-tool result here.
-                // Overflow application supplies A and resolves R, but is not agent tool success.
-                state.lastManagementSucceeded = true
-                state.contextAwareness.lastManagementTimestamp = Date.now()
-                const approx = armCumulativeBaseline(state, config, messages, applied.totalDelta)
-                state.executeCompletedPendingExit = true
+                // CP-038 §2.14 / DD-61 `required` half: the application and its persistence run
+                // inside the session's exclusive critical section, so a concurrent
+                // `icm-cmd promote` on the same assistant message cannot land between them.
+                //
+                // SCOPE NOTE — this is exclusion + awaited, surfaced persistence, NOT yet ML-3's
+                // persist-before-install ordering. `applyStagedQueue` mutates live state in
+                // place, so there is no candidate to persist first; that ordering arrives at the
+                // bound-candidate sub-wave (§4.7), where install becomes one no-throw reference
+                // swap after the write. What changes here is that a failed write is no longer
+                // fire-and-forget: it is awaited, surfaced, and marked unresolved instead of
+                // logged while live state silently diverges from disk forever.
+                const { applied, approx, persisted } = await runExclusive(sessionId, async () => {
+                    const applied = applyStagedQueue(state, messages, logger)
+                    // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only queue
+                    // application path that records a successful management-tool result here.
+                    // Overflow application supplies A and resolves R, but is not agent tool success.
+                    state.lastManagementSucceeded = true
+                    state.contextAwareness.lastManagementTimestamp = Date.now()
+                    const approx = armCumulativeBaseline(state, config, messages, applied.totalDelta)
+                    state.executeCompletedPendingExit = true
 
-                saveSessionState(state, logger).catch((err) =>
-                    logger.error("Failed to persist state", { error: err.message }),
-                )
+                    const persisted = await saveSessionState(state, logger).catch((err) => {
+                        logger.error("Failed to persist state", { error: err?.message ?? String(err) })
+                        return false
+                    })
+                    return { applied, approx, persisted }
+                })
+
+                if (!persisted && state.sessionId) {
+                    // Surfaced, not silent — but deliberately NOT routed into
+                    // `turnHasUnresolvedManagementRetry`. That flag is CP-042's `R` axis,
+                    // "a meaningful retry opportunity this turn", consumed by the
+                    // post-overflow disposition's Grade × A/Q/R table. A failed write is not
+                    // a retry opportunity: the transformation applied and there is nothing
+                    // for the agent to re-run. Re-arming R here would also break the
+                    // success-path settlement §4.7 obligation 2 requires this path to
+                    // preserve (`staged-queue.ts` resolves retry on complete application),
+                    // silently changing phase-exit behaviour.
+                    //
+                    // "Did not persist ⇒ did not apply" only becomes true at the
+                    // bound-candidate sub-wave, where install follows the write. Until then
+                    // the honest signal is a loud log, not a half-true state flag.
+                    logger.error("Queue applied but state did not persist; live state may diverge on restart", {
+                        sessionId: state.sessionId,
+                    })
+                }
 
                 await sendExecuteNotification(
                     client,
