@@ -1,9 +1,11 @@
 import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
 import type { ApplyStagedQueueResult, SessionState, WithParts } from "../state"
-import { applyStagedQueue } from "../state/staged-queue"
+import type { PreparedQueueApplication } from "../state/staged-queue"
+import { installStagedQueue, logQueueExecuted, prepareStagedQueue } from "../state/staged-queue"
 import { saveSessionState } from "../state/persistence"
-import { runExclusive } from "../state/mutation-lane"
+import { runDurableMutation } from "../state/mutation-lane"
+import type { Logger } from "../logger"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
@@ -45,67 +47,90 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         ? Math.round((beforeTokens / getDisplayCeiling(state)) * 100)
                         : (state.contextAwareness.lastUsagePct ?? 0)
 
-                // CP-038 §2.14 / DD-61 `required` half: the application and its persistence run
-                // inside the session's exclusive critical section, so a concurrent
-                // `icm-cmd promote` on the same assistant message cannot land between them.
+                // CP-038 §2.14 / DD-61 `required` half — ML-3 COMPLETE: prepare → persist →
+                // install, all inside the session's exclusive critical section.
                 //
-                // SCOPE NOTE — NARROWED 2026-08-24 (1d), not yet discharged.
+                // All three ML-3 properties now hold:
+                //   · exclusion — one lane turn spans the persist `await`, so a concurrent
+                //     `icm-cmd promote` on the same assistant message cannot land between the
+                //     write and the install and be erased after the agent was told it succeeded;
+                //   · atomic application — `prepareStagedQueue` computes the whole candidate
+                //     before any mutation, so a failure applies NOTHING (§4.7 obligation 3);
+                //   · ORDERING — the sidecar write happens BEFORE the live mutation, so
+                //     "did not persist ⇒ did not apply" is now TRUE.
                 //
-                // Two of the three properties ML-3 requires now hold:
-                //   · exclusion — the application and its persistence share one lane turn, so a
-                //     concurrent `icm-cmd promote` cannot land between them;
-                //   · atomic application — `applyStagedQueue` is transactional (§4.7 obligation
-                //     3): it computes the whole candidate before mutating anything, so a failure
-                //     applies NOTHING and the queue is retained whole. The former hazard — a
-                //     committed prefix with an ambiguous middle — no longer exists.
-                //
-                // What remains is the ORDERING itself: below, install (:applyStagedQueue) still
-                // precedes persist (:saveSessionState). "Did not persist ⇒ did not apply" is
-                // therefore still false — a failed write leaves an applied transformation on
-                // disk-divergent state, surfaced loudly but not prevented.
-                //
-                // Closing it needs a candidate SessionState persisted BEFORE the live swap
-                // (§6.1 `BoundCommitCandidate.candidateState`), because `saveSessionState`
-                // snapshots synchronously from the live object — there is no way to write "the
-                // state as it will be" without either composing that snapshot from
-                // live-plus-candidate or cloning. §6.1 places `candidateState` inside the bound
-                // candidate, so that ordering ships with bind (§15 steps 5-6) together with its
-                // commit boundary and fingerprint, not as a bolt-on here.
-                const { applied, approx, persisted } = await runExclusive(sessionId, async () => {
-                    const applied = applyStagedQueue(state, messages, logger)
-                    // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only queue
-                    // application path that records a successful management-tool result here.
-                    // Overflow application supplies A and resolves R, but is not agent tool success.
-                    state.lastManagementSucceeded = true
-                    state.contextAwareness.lastManagementTimestamp = Date.now()
-                    const approx = armCumulativeBaseline(state, config, messages, applied.totalDelta)
-                    state.executeCompletedPendingExit = true
-
-                    // `saveSessionState` never rejects — every path returns a boolean — so the
-                    // former `.catch()` here was dead code. The failure is surfaced below on
-                    // the `!persisted` branch, which is the only signal that can actually fire.
-                    const persisted = await saveSessionState(state, logger)
-                    return { applied, approx, persisted }
+                // `saveSessionState` snapshots synchronously from the live object, so persisting
+                // "the state as it will be" needs a candidate to snapshot. That candidate is a
+                // PROJECTION used for the write (§6.1 `candidateState`) — deliberately NOT an
+                // object swapped into the session map. §14's required-half spec names the
+                // whole-object reference swap as the HAZARD MODEL it is guarding against, not as
+                // the install mechanism; in-place mutation inside the exclusive section after a
+                // successful persist satisfies ML-3 exactly. A real swap would also be unsound
+                // here: `index.ts` holds `sessions: Map<string, SessionState>` and `getState`
+                // returns that reference, which callers — including this function, below — hold
+                // across the await.
+                const { applied, approx } = await runDurableMutation(sessionId, {
+                    prepare: () => {
+                        const now = Date.now()
+                        const prepared = prepareStagedQueue(state, messages, logger)
+                        return {
+                            now,
+                            prepared,
+                            projected: projectPostInstallState(
+                                state,
+                                prepared,
+                                now,
+                                config,
+                                messages,
+                            ),
+                        }
+                    },
+                    persist: async ({ projected }) => {
+                        // `saveSessionState` never rejects, so its boolean IS the signal — but
+                        // that boolean is FALSE for two structurally different situations and
+                        // only one of them is a durable-persistence failure:
+                        //
+                        //   · `persistence.ts:353` — no `sessionId`, so no write is ATTEMPTED
+                        //     and no sidecar exists for this session. §14/QF-3: "local
+                        //     stage/grant succeeds without a sidecar write". "Did not persist ⇒
+                        //     did not apply" is vacuous when there is no file to diverge from,
+                        //     and treating it as failure would make ICM refuse management
+                        //     outright in any session without an id.
+                        //   · `persistence.ts:374` (serialize) / `:396` (write) — a real
+                        //     failure AFTER an attempt. This one must stop the install, or the
+                        //     ordering guarantee is decorative.
+                        //
+                        // The guard tests `projected.sessionId` because that is the field
+                        // `saveSessionState` itself tests, not the ambient `toolCtx.sessionID`.
+                        if (!projected.sessionId) {
+                            return
+                        }
+                        if (!(await saveSessionState(projected, logger))) {
+                            throw new QueuePersistFailedError(sessionId)
+                        }
+                    },
+                    install: ({ prepared, now }) => {
+                        const applied = installStagedQueue(state, prepared)
+                        logQueueExecuted(logger, applied)
+                        // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
+                        // queue application path that records a successful management-tool result
+                        // here. Overflow application supplies A and resolves R, but is not agent
+                        // tool success.
+                        state.lastManagementSucceeded = true
+                        // `now` is threaded from prepare so the persisted snapshot and live state
+                        // carry the SAME timestamp — a second Date.now() here would make the
+                        // projection unfaithful in a way no type could catch.
+                        state.contextAwareness.lastManagementTimestamp = now
+                        const approx = armCumulativeBaseline(
+                            state,
+                            config,
+                            messages,
+                            applied.totalDelta,
+                        )
+                        state.executeCompletedPendingExit = true
+                        return { applied, approx }
+                    },
                 })
-
-                if (!persisted && state.sessionId) {
-                    // Surfaced, not silent — but deliberately NOT routed into
-                    // `turnHasUnresolvedManagementRetry`. That flag is CP-042's `R` axis,
-                    // "a meaningful retry opportunity this turn", consumed by the
-                    // post-overflow disposition's Grade × A/Q/R table. A failed write is not
-                    // a retry opportunity: the transformation applied and there is nothing
-                    // for the agent to re-run. Re-arming R here would also break the
-                    // success-path settlement §4.7 obligation 2 requires this path to
-                    // preserve (`staged-queue.ts` resolves retry on complete application),
-                    // silently changing phase-exit behaviour.
-                    //
-                    // "Did not persist ⇒ did not apply" only becomes true at the
-                    // bound-candidate sub-wave, where install follows the write. Until then
-                    // the honest signal is a loud log, not a half-true state flag.
-                    logger.error("Queue applied but state did not persist; live state may diverge on restart", {
-                        sessionId: state.sessionId,
-                    })
-                }
 
                 await sendExecuteNotification(
                     client,
@@ -125,6 +150,72 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             }
         },
     })
+}
+
+/**
+ * The sidecar write failed, so nothing was installed.
+ *
+ * `saveSessionState` never rejects — every path returns a boolean — so the boolean IS the
+ * failure signal and must become a throw here. Without this conversion
+ * `runDurableMutation` would proceed to install and the ordering guarantee would be
+ * decorative rather than real.
+ */
+export class QueuePersistFailedError extends Error {
+    constructor(readonly sessionId: string) {
+        super(
+            `Failed to persist the management queue candidate for session ${sessionId}; ` +
+                `nothing was applied and the queue is retained whole.`,
+        )
+        this.name = "QueuePersistFailedError"
+    }
+}
+
+/**
+ * §6.1's `candidateState`: what live state WILL be once this queue installs.
+ *
+ * Faithfulness is STRUCTURAL, not remembered. Rather than enumerate the fields install
+ * writes — exactly the coupling that produced the CP-046 provenance-pair regression in
+ * 1e-ii — this runs the SAME `installStagedQueue` the live path runs, over shallow-cloned
+ * containers. A field added to install lands in the projection automatically.
+ *
+ * Only the PERSISTED subset must be faithful, because `saveSessionState` reads nothing
+ * else: `manage`, `compressSummaries`, `extractDistillReplacements`, `stats`, and
+ * `contextAwareness` (timestamp + baseline). `managementActivityGeneration`, `stagedOps`,
+ * `phaseHadManagementTool` and the retry flag are process-local (QF-3); they are cloned
+ * only so this throwaway run cannot touch live state, not because they are persisted.
+ *
+ * `now` is threaded in rather than read here so the persisted bytes and the live state
+ * carry the same timestamp.
+ */
+export function projectPostInstallState(
+    state: SessionState,
+    prepared: PreparedQueueApplication,
+    now: number,
+    config: ManageToolContext["config"],
+    messages: WithParts[],
+): SessionState {
+    const projected: SessionState = {
+        ...state,
+        manage: {
+            toolIds: new Set(state.manage.toolIds),
+            messageIds: new Set(state.manage.messageIds),
+            origins: new Map(state.manage.origins),
+            revisions: { ...state.manage.revisions },
+        },
+        compressSummaries: [...state.compressSummaries],
+        extractDistillReplacements: new Map(state.extractDistillReplacements),
+        stats: { ...state.stats },
+        contextAwareness: { ...state.contextAwareness },
+        stagedOps: [...state.stagedOps],
+        stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
+    }
+
+    const applied = installStagedQueue(projected, prepared)
+    projected.lastManagementSucceeded = true
+    projected.contextAwareness.lastManagementTimestamp = now
+    armCumulativeBaseline(projected, config, messages, applied.totalDelta)
+    projected.executeCompletedPendingExit = true
+    return projected
 }
 
 function armCumulativeBaseline(

@@ -372,7 +372,27 @@ export function applyStagedQueue(
     messages: WithParts[],
     logger: Logger,
 ): ApplyStagedQueueResult {
-    return installStagedQueue(state, prepareStagedQueue(state, messages, logger), logger)
+    const prepared = prepareStagedQueue(state, messages, logger)
+    const result = installStagedQueue(state, prepared)
+    logQueueExecuted(logger, result)
+    return result
+}
+
+/**
+ * The `Queue executed` batch-queue lifecycle signature (project AGENTS.md).
+ *
+ * Emitted by the CALLER rather than by `installStagedQueue`, because the persist-before-
+ * install path installs twice — once over a throwaway projection to produce the bytes it
+ * persists, once for real — and an emission inside install would log both, making one
+ * execution look like two to any agent tracing this signature by field.
+ */
+export function logQueueExecuted(logger: Logger, result: ApplyStagedQueueResult): void {
+    logger.debug("Queue executed", {
+        count: result.opCount,
+        plannedTokens: result.totalDelta,
+        preAnchorDelta: result.preAnchorDelta,
+        postAnchorDelta: result.postAnchorDelta,
+    })
 }
 
 /**
@@ -434,7 +454,6 @@ export function prepareStagedQueue(
 export function installStagedQueue(
     state: SessionState,
     prepared: PreparedQueueApplication,
-    logger: Logger,
 ): ApplyStagedQueueResult {
     const { ops, candidate } = prepared
     installQueueApplication(state, candidate)
@@ -448,12 +467,6 @@ export function installStagedQueue(
     }
 
     clearStagedOps(state)
-    logger.debug("Queue executed", {
-        count: ops.length,
-        plannedTokens: candidate.totalDelta,
-        preAnchorDelta: candidate.preAnchorDelta,
-        postAnchorDelta: candidate.postAnchorDelta,
-    })
 
     return {
         opCount: ops.length,

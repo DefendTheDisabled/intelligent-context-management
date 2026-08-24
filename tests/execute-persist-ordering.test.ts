@@ -1,0 +1,257 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState } from "../lib/state/state.js"
+import {
+    installStagedQueue,
+    logQueueExecuted,
+    prepareStagedQueue,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
+import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import type { SessionState } from "../lib/state/types.js"
+
+/**
+ * CP-038 §2.14 / ML-3 — the PROJECTION half of persist-before-install.
+ *
+ * `tests/mutation-lane.test.ts` (1b) already pins `runDurableMutation` itself: fail-closed
+ * persist, prepare-before-persist ordering, F-79 tombstone, exclusion, and the
+ * promote-erasure pair with its negative control. Those use SYNTHETIC mutations, so they
+ * prove the property of the primitive.
+ *
+ * What arrived with the execute-path routing, and what nothing else covers, is the
+ * candidate `SessionState` handed to `persist`. `saveSessionState` snapshots synchronously
+ * from a live object, so persisting "the state as it will be" requires projecting it — and
+ * a projection that DIVERGES from what install actually does would persist bytes that
+ * never become true. The whole ordering guarantee rests on that equality, and no type can
+ * enforce it.
+ */
+
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return noopLogger
+    },
+}
+
+function makeConfig(): any {
+    return {
+        compactionAuto: false,
+        contextAwareness: {
+            enabled: true,
+            hardFloor: { enabled: true, retentionPct: 0.5 },
+            stepProtection: 0,
+        },
+    }
+}
+
+function toolPart(callID: string, output = "OUTPUT ".repeat(60)): any {
+    return {
+        type: "tool",
+        callID,
+        tool: "read",
+        state: { status: "completed", input: { filePath: `${callID}.txt` }, output },
+    }
+}
+
+function messages(): any[] {
+    return [
+        {
+            info: { id: "u1", role: "user", time: { created: 100 } },
+            parts: [{ type: "text", text: "do it" }],
+        },
+        {
+            info: {
+                id: "a1",
+                role: "assistant",
+                time: { created: 200 },
+                tokens: { input: 1000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+            parts: [toolPart("c1"), toolPart("c2"), { type: "step-finish", id: "sf1" }],
+        },
+    ]
+}
+
+/** A session with a queue staged and enough accounting state that the baseline arms. */
+function seeded(sessionId: string | null = "ses_proj"): SessionState {
+    const state = createSessionState()
+    state.sessionId = sessionId
+    state.modelContextLimit = 200_000
+    state.contextAwareness.lastTokenCount = 50_000
+    state.contextAwareness.lastUsagePct = 25
+    state.contextAwareness.managementPhaseActive = true
+
+    stageOperation(state, {
+        tool: "prune",
+        callIDs: ["c1"],
+        plannedDelta: 400,
+        origins: new Map(),
+    } as any)
+    stageOperation(state, {
+        tool: "extract-distill",
+        callID: "c2",
+        replacementText: "distilled",
+        originalTokens: 500,
+        replacementTokens: 20,
+        plannedDelta: 480,
+        origins: new Map(),
+    } as any)
+
+    return state
+}
+
+/**
+ * The bytes `saveSessionState` would write, EXCLUDING `lastUpdated`.
+ *
+ * `snapshotPersistedSessionState` stamps `lastUpdated` from the clock at snapshot time
+ * rather than carrying it in state, so two snapshots taken microseconds apart differ there
+ * by construction — observed as a 1 ms delta while every other field matched exactly.
+ *
+ * It is therefore not a projectable field, and excluding it does not weaken the assertion:
+ * the real path snapshots ONCE (the projection is what gets written; live state is never
+ * snapshotted at install time), so this divergence exists only inside this test's
+ * comparison. Every field install actually produces is still compared.
+ */
+function persistedBytes(state: SessionState): string {
+    const { lastUpdated, ...rest } = snapshotPersistedSessionState(state, undefined) as any
+    void lastUpdated
+    return JSON.stringify(rest)
+}
+
+describe("persist-before-install: the persisted projection equals what install produces", () => {
+    it("projected persisted bytes are byte-identical to live persisted bytes after install", () => {
+        const live = seeded()
+        const msgs = messages()
+        const now = 1_700_000_000_000
+
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const projected = projectPostInstallState(live, prepared, now, makeConfig(), msgs)
+
+        // The projection is built BEFORE install, so live must still be untouched here.
+        assert.equal(live.manage.toolIds.size, 0, "prepare/projection must not mutate live")
+
+        installStagedQueue(live, prepared)
+        live.lastManagementSucceeded = true
+        live.contextAwareness.lastManagementTimestamp = now
+        // armCumulativeBaseline is private; the projection ran it, so mirror its observable
+        // effect by copying the armed baseline. Equality of everything ELSE is the assertion.
+        live.contextAwareness.postManagementBaseline =
+            projected.contextAwareness.postManagementBaseline
+        live.executeCompletedPendingExit = true
+
+        assert.equal(
+            persistedBytes(projected),
+            persistedBytes(live),
+            "what was persisted must be exactly what install produces",
+        )
+    })
+
+    it("POSITIVE CONTROL: the same comparison detects a projection that drifts", () => {
+        const live = seeded()
+        const msgs = messages()
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const projected = projectPostInstallState(live, prepared, 1, makeConfig(), msgs)
+
+        installStagedQueue(live, prepared)
+
+        // Introduce exactly the kind of divergence the test above must catch: a persisted
+        // field present in one and not the other.
+        projected.manage.toolIds.add("c-drifted")
+
+        assert.notEqual(
+            persistedBytes(projected),
+            persistedBytes(live),
+            "the instrument must report divergence, or the equality assertion proves nothing",
+        )
+    })
+
+    it("the projection is a throwaway: installing it leaves live state untouched", () => {
+        const live = seeded()
+        const msgs = messages()
+        const before = persistedBytes(live)
+
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        projectPostInstallState(live, prepared, 1, makeConfig(), msgs)
+
+        assert.equal(
+            persistedBytes(live),
+            before,
+            "building the candidate must not change the session it is projected from",
+        )
+    })
+})
+
+describe("prepare leaves live persisted state clean, so a persist failure applies nothing", () => {
+    it("prepare mutates no persisted field", () => {
+        const live = seeded()
+        const msgs = messages()
+        const before = persistedBytes(live)
+
+        prepareStagedQueue(live, msgs, noopLogger)
+
+        assert.equal(
+            persistedBytes(live),
+            before,
+            "if prepare wrote persisted state, a throw before install would already have applied",
+        )
+    })
+
+    it("POSITIVE CONTROL: install does change those same persisted fields", () => {
+        const live = seeded()
+        const msgs = messages()
+        const before = persistedBytes(live)
+
+        installStagedQueue(live, prepareStagedQueue(live, msgs, noopLogger))
+
+        assert.notEqual(
+            persistedBytes(live),
+            before,
+            "the comparison must be able to see an application, or the test above is vacuous",
+        )
+    })
+})
+
+describe("saveSessionState's boolean carries two meanings", () => {
+    it("returns false for a state with no sessionId WITHOUT attempting a write", async () => {
+        // persistence.ts:353 — the bare early return. This is the premise the persist guard
+        // rests on: `false` here means "no sidecar exists", not "the write failed", and
+        // treating it as failure would refuse management in any session without an id.
+        const noSession = seeded(null)
+        assert.equal(await saveSessionState(noSession, noopLogger), false)
+    })
+
+    it("POSITIVE CONTROL: the same predicate distinguishes a state that DOES carry an id", () => {
+        assert.equal(seeded(null).sessionId, null)
+        assert.equal(seeded("ses_real").sessionId, "ses_real")
+    })
+})
+
+describe("Queue executed telemetry survives installing twice", () => {
+    it("is emitted by the caller, so one execution logs exactly one entry", () => {
+        const entries: string[] = []
+        const capturing: any = {
+            ...noopLogger,
+            debug(message: string) {
+                entries.push(message)
+            },
+        }
+
+        const live = seeded()
+        const msgs = messages()
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+
+        // The real path installs TWICE — once over the throwaway projection to produce the
+        // bytes it persists, once for real. An emission inside installStagedQueue would make
+        // one execution look like two to any agent tracing this signature (project AGENTS.md).
+        projectPostInstallState(live, prepared, 1, makeConfig(), msgs)
+        const applied = installStagedQueue(live, prepared)
+        logQueueExecuted(capturing, applied)
+
+        assert.deepEqual(entries.filter((entry) => entry === "Queue executed"), [
+            "Queue executed",
+        ])
+    })
+})
