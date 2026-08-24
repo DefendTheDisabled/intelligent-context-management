@@ -119,7 +119,17 @@ export function resolveTargetIdentity(raw: RawMessageIndex, callID: string): Tar
 
     const parts = (rawParent.parts ?? []) as readonly DeepReadonly<ToolPart>[]
     const rawPart = parts[located.partIndex]
-    if (!rawPart || rawPart.type !== "tool" || rawPart.callID !== callID) {
+    // Every stored identity is checked, not just the slot: a function whose job is to fail
+    // closed on malformed/mutated raw state must not accept a part that merely occupies the
+    // right index. `rawPart.id !== located.partId` is the discriminating case — the address
+    // returned below carries the INDEXED part id, so accepting a mismatch would hand callers
+    // a stale identity alongside a live part.
+    if (
+        !rawPart ||
+        rawPart.type !== "tool" ||
+        rawPart.callID !== callID ||
+        rawPart.id !== located.partId
+    ) {
         return { kind: "absent", callID, reason: "missing-part" }
     }
 
@@ -191,7 +201,15 @@ export function commitSurvives(
         case "tool-call": {
             const msg = raw.messagesById.get(commit.messageId)
             if (!msg) return false
-            return (msg.parts ?? []).some((p) => p.id === commit.partId)
+            // The boundary stores BOTH identities, so both are required. A part id alone may
+            // be unique in valid host history, but survival is exactly the check that must
+            // hold under malformed or mutated state.
+            return (msg.parts ?? []).some(
+                (p) =>
+                    p.type === "tool" &&
+                    p.id === commit.partId &&
+                    (p as DeepReadonly<ToolPart>).callID === commit.callId,
+            )
         }
 
         case "after-part": {
@@ -340,7 +358,32 @@ export function materializeActiveOutput(input: {
     const repr = revision.representation
 
     if (repr.kind === "legacy-opaque") {
+        // §16 creates a legacy-opaque baseline ONLY for a v3 replacement that was genuinely
+        // visible, which required `status === "completed"` and a matching tool family. A
+        // revision whose form disagrees with the live target is malformed persisted state,
+        // and only this layer can see both the revision and fresh host form/status — loader
+        // schema validation cannot cross-check them (§2.9).
+        const expectedForm =
+            repr.form === "question"
+                ? "question-completed"
+                : repr.form === "edit"
+                  ? "edit-completed"
+                  : "write-completed"
+        if (target.form !== expectedForm) {
+            throw new MalformedJournalError(
+                `legacy-opaque{form:"${repr.form}"} revision on target form "${target.form}"; ` +
+                    `§16 creates it only on "${expectedForm}"`,
+                target.callID,
+            )
+        }
         if (repr.form === "question") {
+            if (repr.questionInput !== "raw" && repr.questionInput !== "scrubbed") {
+                throw new MalformedJournalError(
+                    `legacy-opaque question carries questionInput "${String(repr.questionInput)}"; ` +
+                        `§2.3 permits only "raw" or "scrubbed"`,
+                    target.callID,
+                )
+            }
             const canonicalPart =
                 repr.questionInput === "scrubbed"
                     ? withOutput(withScrubbedQuestions(target.rawPart), repr.text)
@@ -512,11 +555,15 @@ export function classifyOperation(active: ActiveOutput, op: MatrixOperation): Op
 }
 
 /**
- * The canonical body a boundary match runs against — NEVER host raw, and never request
- * presentation bytes such as the trailing `<icm-id>` tag (AM-4). `null` means there is no
- * live body to match, which is a reject cause rather than an empty match.
+ * The canonical VISIBLE body — what the model currently sees for this occurrence. NEVER
+ * host raw, and never request-presentation bytes such as the trailing `<icm-id>` tag
+ * (AM-4). `null` means the variant exposes no live body at all.
+ *
+ * This is representation-level and says nothing about whether an operation is legal: for
+ * an active ordinary prune it truthfully returns the STUB. Callers wanting "the body I may
+ * refine" want `getManageableBody`, which is gated on the matrix.
  */
-export function getManageableBody(active: ActiveOutput): string | null {
+export function getCanonicalBody(active: ActiveOutput): string | null {
     switch (active.kind) {
         case "journal-body":
             return active.text
@@ -534,6 +581,20 @@ export function getManageableBody(active: ActiveOutput): string | null {
         default:
             return null
     }
+}
+
+/**
+ * The body an operation may act on — the boundary-match source for `extract-distill`.
+ * Returns `null` unless the §2.11 matrix reports the operation `supported` on this
+ * occurrence, so an ordinary prune stub cannot be handed to a re-distill as if it were
+ * refinable content.
+ *
+ * The operation parameter is the point: making the precondition part of the signature
+ * turns "call `classifyOperation` first" from a convention into something a caller cannot
+ * skip.
+ */
+export function getManageableBody(active: ActiveOutput, op: MatrixOperation): string | null {
+    return classifyOperation(active, op).kind === "supported" ? getCanonicalBody(active) : null
 }
 
 /** Short human/agent-facing description used by result and list feedback (§4.15). */

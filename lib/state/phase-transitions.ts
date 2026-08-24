@@ -10,7 +10,11 @@
  *   Tier 3: Within-turn sunset (steps since last management >= sunsetTurns)
  */
 
-export type ExitTier = 0 | 1 | 2 | 3 | null
+// Single-homed in `types.ts` (CP-038 §2.8 / F-45) and re-exported here so existing
+// importers of `ExitTier` from this module are unaffected.
+export type { ExitTier } from "./types"
+import type { ExitTier } from "./types"
+
 export type TerminalGrade = "V" | "I"
 
 export interface ExitEvaluationInput {

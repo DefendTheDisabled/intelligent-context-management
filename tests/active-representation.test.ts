@@ -6,6 +6,7 @@ import {
     computeBoundFingerprint,
     computeForkMappingFingerprint,
     computeOrderedPartIdsFingerprint,
+    computeOriginMigrationFingerprint,
     computeRecordIntegrityFingerprint,
     computeStoredSummaryFingerprint,
     stableCanonicalJson,
@@ -19,6 +20,7 @@ import {
     classifyOperation,
     commitSurvives,
     describeActiveOutput,
+    getCanonicalBody,
     getManageableBody,
     materializeActiveOutput,
     materializeActiveTable,
@@ -168,6 +170,38 @@ describe("stableCanonicalJson", () => {
         const shared = { v: 1 }
         assert.doesNotThrow(() => stableCanonicalJson({ x: shared, y: shared }))
     })
+
+    // Array.prototype.map SKIPS holes, so a one-hole array would serialize as `[]` and
+    // collide with an empty array — a lossy projection the contract promises to reject.
+    it("rejects a sparse array rather than collapsing it onto an empty one", () => {
+        const sparse = new Array(1)
+        assert.throws(() => stableCanonicalJson(sparse), CanonicalSerializationError)
+        assert.equal(stableCanonicalJson([]), "[]")
+    })
+
+    it("rejects a hole in the middle of an otherwise dense array", () => {
+        const withHole: unknown[] = ["a"]
+        withHole[2] = "c" // index 1 is a hole
+        assert.throws(
+            () => stableCanonicalJson(withHole),
+            (e: unknown) => e instanceof CanonicalSerializationError && e.path === "[1]",
+        )
+    })
+
+    // A Map/Set/Date has no enumerable own string keys in this shape, so it would
+    // serialize as `{}` and collide with an empty plain object.
+    it("rejects non-plain objects rather than collapsing them onto {}", () => {
+        for (const value of [new Map([["a", 1]]), new Set([1]), new Date(0)]) {
+            assert.throws(() => stableCanonicalJson({ v: value }), CanonicalSerializationError)
+        }
+        assert.equal(stableCanonicalJson({}), "{}")
+    })
+
+    it("accepts a null-prototype object as plain data", () => {
+        const bare = Object.create(null) as Record<string, unknown>
+        bare.a = 1
+        assert.equal(stableCanonicalJson(bare), '{"a":1}')
+    })
 })
 
 // ================================================================
@@ -189,9 +223,126 @@ describe("fingerprints", () => {
         overflowEffects: { d: 2 },
     }
 
-    it("bound fingerprint is stable across key order (pinned across restart)", () => {
-        const reordered = { ...boundInput }
-        assert.equal(computeBoundFingerprint(boundInput), computeBoundFingerprint(reordered))
+    // A spread preserves insertion order, so `{...input}` proves nothing about ordering.
+    // These build the same value with genuinely different key orders.
+    it("bound fingerprint is stable across a genuinely different key order", () => {
+        const a: Record<string, unknown> = {}
+        a.sourceGeneration = boundInput.sourceGeneration
+        a.rawIdentity = boundInput.rawIdentity
+        a.commitBoundary = boundInput.commitBoundary
+        a.orderedIntentKeys = boundInput.orderedIntentKeys
+        a.allocatedIds = boundInput.allocatedIds
+        a.outputRevisions = boundInput.outputRevisions
+        a.completeCompressionTopology = boundInput.completeCompressionTopology
+        a.exactSummaryBytes = boundInput.exactSummaryBytes
+        a.ordinaryEffects = boundInput.ordinaryEffects
+        a.overflowEffects = boundInput.overflowEffects
+
+        const b: Record<string, unknown> = {}
+        b.overflowEffects = boundInput.overflowEffects
+        b.ordinaryEffects = boundInput.ordinaryEffects
+        b.exactSummaryBytes = boundInput.exactSummaryBytes
+        b.completeCompressionTopology = boundInput.completeCompressionTopology
+        b.outputRevisions = boundInput.outputRevisions
+        b.allocatedIds = boundInput.allocatedIds
+        b.orderedIntentKeys = boundInput.orderedIntentKeys
+        b.commitBoundary = boundInput.commitBoundary
+        b.rawIdentity = boundInput.rawIdentity
+        b.sourceGeneration = boundInput.sourceGeneration
+
+        assert.equal(computeBoundFingerprint(a as any), computeBoundFingerprint(b as any))
+    })
+
+    it("canonical JSON has a pinned byte form (sorted at every level, order-significant arrays)", () => {
+        assert.equal(
+            stableCanonicalJson({ b: [1, "x"], a: { z: null, y: true } }),
+            '{"a":{"y":true,"z":null},"b":[1,"x"]}',
+        )
+    })
+
+    // These digests are the PERSISTED format. Calling the implementation twice and
+    // comparing proves only repeatability; it cannot detect an accidental format rewrite.
+    // Each literal below is a byte vector — if one changes, a persisted-format change has
+    // happened and the version tag must change with it.
+    describe("pinned v1 digest vectors (persisted byte contract)", () => {
+        const commit: CommitBoundary = { kind: "tool-call", messageId: "m1", partId: "p1", callId: "c1" }
+        const key = {
+            messageOrdinal: 1,
+            messageCreatedAt: 1000,
+            messageId: "m1",
+            partIndex: 0,
+            partId: "p1",
+            callId: "c1",
+        }
+
+        it("bound-v1", () => {
+            assert.equal(
+                computeBoundFingerprint({
+                    sourceGeneration: 1,
+                    rawIdentity: "raw-1",
+                    commitBoundary: commit,
+                    orderedIntentKeys: [key],
+                    allocatedIds: [1],
+                    outputRevisions: [
+                        { callID: "cA", revision: { representation: { kind: "prune" }, commit } },
+                    ],
+                    completeCompressionTopology: { omitted: ["m2"] },
+                    exactSummaryBytes: ["[Compressed conversation b1]"],
+                    ordinaryEffects: { d: 1 },
+                    overflowEffects: { d: 2 },
+                }),
+                "a02abad2b5a0c08a6412fa2993600e049f0c00d87601f13863d6595e0b067ef7",
+            )
+        })
+
+        it("record-v1", () => {
+            assert.equal(
+                computeRecordIntegrityFingerprint({
+                    originProof: { kind: "bound-candidate", originBoundFingerprint: "abc" },
+                    currentTopology: { omitted: ["m2"] },
+                    currentCommit: { kind: "legacy-unanchored" },
+                    forkLineage: [],
+                }),
+                "9ea3c7df440769fb396ed4bef4e69bcc7157a88997d7edd28041200978e4a35d",
+            )
+        })
+
+        it("migration-origin-v1", () => {
+            assert.equal(
+                computeOriginMigrationFingerprint({
+                    legacyBlockId: 1,
+                    anchorMessageId: "m1",
+                    storedSummary: "[Compressed conversation b1]",
+                    legacyFloorEvidence: ["m2", "m3"],
+                }),
+                "270f24937c971273bd0f68cd2f7d26207d303820c08a37e584e0ff7aa8cbb4e6",
+            )
+        })
+
+        it("fork-map-v1", () => {
+            assert.equal(
+                computeForkMappingFingerprint({
+                    sourceSessionId: "s",
+                    targetSessionId: "t",
+                    sourceForkBoundary: { lastCopiedMessageId: "m9" },
+                    messageIDMap: { a: "A" },
+                    partIDMap: { p: "P" },
+                    copiedCallIDs: ["c1"],
+                }),
+                "f87ace456ebb829419921f12e67123255fffe4b7f2619bb4a30cde0627dccf3b",
+            )
+        })
+
+        it("summary-v1 and ordered-parts-v1", () => {
+            assert.equal(
+                computeStoredSummaryFingerprint("[Compressed conversation b1]"),
+                "e330ea101b3fc84d33550e641419c03b24999487f6118ea3c51a82c8368d6e5a",
+            )
+            assert.equal(
+                computeOrderedPartIdsFingerprint(["p1", "p2"]),
+                "7f8556d53d8d8f32793126e71e6ea22e37d691bdcd1700d9b1cafc70ca859ae3",
+            )
+        })
     })
 
     it("bound fingerprint changes when any input value changes", () => {
@@ -755,7 +906,15 @@ describe("classifyOperation — §2.11 matrix", () => {
             kind: "supported",
             transform: "replacement",
         })
-        assert.equal(getManageableBody(distilled), "ACTIVE D1")
+        assert.equal(getManageableBody(distilled, "extract-distill"), "ACTIVE D1")
+    })
+
+    it("getManageableBody is gated on the matrix: an ordinary stub is not refinable content", () => {
+        const stub = materializeOne([toolPart({ id: "p1", callID: "c1" })], "c1", [rev({ kind: "prune" })])
+        // Representation-level access truthfully reports the stub the model sees...
+        assert.equal(getCanonicalBody(stub), REMOVED_TOOL_OUTPUT_REPLACEMENT)
+        // ...but it must not be offered to extract-distill as a boundary-match source.
+        assert.equal(getManageableBody(stub, "extract-distill"), null)
     })
 
     it("edit/write are never extract-distillable", () => {
@@ -798,7 +957,7 @@ describe("getManageableBody / describeActiveOutput", () => {
             materializeOne([toolPart({ id: "p1", callID: "c1", status: "running" })], "c1"),
             materializeOne([toolPart({ id: "p1", callID: "c1", tool: "edit" })], "c1", [rev({ kind: "prune" })]),
         ]
-        for (const a of noBody) assert.equal(getManageableBody(a), null, a.kind)
+        for (const a of noBody) assert.equal(getCanonicalBody(a), null, a.kind)
     })
 
     it("every variant has a description (no unlabelled state reaches feedback)", () => {
@@ -816,5 +975,151 @@ describe("getManageableBody / describeActiveOutput", () => {
             assert.equal(typeof d, "string")
             assert.ok(d.length > 0, a.kind)
         }
+    })
+})
+
+// ================================================================
+// Exact-identity and fail-closed hardening
+//
+// Each case below is DISCRIMINATING: it holds one identity fixed while varying
+// another, so a check that consults only the first would pass. That is exactly
+// how the earlier under-checks survived a green suite.
+// ================================================================
+describe("exact identity (AM-2 / CB-5)", () => {
+    it("resolver rejects a part at the right index whose part id differs", () => {
+        const msgs = [message("m1", [toolPart({ id: "p1", callID: "c1" })])]
+        const raw = buildRawMessageIndex(msgs)
+        // Same slot, same callID, DIFFERENT part id — the address would otherwise carry a
+        // stale identity alongside a live part.
+        ;(msgs[0].parts as any)[0] = toolPart({ id: "p-other", callID: "c1" })
+        assert.equal(resolveTargetIdentity(raw, "c1").kind, "absent")
+    })
+
+    it("tool-call survival requires the callID too, not just the part id", () => {
+        const msgs = [message("m1", [toolPart({ id: "p1", callID: "c1" })])]
+        const raw = buildRawMessageIndex(msgs)
+        const boundary: CommitBoundary = {
+            kind: "tool-call",
+            messageId: "m1",
+            partId: "p1",
+            callId: "c1",
+        }
+        assert.equal(commitSurvives(boundary, raw, fp), true)
+
+        // Same part id, different callID → must NOT survive.
+        assert.equal(
+            commitSurvives({ ...boundary, callId: "c-other" }, raw, fp),
+            false,
+            "a part id alone is not the boundary's identity",
+        )
+    })
+
+    it("tool-call survival rejects a non-tool part sharing the id", () => {
+        const msgs = [message("m1", [{ id: "p1", type: "text", text: "hi" } as any])]
+        const raw = buildRawMessageIndex(msgs)
+        assert.equal(
+            commitSurvives({ kind: "tool-call", messageId: "m1", partId: "p1", callId: "c1" }, raw, fp),
+            false,
+        )
+    })
+})
+
+describe("materializer fail-closed completeness (§2.9)", () => {
+    it("rejects a legacy-opaque edit revision sitting on a non-edit target", () => {
+        assert.throws(
+            () =>
+                materializeOne([toolPart({ id: "p1", callID: "c1", tool: "read" })], "c1", [
+                    rev({ kind: "legacy-opaque", form: "edit", text: "L" }),
+                ]),
+            MalformedJournalError,
+        )
+    })
+
+    it("rejects a legacy-opaque question revision on a question-ERROR target", () => {
+        // §16 creates the question variant only for a completed question; an error-status
+        // replacement was invisible in v3 and must never become visible (DD-38).
+        assert.throws(
+            () =>
+                materializeOne(
+                    [toolPart({ id: "p1", callID: "c1", tool: "question", status: "error" })],
+                    "c1",
+                    [rev({ kind: "legacy-opaque", form: "question", text: "L", questionInput: "raw" })],
+                ),
+            MalformedJournalError,
+        )
+    })
+
+    it("rejects an out-of-domain questionInput instead of silently treating it as raw", () => {
+        assert.throws(
+            () =>
+                materializeOne([toolPart({ id: "p1", callID: "c1", tool: "question" })], "c1", [
+                    rev({
+                        kind: "legacy-opaque",
+                        form: "question",
+                        text: "L",
+                        questionInput: "future-value" as any,
+                    }),
+                ]),
+            MalformedJournalError,
+        )
+    })
+
+    it("a legacy-opaque WRITE revision on a write-completed target materializes", () => {
+        const a = materializeOne([toolPart({ id: "p1", callID: "c1", tool: "write" })], "c1", [
+            rev({ kind: "legacy-opaque", form: "write", text: "MIGRATED-W" }),
+        ])
+        assert.equal(a.kind, "legacy-opaque-edit-write")
+        assert.equal(a.kind === "legacy-opaque-edit-write" && a.form, "write")
+        assert.equal(
+            a.kind === "legacy-opaque-edit-write" && (a.canonicalPart.state as any).output,
+            "MIGRATED-W",
+        )
+    })
+})
+
+describe("v3 byte parity — the subtle scrub conditions", () => {
+    it("question prune leaves input untouched when there is no questions key", () => {
+        const a = materializeOne(
+            [toolPart({ id: "p1", callID: "c1", tool: "question", input: { other: "kept" } })],
+            "c1",
+            [rev({ kind: "prune" })],
+        )
+        const input = a.kind === "journal-prune" ? (a.canonicalPart.state as any).input : null
+        assert.equal(input.other, "kept")
+        assert.equal("questions" in input, false, "no questions key must not be fabricated")
+    })
+
+    it("error prune scrubs EVERY string input key, not just one", () => {
+        const a = materializeOne(
+            [
+                toolPart({
+                    id: "p1",
+                    callID: "c1",
+                    status: "error",
+                    input: { path: "/x", pattern: "y", depth: 3, flag: true },
+                }),
+            ],
+            "c1",
+            [rev({ kind: "prune" })],
+        )
+        const input = a.kind === "journal-prune" ? (a.canonicalPart.state as any).input : null
+        assert.equal(input.path, REMOVED_TOOL_ERROR_INPUT_REPLACEMENT)
+        assert.equal(input.pattern, REMOVED_TOOL_ERROR_INPUT_REPLACEMENT, "a second string key must scrub too")
+        assert.equal(input.depth, 3)
+        assert.equal(input.flag, true)
+    })
+
+    it("question-ERROR prune maps to its own variant, distinct from question-completed", () => {
+        const a = materializeOne(
+            [toolPart({ id: "p1", callID: "c1", tool: "question", status: "error", input: { q: "s" } })],
+            "c1",
+            [rev({ kind: "prune" })],
+        )
+        assert.equal(a.kind, "journal-prune")
+        assert.equal(
+            a.kind === "journal-prune" && a.representation.kind,
+            "question-error-input-scrub",
+            "an errored question is not the completed-question row",
+        )
     })
 })

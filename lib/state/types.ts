@@ -317,8 +317,10 @@ export interface SessionState {
      *  May be resolved by the messages-transform limit prerequisite before the system hook; otherwise
      *  undefined until an accepted system prompt handler runs. Used by updateContextUsage. */
     resolvedMode: ManagementMode | undefined
-    /** Exit tier that triggered management phase exit (1=hard floor, 2=turn-end, 3=sunset). null when not exiting. */
-    lastExitTier: number | null
+    /** Exit tier that triggered management phase exit (1=hard floor, 2=turn-end, 3=sunset).
+     *  null when not exiting. Typed `ExitTier` rather than `number` so an out-of-domain
+     *  value cannot reach the applier or the exit logic (CP-038 §2.8, F-45). */
+    lastExitTier: ExitTier
     /** True if at least one management tool succeeded during current management phase. Used for §3.6 cycle count. */
     phaseHadManagementTool: boolean
     /** True once the entry build + entryListLines capture has completed for the current
@@ -803,7 +805,13 @@ export type OperationClassification =
 
 // --- §2.8 Pre-accounting transition -----------------------------------------
 
-/** EXACT source exit-tier domain — never a bare `string` (F-45). */
+/**
+ * EXACT exit-tier domain — never a bare `number`/`string` (F-45).
+ *
+ * Single-homed here and re-exported by `phase-transitions.ts`, which declared it first.
+ * CP-038 §2.8 says to "import the named type if defined"; two identical declarations
+ * would be a drift seam between same-named exports, so there is exactly one.
+ */
 export type ExitTier = 0 | 1 | 2 | 3 | null
 
 export interface ProviderReadingIdentity {

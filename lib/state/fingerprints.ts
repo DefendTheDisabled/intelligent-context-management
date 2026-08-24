@@ -95,7 +95,31 @@ export function stableCanonicalJson(value: unknown): string {
             if (Array.isArray(node)) {
                 // Array ORDER is significant and preserved — several CP-038 fields are
                 // ordered sets (selectedSourceMessageIds, forkLineage, orderedIntentKeys).
-                return `[${node.map((item, i) => encode(item, `${path}[${i}]`)).join(",")}]`
+                //
+                // Holes are rejected rather than skipped: `Array.prototype.map` omits them,
+                // so a one-hole array would serialize as `[]` and collide with an empty one.
+                const encoded: string[] = []
+                for (let i = 0; i < node.length; i++) {
+                    if (!Object.prototype.hasOwnProperty.call(node, i)) {
+                        throw new CanonicalSerializationError(
+                            "sparse array hole cannot be canonically serialized",
+                            `${path}[${i}]`,
+                        )
+                    }
+                    encoded.push(encode(node[i], `${path}[${i}]`))
+                }
+                return `[${encoded.join(",")}]`
+            }
+            // A Map, Set or Date has no enumerable own string keys in the shape below, so it
+            // would serialize as `{}` and collide with an empty plain object. Reject rather
+            // than hash a projection that silently discards the value's whole content.
+            const proto = Object.getPrototypeOf(node)
+            if (proto !== Object.prototype && proto !== null) {
+                throw new CanonicalSerializationError(
+                    `non-plain object (${(node as any)?.constructor?.name ?? "unknown prototype"}) ` +
+                        `cannot be canonically serialized; convert it to plain data first`,
+                    path,
+                )
             }
             const record = node as Record<string, unknown>
             const keys = Object.keys(record).sort()
