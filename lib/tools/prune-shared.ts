@@ -4,7 +4,7 @@ import { syncToolCache } from "../state/tool-cache"
 import { PruneReason, sendPruneNotification } from "../ui/notification"
 import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage } from "../shared-utils"
-import { saveSessionState } from "../state/persistence"
+import { markPersistPending, saveSessionState } from "../state/persistence"
 import { calculateTokensSaved, getCurrentParams } from "../token-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount } from "../messages/inject"
@@ -235,10 +235,14 @@ export async function executePruneOperation(
 
     const result = resultLines.join("\n")
 
-    // Persist the staging mutation directly; staged records themselves are process-local and not serialized.
-    saveSessionState(state, logger).catch((err) =>
-        logger.error("Failed to persist state", { error: err.message }),
-    )
+    // Persist the staging mutation directly; staged records themselves are process-local and not
+    // serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): `saveSessionState`
+    // never rejects, so the former `.catch()` was dead code. Staging already applied in memory,
+    // so a failed write must not fail the tool call — surface it and re-arm the coalesced flush.
+    if (!(await saveSessionState(state, logger))) {
+        logger.error("Failed to persist state", { sessionId: state.sessionId })
+        markPersistPending(state, "prune-stage-save-failed")
+    }
 
     return result
 }

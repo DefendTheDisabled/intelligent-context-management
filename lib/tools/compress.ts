@@ -4,7 +4,7 @@ import type { ManageToolContext } from "./types"
 import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
-import { saveSessionState } from "../state/persistence"
+import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
@@ -365,10 +365,15 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 compressResult += `\n${compositionNotes.join("\n")}`
             }
 
-            // Persist the staging mutation directly; staged records themselves are process-local and not serialized.
-            saveSessionState(state, logger).catch((err) =>
-                logger.error("Failed to persist state", { error: err.message }),
-            )
+            // Persist the staging mutation directly; staged records themselves are process-local
+            // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
+            // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
+            // already applied in memory, so a failed write must not fail the tool call — surface
+            // it and re-arm the coalesced flush instead of diverging from disk permanently.
+            if (!(await saveSessionState(state, logger))) {
+                logger.error("Failed to persist state", { sessionId: state.sessionId })
+                markPersistPending(state, "compress-stage-save-failed")
+            }
 
                 return compressResult
             } catch (error) {

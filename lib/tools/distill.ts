@@ -3,7 +3,7 @@ import type { ManageToolContext } from "./types"
 import type { WithParts, ManageOrigin, ToolParameterEntry } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { syncToolCache } from "../state/tool-cache"
-import { saveSessionState } from "../state/persistence"
+import { markPersistPending, saveSessionState } from "../state/persistence"
 import { countTokens, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { formatTokenCount as formatTokens } from "../ui/utils"
@@ -525,10 +525,15 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 }
             }
 
-            // Persist the staging mutation directly; staged records themselves are process-local and not serialized.
-            saveSessionState(state, logger).catch((err) =>
-                logger.error("Failed to persist state", { error: err.message }),
-            )
+            // Persist the staging mutation directly; staged records themselves are process-local
+            // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
+            // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
+            // already applied in memory, so a failed write must not fail the tool call — surface
+            // it and re-arm the coalesced flush instead of diverging from disk permanently.
+            if (!(await saveSessionState(state, logger))) {
+                logger.error("Failed to persist state", { sessionId: state.sessionId })
+                markPersistPending(state, "extract-distill-stage-save-failed")
+            }
 
                 return result
             } catch (error) {

@@ -14,7 +14,7 @@ import { sendIgnoredMessage } from "../ui/notification"
 import { formatManagedItemsList } from "../ui/utils"
 import { getCurrentParams, calculateTokensSaved } from "../token-utils"
 import { buildToolIdList, isIgnoredUserMessage } from "../messages/utils"
-import { saveSessionState } from "../state/persistence"
+import { markPersistPending, saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { isMessageCompacted, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -250,10 +250,13 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
     }
 
-    // Persist state
-    saveSessionState(state, logger).catch((err) =>
-        logger.error("Failed to persist state after sweep", { error: err.message }),
-    )
+    // Persist state. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): sweep is a
+    // durable-candidate class mutation, and `saveSessionState` never rejects, so the former
+    // `.catch()` was dead code that let a failed write diverge from disk permanently.
+    if (!(await saveSessionState(state, logger))) {
+        logger.error("Failed to persist state after sweep", { sessionId: state.sessionId })
+        markPersistPending(state, "sweep-save-failed")
+    }
 
     const message = formatSweepMessage(
         newToolIds.length,

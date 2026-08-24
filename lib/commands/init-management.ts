@@ -25,7 +25,7 @@ import {
     hasCheckpointDistanceAuthority,
     NO_USAGE_READING_MESSAGE,
 } from "./context-status"
-import { saveSessionState } from "../state/persistence"
+import { markPersistPending, saveSessionState } from "../state/persistence"
 
 export interface InitManagementContext {
     client: any
@@ -149,9 +149,16 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     // IPC path (outside the message pipeline), so a direct write carries no §3.9 concern;
     // the per-session queue (DD-6) orders it with hook saves. `state` is the real session
     // state (ipc-server.ts: sessions.get) and `logger` is already session-scoped (slog).
-    saveSessionState(state, logger).catch((err) =>
-        logger.error("Failed to persist init-management state", { error: err?.message }),
-    )
+    //
+    // CP-038 §2.14 / DD-61 `required` half: awaited and checked, not fire-and-forget.
+    // `saveSessionState` NEVER rejects — every path returns a boolean (no sessionId,
+    // serialize failure, write failure, success) — so the former `.catch()` was dead code
+    // and a failed write was silently lost. Check the resolved boolean instead, and re-arm
+    // the coalesced flush so the divergence is transient rather than permanent.
+    if (!(await saveSessionState(state, logger))) {
+        logger.error("Failed to persist init-management state", { sessionId: state.sessionId })
+        markPersistPending(state, "init-management-save-failed")
+    }
 
     const message =
         entryTokenCount === null

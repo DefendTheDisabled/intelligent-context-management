@@ -66,10 +66,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     const approx = armCumulativeBaseline(state, config, messages, applied.totalDelta)
                     state.executeCompletedPendingExit = true
 
-                    const persisted = await saveSessionState(state, logger).catch((err) => {
-                        logger.error("Failed to persist state", { error: err?.message ?? String(err) })
-                        return false
-                    })
+                    // `saveSessionState` never rejects — every path returns a boolean — so the
+                    // former `.catch()` here was dead code. The failure is surfaced below on
+                    // the `!persisted` branch, which is the only signal that can actually fire.
+                    const persisted = await saveSessionState(state, logger)
                     return { applied, approx, persisted }
                 })
 

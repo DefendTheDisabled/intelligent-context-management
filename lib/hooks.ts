@@ -1310,8 +1310,30 @@ export function createChatMessageTransformHandler(
         // one disk write per transform step, only when a persisted field changed this step.
         // flushPendingPersistence clears the flag on success, re-arms on failure. Uses slog
         // (not logger) so the save log de-interleaves into the per-session file.
+        //
+        // CP-038 §2.14 / DD-61 ADJUDICATION — this site is deliberately EXEMPT from the
+        // fire-and-forget conversion applied to the six `saveSessionState(...).catch(log)`
+        // sites, for three reasons:
+        //   1. Shape. ML-3 governs persist-BEFORE-install ordering. Here the state is already
+        //      installed — this is a coalesced flush of changes applied earlier in the step —
+        //      so there is no candidate to persist first and no ordering to invert.
+        //   2. It is not the defect. DD-61 names "a failed write is logged while live state
+        //      keeps the change and diverges from disk permanently". `flushPendingPersistence`
+        //      re-arms `persistPending` on failure (persistence.ts), so divergence here is
+        //      transient and retried by the next step's flush — the compensation A1 designed.
+        //   3. Cost. Awaiting would put a disk write in the critical path of every transform
+        //      step that dirtied state, buying no correctness the re-arm does not already give.
+        // Residual, recorded rather than closed: a flush that fails on the LAST step of a
+        // session is never retried, because the retry vehicle is the next step. Awaiting would
+        // not fix that either — it would report the failure, not make the write succeed.
+        // What DOES change: `void` discarded the promise, so a synchronous throw inside
+        // (e.g. from the logger) surfaced as an unhandled rejection. That hole is closed.
         if (state.persistPending && state.sessionId) {
-            void flushPendingPersistence(state, slog)
+            void flushPendingPersistence(state, slog).catch((error) =>
+                slog.error("Coalesced persistence flush threw", {
+                    error: error?.message ?? String(error),
+                }),
+            )
         }
     }
 }

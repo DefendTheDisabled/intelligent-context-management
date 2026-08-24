@@ -1,6 +1,6 @@
 import type { SessionState, ToolParameterEntry, WithParts, ManageOrigin } from "./types"
 import type { Logger } from "../logger"
-import { loadSessionState, saveSessionState } from "./persistence"
+import { loadSessionState, markPersistPending, saveSessionState } from "./persistence"
 import type { PersistedSessionState } from "./persistence"
 import {
     isSubAgentSession,
@@ -30,10 +30,15 @@ export const checkSession = async (
         logger.info("Detected compaction - reset stale state", {
             timestamp: lastCompactionTimestamp,
         })
-        // Persist the reset state to prevent stale pre-compaction state from loading on restart
-        saveSessionState(state, logger).catch((err) =>
-            logger.error("Failed to persist reset state", { error: err.message }),
-        )
+        // Persist the reset state to prevent stale pre-compaction state from loading on restart.
+        // Awaited + checked (CP-038 §2.14 / DD-61 `required` half): `saveSessionState` never
+        // rejects, so the former `.catch()` was dead code and a failed write was lost. This
+        // runs inside the transform step, so the re-arm is retried by that step's own
+        // coalesced flush (hooks.ts) rather than diverging from disk permanently.
+        if (!(await saveSessionState(state, logger))) {
+            logger.error("Failed to persist reset state", { sessionId: state.sessionId })
+            markPersistPending(state, "compaction-reset-save-failed")
+        }
     }
 
     state.currentStep = countSteps(state, messages)
