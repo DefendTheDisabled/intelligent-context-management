@@ -9,10 +9,22 @@ import type { UserMessage } from "@opencode-ai/sdk/v2"
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
 // removal delta as (output − stub) / (input − stub) instead of crediting the surviving input+wrapper.
-export const REMOVED_TOOL_OUTPUT_REPLACEMENT =
-    "[Output removed — information served its purpose]"
-export const REMOVED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
-export const REMOVED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
+//
+// CP-038 §4.16: these bytes are now defined in `active-representation.ts` — the renderer
+// depends on the algebra, not the reverse — and re-exported here so every existing importer
+// (token-utils, prune-shared, tests) is unaffected. Byte-identity is a Do-No-Harm
+// requirement, so there is exactly one definition rather than two that could drift.
+export {
+    REMOVED_TOOL_OUTPUT_REPLACEMENT,
+    REMOVED_TOOL_ERROR_INPUT_REPLACEMENT,
+    REMOVED_QUESTION_INPUT_REPLACEMENT,
+} from "./active-representation"
+
+import {
+    REMOVED_TOOL_OUTPUT_REPLACEMENT,
+    REMOVED_TOOL_ERROR_INPUT_REPLACEMENT,
+    REMOVED_QUESTION_INPUT_REPLACEMENT,
+} from "./active-representation"
 
 export const applyManagement = (
     state: SessionState,

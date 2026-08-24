@@ -33,7 +33,17 @@ export interface PersistedManage {
     origins?: Record<string, { source: string; originMessageId: string }>
 }
 
-export interface PersistedPostManagementBaseline {
+/**
+ * The v3 (and earlier) on-disk baseline record: a flat, message-only anchor.
+ *
+ * CP-038 §2.8 replaces this as the PERSISTED form with the discriminated
+ * `PersistedPostManagementBaseline` union in `state/types.ts`, whose `legacy-message`
+ * variant exists precisely so a record of this shape survives migration WITHOUT
+ * fabricating a `stepFinishPartId` and without a sentinel string (F-46). This interface
+ * is therefore retained under an explicit version-scoped name as the §16 migration
+ * INPUT — it is not superseded prose, it is the shape still on disk.
+ */
+export interface PersistedPostManagementBaselineV3 {
     active: boolean
     baselineCount: number
     baselineUsagePct: number
@@ -54,7 +64,7 @@ export interface PersistedContextAwareness {
     lastManagementTimestamp?: number | null
     /** CP-ICM-sticky-baseline-accounting: persisted only when an active baseline exists
      *  (presence-guarded, like accumulationAnchor). staleRefDebug is telemetry — not persisted. */
-    postManagementBaseline?: PersistedPostManagementBaseline
+    postManagementBaseline?: PersistedPostManagementBaselineV3
 }
 
 export interface PersistedSessionState {

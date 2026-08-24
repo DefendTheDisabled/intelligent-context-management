@@ -1,0 +1,570 @@
+import type { ToolPart } from "@opencode-ai/sdk/v2"
+
+import type {
+    ActiveOutput,
+    ActivePruneRepr,
+    ActiveRepresentationTable,
+    CanonicalToolPart,
+    CommitBoundary,
+    DeepReadonly,
+    MaterializationSnapshot,
+    MatrixOperation,
+    OperationClassification,
+    RawMessageIndex,
+    ResolvedTargetIdentity,
+    TargetAddress,
+    TargetIdentityResolution,
+    TerminalToolForm,
+    ToolRevision,
+    ToolRevisionJournal,
+    WithParts,
+} from "../state/types"
+
+/**
+ * CP-038 §2.13 — the total active-representation algebra, and §2.11's normative operation
+ * matrix.
+ *
+ * This module is the ONLY place permitted to inspect host-raw body/form or construct a
+ * canonical part (AM-6's static parity gate; the named exception is the v3 migration
+ * adapter). Every consumer — the renderer, distill, prune, the queue compiler, valuation,
+ * compress, overflow, feedback, migration, fork, context/stats — reads its answer from
+ * here rather than deriving its own (F-76). That single-sourcing is the fix for defect 3:
+ * re-distilling an already-distilled output must read what the model currently sees, never
+ * the hidden raw underneath it.
+ *
+ * Two invariants worth stating at the top because they are easy to erode:
+ *   AM-1  Visible-body variants carry an immutable, already-materialized `canonicalPart`.
+ *         `journal-part-removed`, `external-bodyless`, `nonterminal` and `absent` expose
+ *         NO part and no body, so hidden source cannot be resurrected through them.
+ *   AM-4  `canonicalPart` is the body BEFORE request presentation. Overflow withholding
+ *         text, `<icm-id>` suffixes and appended status/directive messages are applied
+ *         later by request-presentation and never feed back here.
+ */
+
+// The exact v3 replacement bytes. These live here rather than in apply-management because
+// the renderer depends on the algebra, not the reverse; apply-management re-exports them
+// so existing importers are unaffected. Byte-identity with v3 is a Do-No-Harm requirement
+// (§11: "no-management / no-replay-change request bytes ... byte-identical").
+export const REMOVED_TOOL_OUTPUT_REPLACEMENT = "[Output removed — information served its purpose]"
+export const REMOVED_TOOL_ERROR_INPUT_REPLACEMENT = "[input removed due to failed tool call]"
+export const REMOVED_QUESTION_INPUT_REPLACEMENT = "[questions removed - see output for user's answers]"
+
+/**
+ * A journal state the §2.11 matrix makes unconstructible — e.g. an `extract-distill`
+ * revision on a question form, which the matrix rejects and which §16 migration maps to
+ * `legacy-opaque{form:"question"}` instead. Reaching one means persisted state is
+ * malformed, and §2.9 requires ICM to fail closed rather than render a silent
+ * empty/raw model-facing view.
+ */
+export class MalformedJournalError extends Error {
+    constructor(message: string, readonly callID: string) {
+        super(`${message} (callID ${callID})`)
+        this.name = "MalformedJournalError"
+    }
+}
+
+// --- Raw index --------------------------------------------------------------
+
+/** One fresh raw index per reconcile/request (AM-7); never a per-target whole-session rescan. */
+export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessageIndex {
+    const orderedMessageIds: string[] = []
+    const messagesById = new Map<string, DeepReadonly<WithParts>>()
+    const toolsByCallId = new Map<
+        string,
+        { parentMessageId: string; partIndex: number; partId: string }
+    >()
+
+    for (const msg of messages) {
+        const id = msg.info.id
+        orderedMessageIds.push(id)
+        messagesById.set(id, msg as DeepReadonly<WithParts>)
+
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+            const part = parts[partIndex]
+            if (part?.type !== "tool") continue
+            const callID = (part as ToolPart).callID
+            if (!callID) continue
+            // First occurrence wins: a callID identifies one tool call, and a duplicate
+            // would be host corruption rather than a second addressable occurrence.
+            if (!toolsByCallId.has(callID)) {
+                toolsByCallId.set(callID, { parentMessageId: id, partIndex, partId: part.id })
+            }
+        }
+    }
+
+    return { orderedMessageIds, messagesById, toolsByCallId }
+}
+
+// --- Identity resolution (AM-2) ---------------------------------------------
+
+function classifyForm(tool: string, status: string): { family: "ordinary" | "question" | "edit" | "write" } {
+    if (tool === "question") return { family: "question" }
+    if (tool === "edit") return { family: "edit" }
+    if (tool === "write") return { family: "write" }
+    return { family: "ordinary" }
+}
+
+/**
+ * Validates parent, part, callID, part position, status and form from one fresh raw index.
+ * Returns `absent` DIRECTLY when any required host object is missing — it never fabricates
+ * a parent or part to satisfy a caller (AM-2).
+ */
+export function resolveTargetIdentity(raw: RawMessageIndex, callID: string): TargetIdentityResolution {
+    const located = raw.toolsByCallId.get(callID)
+    if (!located) return { kind: "absent", callID, reason: "missing-target" }
+
+    const rawParent = raw.messagesById.get(located.parentMessageId)
+    if (!rawParent) return { kind: "absent", callID, reason: "missing-parent" }
+
+    const parts = (rawParent.parts ?? []) as readonly DeepReadonly<ToolPart>[]
+    const rawPart = parts[located.partIndex]
+    if (!rawPart || rawPart.type !== "tool" || rawPart.callID !== callID) {
+        return { kind: "absent", callID, reason: "missing-part" }
+    }
+
+    const address: TargetAddress = {
+        callID,
+        parentMessageId: located.parentMessageId,
+        partId: located.partId,
+    }
+    const base = {
+        ...address,
+        messageCreatedAt: rawParent.info?.time?.created ?? 0,
+        partIndex: located.partIndex,
+        tool: rawPart.tool,
+        rawParent,
+        rawPart,
+    }
+
+    const status = rawPart.state?.status
+    const { family } = classifyForm(rawPart.tool, status as string)
+
+    if (status === "completed" || status === "error") {
+        return {
+            kind: "present",
+            target: {
+                ...base,
+                kind: "terminal",
+                form: `${family}-${status}` as TerminalToolForm,
+                status,
+            },
+        }
+    }
+
+    return {
+        kind: "present",
+        target: {
+            ...base,
+            kind: "nonterminal",
+            family,
+            status: status === "pending" || status === "running" ? status : "unknown",
+        },
+    }
+}
+
+// --- Commit survival (RJ-2 / RJ-3 / CB-5) -----------------------------------
+
+/**
+ * RJ-3: survival is RAW OpenCode survival, checked BEFORE ICM's own overlays — a flat
+ * cache is never survival authority (F-55).
+ *
+ * CB-5: part-level survival is boundary-specific. A `tool-call` boundary requires its
+ * exact part, so part-level cleanup invalidates the commit even when the message object
+ * survives; a `request-tail` boundary additionally requires the same authoring-message
+ * part sequence through the same last part.
+ */
+export function commitSurvives(
+    commit: CommitBoundary,
+    raw: RawMessageIndex,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+): boolean {
+    switch (commit.kind) {
+        // D-D: always-surviving. A migrated legacy record has no per-block commit proof,
+        // so it can never be exact-undone and must never be skipped by replay (CJ-8).
+        case "legacy-unanchored":
+            return true
+
+        case "legacy-message":
+            return raw.messagesById.has(commit.messageId)
+
+        case "tool-call": {
+            const msg = raw.messagesById.get(commit.messageId)
+            if (!msg) return false
+            return (msg.parts ?? []).some((p) => p.id === commit.partId)
+        }
+
+        case "after-part": {
+            const msg = raw.messagesById.get(commit.messageId)
+            if (!msg) return false
+            return (msg.parts ?? []).some((p) => p.id === commit.partId)
+        }
+
+        case "request-tail": {
+            const msg = raw.messagesById.get(commit.messageId)
+            if (!msg) return false
+            const parts = msg.parts ?? []
+            const tail = parts[commit.tailPartIndex]
+            if (!tail || tail.id !== commit.tailPartId) return false
+            const through = parts.slice(0, commit.tailPartIndex + 1).map((p) => p.id)
+            return fingerprintOrderedPartIds(through) === commit.orderedPartIdsFingerprint
+        }
+    }
+}
+
+/** RJ-2: the active revision is the LATEST whose commit survives post-cleanup raw; else raw. */
+export function selectSurvivingRevision(
+    revisions: readonly ToolRevision[] | undefined,
+    raw: RawMessageIndex,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+): ToolRevision | null {
+    if (!revisions?.length) return null
+    for (let i = revisions.length - 1; i >= 0; i--) {
+        if (commitSurvives(revisions[i].commit, raw, fingerprintOrderedPartIds)) return revisions[i]
+    }
+    return null
+}
+
+// --- Canonical part construction (AM-1 / AM-4) ------------------------------
+
+function cloneToolPart(part: DeepReadonly<ToolPart>): ToolPart {
+    return structuredClone(part) as ToolPart
+}
+
+function withOutput(part: DeepReadonly<ToolPart>, output: string): CanonicalToolPart {
+    const next = cloneToolPart(part)
+    if (next.state.status === "completed") next.state.output = output
+    return next as CanonicalToolPart
+}
+
+/** v3 parity: `removeManagedToolInputs` scrubs only when `input.questions` is defined. */
+function withScrubbedQuestions(part: DeepReadonly<ToolPart>): CanonicalToolPart {
+    const next = cloneToolPart(part)
+    const input = next.state.input as Record<string, unknown> | undefined
+    if (input && input.questions !== undefined) input.questions = REMOVED_QUESTION_INPUT_REPLACEMENT
+    return next as CanonicalToolPart
+}
+
+/** v3 parity: `removeManagedToolErrors` replaces EVERY string-valued input key. */
+function withScrubbedErrorInputs(part: DeepReadonly<ToolPart>): CanonicalToolPart {
+    const next = cloneToolPart(part)
+    const input = next.state.input as Record<string, unknown> | undefined
+    if (input && typeof input === "object") {
+        for (const key of Object.keys(input)) {
+            if (typeof input[key] === "string") input[key] = REMOVED_TOOL_ERROR_INPUT_REPLACEMENT
+        }
+    }
+    return next as CanonicalToolPart
+}
+
+function activePruneRepr(form: TerminalToolForm): ActivePruneRepr | null {
+    switch (form) {
+        case "ordinary-completed":
+            return { kind: "ordinary-stub", form, text: REMOVED_TOOL_OUTPUT_REPLACEMENT }
+        case "question-completed":
+            return { kind: "question-input-scrub", form, retained: "host-output" }
+        case "question-error":
+            return { kind: "question-error-input-scrub", form, retained: "host-error-or-interrupted-output" }
+        case "ordinary-error":
+            return { kind: "error-input-scrub", form, retained: "host-error-or-interrupted-output" }
+        default:
+            return null // edit/write → full-part removal, not a live body
+    }
+}
+
+// --- Materialization (AM-3 / AM-5) ------------------------------------------
+
+/**
+ * AM-5 precedence, top-down:
+ *   absent → compressed-parent → other external bodyless → nonterminal
+ *          → legacy opaque → latest surviving prune / extract-distill → raw terminal.
+ *
+ * Compression visibility resolves BEFORE body operations: a retained parent receives its
+ * selected output revision, while an omitted parent is bodyless even though host storage
+ * still holds it.
+ */
+export function materializeActiveOutput(input: {
+    identity: TargetIdentityResolution
+    journal: readonly ToolRevision[] | undefined
+    snapshot: Pick<
+        MaterializationSnapshot,
+        "raw" | "compressionView" | "withholdingView" | "nativeCompactionView"
+    >
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string
+}): ActiveOutput {
+    const { identity, journal, snapshot, fingerprintOrderedPartIds } = input
+
+    if (identity.kind === "absent") {
+        return { kind: "absent", callID: identity.callID, reason: identity.reason }
+    }
+
+    const target: ResolvedTargetIdentity = identity.target
+    const address: TargetAddress = {
+        callID: target.callID,
+        parentMessageId: target.parentMessageId,
+        partId: target.partId,
+    }
+    const { compressionView, withholdingView, nativeCompactionView } = snapshot
+
+    if (
+        compressionView.omittedMessageIds.has(target.parentMessageId) ||
+        compressionView.compressedParentCallIds.has(target.callID)
+    ) {
+        return { kind: "external-bodyless", address, reason: "compressed-parent" }
+    }
+    if (withholdingView.withheldCallIds.has(target.callID)) {
+        return { kind: "external-bodyless", address, reason: "overflow-withheld" }
+    }
+    if (withholdingView.storageOnlyCallIds.has(target.callID)) {
+        return { kind: "external-bodyless", address, reason: "storage-only" }
+    }
+    if (nativeCompactionView.compactedCallIds.has(target.callID)) {
+        return { kind: "external-bodyless", address, reason: "native-compacted" }
+    }
+
+    if (target.kind === "nonterminal") {
+        return { kind: "nonterminal", address, status: target.status }
+    }
+
+    const revision = selectSurvivingRevision(journal, snapshot.raw, fingerprintOrderedPartIds)
+    if (!revision) {
+        return {
+            kind: "raw-terminal",
+            source: "raw",
+            form: target.form,
+            address,
+            canonicalPart: target.rawPart as CanonicalToolPart,
+        }
+    }
+
+    const repr = revision.representation
+
+    if (repr.kind === "legacy-opaque") {
+        if (repr.form === "question") {
+            const canonicalPart =
+                repr.questionInput === "scrubbed"
+                    ? withOutput(withScrubbedQuestions(target.rawPart), repr.text)
+                    : withOutput(target.rawPart, repr.text)
+            return {
+                kind: "legacy-opaque-question",
+                address,
+                form: "question",
+                text: repr.text,
+                questionInput: repr.questionInput,
+                canonicalPart,
+            }
+        }
+        return {
+            kind: "legacy-opaque-edit-write",
+            address,
+            form: repr.form,
+            text: repr.text,
+            canonicalPart: withOutput(target.rawPart, repr.text),
+        }
+    }
+
+    if (repr.kind === "extract-distill") {
+        if (target.form !== "ordinary-completed") {
+            throw new MalformedJournalError(
+                `extract-distill revision on form "${target.form}"; §2.11 permits it only on ordinary-completed`,
+                target.callID,
+            )
+        }
+        return {
+            kind: "journal-body",
+            source: "extract-distill",
+            form: "ordinary-completed",
+            address,
+            text: repr.text,
+            canonicalPart: withOutput(target.rawPart, repr.text),
+        }
+    }
+
+    // repr.kind === "prune"
+    const pruneRepr = activePruneRepr(target.form)
+    if (!pruneRepr) {
+        // edit/write, completed or error: v3 removed the WHOLE part, at any status. The
+        // address is retained so the occurrence stays journal-addressable for idempotence
+        // and compress identity, but no live part is exposed (AM-1).
+        return {
+            kind: "journal-part-removed",
+            source: "prune",
+            address,
+            form: target.form as "edit-completed" | "edit-error" | "write-completed" | "write-error",
+        }
+    }
+
+    const canonicalPart =
+        pruneRepr.kind === "ordinary-stub"
+            ? withOutput(target.rawPart, REMOVED_TOOL_OUTPUT_REPLACEMENT)
+            : pruneRepr.kind === "question-input-scrub"
+              ? withScrubbedQuestions(target.rawPart)
+              : withScrubbedErrorInputs(target.rawPart)
+
+    return { kind: "journal-prune", source: "prune", address, representation: pruneRepr, canonicalPart }
+}
+
+/** Selective affected closure (AM-7): materialize only the targeted calls. */
+export function materializeActiveTable(
+    snapshot: MaterializationSnapshot,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+): ActiveRepresentationTable {
+    const table = new Map<string, ActiveOutput>()
+    for (const callID of snapshot.targetCallIds) {
+        table.set(
+            callID,
+            materializeActiveOutput({
+                identity: resolveTargetIdentity(snapshot.raw, callID),
+                journal: (snapshot.journal as ToolRevisionJournal)[callID],
+                snapshot,
+                fingerprintOrderedPartIds,
+            }),
+        )
+    }
+    return table
+}
+
+// --- §2.11 operation matrix (TOTAL and SINGLE-VALUED) -----------------------
+
+/**
+ * The ONE normative resolver for tool-output operations. Result templates, valuation,
+ * stats and commit-time revalidation all consume this single enum — never a second
+ * opinion, and never a claim that "all tools are applicable" (§4.15).
+ *
+ * Domain: tool-output occurrences. An occurrence outside that domain — a compressed
+ * block (CP-033), an async Task callback (CP-040), a genuine user-authored message
+ * (CP-037) — is OUTSIDE this resolver, not rejected by it; a sibling matrix may be added
+ * for such a class under the same single authority (RA-1/RA-3, DD-57/DD-62).
+ */
+export function classifyOperation(active: ActiveOutput, op: MatrixOperation): OperationClassification {
+    switch (active.kind) {
+        // 1. Target absent.
+        case "absent":
+            return { kind: "reject", reason: "target-absent" }
+
+        // 2. Storage-only / native-compacted / ICM-withheld: no live body. No idempotent
+        //    caveat — there is nothing to be idempotent about.
+        case "external-bodyless":
+            return { kind: "reject", reason: "bodyless" }
+
+        // 3. Nonterminal is a hard stability blocker (CQ-9), revalidated before apply.
+        case "nonterminal":
+            return { kind: "reject", reason: "nonterminal" }
+
+        // 4. Migrated visible replacement: always-preserved, never re-manageable.
+        case "legacy-opaque-edit-write":
+        case "legacy-opaque-question":
+            return { kind: "reject", reason: "legacy-opaque" }
+
+        // 5. Active prune. A normal prune stub is an explicit ACTIVE representation, not
+        //    storage-only — this tier precedes the raw-form rows.
+        case "journal-prune":
+            if (op === "prune") return { kind: "idempotent" }
+            switch (active.representation.kind) {
+                case "ordinary-stub":
+                    return { kind: "reject", reason: "no-body" }
+                case "question-input-scrub":
+                case "question-error-input-scrub":
+                    return { kind: "reject", reason: "question-form" }
+                case "error-input-scrub":
+                    return { kind: "reject", reason: "error-form" }
+            }
+
+        case "journal-part-removed":
+            return op === "prune"
+                ? { kind: "idempotent" }
+                : { kind: "reject", reason: "full-part-removed" }
+
+        // 6a. Active extract-distill body (ordinary completed only).
+        case "journal-body":
+            return op === "prune"
+                ? { kind: "supported", transform: "stub" } // new prune revision; deletes the active replacement at commit
+                : { kind: "supported", transform: "replacement" } // re-distill from the ACTIVE text
+
+        // 6b. Unmanaged raw terminal, by form.
+        case "raw-terminal":
+            switch (active.form) {
+                case "ordinary-completed":
+                    return op === "prune"
+                        ? { kind: "supported", transform: "stub" }
+                        : { kind: "supported", transform: "replacement" }
+                case "ordinary-error":
+                    return op === "prune"
+                        ? { kind: "supported", transform: "input-scrub" }
+                        : { kind: "reject", reason: "error-form" }
+                case "question-completed":
+                    return op === "prune"
+                        ? { kind: "supported", transform: "input-scrub" }
+                        : { kind: "reject", reason: "question-form" }
+                case "question-error":
+                    return op === "prune"
+                        ? { kind: "supported", transform: "input-scrub" }
+                        : { kind: "reject", reason: "error-form" }
+                case "edit-completed":
+                case "edit-error":
+                case "write-completed":
+                case "write-error":
+                    return op === "prune"
+                        ? { kind: "supported", transform: "full-part-removal" }
+                        : { kind: "reject", reason: "edit-write-invisible" }
+            }
+    }
+}
+
+/**
+ * The canonical body a boundary match runs against — NEVER host raw, and never request
+ * presentation bytes such as the trailing `<icm-id>` tag (AM-4). `null` means there is no
+ * live body to match, which is a reject cause rather than an empty match.
+ */
+export function getManageableBody(active: ActiveOutput): string | null {
+    switch (active.kind) {
+        case "journal-body":
+            return active.text
+        case "legacy-opaque-edit-write":
+        case "legacy-opaque-question":
+            return active.text
+        case "raw-terminal": {
+            const state = active.canonicalPart.state
+            return state.status === "completed" ? state.output : null
+        }
+        case "journal-prune": {
+            const state = active.canonicalPart.state
+            return state.status === "completed" ? state.output : null
+        }
+        default:
+            return null
+    }
+}
+
+/** Short human/agent-facing description used by result and list feedback (§4.15). */
+export function describeActiveOutput(active: ActiveOutput): string {
+    switch (active.kind) {
+        case "absent":
+            return "no longer in the transcript"
+        case "external-bodyless":
+            switch (active.reason) {
+                case "compressed-parent":
+                    return "inside a compressed block"
+                case "overflow-withheld":
+                    return "withheld by overflow protection"
+                case "storage-only":
+                    return "storage-only — no live body"
+                case "native-compacted":
+                    return "cleared by the host — no live body"
+            }
+        case "nonterminal":
+            return `still ${active.status}`
+        case "legacy-opaque-edit-write":
+            return `migrated ${active.form} replacement — not further refinable`
+        case "legacy-opaque-question":
+            return "migrated question replacement — not further refinable"
+        case "journal-prune":
+            return active.representation.kind === "ordinary-stub" ? "already a stub" : "inputs already scrubbed"
+        case "journal-part-removed":
+            return "part already removed"
+        case "journal-body":
+            return "refined by extract-distill"
+        case "raw-terminal":
+            return "unmanaged"
+    }
+}

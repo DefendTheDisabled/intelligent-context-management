@@ -1,4 +1,4 @@
-import { Message, Part } from "@opencode-ai/sdk/v2"
+import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 
 export interface WithParts {
     info: Message
@@ -410,4 +410,548 @@ export interface SessionState {
      *  Consumed by the inject event predicate, cleared after inject. Per-step transient — NOT
      *  persisted. Does NOT touch sunset-reset accounting. */
     managementStatusDueThisStep: boolean
+}
+
+// ============================================================================
+// CP-038 — Representation-aware management: v4 type surface
+//
+// Transcribed from CP-038 §2.3 (output revision journal), §2.13 (total active-
+// representation algebra), §2.14 (authored-order key), §2.15 (compression journal),
+// §2.8 (pre-accounting transition), §4.12 (init control record) and §6.1 (unbound
+// plan / bound candidate).
+//
+// Two deliberate absences, both user rulings recorded in §12.1:
+//   DD-60 — NO SourceMessageEvidence / SourcePartEvidence / CompressionFidelityEntry
+//           and NO `host` fingerprint. The source-fidelity evidence subsystem is cut;
+//           restore honesty is carried at restore time by a check for the host's own
+//           `[Old tool result content cleared]` literal, not by persisted state.
+//   DD-61 — NO reservation ledger (MutationSnapshot / MutationLedgerState /
+//           MutationReservation / MutationWaitSlot). That apparatus is `unresolved
+//           pending evidence`. `AuthoredMutationKey` is retained unconditionally as a
+//           structure (§4.1): §4.7 sorts the bound candidate by it, every compression
+//           record carries it as replay position and record identity (CJ-1), and
+//           CP-033's SR-2 rests on it.
+// ============================================================================
+
+// --- §2.3 Tool-output revision journal (Option A) ---------------------------
+
+/**
+ * One stored form of a tool output's body. Raw is the implicit base and is never
+ * stored as a revision. `legacy-opaque` exists only for v3→v4 migrated replacements
+ * that were genuinely VISIBLE under the v3 renderer (§16); it is non-remanageable.
+ *
+ * There is deliberately NO legacy-opaque "error" form: v3's replacement application
+ * required `status === "completed"` (apply-management.ts), so an error-status
+ * replacement was invisible and must not become visible across the upgrade (DD-38).
+ */
+export type ToolRepresentation =
+    | { kind: "prune" }
+    | { kind: "extract-distill"; text: string }
+    | { kind: "legacy-opaque"; form: "edit" | "write"; text: string }
+    | {
+          kind: "legacy-opaque"
+          form: "question"
+          text: string
+          /** Preserves BOTH v3 byte-states: whether `input.questions` was scrubbed (B4). */
+          questionInput: "raw" | "scrubbed"
+      }
+
+/** Exact tool-call part boundary (CB-3). */
+export interface ToolCallBoundary {
+    kind: "tool-call"
+    messageId: string
+    partId: string
+    callId: string
+}
+
+/**
+ * Exact raw request-tail boundary (CB-4) used by overflow auto-apply, which has no
+ * execute tool part. Survival requires the same message AND the same authoring-message
+ * part sequence through the same last part, so part-level cleanup of that message
+ * invalidates the commit even though the message object survives.
+ */
+export interface RawRequestTailBoundary {
+    kind: "request-tail"
+    messageId: string
+    messageCreatedAt: number
+    tailPartId: string
+    tailPartIndex: number
+    /** Fingerprint of the ordered raw part IDs through the tail part. */
+    orderedPartIdsFingerprint: string
+}
+
+export type CommitBoundary =
+    | ToolCallBoundary
+    | RawRequestTailBoundary
+    /** `/icm sweep` coarse-live boundary (D-B) — outside the exact-predecessor guarantee. */
+    | { kind: "after-part"; messageId: string; partId: string }
+    /** Migration only. */
+    | { kind: "legacy-message"; messageId: string }
+    /** Migration only; always-surviving (D-D). */
+    | { kind: "legacy-unanchored" }
+
+export interface ToolRevision {
+    representation: ToolRepresentation
+    commit: CommitBoundary
+    /** REQUIRED on any post-v4 commit; absent only on a migrated legacy baseline. */
+    authoredKey?: AuthoredMutationKey
+    source?: "prune" | "extract-distill" | "compress-induced" | "sweep"
+}
+
+/** `state.manage.revisions` — append-only ordered revisions per target callID. */
+export type ToolRevisionJournal = Record<string, ToolRevision[]>
+
+// --- §2.14 Authored-order key (structure retained unconditionally, DD-61) ----
+
+/**
+ * Authored position of a mutation, derived from authoritative raw message/part order.
+ * Lexicographic order is (messageOrdinal, partIndex, partId, callId); messageCreatedAt
+ * and messageId validate the ordinal rather than ordering it.
+ */
+export interface AuthoredMutationKey {
+    messageOrdinal: number
+    messageCreatedAt: number
+    messageId: string
+    partIndex: number
+    partId: string
+    callId: string
+}
+
+// --- §2.15 Compression-undo journal -----------------------------------------
+
+export interface ConsumedBlockEvidence {
+    blockId: number
+    producerKind: "exact-compress" | "legacy-compress"
+    anchorMessageId: string
+    storedSummaryFingerprint: string
+}
+
+export interface PreserveEvidence {
+    callId: string
+    parentMessageId: string
+    reason: "configured-protection" | "authored-preserve"
+}
+
+/** Immutable across forks — proves the ORIGINAL candidate or migration. */
+export type CompressionOriginProof =
+    | { kind: "bound-candidate"; originBoundFingerprint: string }
+    | { kind: "legacy-migration"; originMigrationFingerprint: string }
+
+export interface ForkLineageHop {
+    sourceSessionId: string
+    targetSessionId: string
+    sourceRecordIntegrityFingerprint: string
+    sourceForkBoundary: {
+        lastCopiedMessageId: string
+        lastCopiedPartId?: string
+        mappingFingerprint: string
+    }
+}
+
+export interface CompressionRecordIntegrity {
+    /** Immutable across forks. */
+    originProof: CompressionOriginProof
+    forkLineage: ForkLineageHop[]
+    /** Proves the current/remapped record; excludes its own field. */
+    recordIntegrityFingerprint: string
+}
+
+export interface ExactCompressCommitRecord extends CompressionRecordIntegrity {
+    kind: "exact-compress"
+    authoredKey: AuthoredMutationKey
+    /** Exact inclusive source order — the partition domain for graph validation. */
+    selectedSourceMessageIds: string[]
+    removableMessageIds: string[]
+    /** Complete raw IDs suppressed while this record survives, incl. inherited omissions.
+     *  Drives replay AND restore: exactly what re-appears when the commit does not survive. */
+    omittedMessageIds: string[]
+    retainedMessageIds: string[]
+    /** omitted − preCommitDerivedOmitSet. Accounting only. */
+    marginallyNewlyOmittedMessageIds: string[]
+    /** Visible output transitions in surviving parents. */
+    inducedOutputIds: string[]
+    createdBlockId: number
+    anchorMessageId: string
+    /** Exact header + expanded body + footer bytes, using the real allocated ID. */
+    storedSummary: string
+    consumedBlocks: ConsumedBlockEvidence[]
+    preserveEvidence: PreserveEvidence[]
+    commit: CommitBoundary
+}
+
+/** v3-migrated block: topology and commit are unattributable, so never exact-undoable. */
+export interface LegacyCompressRecord extends CompressionRecordIntegrity {
+    kind: "legacy-compress"
+    createdBlockId: number
+    anchorMessageId: string
+    storedSummary: string
+    commit: { kind: "legacy-unanchored" }
+}
+
+export type CompressJournalRecord = ExactCompressCommitRecord | LegacyCompressRecord
+export type CompressJournal = CompressJournalRecord[]
+
+// --- §2.13 Total active-representation algebra ------------------------------
+
+export type TerminalToolForm =
+    | "ordinary-completed"
+    | "ordinary-error"
+    | "question-completed"
+    | "question-error"
+    | "edit-completed"
+    | "edit-error"
+    | "write-completed"
+    | "write-error"
+
+export type DeepReadonly<T> = T extends (...args: any[]) => any
+    ? T
+    : T extends readonly (infer U)[]
+      ? readonly DeepReadonly<U>[]
+      : T extends object
+        ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+        : T
+
+export interface RawMessageIndex {
+    orderedMessageIds: readonly string[]
+    messagesById: ReadonlyMap<string, DeepReadonly<WithParts>>
+    toolsByCallId: ReadonlyMap<string, { parentMessageId: string; partIndex: number; partId: string }>
+}
+
+export interface DerivedCompressionView {
+    omittedMessageIds: ReadonlySet<string>
+    compressedParentCallIds: ReadonlySet<string>
+    activeBlocks: ReadonlyMap<number, CompressSummary>
+}
+
+export interface WithholdingView {
+    withheldCallIds: ReadonlySet<string>
+    storageOnlyCallIds: ReadonlySet<string>
+}
+
+export interface NativeCompactionView {
+    compactedCallIds: ReadonlySet<string>
+}
+
+export interface MaterializationSnapshot {
+    raw: RawMessageIndex
+    targetCallIds: readonly string[]
+    journal: ToolRevisionJournal
+    compressionView: DerivedCompressionView
+    withholdingView: WithholdingView
+    nativeCompactionView: NativeCompactionView
+}
+
+export interface TargetAddress {
+    callID: string
+    parentMessageId: string
+    partId: string
+}
+
+export interface ResolvedTargetBase extends TargetAddress {
+    messageCreatedAt: number
+    partIndex: number
+    tool: string
+    rawParent: DeepReadonly<WithParts>
+    rawPart: DeepReadonly<ToolPart>
+}
+
+export interface ResolvedTerminalTarget extends ResolvedTargetBase {
+    kind: "terminal"
+    form: TerminalToolForm
+    status: "completed" | "error"
+}
+
+export interface ResolvedNonterminalTarget extends ResolvedTargetBase {
+    kind: "nonterminal"
+    family: "ordinary" | "question" | "edit" | "write"
+    status: "pending" | "running" | "unknown"
+}
+
+export type ResolvedTargetIdentity = ResolvedTerminalTarget | ResolvedNonterminalTarget
+
+export type TargetAbsentReason = "missing-target" | "missing-parent" | "missing-part" | "fork-filtered"
+
+/**
+ * AM-2: identity resolution can return `absent` WITHOUT fabricating a parent/part.
+ * `materializeActiveOutput` never requires rawParent/rawPart on that branch.
+ */
+export type TargetIdentityResolution =
+    | { kind: "present"; target: ResolvedTargetIdentity }
+    | { kind: "absent"; callID: string; reason: TargetAbsentReason }
+
+/** The concrete visible form an active `kind:"prune"` revision renders as, per §2.11. */
+export type ActivePruneRepr =
+    | { kind: "ordinary-stub"; form: "ordinary-completed"; text: string }
+    | { kind: "question-input-scrub"; form: "question-completed"; retained: "host-output" }
+    | {
+          kind: "question-error-input-scrub"
+          form: "question-error"
+          retained: "host-error-or-interrupted-output"
+      }
+    | { kind: "error-input-scrub"; form: "ordinary-error"; retained: "host-error-or-interrupted-output" }
+
+/** ICM body/form after materialization, BEFORE request adornment (AM-4). */
+export type CanonicalToolPart = DeepReadonly<ToolPart>
+
+export type ExternalBodylessReason =
+    | "overflow-withheld"
+    | "storage-only"
+    | "native-compacted"
+    | "compressed-parent"
+
+/**
+ * AM-1: closed/total algebra. Every visible-body variant carries an immutable,
+ * already-materialized `canonicalPart` so consumers never reach back to host raw.
+ * `journal-part-removed`, `external-bodyless`, `nonterminal` and `absent` expose no
+ * live part, so hidden source cannot be resurrected.
+ */
+export type ActiveOutput =
+    | {
+          kind: "raw-terminal"
+          source: "raw"
+          form: TerminalToolForm
+          address: TargetAddress
+          canonicalPart: CanonicalToolPart
+      }
+    | {
+          kind: "journal-body"
+          source: "extract-distill"
+          form: "ordinary-completed"
+          address: TargetAddress
+          text: string
+          canonicalPart: CanonicalToolPart
+      }
+    | {
+          kind: "journal-prune"
+          source: "prune"
+          address: TargetAddress
+          representation: ActivePruneRepr
+          canonicalPart: CanonicalToolPart
+      }
+    | {
+          kind: "journal-part-removed"
+          source: "prune"
+          address: TargetAddress
+          form: "edit-completed" | "edit-error" | "write-completed" | "write-error"
+      }
+    | {
+          kind: "legacy-opaque-edit-write"
+          address: TargetAddress
+          form: "edit" | "write"
+          text: string
+          canonicalPart: CanonicalToolPart
+      }
+    | {
+          kind: "legacy-opaque-question"
+          address: TargetAddress
+          form: "question"
+          text: string
+          questionInput: "raw" | "scrubbed"
+          canonicalPart: CanonicalToolPart
+      }
+    | { kind: "external-bodyless"; address?: TargetAddress; reason: ExternalBodylessReason }
+    | { kind: "nonterminal"; address: TargetAddress; status: "pending" | "running" | "unknown" }
+    | { kind: "absent"; callID: string; reason: TargetAbsentReason }
+
+export type ActiveRepresentationTable = ReadonlyMap<string, ActiveOutput>
+
+// --- §2.13 Request presentation (post-materialization only, AM-4) -----------
+
+export type RequestPresentationOperation =
+    | {
+          kind: "append-message"
+          message: DeepReadonly<WithParts>
+          reason: "status" | "phase" | "directive" | "recovery"
+      }
+    | { kind: "append-part-text"; messageId: string; partId: string; text: string; reason: "message-id" }
+    | {
+          kind: "replace-tool-output"
+          callID: string
+          text: string
+          reason: "overflow-withheld" | "overflow-recovery"
+      }
+
+export interface RequestPresentationPlan {
+    operations: readonly RequestPresentationOperation[]
+}
+
+// --- §2.11 Operation classification -----------------------------------------
+
+/** The management operations the §2.11 matrix is total over. */
+export type MatrixOperation = "prune" | "extract-distill"
+
+export type OperationRejectReason =
+    | "target-absent"
+    | "bodyless"
+    | "nonterminal"
+    | "legacy-opaque"
+    | "no-body"
+    | "question-form"
+    | "error-form"
+    | "full-part-removed"
+    | "edit-write-invisible"
+
+/**
+ * §2.11 is TOTAL and SINGLE-VALUED over tool-output occurrences: each cell is exactly
+ * one enum. `supported` carries the concrete transform so result templates, valuation
+ * and commit-time revalidation all consume this one classification.
+ */
+export type OperationClassification =
+    | { kind: "supported"; transform: "stub" | "replacement" | "input-scrub" | "full-part-removal" }
+    | { kind: "idempotent" }
+    | { kind: "reject"; reason: OperationRejectReason }
+
+// --- §2.8 Pre-accounting transition -----------------------------------------
+
+/** EXACT source exit-tier domain — never a bare `string` (F-45). */
+export type ExitTier = 0 | 1 | 2 | 3 | null
+
+export interface ProviderReadingIdentity {
+    messageId: string
+    stepFinishPartId: string
+    timeCreated: number
+}
+
+/**
+ * Discriminated so a message-only v3 baseline exists WITHOUT fabricating a
+ * `stepFinishPartId` and without a sentinel string (F-46). Armed pending on v3 restore;
+ * validated/converted-or-cleared at the first pre-accounting reconciliation (PA-3).
+ */
+export type PersistedPostManagementBaseline =
+    | {
+          kind: "legacy-message"
+          anchorMessageId: string
+          count: number
+          pct: number
+          reasoningCarry: number
+      }
+    | {
+          kind: "part-aware-v2"
+          anchor: ProviderReadingIdentity
+          count: number
+          pct: number
+          reasoningCarry: number
+          debug?: Record<string, unknown>
+      }
+
+// --- §4.12 Init control record (the ONE persisted branch control, QF-3) -----
+
+export interface InitControlRecord {
+    /** The Bash tool-call boundary that authored the command. */
+    invoker: ToolCallBoundary
+    /** Latch value captured BEFORE the command, so cleanup can restore it exactly. */
+    preCommandInitManagementUsedThisEpoch: boolean
+    checkpointEpoch: number
+}
+
+// --- §6.1 Unbound plan and bound commit candidate ---------------------------
+
+export type ProjectionBaseIdentity =
+    | { kind: "provider-reading"; reading: ProviderReadingIdentity }
+    /** NON-commit base — an unbound plan never carries a CommitBoundary. */
+    | { kind: "current-active-view" }
+
+export interface OrdinaryCurrencyEffects {
+    counterId: string
+    reading: ProviderReadingIdentity
+    finalSignedDelta: number
+    baselineDelta: number
+    nonnegativeManagedCredit: number
+    /** Sums EXACTLY once. */
+    perIntent: Record<string, { before: number; after: number; credit: number }>
+}
+
+export interface OverflowCurrencyEffects {
+    counterId: string
+    provider: string
+    model: string
+    tokenizer: string
+    projectionBase: ProjectionBaseIdentity
+    preReadingDelta: number
+    postReadingDelta: number
+    conservativeGrowthCharge: number
+    provenRemovalCredit: number
+    perIntent: Record<string, { preReading: number; postReading: number; provenCredit: number }>
+}
+
+/** No commit boundary; NO blockId — the draft type cannot carry either (F-67). */
+export interface BoundaryFreeCompressDraft {
+    authoredKey: AuthoredMutationKey
+    anchorMessageId: string
+    expandedSummaryBody: string
+    consumedBlockIds: number[]
+    selectedSourceMessageIds: string[]
+    removableMessageIds: string[]
+    omittedMessageIds: string[]
+    retainedMessageIds: string[]
+    preserveEvidence: PreserveEvidence[]
+}
+
+export interface BoundaryFreeCommitDraft {
+    outputRevisionDrafts: Array<{
+        callID: string
+        representation: ToolRepresentation
+        source: "prune" | "extract-distill" | "compress-induced"
+    }>
+    compressBlockDrafts: BoundaryFreeCompressDraft[]
+    derivedMarkDrafts?: { toolIds: string[]; messageIds: string[] }
+    statsDrafts: { managedOutputTargetEvents: number; tokenCredit: number }
+}
+
+/** How one staged intent resolves in the composed plan (CQ-3/CQ-6, §6.2). */
+export interface IntentDisposition {
+    seq: number
+    tool: StagedManagementTool
+    disposition: "visible" | "subsumed" | "preserved" | "superseded" | "idempotent" | "rejected"
+    /** Present when `disposition === "rejected"`. */
+    reason?: OperationRejectReason | "stale-target" | "forbidden" | "overlap"
+    targets: string[]
+}
+
+export interface PlanError {
+    seq?: number
+    code: string
+    message: string
+}
+
+/** Contains NO CommitBoundary field at all. */
+export interface UnboundComposedQueuePlan {
+    intents: IntentDisposition[]
+    ordinaryEffects: OrdinaryCurrencyEffects
+    overflowEffects: OverflowCurrencyEffects
+    displaySummaries: string[]
+    commitDraft: BoundaryFreeCommitDraft
+}
+
+/**
+ * Three exhaustive representable results. The `{valid:true, empty:true}` variant is the
+ * RESTING/CLOSED state (CQ-10): no reading, no effects, no commit draft, no stale
+ * authority. Every consumer of `state.composedPlan` MUST switch exhaustively and must
+ * never read effects/draft from the empty variant.
+ */
+export type QueueCompileResult =
+    | { valid: true; empty: true; displaySummaries: [] }
+    | { valid: true; empty: false; plan: UnboundComposedQueuePlan }
+    | { valid: false; errors: PlanError[]; displaySummaries: string[] }
+
+/**
+ * The SOLE commit/accounting authority. Built inside the mutation lane at execute or at
+ * one overflow application: real block IDs allocated once in authored order, exact
+ * summary bytes rebuilt, both currencies recomputed from those bytes, one shared commit
+ * boundary attached (CJ-3). Execute result text, stats, sticky baseline, overflow
+ * re-projection and persisted records consume THESE effects — never the staged
+ * placeholder estimate or a frozen `plannedDelta` (F-68).
+ */
+export interface BoundCommitCandidate {
+    sourceGeneration: number
+    orderedIntentKeys: AuthoredMutationKey[]
+    commitBoundary: CommitBoundary
+    outputRevisions: ToolRevision[]
+    compressRecords: ExactCompressCommitRecord[]
+    ordinaryEffects: OrdinaryCurrencyEffects
+    overflowEffects: OverflowCurrencyEffects
+    /** Over generation/raw identity/intents/real IDs/topology/bytes/effects (§2.15). */
+    boundFingerprint: string
+    /** Persisted BEFORE the live swap (§4.12, ML-3). */
+    candidateState: SessionState
 }

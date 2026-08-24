@@ -1,0 +1,227 @@
+import { createHash } from "node:crypto"
+
+import type {
+    AuthoredMutationKey,
+    CommitBoundary,
+    CompressionOriginProof,
+    ForkLineageHop,
+} from "./types"
+
+/**
+ * CP-038 §2.15 — the versioned, deterministic fingerprint contract.
+ *
+ * Single-homed by design (§10): "no ad-hoc hashing". Every fingerprint ICM stores is
+ * computed here, over a stable canonical serialization, under an explicit version tag.
+ *
+ * DD-60 — there is deliberately NO host fingerprint. The versioned host-content
+ * fingerprint that formerly stood behind `originHostFingerprint`/`currentHostFingerprint`
+ * is removed with the source-fidelity evidence subsystem it served. ICM records what it
+ * STORED at compression time; it does not fingerprint the host's copy of the source in
+ * order to grade the host's later divergence from it. Consequence, stated plainly: the
+ * journal can no longer distinguish "the host still holds byte-identical source" from
+ * "the host has since altered it" — and it no longer needs to, because the restore-time
+ * `[Old tool result content cleared]` marker check keeps the result string honest
+ * (CJ-6). Do not reintroduce a host hash here without reopening DD-60.
+ *
+ * Because every retained input is now ICM-authored, `recordIntegrityFingerprint` changes
+ * ONLY under the fork transform — ordinary reconciliation no longer recomputes it at all.
+ */
+
+/** Version tags. A tag change is a PERSISTED-FORMAT change, not a local refactor. */
+const BOUND_V1 = "icm-cp038-bound-v1"
+const RECORD_V1 = "icm-cp038-record-v1"
+const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
+const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
+const SUMMARY_V1 = "icm-cp038-summary-v1"
+const ORDERED_PARTS_V1 = "icm-cp038-ordered-parts-v1"
+
+/**
+ * Thrown when a value cannot be canonically serialized. Fail closed rather than hashing
+ * a lossy projection: a fingerprint that silently drops or coerces a field proves nothing
+ * (F-78).
+ */
+export class CanonicalSerializationError extends Error {
+    constructor(message: string, readonly path: string) {
+        super(`${message} (at ${path || "<root>"})`)
+        this.name = "CanonicalSerializationError"
+    }
+}
+
+/**
+ * Deterministic JSON with object keys sorted by code unit, so a fingerprint depends on
+ * VALUES and never on object insertion order (F-78).
+ *
+ * Rejected rather than coerced:
+ *   - non-finite numbers (NaN / ±Infinity): `JSON.stringify` emits `null`, silently
+ *     collapsing three distinct values into one.
+ *   - `undefined`, functions and symbols: `JSON.stringify` drops object properties
+ *     carrying them, so presence and absence would hash identically.
+ *   - bigint: `JSON.stringify` throws; rejecting here names the field.
+ *   - cycles: would otherwise throw an error that does not identify the field.
+ *
+ * `null` IS permitted and is distinct from absence.
+ */
+export function stableCanonicalJson(value: unknown): string {
+    const seen = new Set<object>()
+
+    const encode = (node: unknown, path: string): string => {
+        if (node === null) return "null"
+
+        const type = typeof node
+        if (type === "number") {
+            if (!Number.isFinite(node as number)) {
+                throw new CanonicalSerializationError(
+                    `non-finite number ${String(node)} cannot be canonically serialized`,
+                    path,
+                )
+            }
+            return JSON.stringify(node)
+        }
+        if (type === "string" || type === "boolean") return JSON.stringify(node)
+        if (type === "undefined" || type === "function" || type === "symbol" || type === "bigint") {
+            throw new CanonicalSerializationError(
+                `value of type ${type} cannot be canonically serialized`,
+                path,
+            )
+        }
+
+        const obj = node as object
+        if (seen.has(obj)) {
+            throw new CanonicalSerializationError("circular reference", path)
+        }
+        seen.add(obj)
+        try {
+            if (Array.isArray(node)) {
+                // Array ORDER is significant and preserved — several CP-038 fields are
+                // ordered sets (selectedSourceMessageIds, forkLineage, orderedIntentKeys).
+                return `[${node.map((item, i) => encode(item, `${path}[${i}]`)).join(",")}]`
+            }
+            const record = node as Record<string, unknown>
+            const keys = Object.keys(record).sort()
+            const body = keys
+                .map((key) => `${JSON.stringify(key)}:${encode(record[key], path ? `${path}.${key}` : key)}`)
+                .join(",")
+            return `{${body}}`
+        } finally {
+            seen.delete(obj)
+        }
+    }
+
+    return encode(value, "")
+}
+
+/** sha256 over `${tag}\0${stableCanonicalJson(payload)}`, hex-encoded. */
+function tagged(tag: string, payload: unknown): string {
+    return createHash("sha256").update(`${tag}\0${stableCanonicalJson(payload)}`, "utf8").digest("hex")
+}
+
+/**
+ * Proves the ORIGINAL bound candidate. Computed once at bind, stored immutably as
+ * `originProof:{kind:"bound-candidate"}`, and NEVER recomputed against host state.
+ *
+ * In scope and retained (§18.6 excepts it from the generic-platform prohibition): it is
+ * bounded, computed once, and exists so an asynchronously prepared candidate cannot
+ * install stale.
+ */
+export function computeBoundFingerprint(input: {
+    sourceGeneration: number
+    rawIdentity: string
+    commitBoundary: CommitBoundary
+    orderedIntentKeys: readonly AuthoredMutationKey[]
+    allocatedIds: readonly number[]
+    outputRevisions: unknown
+    completeCompressionTopology: unknown
+    exactSummaryBytes: readonly string[]
+    ordinaryEffects: unknown
+    overflowEffects: unknown
+}): string {
+    return tagged(BOUND_V1, input)
+}
+
+/**
+ * Proves the CURRENT record, and excludes its own field so it is well-founded.
+ *
+ * Inputs are entirely ICM-authored (DD-60 removed the two host-evidence terms and the
+ * fidelity-ledger term), so this changes only under the fork transform — the sole
+ * operation permitted to alter mapped identity fields.
+ */
+export function computeRecordIntegrityFingerprint(input: {
+    originProof: CompressionOriginProof
+    currentTopology: unknown
+    currentCommit: CommitBoundary
+    forkLineage: readonly ForkLineageHop[]
+}): string {
+    return tagged(RECORD_V1, input)
+}
+
+/**
+ * Deterministic immutable origin proof for a v3-migrated block. Migration cannot
+ * fabricate an `originBoundFingerprint` — a legacy record has no bound candidate to
+ * prove — so it stores this instead (§16 step 3).
+ */
+export function computeOriginMigrationFingerprint(input: {
+    legacyBlockId: number
+    anchorMessageId: string
+    storedSummary: string
+    legacyFloorEvidence: readonly string[]
+}): string {
+    return tagged(MIGRATION_ORIGIN_V1, input)
+}
+
+/**
+ * Authenticates one fork hop's identity mapping. Map entries are sorted by SOURCE id so
+ * the hash is independent of map iteration order.
+ */
+export function computeForkMappingFingerprint(input: {
+    sourceSessionId: string
+    targetSessionId: string
+    sourceForkBoundary: { lastCopiedMessageId: string; lastCopiedPartId?: string }
+    messageIDMap: ReadonlyMap<string, string> | Record<string, string>
+    partIDMap: ReadonlyMap<string, string> | Record<string, string>
+    copiedCallIDs: readonly string[] | ReadonlySet<string>
+}): string {
+    const boundary: Record<string, unknown> = {
+        lastCopiedMessageId: input.sourceForkBoundary.lastCopiedMessageId,
+    }
+    // Presence must be distinguishable from absence, and `undefined` is rejected by the
+    // serializer, so an absent optional is omitted rather than encoded.
+    if (input.sourceForkBoundary.lastCopiedPartId !== undefined) {
+        boundary.lastCopiedPartId = input.sourceForkBoundary.lastCopiedPartId
+    }
+    return tagged(FORK_MAP_V1, {
+        sourceSessionId: input.sourceSessionId,
+        targetSessionId: input.targetSessionId,
+        sourceForkBoundary: boundary,
+        messageIDMap: sortedPairs(input.messageIDMap),
+        partIDMap: sortedPairs(input.partIDMap),
+        copiedCallIDs: [...input.copiedCallIDs].sort(),
+    })
+}
+
+/**
+ * Fingerprint of a block's exact stored summary bytes, carried in
+ * `ConsumedBlockEvidence.storedSummaryFingerprint` so CJ-4.4 can fail closed on a
+ * summary-fingerprint mismatch between a consumed edge and its producer record.
+ */
+export function computeStoredSummaryFingerprint(storedSummary: string): string {
+    return tagged(SUMMARY_V1, storedSummary)
+}
+
+/**
+ * CB-4's `orderedPartIdsFingerprint`: the exact raw authoring-message part sequence
+ * through the tail part. Survival requires the same message AND the same sequence, so
+ * part-level cleanup of that message invalidates the commit even though the message
+ * object survives (CB-5) — which is precisely what stops an overflow-bound batch from
+ * surviving a revert of the request that authored it.
+ */
+export function computeOrderedPartIdsFingerprint(partIds: readonly string[]): string {
+    return tagged(ORDERED_PARTS_V1, partIds)
+}
+
+function sortedPairs(
+    map: ReadonlyMap<string, string> | Record<string, string>,
+): Array<[string, string]> {
+    const entries =
+        map instanceof Map ? [...map.entries()] : Object.entries(map as Record<string, string>)
+    return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+}
