@@ -368,7 +368,17 @@ describe("applyStagedQueue", () => {
         assert.equal(state.stagedPrimaryTargets.size, 0)
     })
 
-    it("settles partial replay, persists applied prefix, retains untouched suffix, and rethrows exact error", async () => {
+    // SUPERSEDED 2026-08-24 (CP-038 §4.7 obligation 3, 1d). This test previously pinned
+    // CP-042's per-operation failure model: completed prefix stays applied, ambiguous
+    // current op dropped, untouched suffix retained, statistics folded, and a synchronous
+    // throw-time snapshot persisted. `applyStagedQueue` is now transactional — the whole
+    // application is computed before any live mutation — so none of those states can
+    // arise: there is no prefix, no ambiguous operation, and no suffix. CP-042's own P-5
+    // names CP-038 as its successor; this is that supersession made visible. What the CP
+    // requires to SURVIVE is asserted below and is the substance of this test now: retry
+    // marked, prior `phaseHadManagementTool` preserved, the shared stay-open transition
+    // taken rather than a hand-coded subset, and the original error rethrown unchanged.
+    it("applies nothing on failure, retains the queue whole, and rethrows the exact error", () => {
         const state = createSessionState()
         state.sessionId = `ses_cp042_partial_${Date.now()}`
         state.contextAwareness.managementPhaseActive = true
@@ -401,27 +411,7 @@ describe("applyStagedQueue", () => {
             },
         )
 
-        let persistedContent = ""
-        let resolveWriteEntered!: () => void
-        const writeEntered = new Promise<void>((resolve) => {
-            resolveWriteEntered = resolve
-        })
-        let releaseWrite!: () => void
-        const writeRelease = new Promise<void>((resolve) => {
-            releaseWrite = resolve
-        })
-        let resolveWriteCompleted!: () => void
-        const writeCompleted = new Promise<void>((resolve) => {
-            resolveWriteCompleted = resolve
-        })
-        __setPhysicalWriteForTests(async (_tmp, _file, content) => {
-            persistedContent = content
-            resolveWriteEntered()
-            await writeRelease
-            resolveWriteCompleted()
-        })
-
-        try {
+        {
             let caught: unknown
             try {
                 applyStagedQueue(state, fixtureMessages() as any, noopLogger)
@@ -430,15 +420,30 @@ describe("applyStagedQueue", () => {
             }
 
             assert.equal(caught, sentinel, "original Error identity is preserved")
-            assert.equal(state.manage.toolIds.has("tool-prefix"), true, "completed prefix remains applied")
-            assert.deepEqual(state.stagedOps.map((op) => op.seq), [3], "prefix/current dropped; suffix retained")
-            assert.deepEqual([...state.stagedPrimaryTargets], ["tool-suffix"])
-            assert.equal(state.stats.totalManageTokens, 22, "prior counter plus completed prefix settled once")
-            assert.equal(state.stats.manageTokenCounter, 0)
+
+            // Transactional: NOTHING applied. The candidate is computed off live state, so
+            // the throw (raised on the first `compressSummaries` iteration) leaves every
+            // live store untouched — including the prune that CP-042 would have committed.
+            assert.equal(
+                state.manage.toolIds.has("tool-prefix"),
+                false,
+                "no completed prefix exists — computation aborted before any live mutation",
+            )
+            assert.deepEqual(
+                state.stagedOps.map((op) => op.seq),
+                [1, 2, 3],
+                "the queue is unchanged and retryable whole; nothing was dropped as ambiguous",
+            )
+            assert.deepEqual([...state.stagedPrimaryTargets].sort(), ["tool-prefix", "tool-suffix"])
+            assert.equal(state.stats.totalManageTokens, 5, "no settlement event, so nothing folded")
+            assert.equal(state.stats.manageTokenCounter, 7, "pre-existing counter left intact")
+
+            // Obligation 3 — what CP-042 required that MUST survive the replacement.
             assert.equal(state.lastManagementSucceeded, false)
-            assert.equal(state.turnHasUnresolvedManagementRetry, true)
-            assert.equal(state.phaseHadManagementTool, true, "prior complete-application evidence preserved")
+            assert.equal(state.turnHasUnresolvedManagementRetry, true, "retry still marked")
+            assert.equal(state.phaseHadManagementTool, true, "prior evidence preserved")
             assert.equal(state.managementActivityGeneration, 4, "three stages plus one application attempt")
+            // Routed through the shared stay-open transition, not a hand-coded subset.
             assert.equal(state.cooldownPending, false)
             assert.equal(state.lastExitTier, null)
             assert.equal(state.stepsSinceManagement, 0)
@@ -471,32 +476,23 @@ describe("applyStagedQueue", () => {
                 assert.equal(state.stepsSinceManagement, expectedStep)
             }
 
-            await writeEntered
-            state.manage.toolIds.add("post-throw-live-mutation")
-            state.stats.totalManageTokens = 999
-            state.contextAwareness.managementCycleCount = 9
-            state.capacityManagementOccurred = true
-            state.executeCompletedPendingExit = true
-            releaseWrite()
-            await writeCompleted
-            const persisted = JSON.parse(persistedContent)
-            assert.deepEqual(persisted.manage.toolIds, ["tool-prefix"])
-            assert.equal("stagedOps" in persisted, false, "process-local suffix is never serialized")
-            assert.equal(persisted.stats.totalManageTokens, 22)
-            assert.equal(persisted.stats.manageTokenCounter, 0)
-            assert.equal(persisted.contextAwareness.managementCycleCount, 0)
-            assert.equal(persisted.capacityManagementOccurred, false)
-            assert.equal(
-                persisted.manage.toolIds.includes("post-throw-live-mutation"),
-                false,
-                "physical write retains the synchronous throw-time snapshot",
-            )
-        } finally {
-            __setPhysicalWriteForTests(null)
+            // The failure path no longer writes the sidecar at all. CP-042 needed a
+            // synchronous throw-time snapshot because live state HAD diverged from disk;
+            // with nothing applied there is no divergence to capture. What remains is the
+            // stay-open transition, which touches persisted fields, so the flush is armed
+            // and the coalesced end-of-step flush carries it.
+            assert.equal(state.persistPending, true)
+            assert.equal(state.persistPendingReason, "staged-queue-application-failed")
         }
     })
 
-    it("keeps a rejected failure snapshot recoverable through the later pending flush", async () => {
+    // SUPERSEDED 2026-08-24 (CP-038 §4.7 obligation 3, 1d). Previously this pinned recovery
+    // of a *partial-failure snapshot* whose own write had been rejected. Under the
+    // transactional model there is no partial state to snapshot, and the failure path
+    // performs no sidecar write to reject. The durable obligation that remains — and is
+    // what this test now pins — is that the stay-open transition mutates persisted fields,
+    // so the failure arms pending persistence and the later coalesced flush carries it.
+    it("arms pending persistence on failure so the stay-open transition reaches the flush", async () => {
         const state = createSessionState()
         state.sessionId = `ses_cp042_partial_retry_${Date.now()}`
         state.contextAwareness.managementPhaseActive = true
@@ -519,28 +515,20 @@ describe("applyStagedQueue", () => {
             },
         )
 
-        let resolveRejectedWrite!: () => void
-        const rejectedWriteAttempted = new Promise<void>((resolve) => {
-            resolveRejectedWrite = resolve
-        })
-        __setPhysicalWriteForTests(async () => {
-            resolveRejectedWrite()
-            throw new Error("injected persistence rejection")
-        })
-
         try {
             assert.throws(
                 () => applyStagedQueue(state, fixtureMessages() as any, noopLogger),
                 (error) => error === sentinel,
             )
-            await rejectedWriteAttempted
-            // Let saveSessionState observe the rejected physical write and return false.
-            await new Promise((resolve) => setImmediate(resolve))
 
             assert.equal(state.persistPending, true)
-            assert.equal(state.persistPendingReason, "staged-queue-partial-failure")
-            assert.equal(state.manage.toolIds.has("tool-prefix"), true)
-            assert.deepEqual(state.stagedOps.map((op) => op.seq), [3])
+            assert.equal(state.persistPendingReason, "staged-queue-application-failed")
+            assert.equal(
+                state.manage.toolIds.has("tool-prefix"),
+                false,
+                "nothing applied, so there is no partial state to recover",
+            )
+            assert.deepEqual(state.stagedOps.map((op) => op.seq), [1, 2, 3])
 
             let recoveredContent = ""
             __setPhysicalWriteForTests(async (_tmp, _file, content) => {
@@ -550,15 +538,20 @@ describe("applyStagedQueue", () => {
 
             assert.equal(state.persistPending, false)
             const recovered = JSON.parse(recoveredContent)
-            assert.deepEqual(recovered.manage.toolIds, ["tool-prefix"])
-            assert.equal(recovered.stats.totalManageTokens, 10)
-            assert.equal("stagedOps" in recovered, false)
+            assert.deepEqual(recovered.manage.toolIds, [], "no operation reached live state")
+            assert.equal(recovered.stats.totalManageTokens, 0, "no statistics were folded")
+            assert.equal("stagedOps" in recovered, false, "the queue is never serialized")
         } finally {
             __setPhysicalWriteForTests(null)
         }
     })
 
-    it("drops seq 1..4 after an op-4 throw, then executes retained seq 5..10 exactly once", () => {
+    // SUPERSEDED 2026-08-24 (CP-038 §4.7 obligation 3, 1d). Previously: an op-4 throw
+    // dropped seq 1..4 and retained 5..10, so a retry applied only the suffix and the
+    // ambiguous compress was lost silently. Transactionally the whole queue survives and a
+    // retry applies all ten exactly once — which is the point of the replacement: a failed
+    // application costs the agent nothing and loses no staged intent.
+    it("retains all ten operations after an op-4 throw, then applies them exactly once on retry", () => {
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
         stageOperation(state, pruneDraft(["prefix-1"], 10))
@@ -596,19 +589,38 @@ describe("applyStagedQueue", () => {
             () => applyStagedQueue(state, fixtureMessages() as any, noopLogger),
             (error) => error === sentinel,
         )
-        assert.deepEqual(state.stagedOps.map((op) => op.seq), [5, 6, 7, 8, 9, 10])
+        assert.deepEqual(
+            state.stagedOps.map((op) => op.seq),
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            "no prefix committed and no operation dropped as ambiguous",
+        )
         assert.deepEqual(
             [...state.stagedPrimaryTargets].sort(),
-            ["suffix-10", "suffix-5", "suffix-6", "suffix-7", "suffix-8", "suffix-9"],
+            [
+                "prefix-1",
+                "prefix-2",
+                "prefix-3",
+                "suffix-10",
+                "suffix-5",
+                "suffix-6",
+                "suffix-7",
+                "suffix-8",
+                "suffix-9",
+            ],
+            "compress contributes no primary targets; every other target survives",
         )
-        assert.equal(state.stats.totalManageTokens, 60)
+        assert.equal(state.stats.totalManageTokens, 0, "no settlement event, so nothing folded")
         assert.equal(state.phaseHadManagementTool, false)
-        assert.equal(state.compressSummaries.length, 1, "ambiguous compress was never replayed")
+        assert.equal(state.compressSummaries.length, 1, "the compress was never replayed")
 
         const retry = applyStagedQueue(state, fixtureMessages() as any, noopLogger)
-        assert.equal(retry.opCount, 6)
+        assert.equal(retry.opCount, 10, "the whole queue re-applies, not just a suffix")
         assert.equal(state.stagedOps.length, 0)
-        assert.equal(state.stats.totalManageTokens, 105)
+        assert.equal(
+            state.stats.totalManageTokens,
+            145,
+            "10+20+30+40 prefix/compress plus 5..10 suffix, counted exactly once",
+        )
         assert.equal(state.managementActivityGeneration, 12, "ten stages plus two attempts")
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
@@ -618,12 +630,17 @@ describe("applyStagedQueue", () => {
                 `DISTILLED suffix-${seq}`,
             )
         }
-        assert.equal(state.manage.toolIds.has("ambiguous-tool-4"), false)
+        assert.equal(
+            state.manage.toolIds.has("ambiguous-tool-4"),
+            true,
+            "the previously-lost compress is applied by the retry, not silently dropped",
+        )
+        assert.equal(state.compressSummaries.length, 2, "its block was allocated on the retry")
 
         const emptyRetry = applyStagedQueue(state, fixtureMessages() as any, noopLogger)
         assert.equal(emptyRetry.opCount, 0)
         assert.equal(state.managementActivityGeneration, 12, "empty apply is not activity")
-        assert.equal(state.stats.totalManageTokens, 105, "no prefix/current/suffix double count")
+        assert.equal(state.stats.totalManageTokens, 145, "no double count on an empty apply")
     })
 
     it("preserves render equivalence for disjoint prune + distill + compress decisions", () => {

@@ -49,13 +49,28 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 // inside the session's exclusive critical section, so a concurrent
                 // `icm-cmd promote` on the same assistant message cannot land between them.
                 //
-                // SCOPE NOTE — this is exclusion + awaited, surfaced persistence, NOT yet ML-3's
-                // persist-before-install ordering. `applyStagedQueue` mutates live state in
-                // place, so there is no candidate to persist first; that ordering arrives at the
-                // bound-candidate sub-wave (§4.7), where install becomes one no-throw reference
-                // swap after the write. What changes here is that a failed write is no longer
-                // fire-and-forget: it is awaited, surfaced, and marked unresolved instead of
-                // logged while live state silently diverges from disk forever.
+                // SCOPE NOTE — NARROWED 2026-08-24 (1d), not yet discharged.
+                //
+                // Two of the three properties ML-3 requires now hold:
+                //   · exclusion — the application and its persistence share one lane turn, so a
+                //     concurrent `icm-cmd promote` cannot land between them;
+                //   · atomic application — `applyStagedQueue` is transactional (§4.7 obligation
+                //     3): it computes the whole candidate before mutating anything, so a failure
+                //     applies NOTHING and the queue is retained whole. The former hazard — a
+                //     committed prefix with an ambiguous middle — no longer exists.
+                //
+                // What remains is the ORDERING itself: below, install (:applyStagedQueue) still
+                // precedes persist (:saveSessionState). "Did not persist ⇒ did not apply" is
+                // therefore still false — a failed write leaves an applied transformation on
+                // disk-divergent state, surfaced loudly but not prevented.
+                //
+                // Closing it needs a candidate SessionState persisted BEFORE the live swap
+                // (§6.1 `BoundCommitCandidate.candidateState`), because `saveSessionState`
+                // snapshots synchronously from the live object — there is no way to write "the
+                // state as it will be" without either composing that snapshot from
+                // live-plus-candidate or cloning. §6.1 places `candidateState` inside the bound
+                // candidate, so that ordering ships with bind (§15 steps 5-6) together with its
+                // commit boundary and fingerprint, not as a bolt-on here.
                 const { applied, approx, persisted } = await runExclusive(sessionId, async () => {
                     const applied = applyStagedQueue(state, messages, logger)
                     // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only queue

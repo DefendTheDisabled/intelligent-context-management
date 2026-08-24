@@ -8,7 +8,11 @@ import type {
     WithParts,
 } from "./types"
 import type { Logger } from "../logger"
-import { markPersistPending, saveSessionState } from "./persistence"
+// `saveSessionState` is deliberately absent: the transactional model removed the
+// failure-path snapshot write (the `void ….then()` no-catch outlier at the former :197).
+// Nothing is applied on failure, so there is no partial state to snapshot — only
+// `markPersistPending` for the stay-open fields, which the coalesced flush persists.
+import { markPersistPending } from "./persistence"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
 import {
     addCompressedBlockHeader,
@@ -176,9 +180,181 @@ export function clearStagedOps(state: SessionState, tool?: StagedManagementTool)
 }
 
 /**
+ * Everything one queue application will change, computed OFF live state.
+ *
+ * This is deliberately NOT §6.1's `BoundCommitCandidate`. It carries no commit boundary,
+ * no authored-key sort, no output-revision or compression-journal records, no bound
+ * fingerprint, and no recomputed dual-currency effects — those arrive with bind (§15
+ * steps 5-6) and this type must not be mistaken for them. What it does deliver is the
+ * property those depend on and DD-61's `required` half names: computation completes
+ * before any live mutation, so a throw leaves live state untouched.
+ */
+interface QueueApplicationCandidate {
+    perOpSummaries: AppliedStagedOperationSummary[]
+    totalDelta: number
+    preAnchorDelta: number
+    postAnchorDelta: number
+    /** Final array after every staged compress upsert, threaded off-live. */
+    compressSummaries: SessionState["compressSummaries"]
+    extractDistillReplacements: Array<[string, string]>
+    manageToolIds: string[]
+    manageMessageIds: string[]
+    origins: Array<[string, ManageOrigin]>
+    /** Sum of nonnegative planned deltas, folded into stats on install. */
+    creditedTokens: number
+}
+
+/**
+ * Build the candidate. Touches no live state: every read is a copy and every write lands
+ * in the returned value. Fallible work (block-ID allocation, summary upsert, origin
+ * lookup) happens HERE so that installation cannot fail partway.
+ */
+function computeQueueApplication(
+    state: SessionState,
+    ops: StagedOperation[],
+    messages: WithParts[],
+): QueueApplicationCandidate {
+    const anchorIndex = findLastTokenizedAssistantIndex(messages)
+    const perOpSummaries: AppliedStagedOperationSummary[] = []
+    const extractDistillReplacements: Array<[string, string]> = []
+    const manageToolIds: string[] = []
+    const manageMessageIds: string[] = []
+    const origins: Array<[string, ManageOrigin]> = []
+    let compressSummaries = [...state.compressSummaries]
+    let totalDelta = 0
+    let preAnchorDelta = 0
+    let postAnchorDelta = 0
+    let creditedTokens = 0
+
+    const recordOrigin = (callID: string, origin: ManageOrigin | undefined): void => {
+        if (origin) {
+            origins.push([callID, origin])
+        }
+    }
+
+    for (const op of ops) {
+        totalDelta += op.plannedDelta
+        if (isPreAnchorOperation(op, messages, anchorIndex)) {
+            preAnchorDelta += op.plannedDelta
+        } else {
+            postAnchorDelta += op.plannedDelta
+        }
+
+        if (op.tool === "prune") {
+            for (const callID of op.callIDs) {
+                manageToolIds.push(callID)
+                recordOrigin(callID, op.origins.get(callID))
+            }
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: op.callIDs.length,
+                beforeTokens: Math.max(0, op.plannedDelta),
+                afterTokens: 0,
+            })
+        } else if (op.tool === "extract-distill") {
+            extractDistillReplacements.push([op.callID, op.replacementText])
+            manageToolIds.push(op.callID)
+            recordOrigin(op.callID, op.origins.get(op.callID))
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: 1,
+                beforeTokens: op.originalTokens,
+                afterTokens: op.replacementTokens,
+            })
+        } else {
+            // Allocated against the THREADED array, so successive compresses in one queue
+            // still see their predecessors — the same sequence the live path produced.
+            const blockId = allocateBlockId(compressSummaries)
+            const storedSummary = addCompressedBlockHeader(blockId, op.expandedSummary)
+            compressSummaries = upsertCompressedSummary(
+                compressSummaries,
+                blockId,
+                op.anchorMessageId,
+                storedSummary,
+                op.consumedBlockIds,
+            )
+            for (const callID of op.manageableToolIds) {
+                manageToolIds.push(callID)
+            }
+            for (const messageId of op.manageableMessageIds) {
+                manageMessageIds.push(messageId)
+            }
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: op.manageableMessageIds.length,
+                beforeTokens: op.liveRemoved,
+                afterTokens: op.newSummaryTokens,
+                blockId,
+            })
+        }
+
+        creditedTokens += Math.max(0, op.plannedDelta)
+    }
+
+    return {
+        perOpSummaries,
+        totalDelta,
+        preAnchorDelta,
+        postAnchorDelta,
+        compressSummaries,
+        extractDistillReplacements,
+        manageToolIds,
+        manageMessageIds,
+        origins,
+        creditedTokens,
+    }
+}
+
+/**
+ * ML-3's single no-throw live-state application. Pure data movement by construction:
+ * every value was already computed and validated in `computeQueueApplication`.
+ */
+function installQueueApplication(state: SessionState, candidate: QueueApplicationCandidate): void {
+    for (const callID of candidate.manageToolIds) {
+        state.manage.toolIds.add(callID)
+    }
+    for (const messageId of candidate.manageMessageIds) {
+        state.manage.messageIds.add(messageId)
+    }
+    for (const [callID, origin] of candidate.origins) {
+        state.manage.origins.set(callID, origin)
+    }
+    for (const [callID, replacement] of candidate.extractDistillReplacements) {
+        state.extractDistillReplacements.set(callID, replacement)
+    }
+    state.compressSummaries = candidate.compressSummaries
+    state.stats.manageTokenCounter += candidate.creditedTokens
+}
+
+/**
  * Commit the staged queue to the existing management record stores. The messages array is used
  * only to compute the overflow preflight's pre/post-anchor split via
  * findLastTokenizedAssistantIndex; baseline arming is intentionally NOT performed here.
+ *
+ * TRANSACTIONAL (CP-038 §4.7 obligation 3, superseding CP-042's per-operation model).
+ * The whole application is computed before any live mutation, so a failure applies
+ * NOTHING: there is no completed prefix, no ambiguous current operation, and no suffix to
+ * retain — the queue is simply unchanged and the caller may retry it whole. CP-042's P-5
+ * anticipated exactly this replacement. Its suffix-retention machinery and statistics fold
+ * are deliberately NOT imported; persist-before-swap removes the conditions they existed
+ * to handle.
+ *
+ * What survives from CP-042 and is NOT optional (§4.7's three obligations):
+ *   1. The management-activity generation advances once per NONEMPTY attempt, BEFORE
+ *      replay and before any mutation — covering both callers (explicit execute and
+ *      overflow preflight). It binds evidence, not partial effects, so a terminal signal
+ *      stamped before the attempt cannot close the phase over work since applied.
+ *   2. Success settles `phaseHadManagementTool = true` and resolves retry.
+ *   3. Failure still marks retry, still leaves `phaseHadManagementTool` at its prior value
+ *      (here by construction — compute never touches it), still routes through the shared
+ *      `stayOpenManagementPhase` transition rather than hand-coding a subset, and still
+ *      rethrows the original error unchanged under both callers.
  */
 export function applyStagedQueue(
     state: SessionState,
@@ -187,112 +363,35 @@ export function applyStagedQueue(
 ): ApplyStagedQueueResult {
     const ops = [...state.stagedOps].sort((a, b) => a.seq - b.seq)
     if (ops.length > 0) {
+        // Obligation 1 — once per nonempty attempt, before replay and before any mutation.
         state.managementActivityGeneration++
     }
-    const anchorIndex = findLastTokenizedAssistantIndex(messages)
-    const perOpSummaries: AppliedStagedOperationSummary[] = []
-    let totalDelta = 0
-    let preAnchorDelta = 0
-    let postAnchorDelta = 0
-    const priorPhaseHadManagementTool = state.phaseHadManagementTool
 
-    for (let index = 0; index < ops.length; index++) {
-        const op = ops[index]
-        try {
-            totalDelta += op.plannedDelta
-            if (isPreAnchorOperation(op, messages, anchorIndex)) {
-                preAnchorDelta += op.plannedDelta
-            } else {
-                postAnchorDelta += op.plannedDelta
-            }
+    let candidate: QueueApplicationCandidate
+    try {
+        candidate = computeQueueApplication(state, ops, messages)
+    } catch (error) {
+        // Obligation 3. No partial effects exist to settle, so there is nothing to fold,
+        // drop, or retain — only the stay-open/retry state the phase machinery consumes.
+        state.lastManagementSucceeded = false
+        state.turnHasUnresolvedManagementRetry = true
+        stayOpenManagementPhase(state)
+        markPersistPending(state, "staged-queue-application-failed")
 
-            if (op.tool === "prune") {
-                for (const callID of op.callIDs) {
-                    state.manage.toolIds.add(callID)
-                    applyOrigin(state, callID, op.origins.get(callID))
-                }
-                perOpSummaries.push({
-                    seq: op.seq,
-                    tool: op.tool,
-                    plannedDelta: op.plannedDelta,
-                    targetCount: op.callIDs.length,
-                    beforeTokens: Math.max(0, op.plannedDelta),
-                    afterTokens: 0,
-                })
-            } else if (op.tool === "extract-distill") {
-                state.extractDistillReplacements.set(op.callID, op.replacementText)
-                state.manage.toolIds.add(op.callID)
-                applyOrigin(state, op.callID, op.origins.get(op.callID))
-                perOpSummaries.push({
-                    seq: op.seq,
-                    tool: op.tool,
-                    plannedDelta: op.plannedDelta,
-                    targetCount: 1,
-                    beforeTokens: op.originalTokens,
-                    afterTokens: op.replacementTokens,
-                })
-            } else {
-                const blockId = allocateBlockId(state.compressSummaries)
-                const storedSummary = addCompressedBlockHeader(blockId, op.expandedSummary)
-                state.compressSummaries = upsertCompressedSummary(
-                    state.compressSummaries,
-                    blockId,
-                    op.anchorMessageId,
-                    storedSummary,
-                    op.consumedBlockIds,
-                )
-                for (const callID of op.manageableToolIds) {
-                    state.manage.toolIds.add(callID)
-                }
-                for (const messageId of op.manageableMessageIds) {
-                    state.manage.messageIds.add(messageId)
-                }
-                perOpSummaries.push({
-                    seq: op.seq,
-                    tool: op.tool,
-                    plannedDelta: op.plannedDelta,
-                    targetCount: op.manageableMessageIds.length,
-                    beforeTokens: op.liveRemoved,
-                    afterTokens: op.newSummaryTokens,
-                    blockId,
-                })
-            }
+        logger.error("Queue execution failed — nothing applied, queue retained whole", {
+            attempted: ops.map((entry) => entry.seq),
+            retained: state.stagedOps.map((entry) => entry.seq),
+            generation: state.managementActivityGeneration,
+            error,
+        })
 
-            state.stats.manageTokenCounter += Math.max(0, op.plannedDelta)
-        } catch (error) {
-            state.stats.totalManageTokens += state.stats.manageTokenCounter
-            state.stats.manageTokenCounter = 0
-            state.stagedOps = ops.slice(index + 1)
-            rebuildStagedPrimaryTargets(state)
-            state.lastManagementSucceeded = false
-            state.turnHasUnresolvedManagementRetry = true
-            state.phaseHadManagementTool = priorPhaseHadManagementTool
-            stayOpenManagementPhase(state)
-            markPersistPending(state, "staged-queue-partial-failure")
-
-            logger.error("Queue execution failed — partial effects settled", {
-                completedPrefix: ops.slice(0, index).map((entry) => entry.seq),
-                ambiguousCurrent: op.seq,
-                retainedSuffix: state.stagedOps.map((entry) => entry.seq),
-                generation: state.managementActivityGeneration,
-                persistenceSubmitted: true,
-                error,
-            })
-
-            void saveSessionState(state, logger).then((saved) => {
-                logger.debug("Queue failure snapshot completed", {
-                    saved,
-                    completedPrefixCount: index,
-                    ambiguousCurrent: op.seq,
-                    retainedSuffixCount: state.stagedOps.length,
-                })
-            })
-
-            throw error
-        }
+        throw error
     }
 
+    installQueueApplication(state, candidate)
+
     if (ops.length > 0) {
+        // Obligation 2.
         state.stats.totalManageTokens += state.stats.manageTokenCounter
         state.stats.manageTokenCounter = 0
         state.phaseHadManagementTool = true
@@ -302,17 +401,17 @@ export function applyStagedQueue(
     clearStagedOps(state)
     logger.debug("Queue executed", {
         count: ops.length,
-        plannedTokens: totalDelta,
-        preAnchorDelta,
-        postAnchorDelta,
+        plannedTokens: candidate.totalDelta,
+        preAnchorDelta: candidate.preAnchorDelta,
+        postAnchorDelta: candidate.postAnchorDelta,
     })
 
     return {
         opCount: ops.length,
-        totalDelta,
-        preAnchorDelta,
-        postAnchorDelta,
-        perOpSummaries,
+        totalDelta: candidate.totalDelta,
+        preAnchorDelta: candidate.preAnchorDelta,
+        postAnchorDelta: candidate.postAnchorDelta,
+        perOpSummaries: candidate.perOpSummaries,
     }
 }
 
@@ -381,12 +480,6 @@ function rebuildStagedPrimaryTargets(state: SessionState): void {
         for (const callID of primaryTargetsFor(op)) {
             state.stagedPrimaryTargets.add(callID)
         }
-    }
-}
-
-function applyOrigin(state: SessionState, callID: string, origin: ManageOrigin | undefined): void {
-    if (origin) {
-        state.manage.origins.set(callID, origin)
     }
 }
 

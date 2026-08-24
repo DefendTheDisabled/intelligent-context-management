@@ -721,7 +721,14 @@ describe("execute-management tool", () => {
         assert.equal(state.compressSummaries.length, 0)
     })
 
-    it("surfaces the exact original replay error after common partial settlement", async () => {
+    // SUPERSEDED 2026-08-24 (CP-038 §4.7 obligation 3, 1d) — the execute-tool-level
+    // analogue of staged-queue.test.ts's transactional supersession. `applyStagedQueue` no
+    // longer settles a partial prefix, so the two assertions that pinned CP-042's
+    // partially-applied state now pin the opposite. Everything obligation 3 requires to
+    // SURVIVE is unchanged below and still passes: exact error identity, retry marked,
+    // prior `phaseHadManagementTool`, the shared stay-open transition, untouched cycle and
+    // capacity evidence, and no baseline armed.
+    it("surfaces the exact original replay error and applies nothing", async () => {
         const { state, messages, config } = stagedExecuteFixture()
         state.contextAwareness.managementCycleCount = 2
         state.capacityManagementOccurred = false
@@ -746,13 +753,24 @@ describe("execute-management tool", () => {
         }
 
         assert.equal(caught, sentinel)
-        assert.equal(state.manage.toolIds.has("call-prune"), true)
-        assert.equal(state.manage.toolIds.has("call-distill"), true)
-        assert.equal(state.stagedOps.length, 0, "prefix/current dropped; failed op was final")
+        assert.equal(
+            state.manage.toolIds.has("call-prune"),
+            false,
+            "no partial prefix — computation aborted before any live mutation",
+        )
+        assert.equal(state.manage.toolIds.has("call-distill"), false)
+        assert.equal(state.extractDistillReplacements.size, 0)
+        assert.equal(state.compressSummaries.length, 1, "no block allocated")
+        assert.equal(
+            state.stagedOps.length,
+            3,
+            "the whole queue is retained and remains retryable, including the failed op",
+        )
         assert.equal(state.lastManagementSucceeded, false)
         assert.equal(state.turnHasUnresolvedManagementRetry, true)
         assert.equal(state.phaseHadManagementTool, false)
-        assert.equal(state.stats.manageTokenCounter, 0)
+        assert.equal(state.stats.manageTokenCounter, 7, "no settlement event, so nothing folded")
+        assert.equal(state.stats.totalManageTokens, 5)
         assert.equal(state.cooldownPending, false)
         assert.equal(state.turnBoundaryExit, false)
         assert.equal(state.executeCompletedPendingExit, false)
