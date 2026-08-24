@@ -8,6 +8,7 @@ import {
     stageOperation,
 } from "../lib/state/staged-queue.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
+import { runDurableMutation, runLocalMutation } from "../lib/state/mutation-lane.js"
 import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import type { SessionState } from "../lib/state/types.js"
 
@@ -226,6 +227,82 @@ describe("saveSessionState's boolean carries two meanings", () => {
     it("POSITIVE CONTROL: the same predicate distinguishes a state that DOES carry an id", () => {
         assert.equal(seeded(null).sessionId, null)
         assert.equal(seeded("ses_real").sessionId, "ses_real")
+    })
+})
+
+describe("the 1b promote-erasure window, sharpened against the REAL execute path", () => {
+    /**
+     * `tests/mutation-lane.test.ts` demonstrates this window with a synthetic
+     * `FakeSessionState` whose install is `installSwap` — a whole-object reference swap.
+     * That models the HAZARD faithfully, but it is not how the real path installs.
+     *
+     * Now that `execute.ts` genuinely routes through `runDurableMutation`, the window the
+     * pair demonstrates is the window ML-3 actually closes — and it is closed twice over:
+     * by the exclusive section (so a promote cannot land between persist and install at
+     * all) AND by in-place mutation (so even a grant that did land is not a swap candidate).
+     * The second test pins that mechanism, so converting install to a swap fails here.
+     */
+    it("a promote landing during the real persist window survives the real install", async () => {
+        const live = seeded("ses_sharpen_1")
+        const msgs = messages()
+        let releasePersist!: () => void
+        const persistGate = new Promise<void>((resolve) => (releasePersist = resolve))
+
+        const execute = runDurableMutation("ses_sharpen_1", {
+            prepare: () => {
+                const prepared = prepareStagedQueue(live, msgs, noopLogger)
+                return {
+                    prepared,
+                    projected: projectPostInstallState(live, prepared, 1, makeConfig(), msgs),
+                }
+            },
+            persist: async () => {
+                await persistGate
+            },
+            install: ({ prepared }) => installStagedQueue(live, prepared),
+        })
+
+        await new Promise((resolve) => setImmediate(resolve))
+
+        // The agent's promote takes the same lane, so it cannot land inside the window.
+        const promote = runLocalMutation("ses_sharpen_1", () => {
+            live.promotedCallIds.add("toolu_abc")
+            live.cliManagementOccurredLastStep = true
+            return "Promoted 1 item."
+        })
+
+        releasePersist()
+        await execute
+        assert.match(await promote, /Promoted 1 item/)
+
+        assert.equal(
+            live.promotedCallIds.has("toolu_abc"),
+            true,
+            "the grant the agent was told succeeded must still be present after the install",
+        )
+        assert.equal(live.cliManagementOccurredLastStep, true)
+        assert.equal(live.manage.toolIds.has("c1"), true, "the execute's own effect is present too")
+    })
+
+    it("the real install mutates IN PLACE, so a concurrent grant is never a swap candidate", () => {
+        const live = seeded("ses_sharpen_2")
+        const msgs = messages()
+        const identityBefore = live
+
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        // Simulate a grant landing after the candidate was prepared — i.e. exactly the
+        // content a whole-object swap would discard, since the candidate predates it.
+        live.promotedCallIds.add("landed-after-prepare")
+
+        installStagedQueue(live, prepared)
+
+        assert.equal(live, identityBefore, "install must not replace the session state object")
+        assert.equal(
+            live.promotedCallIds.has("landed-after-prepare"),
+            true,
+            "in-place install cannot erase state the candidate never knew about; a swap would",
+        )
+        assert.equal(live.manage.toolIds.has("c1"), true, "and the queue still applied")
     })
 })
 
