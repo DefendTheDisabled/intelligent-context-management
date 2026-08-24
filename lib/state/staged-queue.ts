@@ -26,11 +26,10 @@ import type { Logger } from "../logger"
 // `markPersistPending` for the stay-open fields, which the coalesced flush persists.
 import { markPersistPending } from "./persistence"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
-import {
-    addCompressedBlockHeader,
-    allocateBlockId,
-    upsertCompressedSummary,
-} from "../tools/compress-utils"
+// `allocateBlockId` is deliberately NOT imported: CJ-2 replaced its `max(active)+1`
+// allocation with the session high-water. It remains exported for the v3 compatibility
+// surface, but the queue must never call it again.
+import { addCompressedBlockHeader, upsertCompressedSummary } from "../tools/compress-utils"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
 
 export interface SupersededTarget {
@@ -208,6 +207,8 @@ export interface QueueApplicationCandidate {
     postAnchorDelta: number
     /** Final array after every staged compress upsert, threaded off-live. */
     compressSummaries: SessionState["compressSummaries"]
+    /** CJ-2 high-water AFTER this batch's allocations. Only ever moves forward. */
+    nextCompressBlockId: number
     extractDistillReplacements: Array<[string, string]>
     manageToolIds: string[]
     manageMessageIds: string[]
@@ -244,6 +245,39 @@ function computeQueueApplication(
     const manageMessageIds: string[] = []
     const origins: Array<[string, ManageOrigin]> = []
     let compressSummaries = [...state.compressSummaries]
+
+    // CJ-2 whole-batch preflight. The high-water is a validated integer in
+    // [1, Number.MAX_SAFE_INTEGER]; if the WHOLE batch would not fit, the bind fails closed
+    // here — before any allocation — so no queue, counter, or ID is consumed. Partial
+    // allocation followed by a mid-batch failure is exactly what the transactional model
+    // exists to prevent.
+    const compressCount = ops.reduce((n, op) => n + (op.tool === "compress" ? 1 : 0), 0)
+    const highWater = state.nextCompressBlockId
+    if (!Number.isSafeInteger(highWater) || highWater < 1) {
+        throw new Error(
+            `Compression block high-water is not a safe integer >= 1 (got ${highWater}); ` +
+                `refusing to allocate block IDs (CJ-2).`,
+        )
+    }
+    // The high-water is the CJ-2 guarantee (never reuse after undo); the active floor is the
+    // ANTI-COLLISION guarantee (never allocate an ID a live block already holds). Taking the
+    // max gives both, and it is what makes the counter safe wherever `compressSummaries` was
+    // populated by something other than restore — a fork, a migration, or a direct seed. A
+    // bare high-water would collide there; a bare `max(active)+1` reuses an undone ID, which
+    // is the defect §2.15 records. `max` only ever allocates HIGHER, so it never decreases.
+    let nextBlockId = Math.max(highWater, maxActiveBlockId(compressSummaries) + 1)
+    // Compared by SUBTRACTION, never by addition. `nextBlockId + compressCount - 1 >
+    // MAX_SAFE_INTEGER` looks equivalent and is not: at the ceiling, `MAX + 2` is not
+    // representable and rounds DOWN to `MAX + 1`, so `- 1` returns `MAX` and the guard reads
+    // `MAX > MAX` — false. The overflow check was defeated by the overflow it exists to
+    // catch. Subtraction keeps both operands inside the safe range.
+    if (compressCount > 0 && compressCount - 1 > Number.MAX_SAFE_INTEGER - nextBlockId) {
+        throw new Error(
+            `Allocating ${compressCount} compression block ID(s) from ${nextBlockId} would ` +
+                `exceed Number.MAX_SAFE_INTEGER; the whole batch is rejected (CJ-2).`,
+        )
+    }
+
     let totalDelta = 0
     let preAnchorDelta = 0
     let postAnchorDelta = 0
@@ -289,9 +323,17 @@ function computeQueueApplication(
                 afterTokens: op.replacementTokens,
             })
         } else {
-            // Allocated against the THREADED array, so successive compresses in one queue
-            // still see their predecessors — the same sequence the live path produced.
-            const blockId = allocateBlockId(compressSummaries)
+            // CJ-2: allocate from the session high-water, NEVER `max(active)+1`. §2.15's
+            // "established inversion" names the latter as a defect — a consumed or undone
+            // block's ID becomes allocatable again, so a later block can reuse an ID that
+            // an existing journal record already refers to. The counter only ever moves
+            // forward, so an ID is never reused after undo, GC, restart, native compaction,
+            // full compaction, or ordinary reset.
+            // Re-taken per allocation, because the threaded array grows as each compress in
+            // this batch upserts: successive compresses must see their predecessors, exactly
+            // as the pre-CJ-2 live path produced.
+            const blockId = Math.max(nextBlockId, maxActiveBlockId(compressSummaries) + 1)
+            nextBlockId = blockId + 1
             const storedSummary = addCompressedBlockHeader(blockId, op.expandedSummary)
             compressSummaries = upsertCompressedSummary(
                 compressSummaries,
@@ -326,6 +368,7 @@ function computeQueueApplication(
         preAnchorDelta,
         postAnchorDelta,
         compressSummaries,
+        nextCompressBlockId: nextBlockId,
         extractDistillReplacements,
         manageToolIds,
         manageMessageIds,
@@ -352,6 +395,9 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
         state.extractDistillReplacements.set(callID, replacement)
     }
     state.compressSummaries = candidate.compressSummaries
+    // CJ-2: the counter only ever moves forward, so an undo that removes summaries does not
+    // hand its IDs back. `Math.max` makes that structural rather than an ordering assumption.
+    state.nextCompressBlockId = Math.max(state.nextCompressBlockId, candidate.nextCompressBlockId)
     state.stats.manageTokenCounter += candidate.creditedTokens
 }
 
@@ -780,6 +826,17 @@ export function stagedTotals(state: SessionState): { opCount: number; plannedTot
         opCount: state.stagedOps.length,
         plannedTotal: state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0),
     }
+}
+
+/** Highest block ID currently live, or 0 when none are. The anti-collision floor for CJ-2. */
+function maxActiveBlockId(summaries: readonly SessionState["compressSummaries"][number][]): number {
+    let max = 0
+    for (const summary of summaries) {
+        if (summary.blockId > max) {
+            max = summary.blockId
+        }
+    }
+    return max
 }
 
 function normalizeDraft(draft: StagedOperationDraft): StagedOperationDraft {

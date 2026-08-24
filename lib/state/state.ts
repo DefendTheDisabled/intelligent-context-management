@@ -335,6 +335,19 @@ export async function restoreFromPersistence(
         revisions: {},
     }
     state.compressSummaries = persisted.compressSummaries || []
+    // CJ-2 RESTART BRIDGE, required while the high-water is not yet persisted
+    // (PERSISTED_VERSION is still 3; the field ships with the v3→v4 migration, §15 step 8).
+    //
+    // `compressSummaries` IS persisted, so leaving the counter at its constructed 1 would
+    // make the next compress allocate an ID an existing block already holds — a COLLISION,
+    // strictly worse than the `max(active)+1` this replaced. Seeding from the restored
+    // blocks degrades the guarantee across a restart to exactly the old behaviour while
+    // preserving "never reuse" within a session. Once the field persists, this becomes a
+    // floor rather than the source.
+    state.nextCompressBlockId = Math.max(
+        state.nextCompressBlockId,
+        ...state.compressSummaries.map((summary) => summary.blockId + 1),
+    )
     // DD-2/B1: rebuild extract-distill replacements (presence-guarded; absent → empty Map,
     // identical to pre-CP). Restored in the same snapshot as manage.toolIds so the transform
     // re-applies the distillation (apply-management.ts applyExtractDistillReplacements before
