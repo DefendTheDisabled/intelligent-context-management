@@ -888,8 +888,17 @@ export interface BoundaryFreeCompressDraft {
 }
 
 export interface BoundaryFreeCommitDraft {
+    /**
+     * Each draft carries BOTH its target `callID` and its `authoredKey`. Both are
+     * load-bearing and neither is recoverable from position: bind sorts output drafts
+     * alongside compress drafts by authored key (§6.1 step 6), §2.3's journal is keyed by
+     * target callID, and one authored key can yield several target revisions (a
+     * multi-target prune) while compress records interleave in the same authored order —
+     * so `orderedIntentKeys` cannot be zipped back to targets.
+     */
     outputRevisionDrafts: Array<{
         callID: string
+        authoredKey: AuthoredMutationKey
         representation: ToolRepresentation
         source: "prune" | "extract-distill" | "compress-induced"
     }>
@@ -946,7 +955,8 @@ export interface BoundCommitCandidate {
     sourceGeneration: number
     orderedIntentKeys: AuthoredMutationKey[]
     commitBoundary: CommitBoundary
-    outputRevisions: ToolRevision[]
+    /** Target-bearing: a bare `ToolRevision[]` cannot say which output it changed. */
+    outputRevisions: Array<{ callID: string; revision: ToolRevision }>
     compressRecords: ExactCompressCommitRecord[]
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects

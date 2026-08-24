@@ -5,6 +5,7 @@ import type {
     CommitBoundary,
     CompressionOriginProof,
     ForkLineageHop,
+    ToolRevision,
 } from "./types"
 
 /**
@@ -129,7 +130,9 @@ export function computeBoundFingerprint(input: {
     commitBoundary: CommitBoundary
     orderedIntentKeys: readonly AuthoredMutationKey[]
     allocatedIds: readonly number[]
-    outputRevisions: unknown
+    /** Target-bearing, so the digest proves WHICH output each revision changed. */
+    outputRevisions: ReadonlyArray<{ callID: string; revision: ToolRevision }>
+    
     completeCompressionTopology: unknown
     exactSummaryBytes: readonly string[]
     ordinaryEffects: unknown

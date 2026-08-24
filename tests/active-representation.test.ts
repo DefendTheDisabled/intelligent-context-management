@@ -180,7 +180,9 @@ describe("fingerprints", () => {
         commitBoundary: { kind: "tool-call", messageId: "m1", partId: "p1", callId: "c1" } as CommitBoundary,
         orderedIntentKeys: [],
         allocatedIds: [1, 2],
-        outputRevisions: [{ callID: "c1" }],
+        outputRevisions: [
+            { callID: "c1", revision: { representation: { kind: "prune" as const }, commit: survivingCommit } },
+        ],
         completeCompressionTopology: { omitted: ["m2"] },
         exactSummaryBytes: ["[Compressed conversation b1]"],
         ordinaryEffects: { d: 1 },
@@ -215,6 +217,62 @@ describe("fingerprints", () => {
         }
         // Computing twice is stable; there is no self-referential input to diverge.
         assert.equal(computeRecordIntegrityFingerprint(base), computeRecordIntegrityFingerprint(base))
+    })
+
+    // The blocker case: one authored key, several target revisions. Under a bare
+    // ToolRevision[] the bound candidate could not say WHICH output each revision
+    // changed, and position could not recover it — a multi-target prune yields several
+    // revisions from one key, and compress records interleave in the same authored order.
+    it("bound fingerprint distinguishes target ASSIGNMENT, not just the revision multiset", () => {
+        const key = {
+            messageOrdinal: 4,
+            messageCreatedAt: 1000,
+            messageId: "m1",
+            partIndex: 2,
+            partId: "p1",
+            callId: "authoring-call",
+        }
+        const prune = { representation: { kind: "prune" as const }, commit: survivingCommit }
+        const distill = {
+            representation: { kind: "extract-distill" as const, text: "D" },
+            commit: survivingCommit,
+        }
+        const base = { ...boundInput, orderedIntentKeys: [key] }
+
+        // Same single authored key, same two revisions — only the target assignment differs.
+        const assignedOneWay = computeBoundFingerprint({
+            ...base,
+            outputRevisions: [
+                { callID: "cA", revision: prune },
+                { callID: "cB", revision: distill },
+            ],
+        })
+        const assignedOtherWay = computeBoundFingerprint({
+            ...base,
+            outputRevisions: [
+                { callID: "cA", revision: distill },
+                { callID: "cB", revision: prune },
+            ],
+        })
+        assert.notEqual(
+            assignedOneWay,
+            assignedOtherWay,
+            "swapping which output each revision changes must change the digest",
+        )
+    })
+
+    it("bound fingerprint separates a multi-target prune from a single-target one", () => {
+        const prune = { representation: { kind: "prune" as const }, commit: survivingCommit }
+        const one = computeBoundFingerprint({ ...boundInput, outputRevisions: [{ callID: "cA", revision: prune }] })
+        const three = computeBoundFingerprint({
+            ...boundInput,
+            outputRevisions: [
+                { callID: "cA", revision: prune },
+                { callID: "cB", revision: prune },
+                { callID: "cC", revision: prune },
+            ],
+        })
+        assert.notEqual(one, three)
     })
 
     it("fork mapping fingerprint is independent of map iteration order", () => {
