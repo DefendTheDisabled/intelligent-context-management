@@ -478,7 +478,10 @@ export function computeLiveRemoved(
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
         const estimateState = buildStagedEstimateState(state)
-        applyManagement(estimateState, new Logger(false), config, removedCopy)
+        // Speculative: `removedCopy` is a SUBSET of the conversation, so a block anchored
+    // outside it is out of scope rather than anchor loss (CJ-7 fires before model
+    // conversion, and this is not that).
+    applyManagement(estimateState, new Logger(false), config, removedCopy, { speculative: true })
         const liveRemoved = sumRemovedMessages(estimateState, removedIds, removedCopy) + consumedSummaryTokens
         return { liveRemoved, consumedSummaryTokens }
     } catch {

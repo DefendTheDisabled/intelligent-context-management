@@ -150,8 +150,23 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 })
                 const messages = (messagesResponse.data || messagesResponse) as WithParts[]
 
-                let result: CommandResult
-                if (payload.command === "init-management") {
+        // SCOPE NOTE (CP-038 §2.14 / §4.4-4.5) — these authority-changing handlers are NOT
+        // yet routed through the per-session mutation lane, and this is deliberately
+        // recorded rather than left to inference.
+        //
+        // `execute-management` already runs inside the exclusive critical section
+        // (`tools/execute.ts`), but `promote` / `queue-clear` / `reset` still mutate live
+        // state directly off this path. That is precisely the interleaving reproduced in
+        // `tests/mutation-lane.test.ts`: a promote landing inside another mutation's persist
+        // window can be erased by a whole-object reference swap AFTER the agent was told it
+        // succeeded. Today the window is narrow because those mutations are synchronous, but
+        // it widens as soon as persist-before-install lands for the queue path.
+        //
+        // Lane-routing these handlers belongs with the `ICM_CALL_ID` invoker-boundary fence
+        // (QF-2), which is the same edit to the same call sites — splitting them would touch
+        // each handler twice. Until that lands, treat this dispatch as unrouted.
+        let result: CommandResult
+        if (payload.command === "init-management") {
                     result = await handleInitManagement({
                         client,
                         state,

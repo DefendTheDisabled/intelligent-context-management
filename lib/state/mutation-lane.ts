@@ -175,7 +175,18 @@ export function isLanePoisoned(sessionId: string): boolean {
     return poisonedLanes.has(sessionId)
 }
 
-/** Clear the tombstone after live state has been reloaded from the authoritative sidecar. */
+/**
+ * Clear the tombstone after live state has been reloaded from the authoritative sidecar.
+ *
+ * OUTSTANDING OBLIGATION — F-79 recovery has no caller yet. ML-3 requires that an
+ * unexpected installation exception "tombstones the lane and aborts model work until live
+ * state reloads from the authoritative sidecar". The tombstone half is implemented above;
+ * the RELOAD half is not, so nothing currently invokes this. It is owned by the persistence
+ * sub-wave, which is where sidecar reload lives — this is a named obligation for that
+ * implementer, not a dangling export. Until it is wired, a poisoned lane fails every
+ * subsequent mutation closed, which is the safe direction but not yet the recovery ML-3
+ * specifies.
+ */
 export function clearLanePoison(sessionId: string): void {
     poisonedLanes.delete(sessionId)
 }

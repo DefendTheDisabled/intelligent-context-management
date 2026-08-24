@@ -1,4 +1,7 @@
-import type { SessionState, WithParts } from "../state"
+import type { CompressSummary, DerivedCompressionView, SessionState, WithParts } from "../state"
+import { deriveCompressionView, legacyRecordsFromV3 } from "../state/compress-journal"
+import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
+import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
@@ -31,8 +34,31 @@ export const applyManagement = (
     logger: Logger,
     config: PluginConfig,
     messages: WithParts[],
+    /**
+     * `speculative` marks a valuation pass over a message SUBSET (the compress estimate's
+     * clone) rather than the authoritative transform. It relaxes CJ-7's anchor fail-closed,
+     * which is defined against the whole post-cleanup conversation; see
+     * `deriveCompressionView`.
+     */
+    options: { speculative?: boolean } = {},
 ): void => {
-    filterCompressedRanges(state, logger, messages)
+    // CQ-11: rendering derives from CJ-1 survival-filtered replay, not from flat state.
+    // `compressSummaries` and the compress-induced portion of `manage.messageIds` become
+    // process-local caches; the journal is authority.
+    //
+    // Until the bound candidate writes exact records, every block is a v3 legacy record and
+    // the omit floor is today's `manage.messageIds` (CJ-8). Replay over that base reproduces
+    // current behaviour exactly, which is what the differential fixtures assert.
+    const raw = buildRawMessageIndex(messages)
+    const compressionView = deriveCompressionView({
+        journal: legacyRecordsFromV3(state.compressSummaries ?? []),
+        legacyCompressedMessageIds: [...(state.manage.messageIds ?? [])],
+        raw,
+        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
+        enforceRenderability: options.speculative !== true,
+    })
+
+    filterCompressedRanges(state, logger, messages, compressionView)
     removeManagedFullTools(state, logger, messages)
     applyExtractDistillReplacements(state, logger, messages)
     removeManagedToolOutputs(state, logger, messages)
@@ -215,9 +241,26 @@ const filterCompressedRanges = (
     state: SessionState,
     logger: Logger,
     messages: WithParts[],
+    view: DerivedCompressionView,
 ): void => {
-    if (!state.manage.messageIds?.size) {
+    // EX-2(i) — NO early return on an empty omit set. A compress whose range yields zero
+    // removable messages but at least one manageable tool output is legal, and arises
+    // naturally when every parent in the range holds a protected part (the ordinary
+    // delegation-heavy arc). Under the old gate such a compress allocated a block and stored
+    // a summary that was then NEVER RENDERED. CQ-11 dissolves that structurally, so the
+    // replay-driven renderer MUST NOT reintroduce a non-empty-flat-set precondition here.
+    const omitted = view.omittedMessageIds
+    if (omitted.size === 0 && view.activeBlocks.size === 0) {
         return
+    }
+
+    // EX-2(ii) — resolve by anchor through a map, not a `.find()` over an array. Two blocks
+    // sharing an anchor previously collapsed silently because both resolved to the first;
+    // `assertRenderable` has already failed closed on that case, so this map is unambiguous
+    // by construction.
+    const summaryByAnchor = new Map<string, CompressSummary>()
+    for (const summary of view.activeBlocks.values()) {
+        summaryByAnchor.set(summary.anchorMessageId, summary)
     }
 
     const result: WithParts[] = []
@@ -226,12 +269,12 @@ const filterCompressedRanges = (
         const msgId = msg.info.id
 
         // Check if there's a summary to inject at this anchor point
-        const summary = state.compressSummaries?.find((s) => s.anchorMessageId === msgId)
+        const summary = summaryByAnchor.get(msgId)
         if (summary && typeof summary.summary === "string" && summary.summary.length > 0) {
             const syntheticId = generateStableId("msg_icm_summary", summary.anchorMessageId)
             const alreadyInjected = messages.some((m) => m.info.id === syntheticId)
             if (alreadyInjected) {
-                if (!state.manage.messageIds.has(msgId)) {
+                if (!omitted.has(msgId)) {
                     result.push(msg)
                 }
                 continue
@@ -264,8 +307,8 @@ const filterCompressedRanges = (
             }
         }
 
-        // Skip messages that are in the manage list
-        if (state.manage.messageIds.has(msgId)) {
+        // Skip messages the derived view omits (CJ-1 replay ∪ the CJ-8 legacy floor).
+        if (omitted.has(msgId)) {
             continue
         }
 
