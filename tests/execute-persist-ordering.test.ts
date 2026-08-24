@@ -129,7 +129,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const now = 1_700_000_000_000
 
         const prepared = prepareStagedQueue(live, msgs, noopLogger)
-        const projected = projectPostInstallState(live, prepared, now, makeConfig(), msgs)
+        const projected = projectPostInstallState(live, prepared, null, now, makeConfig(), msgs)
 
         // The projection is built BEFORE install, so live must still be untouched here.
         assert.equal(live.manage.toolIds.size, 0, "prepare/projection must not mutate live")
@@ -154,7 +154,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const live = seeded()
         const msgs = messages()
         const prepared = prepareStagedQueue(live, msgs, noopLogger)
-        const projected = projectPostInstallState(live, prepared, 1, makeConfig(), msgs)
+        const projected = projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs)
 
         installStagedQueue(live, prepared)
 
@@ -175,7 +175,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const before = persistedBytes(live)
 
         const prepared = prepareStagedQueue(live, msgs, noopLogger)
-        projectPostInstallState(live, prepared, 1, makeConfig(), msgs)
+        projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs)
 
         assert.equal(
             persistedBytes(live),
@@ -253,7 +253,7 @@ describe("the 1b promote-erasure window, sharpened against the REAL execute path
                 const prepared = prepareStagedQueue(live, msgs, noopLogger)
                 return {
                     prepared,
-                    projected: projectPostInstallState(live, prepared, 1, makeConfig(), msgs),
+                    projected: projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs),
                 }
             },
             persist: async () => {
@@ -323,7 +323,7 @@ describe("Queue executed telemetry survives installing twice", () => {
         // The real path installs TWICE — once over the throwaway projection to produce the
         // bytes it persists, once for real. An emission inside installStagedQueue would make
         // one execution look like two to any agent tracing this signature (project AGENTS.md).
-        projectPostInstallState(live, prepared, 1, makeConfig(), msgs)
+        projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs)
         const applied = installStagedQueue(live, prepared)
         logQueueExecuted(capturing, applied)
 

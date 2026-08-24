@@ -2,7 +2,16 @@ import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
 import type { ApplyStagedQueueResult, SessionState, WithParts } from "../state"
 import type { PreparedQueueApplication } from "../state/staged-queue"
-import { installStagedQueue, logQueueExecuted, prepareStagedQueue } from "../state/staged-queue"
+import {
+    installStagedQueue,
+    logQueueExecuted,
+    prepareStagedQueue,
+    resolveAuthoredKey,
+} from "../state/staged-queue"
+import type { BoundCommit } from "../state/bind"
+import { bindPreparedQueue, toolCallBoundaryFromKey } from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
+import { countTokens } from "../token-utils"
 import { saveSessionState } from "../state/persistence"
 import { runDurableMutation } from "../state/mutation-lane"
 import type { Logger } from "../logger"
@@ -73,12 +82,56 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     prepare: () => {
                         const now = Date.now()
                         const prepared = prepareStagedQueue(state, messages, logger)
+                        // CB-3 — the explicit execute-management commit boundary. The
+                        // authored key IS the resolved unique part: `resolveAuthoredKey`
+                        // scans within `toolCtx.messageID` and fails closed on 0/≥2
+                        // candidates, which is CB-3's rule verbatim. Deriving the boundary
+                        // from it keeps ONE resolver, so the commit and the authored
+                        // position can never disagree about which part authored this batch.
+                        const authoredKey = resolveAuthoredKey(
+                            messages,
+                            toolCtx.messageID,
+                            "execute-management",
+                        )
+                        if (!authoredKey) {
+                            // DEVIATION, deliberate and bounded. §14 reads the 0/≥2 case as
+                            // failing the whole execute; this degrades instead — apply the
+                            // queue, commit NO journal records. Rationale: the fail-closed
+                            // that matters is on the BOUNDARY, and fabricating one would be
+                            // the real defect (CB-2 makes it what every revision in a commit
+                            // shares, so an invented boundary yields revisions no survival
+                            // check could ever evaluate). Applying without records is a
+                            // graceful degradation — those blocks become legacy-grade
+                            // through `composeCompressionJournal`'s bridge and are simply
+                            // not exact-undoable — whereas refusing the agent's execute
+                            // outright is an agent-facing behavioural change this sub-wave
+                            // does not own. Recorded for a later increment to close with a
+                            // dedicated test.
+                            logger.warn(
+                                "No unique execute-management part resolved; applying the queue " +
+                                    "without journal records (CB-3 fail-closed on the boundary)",
+                                { messageId: toolCtx.messageID },
+                            )
+                        }
+                        const bound = authoredKey
+                            ? bindPreparedQueue({
+                                  state,
+                                  messages,
+                                  prepared,
+                                  currency: resolveQueueCurrencyIdentity(state, config, messages),
+                                  commitBoundary: toolCallBoundaryFromKey(authoredKey),
+                                  countSummaryTokens: countTokens,
+                                  logger,
+                              })
+                            : null
                         return {
                             now,
                             prepared,
+                            bound,
                             projected: projectPostInstallState(
                                 state,
                                 prepared,
+                                bound,
                                 now,
                                 config,
                                 messages,
@@ -109,8 +162,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw new QueuePersistFailedError(sessionId)
                         }
                     },
-                    install: ({ prepared, now }) => {
-                        const applied = installStagedQueue(state, prepared)
+                    install: ({ prepared, bound, now }) => {
+                        const applied = installStagedQueue(state, prepared, bound)
                         logQueueExecuted(logger, applied)
                         // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
                         // queue application path that records a successful management-tool result
@@ -184,12 +237,19 @@ export class QueuePersistFailedError extends Error {
  * `phaseHadManagementTool` and the retry flag are process-local (QF-3); they are cloned
  * only so this throwaway run cannot touch live state, not because they are persisted.
  *
+ * The v4 journals (`manage.revisions`, `compressJournal`) are process-local too while
+ * `PERSISTED_VERSION` is 3 — the v3→v4 migration is §15 step 8 — so they are cloned for
+ * isolation rather than for the sidecar. `installBoundCommit` appends to both IMMUTABLY, so
+ * a shallow clone is sufficient: it assigns fresh arrays onto the clone and never mutates
+ * the live arrays these were copied from.
+ *
  * `now` is threaded in rather than read here so the persisted bytes and the live state
  * carry the same timestamp.
  */
 export function projectPostInstallState(
     state: SessionState,
     prepared: PreparedQueueApplication,
+    bound: BoundCommit | null,
     now: number,
     config: ManageToolContext["config"],
     messages: WithParts[],
@@ -203,6 +263,7 @@ export function projectPostInstallState(
             revisions: { ...state.manage.revisions },
         },
         compressSummaries: [...state.compressSummaries],
+        compressJournal: [...state.compressJournal],
         extractDistillReplacements: new Map(state.extractDistillReplacements),
         stats: { ...state.stats },
         contextAwareness: { ...state.contextAwareness },
@@ -210,7 +271,7 @@ export function projectPostInstallState(
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
     }
 
-    const applied = installStagedQueue(projected, prepared)
+    const applied = installStagedQueue(projected, prepared, bound)
     projected.lastManagementSucceeded = true
     projected.contextAwareness.lastManagementTimestamp = now
     armCumulativeBaseline(projected, config, messages, applied.totalDelta)

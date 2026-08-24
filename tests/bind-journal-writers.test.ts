@@ -1,0 +1,350 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { bindCommitCandidate, composeCompressionJournal } from "../lib/state/bind.js"
+import {
+    compileQueue,
+    installStagedQueue,
+    prepareStagedQueue,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
+import { createSessionState } from "../lib/state/state.js"
+import { replayCompressionJournal } from "../lib/state/compress-journal.js"
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import type {
+    AuthoredMutationKey,
+    CommitBoundary,
+    ProviderReadingIdentity,
+    SessionState,
+    StagedOperationDraft,
+    UnboundComposedQueuePlan,
+    WithParts,
+} from "../lib/state/types.js"
+
+/**
+ * CP-038 §15 steps 5+6 — the journal writers, and the behaviour they exist to buy.
+ *
+ * The suite's centre of gravity is deliberately the UNDO cases. Appending records is easy
+ * to assert and easy to get wrong in a way that still passes: what actually matters is that
+ * a record whose commit stops surviving is skipped by replay and therefore restores what it
+ * consumed, WITHOUT any inverse operation. If that does not hold, the journal is expensive
+ * bookkeeping rather than an undo mechanism.
+ */
+
+const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+const COUNT = (bytes: string): number => Math.ceil(bytes.length / 4)
+
+function key(partIndex: number, suffix: string): AuthoredMutationKey {
+    return {
+        messageOrdinal: 3,
+        messageCreatedAt: 1_400,
+        messageId: "m3",
+        partIndex,
+        partId: `prt_${suffix}`,
+        callId: `call_${suffix}`,
+    }
+}
+
+const toolPart = (callID: string) => ({
+    type: "tool",
+    id: `p_${callID}`,
+    tool: "read",
+    callID,
+    state: { status: "completed", output: "OUTPUT" },
+})
+
+const message = (id: string, created: number, parts: any[]): WithParts =>
+    ({ info: { id, role: "assistant", time: { created } }, parts }) as unknown as WithParts
+
+const messages = (): WithParts[] => [
+    message("m0", 100, [toolPart("c0")]),
+    message("m1", 200, [toolPart("c1")]),
+    message("m2", 300, [toolPart("c2")]),
+    message("m3", 400, [toolPart("c3")]),
+]
+
+const currency = {
+    ordinaryCounterId: "provider-usage",
+    reading: { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 } as ProviderReadingIdentity,
+    overflowCounterId: "overflow-o200k",
+    provider: "openai",
+    model: "gpt-5.5",
+    tokenizer: "o200k",
+}
+
+const commitFor = (suffix: string): CommitBoundary => ({
+    kind: "tool-call",
+    messageId: "m3",
+    partId: `prt_${suffix}`,
+    callId: `call_${suffix}`,
+})
+
+/** Stage → prepare → compile → bind → install, i.e. the production commit path. */
+function commit(
+    state: SessionState,
+    draft: StagedOperationDraft,
+    commitBoundary: CommitBoundary,
+): void {
+    stageOperation(state, draft)
+    const msgs = messages()
+    const prepared = prepareStagedQueue(state, msgs, noopLogger)
+    const compiled = compileQueue(msgs, new Map(), prepared.ops, currency)
+    assert.equal(compiled.valid, true, "fixture must compile")
+    const bound = bindCommitCandidate({
+        state,
+        raw: buildRawMessageIndex(msgs),
+        prepared,
+        plan: (compiled as { plan: UnboundComposedQueuePlan }).plan,
+        commitBoundary,
+        reading: currency.reading,
+        countSummaryTokens: COUNT,
+    })
+    installStagedQueue(state, prepared, bound)
+}
+
+function compressDraft(
+    suffix: string,
+    over: Record<string, unknown> = {},
+): StagedOperationDraft {
+    return {
+        tool: "compress",
+        plannedDelta: 900,
+        origins: new Map(),
+        authoredKey: key(0, suffix),
+        anchorMessageId: "m2",
+        expandedSummary: "SUMMARY",
+        consumedBlockIds: [],
+        manageableToolIds: [],
+        manageableMessageIds: ["m0", "m1"],
+        preserveCallIds: [],
+        newSummaryTokens: 50,
+        liveRemoved: 950,
+        ...over,
+    } as unknown as StagedOperationDraft
+}
+
+/** Replay the session's composed journal, choosing which commits survive by part id. */
+function replay(state: SessionState, survives: (partId: string) => boolean) {
+    return replayCompressionJournal({
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: state.legacyCompressedMessageIds ?? [],
+        raw: buildRawMessageIndex(messages()),
+        commitSurvives: (c) => (c.kind === "tool-call" ? survives(c.partId) : true),
+    })
+}
+
+// ---------------------------------------------------------------------------
+
+describe("§15 steps 5+6 — the writers append", () => {
+    it("commits output revisions to the per-call journal, keyed by target", () => {
+        const state = createSessionState()
+        commit(
+            state,
+            {
+                tool: "prune",
+                plannedDelta: 10,
+                origins: new Map(),
+                callIDs: ["c0", "c1"],
+                authoredKey: key(0, "p"),
+            } as unknown as StagedOperationDraft,
+            commitFor("p"),
+        )
+        assert.deepEqual(Object.keys(state.manage.revisions).sort(), ["c0", "c1"])
+        assert.equal(state.manage.revisions["c0"].length, 1)
+        assert.equal(state.manage.revisions["c0"][0].representation.kind, "prune")
+        assert.deepEqual(state.manage.revisions["c0"][0].commit, commitFor("p"))
+    })
+
+    it("appends successive revisions for one target rather than replacing", () => {
+        const state = createSessionState()
+        commit(
+            state,
+            {
+                tool: "extract-distill",
+                plannedDelta: 10,
+                origins: new Map(),
+                callID: "c0",
+                replacementText: "first",
+                originalTokens: 100,
+                replacementTokens: 40,
+                authoredKey: key(0, "d1"),
+            } as unknown as StagedOperationDraft,
+            commitFor("d1"),
+        )
+        commit(
+            state,
+            {
+                tool: "prune",
+                plannedDelta: 10,
+                origins: new Map(),
+                callIDs: ["c0"],
+                authoredKey: key(1, "d2"),
+            } as unknown as StagedOperationDraft,
+            commitFor("d2"),
+        )
+        const revisions = state.manage.revisions["c0"]
+        assert.equal(revisions.length, 2, "append-only: raw is the implicit base (§2.3)")
+        assert.equal(revisions[0].representation.kind, "extract-distill")
+        assert.equal(revisions[1].representation.kind, "prune")
+    })
+
+    it("commits an exact compression record with the real block ID", () => {
+        const state = createSessionState()
+        commit(state, compressDraft("c1"), commitFor("c1"))
+        assert.equal(state.compressJournal.length, 1)
+        const record = state.compressJournal[0]
+        assert.equal(record.kind, "exact-compress")
+        assert.equal(record.createdBlockId, 1)
+        assert.match(record.storedSummary, /b1/)
+    })
+
+    it("appends immutably, so a throwaway projection cannot corrupt live state", () => {
+        // `projectPostInstallState` shallow-clones `manage.revisions` and `compressJournal`.
+        // That is only sufficient because the writers ASSIGN fresh arrays; a `push` would
+        // reach through the clone into the live arrays. The positive control is the second
+        // half: the projection genuinely received the records, so the first half is not
+        // passing because nothing happened.
+        const state = createSessionState()
+        stageOperation(state, compressDraft("x"))
+        const msgs = messages()
+        const prepared = prepareStagedQueue(state, msgs, noopLogger)
+        const compiled = compileQueue(msgs, new Map(), prepared.ops, currency)
+        const bound = bindCommitCandidate({
+            state,
+            raw: buildRawMessageIndex(msgs),
+            prepared,
+            plan: (compiled as { plan: UnboundComposedQueuePlan }).plan,
+            commitBoundary: commitFor("x"),
+            reading: currency.reading,
+            countSummaryTokens: COUNT,
+        })
+
+        const projected: SessionState = {
+            ...state,
+            manage: { ...state.manage, revisions: { ...state.manage.revisions } },
+            compressSummaries: [...state.compressSummaries],
+            compressJournal: [...state.compressJournal],
+            stats: { ...state.stats },
+        }
+        installStagedQueue(projected, prepared, bound)
+
+        assert.equal(state.compressJournal.length, 0, "live journal untouched by the projection")
+        assert.deepEqual(state.manage.revisions, {}, "live revisions untouched")
+        assert.equal(projected.compressJournal.length, 1, "…but the projection did receive it")
+    })
+})
+
+describe("CJ-1/CJ-8 — composition and the bridge", () => {
+    it("stops bridging a block once a real record covers it", () => {
+        const state = createSessionState()
+        commit(state, compressDraft("c1"), commitFor("c1"))
+        const composed = composeCompressionJournal(state)
+        assert.equal(composed.length, 1, "b1 appears once — from the record, not also bridged")
+        assert.equal(composed[0].kind, "exact-compress")
+    })
+
+    it("materializes a legacy record for a pre-journal block a commit consumes", () => {
+        // The failure this prevents: `upsertCompressedSummary` drops a consumed predecessor
+        // from `compressSummaries`, so a v3 block folded into an exact record would vanish
+        // from BOTH the cache and the bridge, and the next replay would fail CJ-4.4.
+        const state = createSessionState()
+        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "[b1] legacy" }]
+        state.nextCompressBlockId = 2
+
+        commit(state, compressDraft("c2", { consumedBlockIds: [1] }), commitFor("c2"))
+
+        const ids = state.compressJournal.map((r) => `${r.kind}:${r.createdBlockId}`).sort()
+        assert.deepEqual(ids, ["exact-compress:2", "legacy-compress:1"])
+        assert.equal(
+            state.compressSummaries.some((s) => s.blockId === 1),
+            false,
+            "the cache did drop it — which is exactly why the record had to be materialized",
+        )
+    })
+})
+
+describe("§2.15 compression undo — the behaviour the journal exists for", () => {
+    it("first-level undo stops omitting the record's messages", () => {
+        const state = createSessionState()
+        commit(state, compressDraft("c1"), commitFor("c1"))
+
+        const live = replay(state, () => true)
+        assert.deepEqual([...live.activeBlocks.keys()], [1])
+        assert.deepEqual([...live.omittedMessageIds].sort(), ["m0", "m1"])
+
+        // Cleanup removed the authoring part, so the commit no longer survives.
+        const undone = replay(state, () => false)
+        assert.deepEqual([...undone.activeBlocks.keys()], [], "the block is gone")
+        assert.deepEqual([...undone.omittedMessageIds], [], "and its source re-appears")
+        assert.deepEqual(undone.skippedBlockIds, [1])
+    })
+
+    it("deep stack: undoing only b2 leaves {b1}, not {b1,b2} and not {}", () => {
+        // CJ-1's stated case, and the one that looks like it needs special handling and does
+        // not: b2 is skipped so b1 is never removed from the active set.
+        const state = createSessionState()
+        commit(state, compressDraft("c1", { manageableMessageIds: ["m0"] }), commitFor("c1"))
+        commit(
+            state,
+            compressDraft("c2", { manageableMessageIds: ["m1"], consumedBlockIds: [1] }),
+            commitFor("c2"),
+        )
+
+        const both = replay(state, () => true)
+        assert.deepEqual([...both.activeBlocks.keys()], [2], "b2 consumed b1")
+
+        const undoB2 = replay(state, (partId) => partId !== "prt_c2")
+        assert.deepEqual([...undoB2.activeBlocks.keys()], [1])
+        assert.deepEqual([...undoB2.omittedMessageIds].sort(), ["m0"], "b2's m1 is restored")
+
+        const undoBoth = replay(state, () => false)
+        assert.deepEqual([...undoBoth.activeBlocks.keys()], [])
+    })
+
+    it("a mixed output+compression batch reverts atomically (CJ-3)", () => {
+        // One queue application, one shared commit boundary: the output revision and the
+        // compression record must become inactive together.
+        const state = createSessionState()
+        stageOperation(state, {
+            tool: "prune",
+            plannedDelta: 10,
+            origins: new Map(),
+            callIDs: ["c3"],
+            authoredKey: key(0, "mix"),
+        } as unknown as StagedOperationDraft)
+        stageOperation(state, compressDraft("mix", { authoredKey: key(1, "mix") }))
+
+        const msgs = messages()
+        const prepared = prepareStagedQueue(state, msgs, noopLogger)
+        const compiled = compileQueue(msgs, new Map(), prepared.ops, currency)
+        const bound = bindCommitCandidate({
+            state,
+            raw: buildRawMessageIndex(msgs),
+            prepared,
+            plan: (compiled as { plan: UnboundComposedQueuePlan }).plan,
+            commitBoundary: commitFor("mix"),
+            reading: currency.reading,
+            countSummaryTokens: COUNT,
+        })
+        installStagedQueue(state, prepared, bound)
+
+        assert.deepEqual(
+            state.manage.revisions["c3"][0].commit,
+            state.compressJournal[0].commit,
+            "one commit boundary shared by both halves of the batch",
+        )
+        assert.deepEqual([...replay(state, () => false).activeBlocks.keys()], [])
+    })
+
+    it("C1 → undo C1 → C2 allocates b2 and never reuses b1 (CJ-2)", () => {
+        const state = createSessionState()
+        commit(state, compressDraft("c1"), commitFor("c1"))
+        // The undo is observational — the record stays, replay simply skips it — so the
+        // high-water must not hand b1 back.
+        commit(state, compressDraft("c2", { manageableMessageIds: ["m2"] }), commitFor("c2"))
+        assert.deepEqual(
+            state.compressJournal.map((r) => r.createdBlockId),
+            [1, 2],
+            "the counter only ever moves forward",
+        )
+    })
+})

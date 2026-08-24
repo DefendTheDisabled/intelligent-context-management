@@ -20,6 +20,9 @@ import type {
     WithParts,
 } from "./types"
 import type { Logger } from "../logger"
+// Type-only: bind imports `compareAuthoredKeys`/`authoredKeyId` from here at RUNTIME, so a
+// value import in this direction would close a module cycle. Erased, therefore safe.
+import type { BoundCommit } from "./bind"
 // `saveSessionState` is deliberately absent: the transactional model removed the
 // failure-path snapshot write (the `void ….then()` no-catch outlier at the former :197).
 // Nothing is applied on failure, so there is no partial state to snapshot — only
@@ -83,6 +86,19 @@ export class MissingAuthoredKeyError extends Error {
 }
 
 /**
+ * The tools whose own part this resolver can locate.
+ *
+ * Wider than `StagedManagementTool` because the same scan serves two callers with the same
+ * rule: the three STAGING handlers capturing their §2.14 authored position, and
+ * `execute-management` resolving CB-3's commit boundary. §4.2 states CB-3 in exactly the
+ * terms this function implements — "resolve within `toolCtx.messageID` the unique
+ * `tool==="execute-management"` part … 0/≥2 → fail closed" — so giving the commit boundary
+ * its own near-duplicate resolver would be two implementations of one rule, free to drift
+ * about which part authored a mutation.
+ */
+export type AuthoredMutationTool = StagedManagementTool | "execute-management"
+
+/**
  * Resolve a mutating tool's own §2.14 authored position from authoritative raw part order.
  *
  * ML-1: "Plugin tools resolve the unique expected part within `toolCtx.messageID`." That
@@ -97,7 +113,7 @@ export class MissingAuthoredKeyError extends Error {
 export function resolveAuthoredKey(
     messages: readonly WithParts[],
     messageId: string,
-    tool: StagedManagementTool,
+    tool: AuthoredMutationTool,
 ): AuthoredMutationKey | null {
     if (!messageId) {
         return null
@@ -456,6 +472,35 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
 }
 
 /**
+ * §15 steps 5+6 — the journal writers: the ONE place a bound commit becomes history.
+ *
+ * Both journals are appended IMMUTABLY — a fresh array per revision key, a fresh journal
+ * array — never pushed into in place. That is precisely what makes
+ * `projectPostInstallState`'s shallow clone sufficient: install ASSIGNS new arrays onto the
+ * clone, so the live objects it was cloned from are never touched. A `push` here would
+ * mutate arrays the projection shares with live state, and the throwaway run that exists
+ * only to produce persistable bytes would silently corrupt the session it is modelling.
+ *
+ * `materializedLegacyRecords` land BEFORE the exact records, and must land at all: a block
+ * one of those exact records consumes leaves `compressSummaries` on install, so if its
+ * legacy record were dropped the next replay would fail CJ-4.4 on a consumed block it
+ * cannot find (see `ensureBlocksJournaled`).
+ */
+function installBoundCommit(state: SessionState, bound: BoundCommit): void {
+    for (const { callID, revision } of bound.outputRevisions) {
+        const existing = state.manage.revisions[callID]
+        state.manage.revisions[callID] = existing ? [...existing, revision] : [revision]
+    }
+    if (bound.materializedLegacyRecords.length > 0 || bound.compressRecords.length > 0) {
+        state.compressJournal = [
+            ...state.compressJournal,
+            ...bound.materializedLegacyRecords,
+            ...bound.compressRecords,
+        ]
+    }
+}
+
+/**
  * Commit the staged queue to the existing management record stores. The messages array is used
  * only to compute the overflow preflight's pre/post-anchor split via
  * findLastTokenizedAssistantIndex; baseline arming is intentionally NOT performed here.
@@ -566,9 +611,22 @@ export function prepareStagedQueue(
 export function installStagedQueue(
     state: SessionState,
     prepared: PreparedQueueApplication,
+    /**
+     * §15 steps 5+6 — the journal writers' payload.
+     *
+     * OPTIONAL, and the optionality is a real distinction rather than convenience: a caller
+     * with no bound candidate is one that never resolved a commit boundary, and CB-2 makes
+     * the boundary the thing every revision in a commit shares. Committing records without
+     * one would produce revisions that no survival check could ever evaluate (RJ-2 selects
+     * "the latest revision whose commit survives"), which is strictly worse than committing
+     * none. Tests that exercise ML-3 ordering or object identity pass nothing here on
+     * purpose; production callers always bind first.
+     */
+    bound?: BoundCommit | null,
 ): ApplyStagedQueueResult {
     const { ops, candidate } = prepared
     installQueueApplication(state, candidate)
+    if (bound) installBoundCommit(state, bound)
 
     if (ops.length > 0) {
         // Obligation 2.

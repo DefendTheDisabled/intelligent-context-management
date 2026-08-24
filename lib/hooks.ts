@@ -17,7 +17,7 @@ import {
 import { logEnrolledContextAwarenessPolicy, normalizeDisabledAgentNames } from "./enrollment"
 import { syncToolCache } from "./state/tool-cache"
 import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
-import { projectOverflow } from "./messages/overflow-protection"
+import { projectOverflow, resolveQueueCurrencyIdentity } from "./messages/overflow-protection"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import {
     computeReconciliation,
@@ -33,7 +33,14 @@ import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
-import { applyStagedQueue, type ApplyStagedQueueResult } from "./state/staged-queue"
+import {
+    installStagedQueue,
+    logQueueExecuted,
+    prepareStagedQueue,
+    type ApplyStagedQueueResult,
+} from "./state/staged-queue"
+import { bindPreparedQueue, resolveRequestTailBoundary } from "./state/bind"
+import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary } from "./state/phase-lifecycle"
 import {
@@ -265,7 +272,42 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
-    const applied = applyStagedQueue(state, messages, logger)
+    // The SECOND commit path (grounding §3.2): overflow may apply the whole queue
+    // autonomously, so irreversibility begins here just as it does at `execute-management`.
+    // It therefore binds too — CJ-3's "one commit boundary for the whole batch" must hold
+    // for an overflow-applied batch, or an autonomously committed compress would create a
+    // block with no exact record and silently lose exact undo.
+    //
+    // What it does NOT do is acquire the mutation lane or persist first. §9 rule 7 settles
+    // that: this runs inside the synchronous region of the transform hook, and introducing
+    // an `await` would open a mid-transform mutation window on every provider request's
+    // critical path. Bind is pure and synchronous, so it takes §6.1 step (12)'s LOCAL-SWAP
+    // branch; `candidateState` and persist-before-install remain the explicit path's alone.
+    const prepared = prepareStagedQueue(state, messages, logger)
+    // CB-4 — the exact raw request-tail boundary. `null` means the tail sequence could not
+    // be proven, and the batch is then applied without journal records rather than against
+    // a fabricated boundary (see the CB-3 note in `execute.ts` for why inventing one is the
+    // worse failure). Converting this into CJ-5's full "retain the queue and withhold" is
+    // §15 step 7's, which owns overflow's bound effects and withholding.
+    const commitBoundary = resolveRequestTailBoundary(messages)
+    if (!commitBoundary) {
+        logger.warn("No provable request-tail boundary; applying the queue without journal records", {
+            opCount: prepared.ops.length,
+        })
+    }
+    const bound = commitBoundary
+        ? bindPreparedQueue({
+              state,
+              messages,
+              prepared,
+              currency: resolveQueueCurrencyIdentity(state, config, messages),
+              commitBoundary,
+              countSummaryTokens: countTokens,
+              logger,
+          })
+        : null
+    const applied = installStagedQueue(state, prepared, bound)
+    logQueueExecuted(logger, applied)
     const baseTokens = state.contextAwareness.lastTokenCount
     if (baseTokens !== null) {
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)

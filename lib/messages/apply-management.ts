@@ -1,5 +1,6 @@
 import type { CompressSummary, DerivedCompressionView, SessionState, WithParts } from "../state"
-import { deriveCompressionView, legacyRecordsFromV3 } from "../state/compress-journal"
+import { deriveCompressionView } from "../state/compress-journal"
+import { composeCompressionJournal } from "../state/bind"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
@@ -46,12 +47,18 @@ export const applyManagement = (
     // `compressSummaries` and the compress-induced portion of `manage.messageIds` become
     // process-local caches; the journal is authority.
     //
-    // Until the bound candidate writes exact records, every block is a v3 legacy record and
-    // the omit floor is today's `manage.messageIds` (CJ-8). Replay over that base reproduces
-    // current behaviour exactly, which is what the differential fixtures assert.
+    // `composeCompressionJournal` is what makes that true now that bind writes exact
+    // records: it returns the real records, plus the v3 bridge for blocks that predate any
+    // record — restored sidecar state (`PERSISTED_VERSION` is 3, so `compressJournal`
+    // restores empty by construction) and anything created before the first bind. A block
+    // covered by a real record is EXCLUDED from the bridge, or the graph would carry a
+    // duplicate `createdBlockId` and CJ-4 would fail closed on it.
+    //
+    // With no records the composition is exactly the old bridge, so pre-bind behaviour is
+    // unchanged — which is what the differential fixtures assert.
     const raw = buildRawMessageIndex(messages)
     const compressionView = deriveCompressionView({
-        journal: legacyRecordsFromV3(state.compressSummaries ?? []),
+        journal: composeCompressionJournal(state),
         legacyCompressedMessageIds: [...(state.manage.messageIds ?? [])],
         raw,
         commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),

@@ -8,6 +8,7 @@ import type {
     OverflowRecoveryTier,
     OverflowWarning,
     OverflowWithheldEntry,
+    QueueCurrencyIdentity,
     SessionState,
     WithParts,
 } from "../state"
@@ -154,6 +155,45 @@ function resolveOverflowCounter(config: PluginConfig, messages: WithParts[]): Ov
         modelId: model?.modelID,
         anthropicTokenFactor: getOverflowConfig(config).anthropicTokenFactor,
     })
+}
+
+/**
+ * §6.1 — the two counters a composed plan is denominated in, resolved once for the caller.
+ *
+ * Homed here because counter resolution lives here: `staged-queue.ts` deliberately takes the
+ * RESOLVED identity rather than a `PluginConfig`, so the compiler stays pure and the state
+ * layer never imports overflow machinery. That constraint is load-bearing rather than
+ * stylistic — `token-utils` imports the `./state` barrel, so pulling counter resolution into
+ * the queue module would close a runtime cycle.
+ *
+ * `reading` comes from §9.3's bound seam, never a fresh scan. When nothing is bound the
+ * empty identity is carried and bind resolves the plan's `projectionBase` to
+ * `current-active-view`, which is the type-level statement that no provider reading anchors
+ * this plan — the identity itself is never read in that case.
+ */
+export function resolveQueueCurrencyIdentity(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+): QueueCurrencyIdentity {
+    const model = (getLastUserMessage(messages)?.info as any)?.model
+    const counter = resolveOverflowCounter(config, messages)
+    return {
+        ordinaryCounterId:
+            state.contextAwareness.lastTokenCountProvenance === "measured"
+                ? "provider-usage"
+                : "icm-estimate",
+        reading:
+            state.overflowBoundEffects?.reading ?? {
+                messageId: "",
+                stepFinishPartId: "",
+                timeCreated: 0,
+            },
+        overflowCounterId: `overflow-${counter.kind}`,
+        provider: model?.providerID ?? "",
+        model: model?.modelID ?? "",
+        tokenizer: counter.kind,
+    }
 }
 
 const TIER_ORDER: OverflowRecoveryTier[] = ["rerun-safe", "caution", "storage-only"]

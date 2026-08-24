@@ -1,4 +1,6 @@
 import type {
+    ActiveOutput,
+    ActiveRepresentationTable,
     AuthoredMutationKey,
     BoundCommitCandidate,
     CommitBoundary,
@@ -6,6 +8,7 @@ import type {
     CompressJournalRecord,
     ConsumedBlockEvidence,
     ExactCompressCommitRecord,
+    LegacyCompressRecord,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
     ProviderReadingIdentity,
@@ -18,8 +21,10 @@ import type {
     UnboundComposedQueuePlan,
     WithParts,
 } from "./types"
-import type { PreparedQueueApplication } from "./staged-queue"
-import { authoredKeyId, compareAuthoredKeys } from "./staged-queue"
+import type { PreparedQueueApplication, QueueCurrencyIdentity } from "./staged-queue"
+import { authoredKeyId, compareAuthoredKeys, compileQueue } from "./staged-queue"
+import { buildRawMessageIndex, resolveTargetIdentity } from "../messages/active-representation"
+import type { Logger } from "../logger"
 import { legacyRecordsFromV3, replayCompressionJournal, validateCompressionGraph } from "./compress-journal"
 import {
     computeBoundFingerprint,
@@ -71,8 +76,84 @@ import {
  * fingerprint.
  */
 
-/** Everything §6.1 binds except `candidateState`, which only the durable path builds. */
-export type BoundCommit = Omit<BoundCommitCandidate, "candidateState">
+/**
+ * Everything §6.1 binds except `candidateState`, which only the durable path builds.
+ *
+ * `materializedLegacyRecords` is an implementation carrier, NOT part of §6.1's normative
+ * shape. Bind may have to give a pre-journal block a `legacy-compress` record so this
+ * commit's graph is closed (see `ensureBlocksJournaled`); those records must reach the
+ * journal with the commit that needed them, or the very next replay would fail CJ-4.4 on a
+ * consumed block it cannot find. Carrying them here keeps `install` a pure data move.
+ */
+export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
+    materializedLegacyRecords: LegacyCompressRecord[]
+}
+
+/**
+ * The address-only active view `compileQueue` needs at commit time.
+ *
+ * The compiler asks the table exactly one question — `parentOf(callID)`, to map a preserve
+ * target onto the parent it retains — and treats `absent` as "no parent", which is what
+ * stops a preserve entry claiming a parent outside the selected set.
+ *
+ * A full `MaterializationSnapshot` is deliberately NOT assembled here. Its `withholdingView`
+ * and `nativeCompactionView` have no complete source in current state, so building one would
+ * put a surface in the production path that LOOKS authoritative while being partly
+ * fabricated — and §15 step 9 ("switch canonical consumers to shared APIs") is where that
+ * wiring belongs, with the whole snapshot genuinely available. What this returns is fully
+ * faithful for the one question asked: `resolveTargetIdentity` is the same resolver the
+ * materializer uses, so a target absent from post-cleanup raw is absent here too, and a
+ * resolvable one carries its real address. The overlays it omits (compression, withholding,
+ * native compaction) change an output's KIND but never its parent, so they cannot change
+ * the compiler's answer.
+ */
+export function buildCompileAddressView(
+    raw: RawMessageIndex,
+    callIDs: Iterable<string>,
+): ActiveRepresentationTable {
+    const table = new Map<string, ActiveOutput>()
+    for (const callID of callIDs) {
+        if (table.has(callID)) continue
+        const identity = resolveTargetIdentity(raw, callID)
+        if (identity.kind === "absent") {
+            table.set(callID, { kind: "absent", callID, reason: identity.reason })
+            continue
+        }
+        const target = identity.target
+        const address = {
+            callID: target.callID,
+            parentMessageId: target.parentMessageId,
+            partId: target.partId,
+        }
+        table.set(
+            callID,
+            target.kind === "nonterminal"
+                ? { kind: "nonterminal", address, status: target.status }
+                : {
+                      kind: "raw-terminal",
+                      source: "raw",
+                      form: target.form,
+                      address,
+                      canonicalPart: target.rawPart,
+                  },
+        )
+    }
+    return table
+}
+
+/** Every call ID a staged batch touches, for the address view above. */
+export function stagedTargetCallIds(ops: readonly StagedOperation[]): string[] {
+    const ids = new Set<string>()
+    for (const op of ops) {
+        if (op.tool === "prune") for (const callID of op.callIDs) ids.add(callID)
+        else if (op.tool === "extract-distill") ids.add(op.callID)
+        else {
+            for (const callID of op.manageableToolIds) ids.add(callID)
+            for (const callID of op.preserveCallIds) ids.add(callID)
+        }
+    }
+    return [...ids]
+}
 
 /**
  * CB-3 — the explicit `execute-management` commit boundary.
@@ -253,6 +334,16 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
 
     // --- pre-commit derived omit set (step 9's `marginal` subtrahend) -----
     const baseJournal = ensureBlocksJournaled(composeCompressionJournal(state), state)
+    // Records this bind had to invent so the graph closes — bridged v3 blocks and any
+    // active block still lacking a record. They must reach the journal WITH this commit
+    // (see `BoundCommit.materializedLegacyRecords`): a block consumed by one of the exact
+    // records below leaves `compressSummaries`, so if its legacy record were not persisted
+    // the very next replay would fail CJ-4.4 on a consumed block it cannot find.
+    const existingBlockIds = new Set(state.compressJournal.map((record) => record.createdBlockId))
+    const materializedLegacyRecords = baseJournal.filter(
+        (record): record is LegacyCompressRecord =>
+            record.kind === "legacy-compress" && !existingBlockIds.has(record.createdBlockId),
+    )
     const preCommitOmitted = replayCompressionJournal({
         journal: baseJournal,
         legacyCompressedMessageIds: state.legacyCompressedMessageIds ?? [],
@@ -512,7 +603,70 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         ordinaryEffects,
         overflowEffects,
         boundFingerprint,
+        materializedLegacyRecords,
     }
+}
+
+/**
+ * The one orchestration both commit paths share: recompute the plan from current state,
+ * then bind it (§6.1 step 4, *"recompute the authoritative active closure/plan from current
+ * state"*).
+ *
+ * The plan is RECOMPUTED here rather than read from `state.composedPlan` because step 4
+ * says so: a stored plan is a stage-time preview, and between staging and commit the raw
+ * conversation can move underneath it. Recomputing is also what lets a stale or orphaned
+ * intent fail closed at the commit instead of committing against a view that no longer
+ * exists.
+ *
+ * `null` means "nothing to commit": either the queue compiled empty, or it compiled invalid
+ * and the remainder is retained execution-disabled (§6.1's total compiler). Callers still
+ * apply the prepared candidate — the flat stores and the derived caches are unchanged by
+ * this — they simply commit no journal records, which is the honest outcome when no plan
+ * could be bound.
+ *
+ * Why this is not folded into `applyStagedQueue`: valuing exact bound bytes needs a token
+ * counter, and `token-utils` imports the `./state` barrel, which re-exports this module's
+ * neighbour `staged-queue`. Importing it there would close a runtime cycle. Keeping the
+ * counter a caller-supplied function keeps the state layer free of that dependency, and has
+ * the better side effect of making both commit paths bind visibly at their own call sites.
+ */
+export function bindPreparedQueue(input: {
+    state: SessionState
+    messages: WithParts[]
+    prepared: PreparedQueueApplication
+    currency: QueueCurrencyIdentity
+    commitBoundary: CommitBoundary
+    countSummaryTokens: (storedSummary: string) => number
+    logger?: Logger
+}): BoundCommit | null {
+    const { state, messages, prepared, currency, commitBoundary, countSummaryTokens } = input
+    if (prepared.ops.length === 0) return null
+
+    const raw = buildRawMessageIndex(messages)
+    const view = buildCompileAddressView(raw, stagedTargetCallIds(prepared.ops))
+    const compiled = compileQueue(messages, view, prepared.ops, currency)
+
+    if (!compiled.valid) {
+        input.logger?.warn("Queue did not compile at commit; applying without journal records", {
+            errors: compiled.errors.map((error) => `${error.code}: ${error.message}`),
+        })
+        return null
+    }
+    if (compiled.empty) return null
+
+    return bindCommitCandidate({
+        state,
+        raw,
+        prepared,
+        plan: compiled.plan,
+        commitBoundary,
+        // §9.3's seam: the reading the pre-accounting transition bound for this step, never
+        // a fresh backward scan. `null` is a legitimate value — it makes the plan's
+        // projection base `current-active-view`, which is the type-level statement that no
+        // provider reading anchors this commit.
+        reading: state.overflowBoundEffects?.reading ?? null,
+        countSummaryTokens,
+    })
 }
 
 /**
