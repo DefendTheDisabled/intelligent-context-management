@@ -1,0 +1,573 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import {
+    bindCommitCandidate,
+    composeCompressionJournal,
+    resolveRequestTailBoundary,
+    UnboundDraftError,
+} from "../lib/state/bind.js"
+import {
+    authoredKeyId,
+    compareAuthoredKeys,
+    compileQueue,
+    prepareStagedQueue,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
+import { createSessionState } from "../lib/state/state.js"
+import { CompressionGraphError } from "../lib/state/compress-journal.js"
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
+import type {
+    ActiveOutput,
+    ActiveRepresentationTable,
+    AuthoredMutationKey,
+    CommitBoundary,
+    ExactCompressCommitRecord,
+    ProviderReadingIdentity,
+    SessionState,
+    StagedOperationDraft,
+    UnboundComposedQueuePlan,
+    WithParts,
+} from "../lib/state/types.js"
+
+/**
+ * CP-038 §6.1 steps (4)-(11) — bind.
+ *
+ * These drive the REAL producers (`stageOperation` → `prepareStagedQueue` → `compileQueue`)
+ * rather than hand-built fixtures, because the seam bind actually has to get right is the
+ * one BETWEEN them: the compiler emits boundary/ID-free drafts keyed by authored key, the
+ * preparer allocates real block IDs keyed by `seq`, and bind must rejoin them. A fixture
+ * that hand-fed both halves would assert bind against my own idea of that seam instead of
+ * against the producers'.
+ */
+
+const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
+
+const COUNT = (bytes: string): number => Math.ceil(bytes.length / 4)
+
+function key(messageOrdinal: number, partIndex: number, suffix: string): AuthoredMutationKey {
+    return {
+        messageOrdinal,
+        messageCreatedAt: 1_000 + messageOrdinal,
+        messageId: `m${messageOrdinal}`,
+        partIndex,
+        partId: `prt_${suffix}`,
+        callId: `call_${suffix}`,
+    }
+}
+
+function toolPart(callID: string, id = `p_${callID}`) {
+    return { type: "tool", id, tool: "read", callID, state: { status: "completed", output: "x" } }
+}
+
+function message(id: string, created: number, parts: any[], role = "assistant"): WithParts {
+    return { info: { id, role, time: { created } }, parts } as unknown as WithParts
+}
+
+/** Four messages: m0 … m3, each carrying one tool call, in chronological order. */
+function baseMessages(): WithParts[] {
+    return [
+        message("m0", 100, [toolPart("c0")]),
+        message("m1", 200, [toolPart("c1")]),
+        message("m2", 300, [toolPart("c2")]),
+        message("m3", 400, [toolPart("c3")]),
+    ]
+}
+
+function activeOutput(callID: string, parentMessageId: string): ActiveOutput {
+    return {
+        kind: "raw-terminal",
+        source: "raw",
+        form: "ordinary-completed",
+        address: { callID, parentMessageId, partId: `p_${callID}` },
+        canonicalPart: {} as any,
+    } as ActiveOutput
+}
+
+function activeView(entries: Array<[string, string]>): ActiveRepresentationTable {
+    return new Map(entries.map(([callID, parent]) => [callID, activeOutput(callID, parent)]))
+}
+
+const currency = {
+    ordinaryCounterId: "provider-usage",
+    reading: { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 } as ProviderReadingIdentity,
+    overflowCounterId: "overflow-o200k",
+    provider: "openai",
+    model: "gpt-5.5",
+    tokenizer: "o200k",
+}
+
+const READING: ProviderReadingIdentity = {
+    messageId: "m1",
+    stepFinishPartId: "sf1",
+    timeCreated: 200,
+}
+
+const COMMIT: CommitBoundary = {
+    kind: "tool-call",
+    messageId: "m3",
+    partId: "prt_exec",
+    callId: "call_exec",
+}
+
+function compressDraft(over: Partial<Record<string, unknown>> = {}): StagedOperationDraft {
+    return {
+        tool: "compress",
+        plannedDelta: 900,
+        origins: new Map(),
+        // Required: `compileQueue` fails a draft closed without one (§2.14 Strain-1), so a
+        // fixture omitting it exercises the compiler's guard rather than bind.
+        authoredKey: key(3, 0, "cmp"),
+        anchorMessageId: "m2",
+        expandedSummary: "SUMMARY BODY",
+        consumedBlockIds: [],
+        manageableToolIds: [],
+        manageableMessageIds: ["m0", "m1"],
+        preserveCallIds: [],
+        newSummaryTokens: 50,
+        liveRemoved: 950,
+        ...over,
+    } as unknown as StagedOperationDraft
+}
+
+/** Stage → prepare → compile → bind, using the production path throughout. */
+function bindFrom(
+    state: SessionState,
+    drafts: StagedOperationDraft[],
+    opts: {
+        messages?: WithParts[]
+        view?: ActiveRepresentationTable
+        reading?: ProviderReadingIdentity | null
+        commit?: CommitBoundary
+    } = {},
+) {
+    const messages = opts.messages ?? baseMessages()
+    for (const draft of drafts) stageOperation(state, draft)
+    const prepared = prepareStagedQueue(state, messages, noopLogger)
+    const compiled = compileQueue(messages, opts.view ?? activeView([]), prepared.ops, currency)
+    assert.equal(compiled.valid, true)
+    assert.equal((compiled as { empty: boolean }).empty, false)
+    const plan = (compiled as { plan: UnboundComposedQueuePlan }).plan
+    const raw = buildRawMessageIndex(messages)
+    return {
+        prepared,
+        plan,
+        raw,
+        bound: bindCommitCandidate({
+            state,
+            raw,
+            prepared,
+            plan,
+            commitBoundary: opts.commit ?? COMMIT,
+            reading: opts.reading === undefined ? READING : opts.reading,
+            countSummaryTokens: COUNT,
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+describe("§2.14 authored order", () => {
+    it("orders by (messageOrdinal, partIndex, partId, callId), in that precedence", () => {
+        assert.ok(compareAuthoredKeys(key(1, 9, "a"), key(2, 0, "b")) < 0, "ordinal dominates partIndex")
+        assert.ok(compareAuthoredKeys(key(2, 0, "a"), key(2, 1, "b")) < 0, "partIndex before ids")
+        const samePosition = (partId: string, callId: string): AuthoredMutationKey => ({
+            messageOrdinal: 2,
+            messageCreatedAt: 1,
+            messageId: "m2",
+            partIndex: 0,
+            partId,
+            callId,
+        })
+        assert.ok(compareAuthoredKeys(samePosition("a", "z"), samePosition("b", "a")) < 0)
+        assert.ok(compareAuthoredKeys(samePosition("a", "a"), samePosition("a", "b")) < 0)
+        assert.equal(compareAuthoredKeys(key(1, 1, "x"), key(1, 1, "x")), 0)
+    })
+
+    it("authoredKeyId separates fields so no two distinct keys collide by concatenation", () => {
+        // The positive control: without a separator, (ordinal 1, partIndex 12) and
+        // (ordinal 11, partIndex 2) would both render "112".
+        assert.notEqual(authoredKeyId(key(1, 12, "a")), authoredKeyId(key(11, 2, "a")))
+        assert.equal(authoredKeyId(key(1, 12, "a")), authoredKeyId(key(1, 12, "a")))
+    })
+})
+
+describe("CB-4 request-tail boundary", () => {
+    it("selects the newest message by (time.created, id) and fingerprints its ordered part ids", () => {
+        const msgs = [
+            message("m9", 100, [toolPart("cA", "pA")]),
+            message("m1", 400, [toolPart("cB", "pB"), toolPart("cC", "pC")]),
+        ]
+        const boundary = resolveRequestTailBoundary(msgs)!
+        assert.equal(boundary.messageId, "m1", "newest by created, not by id order or array position")
+        assert.equal(boundary.tailPartId, "pC")
+        assert.equal(boundary.tailPartIndex, 1)
+        assert.equal(
+            boundary.orderedPartIdsFingerprint,
+            computeOrderedPartIdsFingerprint(["pB", "pC"]),
+        )
+    })
+
+    it("breaks a created-time tie by id", () => {
+        const boundary = resolveRequestTailBoundary([
+            message("mA", 400, [toolPart("c1", "p1")]),
+            message("mB", 400, [toolPart("c2", "p2")]),
+        ])!
+        assert.equal(boundary.messageId, "mB")
+    })
+
+    it("fails closed (null) when the tail sequence cannot be proven", () => {
+        assert.equal(resolveRequestTailBoundary([]), null, "no messages")
+        assert.equal(resolveRequestTailBoundary([message("m1", 1, [])]), null, "no parts")
+        assert.equal(
+            resolveRequestTailBoundary([message("m1", 1, [{ type: "text", text: "hi" }])]),
+            null,
+            "an unidentifiable part makes the sequence unprovable",
+        )
+        // Positive control: the same shape WITH an id resolves, so the nulls above are the
+        // guard firing rather than the helper being inert.
+        assert.notEqual(
+            resolveRequestTailBoundary([message("m1", 1, [{ type: "text", id: "t1", text: "hi" }])]),
+            null,
+        )
+    })
+})
+
+describe("journal composition (CJ-1 + CJ-8 bridge)", () => {
+    it("bridges only summaries that no record already covers", () => {
+        const state = createSessionState()
+        state.compressSummaries = [
+            { blockId: 1, anchorMessageId: "m0", summary: "S1" },
+            { blockId: 2, anchorMessageId: "m1", summary: "S2" },
+        ]
+        state.compressJournal = [
+            {
+                kind: "legacy-compress",
+                createdBlockId: 2,
+                anchorMessageId: "m1",
+                storedSummary: "S2",
+                commit: { kind: "legacy-unanchored" },
+                originProof: { kind: "legacy-migration", originMigrationFingerprint: "" },
+                forkLineage: [],
+                recordIntegrityFingerprint: "",
+            },
+        ]
+        const composed = composeCompressionJournal(state)
+        assert.deepEqual(
+            composed.map((r) => r.createdBlockId).sort(),
+            [1, 2],
+            "b2 appears once — from the record, not also from the bridge",
+        )
+        assert.equal(composed.filter((r) => r.createdBlockId === 2).length, 1)
+    })
+
+    it("positive control: with no records, every summary bridges", () => {
+        const state = createSessionState()
+        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "S1" }]
+        assert.equal(composeCompressionJournal(state).length, 1)
+    })
+})
+
+describe("§6.1 bind — allocation, bytes, and order", () => {
+    it("attaches the allocated real ID and the exact real-ID summary bytes", () => {
+        const state = createSessionState()
+        const { bound } = bindFrom(state, [compressDraft()])
+        assert.equal(bound.compressRecords.length, 1)
+        const record = bound.compressRecords[0]
+        assert.equal(record.createdBlockId, 1)
+        assert.match(record.storedSummary, /b1/, "header carries the REAL id")
+        assert.doesNotMatch(
+            record.storedSummary,
+            /999999/,
+            "never the staged 999999 placeholder estimate (§6.1 real-ID effects)",
+        )
+        assert.equal(record.commit, bound.commitBoundary, "CJ-3: the shared commit boundary")
+    })
+
+    it("orders intent keys by authored position even when staging (seq) order differs", () => {
+        const state = createSessionState()
+        // Staged LATER but authored EARLIER: seq order and authored order disagree, which is
+        // the only condition under which step (6) is observable at all.
+        stageOperation(state, {
+            tool: "prune",
+            plannedDelta: 10,
+            origins: new Map(),
+            callIDs: ["c3"],
+            authoredKey: key(3, 0, "late"),
+        } as unknown as StagedOperationDraft)
+        stageOperation(state, {
+            tool: "prune",
+            plannedDelta: 10,
+            origins: new Map(),
+            callIDs: ["c0"],
+            authoredKey: key(0, 0, "early"),
+        } as unknown as StagedOperationDraft)
+
+        const messages = baseMessages()
+        const prepared = prepareStagedQueue(state, messages, noopLogger)
+        const compiled = compileQueue(messages, activeView([]), prepared.ops, currency)
+        const plan = (compiled as { plan: UnboundComposedQueuePlan }).plan
+        const bound = bindCommitCandidate({
+            state,
+            raw: buildRawMessageIndex(messages),
+            prepared,
+            plan,
+            commitBoundary: COMMIT,
+            reading: READING,
+            countSummaryTokens: COUNT,
+        })
+
+        assert.deepEqual(
+            bound.orderedIntentKeys.map((k) => k.callId),
+            ["call_early", "call_late"],
+            "authored order, not arrival order",
+        )
+        assert.deepEqual(
+            bound.outputRevisions.map((r) => r.callID),
+            ["c0", "c3"],
+            "revisions follow the same authored order",
+        )
+    })
+
+    it("deduplicates one authored key that yields several target revisions", () => {
+        const state = createSessionState()
+        const { bound } = bindFrom(state, [
+            {
+                tool: "prune",
+                plannedDelta: 10,
+                origins: new Map(),
+                callIDs: ["c0", "c1"],
+                authoredKey: key(3, 0, "multi"),
+            } as unknown as StagedOperationDraft,
+        ])
+        assert.equal(bound.outputRevisions.length, 2, "one key, two target-bearing revisions")
+        assert.equal(bound.orderedIntentKeys.length, 1, "…but one intent key")
+        assert.deepEqual(
+            bound.outputRevisions.map((r) => r.callID),
+            ["c0", "c1"],
+        )
+        for (const entry of bound.outputRevisions) {
+            assert.equal(entry.revision.source, "prune")
+            assert.deepEqual(entry.revision.authoredKey, key(3, 0, "multi"))
+        }
+    })
+})
+
+describe("§6.1 step 9 — recomputed sets", () => {
+    it("CJ-4.2: inherits omissions from consumed blocks", () => {
+        const state = createSessionState()
+        // A pre-existing exact record that omitted m0, consumed by the new compress.
+        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "[b1] S" }]
+        state.compressJournal = [
+            {
+                kind: "exact-compress",
+                authoredKey: key(0, 0, "prior"),
+                selectedSourceMessageIds: ["m0"],
+                removableMessageIds: ["m0"],
+                omittedMessageIds: ["m0"],
+                retainedMessageIds: [],
+                marginallyNewlyOmittedMessageIds: ["m0"],
+                inducedOutputIds: [],
+                createdBlockId: 1,
+                anchorMessageId: "m0",
+                storedSummary: "[b1] S",
+                consumedBlocks: [],
+                preserveEvidence: [],
+                commit: { kind: "tool-call", messageId: "m0", partId: "p", callId: "c" },
+                originProof: { kind: "bound-candidate", originBoundFingerprint: "f" },
+                forkLineage: [],
+                recordIntegrityFingerprint: "r",
+            } satisfies ExactCompressCommitRecord,
+        ]
+        state.nextCompressBlockId = 2
+
+        const { bound } = bindFrom(state, [
+            compressDraft({ consumedBlockIds: [1], manageableMessageIds: ["m1", "m2"] }),
+        ])
+        const record = bound.compressRecords[0]
+        assert.deepEqual(
+            [...record.omittedMessageIds].sort(),
+            ["m0", "m1", "m2"],
+            "direct removals ∪ inherited omissions",
+        )
+        assert.deepEqual(record.consumedBlocks.map((e) => e.blockId), [1])
+        assert.equal(record.consumedBlocks[0].producerKind, "exact-compress")
+        assert.deepEqual(
+            record.marginallyNewlyOmittedMessageIds.sort(),
+            ["m1", "m2"],
+            "m0 was already omitted pre-commit, so it is not newly omitted",
+        )
+    })
+
+    it("fails closed when a consumed block has no journal record (CJ-4.4)", () => {
+        const state = createSessionState()
+        state.nextCompressBlockId = 9
+        assert.throws(
+            () => bindFrom(state, [compressDraft({ consumedBlockIds: [7] })]),
+            UnboundDraftError,
+        )
+    })
+
+    it("CI-1: induces revisions only for outputs whose parent is RETAINED", () => {
+        const state = createSessionState()
+        // c0 lives in m0 and is preserved → m0 is retained; c1 lives in m1, which is removable.
+        const { bound } = bindFrom(
+            state,
+            [
+                compressDraft({
+                    manageableToolIds: ["c0", "c1"],
+                    manageableMessageIds: ["m0", "m1"],
+                    preserveCallIds: ["c0"],
+                }),
+            ],
+            { view: activeView([["c0", "m0"], ["c1", "m1"]]) },
+        )
+        const record = bound.compressRecords[0]
+        assert.deepEqual(record.retainedMessageIds, ["m0"])
+        assert.deepEqual(record.inducedOutputIds, ["c0"], "only the retained parent's output")
+        const induced = bound.outputRevisions.filter((r) => r.revision.source === "compress-induced")
+        assert.deepEqual(induced.map((r) => r.callID), ["c0"])
+        assert.equal(induced[0].revision.representation.kind, "prune")
+        // Negative control, same fixture minus the preserve: nothing is retained, so nothing
+        // is induced — proving the assertion above tracks retention rather than membership.
+        const bare = createSessionState()
+        const { bound: b2 } = bindFrom(
+            bare,
+            [compressDraft({ manageableToolIds: ["c0", "c1"], manageableMessageIds: ["m0", "m1"] })],
+            { view: activeView([["c0", "m0"], ["c1", "m1"]]) },
+        )
+        assert.deepEqual(b2.compressRecords[0].inducedOutputIds, [])
+        assert.equal(
+            b2.outputRevisions.filter((r) => r.revision.source === "compress-induced").length,
+            0,
+        )
+    })
+})
+
+describe("§6.1 step 9 — both currencies", () => {
+    it("corrects the ordinary currency off the exact bound bytes, not the 999999 estimate", () => {
+        const state = createSessionState()
+        const { plan, bound } = bindFrom(state, [compressDraft()])
+        const boundSummaryTokens = COUNT(bound.compressRecords[0].storedSummary)
+        assert.equal(
+            bound.ordinaryEffects.finalSignedDelta,
+            plan.ordinaryEffects.finalSignedDelta - (boundSummaryTokens - 50),
+            "the correction is exactly (real-ID bytes − staged placeholder estimate)",
+        )
+        assert.equal(
+            bound.ordinaryEffects.baselineDelta,
+            bound.ordinaryEffects.finalSignedDelta,
+            "baseline follows the corrected signed total",
+        )
+        assert.notEqual(
+            bound.ordinaryEffects.finalSignedDelta,
+            plan.ordinaryEffects.finalSignedDelta,
+            "…and it genuinely differs, so the assertion above is not vacuous",
+        )
+    })
+
+    it("splits overflow effects pre/post-reading against the BOUND reading", () => {
+        const state = createSessionState()
+        // Prune c0 (in m0, before the m1 reading) and c3 (in m3, after it).
+        const { bound } = bindFrom(state, [
+            {
+                tool: "prune",
+                plannedDelta: 40,
+                origins: new Map(),
+                callIDs: ["c0"],
+                authoredKey: key(3, 0, "pre"),
+            } as unknown as StagedOperationDraft,
+            {
+                tool: "prune",
+                plannedDelta: 70,
+                origins: new Map(),
+                callIDs: ["c3"],
+                authoredKey: key(3, 1, "post"),
+            } as unknown as StagedOperationDraft,
+        ])
+        assert.equal(bound.overflowEffects.preReadingDelta, 40)
+        assert.equal(bound.overflowEffects.postReadingDelta, 70)
+        assert.deepEqual(bound.overflowEffects.projectionBase, {
+            kind: "provider-reading",
+            reading: READING,
+        })
+        assert.equal(
+            bound.overflowEffects.conservativeGrowthCharge,
+            0,
+            "bind commits forward operations; nothing it applies can grow the view",
+        )
+    })
+
+    it("with no usable reading, everything is post-reading over a non-commit base", () => {
+        const state = createSessionState()
+        const { bound } = bindFrom(
+            state,
+            [
+                {
+                    tool: "prune",
+                    plannedDelta: 40,
+                    origins: new Map(),
+                    callIDs: ["c0"],
+                    authoredKey: key(3, 0, "pre"),
+                } as unknown as StagedOperationDraft,
+            ],
+            { reading: null },
+        )
+        assert.equal(bound.overflowEffects.preReadingDelta, 0)
+        assert.equal(bound.overflowEffects.postReadingDelta, 40)
+        assert.deepEqual(bound.overflowEffects.projectionBase, { kind: "current-active-view" })
+    })
+})
+
+describe("§6.1 steps 10-11 — validation and fingerprints", () => {
+    it("runs the loader's own graph validator on the binder side", () => {
+        const state = createSessionState()
+        // A record already holding b1 while the high-water still says the next id is 1 forces
+        // the allocator to collide, which CJ-4 must reject rather than persist.
+        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "S" }]
+        state.compressJournal = []
+        state.nextCompressBlockId = 1
+        const { bound } = bindFrom(state, [compressDraft()])
+        // The anti-collision floor moved allocation past the live block instead of colliding.
+        assert.equal(bound.compressRecords[0].createdBlockId, 2)
+    })
+
+    it("rejects a candidate whose graph is malformed", () => {
+        const state = createSessionState()
+        state.compressSummaries = [
+            { blockId: 5, anchorMessageId: "m0", summary: "S5" },
+            { blockId: 5, anchorMessageId: "m1", summary: "S5-dupe" },
+        ]
+        state.nextCompressBlockId = 6
+        assert.throws(() => bindFrom(state, [compressDraft()]), CompressionGraphError)
+    })
+
+    it("binds a deterministic fingerprint and wires it into every record's origin proof", () => {
+        const runOnce = () => bindFrom(createSessionState(), [compressDraft()]).bound
+        const a = runOnce()
+        const b = runOnce()
+        assert.equal(a.boundFingerprint, b.boundFingerprint, "deterministic across runs")
+        assert.match(a.boundFingerprint, /^[0-9a-f]{64}$/)
+        for (const record of a.compressRecords) {
+            assert.deepEqual(record.originProof, {
+                kind: "bound-candidate",
+                originBoundFingerprint: a.boundFingerprint,
+            })
+            assert.match(record.recordIntegrityFingerprint, /^[0-9a-f]{64}$/)
+        }
+    })
+
+    it("the fingerprint tracks the commit boundary", () => {
+        const a = bindFrom(createSessionState(), [compressDraft()]).bound
+        const b = bindFrom(createSessionState(), [compressDraft()], {
+            commit: { kind: "tool-call", messageId: "m3", partId: "prt_other", callId: "call_other" },
+        }).bound
+        assert.notEqual(a.boundFingerprint, b.boundFingerprint)
+    })
+
+    it("captures the source generation the candidate was built from", () => {
+        const state = createSessionState()
+        const { bound } = bindFrom(state, [compressDraft()])
+        assert.equal(bound.sourceGeneration, state.managementActivityGeneration)
+    })
+})

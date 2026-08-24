@@ -140,12 +140,66 @@ export function resolveAuthoredKey(
     }
 }
 
+/**
+ * §2.14's lexicographic authored order: `(messageOrdinal, partIndex, partId, callId)`.
+ * `messageCreatedAt`/`messageId` validate the ordinal rather than ordering it.
+ *
+ * Homed here beside the other authored-key primitives (`resolveAuthoredKey`,
+ * `requireAuthoredKey`) so bind depends on the queue module rather than the reverse.
+ */
+export function compareAuthoredKeys(a: AuthoredMutationKey, b: AuthoredMutationKey): number {
+    if (a.messageOrdinal !== b.messageOrdinal) return a.messageOrdinal - b.messageOrdinal
+    if (a.partIndex !== b.partIndex) return a.partIndex - b.partIndex
+    if (a.partId !== b.partId) return a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0
+    return a.callId < b.callId ? -1 : a.callId > b.callId ? 1 : 0
+}
+
+/**
+ * Stable identity of an authored key, for keying maps without a nested comparison.
+ *
+ * Fields are NUL-separated rather than concatenated: without a separator,
+ * `(ordinal 1, partIndex 12)` and `(ordinal 11, partIndex 2)` would both render `112`.
+ */
+export function authoredKeyId(key: AuthoredMutationKey): string {
+    return `${key.messageOrdinal}\u0000${key.partIndex}\u0000${key.partId}\u0000${key.callId}`
+}
+
 /** Bind-time gate for the Strain-1 split: required here, optional on the staged intent. */
 export function requireAuthoredKey(op: StagedOperation): AuthoredMutationKey {
     if (!op.authoredKey) {
         throw new MissingAuthoredKeyError(op.seq, op.tool)
     }
     return op.authoredKey
+}
+
+/**
+ * §6.1 step (6) application order: **authored position governs; arrival order is the
+ * fallback.**
+ *
+ * This is not cosmetic ordering. CJ-2 allocates block IDs in authored order, and CJ-1 then
+ * relies on that: *"walk exact records in authored order, of which ascending
+ * `createdBlockId` is the realization for block-creating records."* If allocation ran in
+ * arrival order while bind sorted records by authored key, the two orders would disagree
+ * exactly when they matter and replay position would no longer follow the record IDs.
+ *
+ * The fallback is real, not defensive. `authoredKey` is OPTIONAL at the intent (Strain-1):
+ * `resolveAuthoredKey` legitimately returns null when the authoring message is absent from
+ * raw or when 0/≥2 candidate parts match (CB-3). Such an intent cannot reach a commit —
+ * `compileQueue` fails it closed — but it can still sit in a queue being prepared, so the
+ * comparator must total-order the mixed case rather than throw inside a sort.
+ *
+ * In ordinary operation the two orders AGREE: a tool call staged earlier in the same
+ * message has the lower part index, and later messages stage later. They diverge only under
+ * the concurrency DD-61's unresolved half addresses — which is precisely why arrival order
+ * is documented as what governs there (`mutation-lane.ts`), and why sorting by authored key
+ * here costs nothing in the common case.
+ */
+export function compareStagedOps(a: StagedOperation, b: StagedOperation): number {
+    if (a.authoredKey && b.authoredKey) {
+        const byAuthored = compareAuthoredKeys(a.authoredKey, b.authoredKey)
+        if (byAuthored !== 0) return byAuthored
+    }
+    return a.seq - b.seq
 }
 
 /**
@@ -475,7 +529,7 @@ export function prepareStagedQueue(
     messages: WithParts[],
     logger: Logger,
 ): PreparedQueueApplication {
-    const ops = [...state.stagedOps].sort((a, b) => a.seq - b.seq)
+    const ops = [...state.stagedOps].sort(compareStagedOps)
     if (ops.length > 0) {
         // Obligation 1 — once per nonempty attempt, before replay and before any mutation.
         state.managementActivityGeneration++
