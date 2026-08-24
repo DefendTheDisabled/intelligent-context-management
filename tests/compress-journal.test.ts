@@ -1,5 +1,8 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync, readdirSync, statSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 
 import {
     CompressionGraphError,
@@ -511,6 +514,74 @@ describe("getParentDisposition", () => {
             }),
             { kind: "absent" },
         )
+    })
+})
+
+// ================================================================
+// CJ-7 exemption confinement (user ruling 2026-08-23)
+//
+// The subset exemption travels ONLY through an explicit call-site flag. This is a
+// source-level gate: it exists so `speculative` cannot quietly become how the
+// render path avoids a fail-closed it should have honoured. "Exactly one
+// occurrence" is self-controlling — an empty or mis-rooted scan yields 0 and
+// fails, rather than passing vacuously.
+// ================================================================
+describe("CJ-7 speculative exemption stays confined to the valuation path", () => {
+    const LIB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "lib")
+
+    function tsFiles(dir: string): string[] {
+        const out: string[] = []
+        for (const entry of readdirSync(dir)) {
+            const full = path.join(dir, entry)
+            if (statSync(full).isDirectory()) out.push(...tsFiles(full))
+            else if (entry.endsWith(".ts")) out.push(full)
+        }
+        return out
+    }
+
+    const files = tsFiles(LIB)
+
+    it("the scan reaches the source tree (control for the negative assertions below)", () => {
+        assert.ok(files.length > 20, `expected a populated lib/ scan, found ${files.length} files`)
+        assert.ok(
+            files.some((f) => f.endsWith(path.join("messages", "apply-management.ts"))),
+            "the scan must include the file that defines the flag",
+        )
+    })
+
+    it("exactly ONE call site enables the exemption, and it is the compress estimate", () => {
+        const enabling = files.filter((f) => /speculative:\s*true/.test(readFileSync(f, "utf8")))
+        assert.equal(enabling.length, 1, `speculative:true found in: ${enabling.join(", ")}`)
+        assert.ok(enabling[0].endsWith(path.join("tools", "compress.ts")))
+    })
+
+    it("the production transform call site never passes it", () => {
+        // hooks.ts owns the authoritative applyManagement call that feeds model conversion.
+        const hooks = readFileSync(path.join(LIB, "hooks.ts"), "utf8")
+        assert.ok(hooks.includes("applyManagement("), "control: hooks.ts must call applyManagement")
+        assert.equal(/speculative/.test(hooks), false, "the render path must not opt out of CJ-7")
+    })
+
+    it("renderability is enforced by default — the exemption is never the default", () => {
+        // A caller that passes no options gets enforcement; only an explicit true opts out.
+        const raw = rawWith(["m1"])
+        const input = {
+            journal: [legacy(1, "anchorOutsideSubset")],
+            legacyCompressedMessageIds: [],
+            raw,
+            commitSurvives: alwaysSurvives,
+        }
+        assert.throws(() => deriveCompressionView(input), UnrenderableCompressionError)
+        assert.throws(
+            () => deriveCompressionView({ ...input, enforceRenderability: true }),
+            UnrenderableCompressionError,
+        )
+    })
+
+    it("the exemption covers ANCHOR presence only — graph validation still applies", () => {
+        // A malformed graph must fail in a subset pass too; the ruling scoped the exemption
+        // to anchor enforcement, not to CJ-4.
+        assert.throws(() => validateCompressionGraph([legacy(1), legacy(1, "other")]), CompressionGraphError)
     })
 })
 
