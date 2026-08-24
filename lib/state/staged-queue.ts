@@ -524,6 +524,22 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
  *      `stayOpenManagementPhase` transition rather than hand-coding a subset, and still
  *      rethrows the original error unchanged under both callers.
  */
+/**
+ * ⚠ COMMITS NO JOURNAL RECORDS — and as of §15 steps 5+6 it has NO production caller.
+ *
+ * This is the pre-bind wrapper: prepare → install, with no commit boundary resolved and so
+ * no `BoundCommit` to pass on. Both production commit paths now bind first and call
+ * `installStagedQueue` directly — `execute.ts` with CB-3 inside the mutation lane,
+ * `applyQueueOnOverflowPreflight` with CB-4 on §6.1's local-swap branch.
+ *
+ * It is retained because a large body of tests exercises queue application without caring
+ * about journals. Do NOT reach for it in production code: a batch applied through here
+ * mutates the flat stores and derived caches but writes nothing to `manage.revisions` or
+ * `compressJournal`, so its compressions become legacy-grade through
+ * `composeCompressionJournal`'s bridge and are silently not exact-undoable. That failure is
+ * invisible at the call site, which is exactly why this warning is here rather than in a
+ * commit message.
+ */
 export function applyStagedQueue(
     state: SessionState,
     messages: WithParts[],
