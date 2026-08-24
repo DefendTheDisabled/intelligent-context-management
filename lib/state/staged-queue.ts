@@ -1,10 +1,22 @@
 import type {
+    ActiveRepresentationTable,
     AuthoredMutationKey,
+    BoundaryFreeCommitDraft,
+    BoundaryFreeCompressDraft,
+    IntentDisposition,
     ManageOrigin,
+    OrdinaryCurrencyEffects,
+    OverflowCurrencyEffects,
+    PlanError,
+    ProviderReadingIdentity,
+    QueueCompileResult,
     SessionState,
+    StagedCompressOperation,
     StagedManagementTool,
     StagedOperation,
     StagedOperationDraft,
+    ToolRepresentation,
+    UnboundComposedQueuePlan,
     WithParts,
 } from "./types"
 import type { Logger } from "../logger"
@@ -474,6 +486,292 @@ export function installStagedQueue(
         preAnchorDelta: candidate.preAnchorDelta,
         postAnchorDelta: candidate.postAnchorDelta,
         perOpSummaries: candidate.perOpSummaries,
+    }
+}
+
+/**
+ * Identity of the two counters a plan is denominated in (§6.1).
+ *
+ * DEVIATION, recorded: §6.1's signature passes `config`. The currency identity that config
+ * *implies* is resolved by `overflow-protection.ts` (provider/model from the last real user
+ * message, `counter.kind` as the tokenizer), so passing the RESOLVED identity keeps the
+ * compiler pure and avoids importing overflow machinery into the queue module. The compiler
+ * never re-derives it, which is also what makes a plan's counters auditable.
+ */
+export interface QueueCurrencyIdentity {
+    ordinaryCounterId: string
+    reading: ProviderReadingIdentity
+    overflowCounterId: string
+    provider: string
+    model: string
+    tokenizer: string
+}
+
+/**
+ * §6.1 — compile the staged queue into an UNBOUND plan.
+ *
+ * "Unbound" is enforced by the types, not by discipline: `BoundaryFreeCompressDraft` has no
+ * `blockId` field and `BoundaryFreeCommitDraft` has no commit boundary, so a valid plan
+ * cannot carry either even by mistake. Real IDs and the shared commit arrive only at bind.
+ *
+ * Total by construction (§6.1): any internal throw becomes `{valid:false, errors,
+ * displaySummaries}` rather than propagating, so a malformed intent disables execution
+ * without destroying the queue.
+ */
+export function compileQueue(
+    rawMessages: readonly WithParts[],
+    activeView: ActiveRepresentationTable,
+    stagedIntents: readonly StagedOperation[],
+    currency: QueueCurrencyIdentity,
+): QueueCompileResult {
+    // CQ-10, and it is TOTAL: empty resulting intents ⇒ empty-valid, whatever the cause
+    // (init, clear-all, scoped clear of the last op, successful execution, phase close,
+    // reset, compaction, restart, orphan reconciliation). The variant carries no reading,
+    // no effects and no draft, so no consumer can read stale authority from a closed phase.
+    if (stagedIntents.length === 0) {
+        return { valid: true, empty: true, displaySummaries: [] }
+    }
+
+    const errors: PlanError[] = []
+    const displaySummaries: string[] = []
+
+    try {
+        const ops = [...stagedIntents].sort((a, b) => a.seq - b.seq)
+        // §2.13 AM-1: `absent` exposes no address at all, and `external-bodyless` carries one
+        // only when the target still resolves. An unresolvable target therefore yields no
+        // parent rather than a fabricated one — which is what keeps a preserve entry from
+        // silently claiming a parent that is not in the selected set.
+        const parentOf = (callID: string): string | undefined => {
+            const active = activeView.get(callID)
+            if (active === undefined || active.kind === "absent") {
+                return undefined
+            }
+            return active.address?.parentMessageId
+        }
+
+        // Which outputs each staged compress swallows, and which it explicitly retains.
+        const compresses = ops.filter((op): op is StagedCompressOperation => op.tool === "compress")
+        const subsumedBy = new Map<string, StagedCompressOperation>()
+        for (const compress of compresses) {
+            for (const callID of compress.manageableToolIds) {
+                subsumedBy.set(callID, compress)
+            }
+        }
+
+        const intents: IntentDisposition[] = []
+        const outputRevisionDrafts: BoundaryFreeCommitDraft["outputRevisionDrafts"] = []
+        const compressBlockDrafts: BoundaryFreeCompressDraft[] = []
+        const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
+        const overflowPerIntent: OverflowCurrencyEffects["perIntent"] = {}
+
+        let finalSignedDelta = 0
+        let nonnegativeManagedCredit = 0
+        let managedOutputTargetEvents = 0
+
+        for (const op of ops) {
+            const targets = targetsOf(op)
+            // §6.2: a target swallowed by a compress in the SAME queue is `preserved` when
+            // that compress explicitly preserves it (the parent survives, so the stub is
+            // visible in it) and `subsumed` otherwise — subsumed carries ZERO credit,
+            // because the output leaves with its parent and must not be counted twice.
+            const swallowing = op.tool === "compress" ? undefined : subsumedBy.get(targets[0])
+            const preserved =
+                swallowing !== undefined && swallowing.preserveCallIds.includes(targets[0])
+            const disposition: IntentDisposition["disposition"] =
+                op.tool === "compress"
+                    ? "visible"
+                    : swallowing === undefined
+                      ? "visible"
+                      : preserved
+                        ? "preserved"
+                        : "subsumed"
+
+            intents.push({ seq: op.seq, tool: op.tool, disposition, targets })
+
+            const counted = disposition !== "subsumed"
+            const credit = counted ? Math.max(0, op.plannedDelta) : 0
+            if (counted) {
+                finalSignedDelta += op.plannedDelta
+                nonnegativeManagedCredit += credit
+            }
+
+            ordinaryPerIntent[String(op.seq)] = {
+                before: beforeTokensOf(op),
+                after: afterTokensOf(op),
+                credit,
+            }
+            // Pre/post-reading attribution is a BIND-time property: it depends on the exact
+            // provider reading the bound candidate anchors to, which an unbound plan has no
+            // commit for. The plan carries the per-intent totals; bind recomputes the split.
+            overflowPerIntent[String(op.seq)] = {
+                preReading: 0,
+                postReading: counted ? op.plannedDelta : 0,
+                provenCredit: credit,
+            }
+
+            if (!counted) {
+                continue
+            }
+
+            // §2.14 fail-closed, and it must gate EVERY tool. Bind sorts drafts by authored
+            // key and CJ-1 uses that key as both replay position and record identity, so a
+            // compress record without one is exactly as unorderable as an output revision —
+            // reaching bind through a cast would defeat the Strain-1 split it exists to
+            // enforce.
+            const authoredKey = op.authoredKey
+            if (!authoredKey) {
+                errors.push({
+                    seq: op.seq,
+                    code: "missing-authored-key",
+                    message:
+                        `Staged ${op.tool} (seq ${op.seq}) has no §2.14 authored key, so its ` +
+                        `record could not be ordered or identified at commit.`,
+                })
+                continue
+            }
+
+            if (op.tool === "compress") {
+                compressBlockDrafts.push(compressDraftFor(op, authoredKey, parentOf))
+            } else {
+                // §6.1 (corrected at f542a92): every output draft is TARGET-BEARING and
+                // carries its authored key. Both are load-bearing and neither is recoverable
+                // from position — bind sorts drafts by authored key, §2.3's journal is keyed
+                // by callID, and one key can yield several target revisions.
+                for (const callID of targets) {
+                    outputRevisionDrafts.push({
+                        callID,
+                        authoredKey,
+                        representation: representationFor(op),
+                        source: op.tool,
+                    })
+                    managedOutputTargetEvents++
+                }
+            }
+
+            displaySummaries.push(
+                `#${op.seq} ${op.tool} → ${disposition} (${targets.length || 1} target${
+                    targets.length === 1 ? "" : "s"
+                }, ${op.plannedDelta >= 0 ? "-" : "+"}${Math.abs(op.plannedDelta)} tokens)`,
+            )
+        }
+
+        if (errors.length > 0) {
+            // The remainder is retained EXECUTION-DISABLED rather than pretending a complete
+            // payload exists (§6.1 "total compiler").
+            return { valid: false, errors, displaySummaries }
+        }
+
+        const plan: UnboundComposedQueuePlan = {
+            intents,
+            ordinaryEffects: {
+                counterId: currency.ordinaryCounterId,
+                reading: currency.reading,
+                finalSignedDelta,
+                baselineDelta: finalSignedDelta,
+                nonnegativeManagedCredit,
+                perIntent: ordinaryPerIntent,
+            },
+            overflowEffects: {
+                counterId: currency.overflowCounterId,
+                provider: currency.provider,
+                model: currency.model,
+                tokenizer: currency.tokenizer,
+                // NON-commit base — an unbound plan never carries a CommitBoundary (§6.1).
+                projectionBase: { kind: "provider-reading", reading: currency.reading },
+                preReadingDelta: 0,
+                postReadingDelta: finalSignedDelta,
+                conservativeGrowthCharge: 0,
+                provenRemovalCredit: nonnegativeManagedCredit,
+                perIntent: overflowPerIntent,
+            },
+            displaySummaries,
+            commitDraft: {
+                outputRevisionDrafts,
+                compressBlockDrafts,
+                statsDrafts: {
+                    managedOutputTargetEvents,
+                    tokenCredit: nonnegativeManagedCredit,
+                },
+            },
+        }
+
+        return { valid: true, empty: false, plan }
+    } catch (error: any) {
+        return {
+            valid: false,
+            errors: [
+                {
+                    code: "compile-threw",
+                    message: `Queue compilation failed: ${error?.message ?? String(error)}`,
+                },
+            ],
+            displaySummaries,
+        }
+    }
+}
+
+function targetsOf(op: StagedOperation): string[] {
+    if (op.tool === "prune") return op.callIDs
+    if (op.tool === "extract-distill") return [op.callID]
+    return op.manageableToolIds
+}
+
+function beforeTokensOf(op: StagedOperation): number {
+    if (op.tool === "extract-distill") return op.originalTokens
+    if (op.tool === "compress") return op.liveRemoved ?? 0
+    return Math.max(0, op.plannedDelta)
+}
+
+function afterTokensOf(op: StagedOperation): number {
+    if (op.tool === "extract-distill") return op.replacementTokens
+    if (op.tool === "compress") return op.newSummaryTokens
+    return 0
+}
+
+function representationFor(op: StagedOperation): ToolRepresentation {
+    return op.tool === "extract-distill"
+        ? { kind: "extract-distill", text: op.replacementText }
+        : { kind: "prune" }
+}
+
+/**
+ * Boundary-free compress draft. Deliberately carries NO block ID: CJ-2 allocates every real
+ * ID inside the mutation lane at bind, from the persisted high-water, in authored order.
+ */
+function compressDraftFor(
+    op: StagedCompressOperation,
+    authoredKey: AuthoredMutationKey,
+    parentOf: (callID: string) => string | undefined,
+): BoundaryFreeCompressDraft {
+    const selected = [...new Set(op.manageableMessageIds)]
+    // A preserved output keeps its PARENT alive, so that parent is retained rather than
+    // removable. CJ-4.1 requires the selected set to partition disjointly into the two.
+    const retained = [
+        ...new Set(
+            op.preserveCallIds
+                .map((callID) => parentOf(callID))
+                .filter((id): id is string => typeof id === "string" && selected.includes(id)),
+        ),
+    ]
+    const retainedSet = new Set(retained)
+    const removable = selected.filter((id) => !retainedSet.has(id))
+
+    return {
+        authoredKey,
+        anchorMessageId: op.anchorMessageId,
+        expandedSummaryBody: op.expandedSummary,
+        consumedBlockIds: [...op.consumedBlockIds],
+        selectedSourceMessageIds: selected,
+        removableMessageIds: removable,
+        // Direct removals only. Omissions INHERITED from consumed blocks are unioned in at
+        // bind, where the journal those blocks live in is in scope (CJ-4.2).
+        omittedMessageIds: removable,
+        retainedMessageIds: retained,
+        preserveEvidence: op.preserveCallIds.map((callId) => ({
+            callId,
+            parentMessageId: parentOf(callId) ?? "",
+            reason: "authored-preserve" as const,
+        })),
     }
 }
 
