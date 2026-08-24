@@ -842,6 +842,94 @@ export type PersistedPostManagementBaseline =
           debug?: Record<string, unknown>
       }
 
+/**
+ * PA-2 — the complete pure pre-accounting transition. It carries EVERY state write that
+ * results from an accounting step, so the applier can write the slices verbatim with no
+ * provider scan and no phase recomputation.
+ *
+ * The slice enumeration below is the CP's, re-traced against `updateContextUsage`
+ * (`hooks.ts:305-810`) as PA-2 requires, with three corrections:
+ *
+ *   REMOVED — `capacityManagementOccurred`: zero occurrences in `hooks.ts`. It is
+ *     exit-lifecycle state written at `inject.ts:1091`/`:1135` when a capacity-threshold
+ *     cycle exits. An applier owning it would clobber the latch gating reset eligibility.
+ *   REMOVED — `postManagementBaselineNeedsValidation`: never assigned in `hooks.ts`. It is
+ *     armed at restore and consumed/cleared by the first-use validation in
+ *     `post-management-baseline.ts:91`, exactly as PA-3 specifies.
+ *   ADDED — `lastTokenCountProvenance`: written by `setContextCount` on both the baseline
+ *     and clean paths, but absent from PA-2's `Pick`. PA-2 directs implementation to
+ *     "extend these records if source shows any additional accounting-mutated field".
+ *
+ * `application.class` is `durable` iff the transition changes persisted authority;
+ * otherwise the same transition is a local lane swap. It is NOT permission for the pure
+ * computation to write state.
+ *
+ * One structural consequence, from CP-042: an exit result is PROVISIONAL. This transition
+ * computes a CANDIDATE phase state; `resolvePostOverflowDisposition` may afterwards
+ * recheck PATH A and hold the phase open, so the disposition site is a second, later
+ * writer of the same fields.
+ */
+export interface ContextUsageTransition {
+    providerReading: {
+        identity: ProviderReadingIdentity
+        usage: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number }
+        provider: string
+        model: string
+        /** Where the provider request semantically ended (PA-3's classification input). */
+        semanticRequestCutoff: { messageId: string; partId: string }
+    } | null
+    readingUsable: boolean
+    selectedRevisionChanges: Array<{
+        callID: string
+        from: ToolRepresentation | null
+        to: ToolRepresentation | null
+        relation: "included-in-reading" | "same-assistant-post-reading" | "post-reading"
+    }>
+    ordinary: { counterId: string; affectedViewDelta: number; effectiveCount: number | "unknown" }
+    overflow: { fullProjectionRequired: boolean; growthCharge: number }
+    resultingContextAwareness: Pick<
+        ContextAwareness,
+        | "lastTokenCount"
+        | "lastTokenCountProvenance"
+        | "lastUsagePct"
+        | "overflowReasoningCarry"
+        | "activated"
+        | "criticalActive"
+        | "managementPhaseActive"
+        | "advisoryShown"
+        | "managementPhaseShown"
+        | "criticalShown"
+        | "postManagementBaseline"
+    >
+    /** `anchor` is NUMERIC (a token count), not a string. */
+    resultingAccumulation: {
+        counter: number
+        anchor: number | undefined
+        needsDerive: boolean
+        anchorNeedsReset: boolean
+    }
+    resultingPhaseState: {
+        assessmentCheckpointActive: boolean
+        checkpointEpoch: number
+        initManagementUsedThisEpoch: boolean
+        managementEntryTokenCount: number
+        assessmentStepCounter: number
+        assessmentCompletePending: boolean
+        phaseReason: PhaseReason
+        stepsSinceManagement: number
+        turnBoundaryExit: boolean
+        /** CP-042 — written when an exit result consumes a boundary (`hooks.ts:692`, `:695`). */
+        turnBoundaryGeneration: number | null
+        turnBoundaryVoluntary: boolean
+        executeCompletedPendingExit: boolean
+        cooldownPending: boolean
+        /** EXACT typed tier, never a bare number (F-45). */
+        lastExitTier: ExitTier
+        cliManagementOccurredLastStep: boolean
+    }
+    application: { class: "local" | "durable"; durableReasons: string[] }
+}
+
 // --- §4.12 Init control record (the ONE persisted branch control, QF-3) -----
 
 export interface InitControlRecord {
