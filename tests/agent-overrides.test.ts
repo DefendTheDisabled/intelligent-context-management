@@ -34,6 +34,27 @@ const noopLogger: any = {
     error() {},
 }
 
+type SystemPromptModelInput = Parameters<
+    ReturnType<typeof hooksApi.createSystemPromptHandler>
+>[0]["model"]
+
+/**
+ * Legacy host model payload: `modelID` + `limit` only, carrying neither SDK `Model` identity
+ * field. `createSystemPromptHandler` is written for exactly this shape — it reads
+ * `input.model.modelID ?? input.model.id` for the observed model and treats an absent
+ * `providerID` as "no catalog identity" (`state.modelLimitsFor = null`) — while
+ * `SystemObservedModel` declares `id`/`providerID` required. Supplying them here would
+ * change behaviour (a non-null `modelLimitsFor`) and stop these fixtures exercising the
+ * legacy path, so the omission is deliberate and asserted through this helper rather than
+ * widening each fixture's runtime shape.
+ */
+function legacyObservedModel(model: {
+    modelID: string
+    limit: { context: number; input?: number; output: number }
+}): SystemPromptModelInput {
+    return model as unknown as SystemPromptModelInput
+}
+
 before(async () => {
     process.env.XDG_CONFIG_HOME = TEST_CONFIG_HOME
     process.env.XDG_DATA_HOME = TEST_DATA_HOME
@@ -991,10 +1012,10 @@ describe("CP-039 policy resolution and lifecycle", () => {
         await handler(
             {
                 sessionID,
-                model: {
+                model: legacyObservedModel({
                     modelID: "first-model",
                     limit: { context: 400_000, output: 32_000 },
-                },
+                }),
             },
             output,
         )
@@ -1017,10 +1038,10 @@ describe("CP-039 policy resolution and lifecycle", () => {
         await handler(
             {
                 sessionID,
-                model: {
+                model: legacyObservedModel({
                     modelID: "later-model",
                     limit: { context: 100_000, output: 16_000 },
-                },
+                }),
             },
             output,
         )
@@ -1054,10 +1075,10 @@ describe("CP-039 policy resolution and lifecycle", () => {
         await handler(
             {
                 sessionID,
-                model: {
+                model: legacyObservedModel({
                     modelID: "cold-model",
                     limit: { context: 400_000, output: 32_000 },
-                },
+                }),
             },
             { system: ["base"] },
         )
@@ -1084,7 +1105,10 @@ describe("CP-039 policy resolution and lifecycle", () => {
         await handler(
             {
                 sessionID: "ses-auto",
-                model: { modelID: "later-one", limit: { context: 200_000, output: 16_000 } },
+                model: legacyObservedModel({
+                    modelID: "later-one",
+                    limit: { context: 200_000, output: 16_000 },
+                }),
             },
             { system: ["base"] },
         )
@@ -1092,7 +1116,10 @@ describe("CP-039 policy resolution and lifecycle", () => {
         await handler(
             {
                 sessionID: "ses-auto",
-                model: { modelID: "later-two", limit: { context: 300_000, output: 32_000 } },
+                model: legacyObservedModel({
+                    modelID: "later-two",
+                    limit: { context: 300_000, output: 32_000 },
+                }),
             },
             { system: ["base"] },
         )
@@ -1100,7 +1127,10 @@ describe("CP-039 policy resolution and lifecycle", () => {
         await handler(
             {
                 sessionID: "ses-auto",
-                model: { modelID: "later-three", limit: { context: 500_000, output: 32_000 } },
+                model: legacyObservedModel({
+                    modelID: "later-three",
+                    limit: { context: 500_000, output: 32_000 },
+                }),
             },
             { system: ["base"] },
         )
@@ -1157,10 +1187,10 @@ describe("CP-039 true consumers and diagnostics", () => {
         await systemHandler(
             {
                 sessionID: "five-consumers",
-                model: {
+                model: legacyObservedModel({
                     modelID: "later",
                     limit: { context: 50_000, input: 50_000, output: 4_000 },
-                },
+                }),
             },
             { system: ["base"] },
         )
