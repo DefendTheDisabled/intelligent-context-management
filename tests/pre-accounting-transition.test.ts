@@ -1,0 +1,684 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
+import { computeReconciliation } from "../lib/messages/sync.js"
+import { applyContextUsageTransition, updateContextUsage } from "../lib/hooks.js"
+import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import type { ContextUsageTransition } from "../lib/state/types.js"
+
+/**
+ * CP-038 §2.8 (PA-1/PA-2/PA-3) — the pre-accounting transition and its checked applier.
+ *
+ * §14 "Full resulting-state equality + typed fields" is the governing spec: assert EVERY
+ * field of the three resulting slices against independent expected values, including exact
+ * `lastExitTier` across each exit tier, prove the applier writes without rescanning, and
+ * prove the transition truly covers every write the accounting step makes.
+ */
+
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+}
+
+const cfg = (managementPhase = 90, hardFloor = false): any => ({
+    contextAwareness: {
+        enabled: true,
+        mode: "optimize",
+        modeAutoThreshold: 400_000,
+        thresholds: { advisory: 0, managementPhase, critical: 94 },
+        accumulationInterval: { cyclic: 0, optimize: 150_000 },
+        assessmentStepLimit: 3,
+        hardFloor: { enabled: hardFloor, retentionPct: 0.5 },
+        sunsetSteps: 6,
+    },
+})
+
+/** A 1M-window mode-optimize session with its enrollment policy already resolved, so a
+ *  diff across an accounting step isolates ACCOUNTING effects from the guard's ensure
+ *  side-effect (`ensureEnrolledContextAwarenessPolicy` writes `enrolledContextAwareness`). */
+function makeState(config: any = cfg()): any {
+    const state = createRawSessionState() as any
+    state.agentName = "test-agent"
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.contextAwareness.activated = true
+    state.resolvedMode = "optimize"
+    ensureEnrolledContextAwarenessPolicy(state, config.contextAwareness, () => {})
+    return state
+}
+
+function policyOf(state: any): any {
+    return state.enrolledContextAwareness
+}
+
+/** One assistant carrying `total` tokens. `created` is omitted by default, matching the
+ *  token-only fixtures the pinned suites build. */
+function msgs(total: number, opts: { created?: number; id?: string; reasoning?: number } = {}): any[] {
+    const info: any = {
+        id: opts.id ?? "a1",
+        role: "assistant",
+        tokens: {
+            input: total - 100,
+            output: 100,
+            cache: { read: 0, write: 0 },
+            reasoning: opts.reasoning ?? 0,
+        },
+    }
+    if (opts.created !== undefined) info.time = { created: opts.created }
+    return [{ info, parts: [] }]
+}
+
+function reconcile(state: any, config: any = cfg(), messages: any[] = msgs(500_000), isNewTurn = false) {
+    return computeReconciliation({ state, config, policy: policyOf(state), messages, isNewTurn })
+}
+
+// ================================================================
+// 1. Purity — the producer writes nothing (§10: "no direct state write")
+// ================================================================
+
+/** Freezes plain objects reachably. Map/Set are skipped deliberately: `Object.freeze` does
+ *  not make them immutable, so freezing them would give false assurance. The producer only
+ *  ever writes plain properties on `state` / `state.contextAwareness`, which ARE frozen. */
+function deepFreezePlain(value: any, seen = new Set<any>()): any {
+    if (value === null || typeof value !== "object") return value
+    if (value instanceof Map || value instanceof Set) return value
+    if (seen.has(value)) return value
+    seen.add(value)
+    for (const key of Object.keys(value)) deepFreezePlain(value[key], seen)
+    return Object.freeze(value)
+}
+
+describe("CP-038 PA-1 — computeReconciliation is pure", () => {
+    it("writes nothing, on the clean path and the sticky-baseline path", () => {
+        for (const withBaseline of [false, true]) {
+            const state = makeState()
+            state.contextAwareness.lastTokenCount = 400_000
+            if (withBaseline) {
+                state.contextAwareness.postManagementBaseline = {
+                    active: true,
+                    baselineCount: 300_000,
+                    baselineUsagePct: 30,
+                    anchorMessageId: "a1",
+                    anchorCreatedAt: 5_000,
+                    overflowReasoningCarry: 11,
+                }
+            }
+            const config = cfg()
+            const policy = policyOf(state)
+            const before = JSON.stringify(state, jsonSafe)
+
+            deepFreezePlain(state)
+            const outcome = computeReconciliation({
+                state,
+                config,
+                policy,
+                messages: msgs(500_000, { created: 9_000 }),
+                isNewTurn: true,
+            })
+
+            assert.equal(outcome.readingUsable, true, `reading usable (baseline=${withBaseline})`)
+            assert.equal(
+                JSON.stringify(state, jsonSafe),
+                before,
+                `producer mutated state (baseline=${withBaseline})`,
+            )
+        }
+    })
+
+    it("POSITIVE CONTROL: the same freeze instrument catches the applier's writes", () => {
+        // Without this control, the purity assertion above could pass because the freeze
+        // does nothing rather than because the producer is pure.
+        const state = makeState()
+        state.contextAwareness.lastTokenCount = 400_000
+        const outcome = reconcile(state)
+        assert.equal(outcome.readingUsable, true)
+
+        deepFreezePlain(state)
+        assert.throws(
+            () => applyContextUsageTransition(state, (outcome as any).transition),
+            TypeError,
+            "freeze instrument failed to catch a known writer — the purity result above is void",
+        )
+    })
+})
+
+function jsonSafe(_key: string, value: any): any {
+    if (value instanceof Map) return [...value.entries()]
+    if (value instanceof Set) return [...value.values()]
+    return value
+}
+
+// ================================================================
+// 2. The transition covers EVERY write the accounting step makes (§14)
+// ================================================================
+
+/** Flattened `field -> JSON` view of the state fields an accounting step could touch. */
+function snapshotFields(state: any): Record<string, string> {
+    const out: Record<string, string> = {}
+    for (const key of Object.keys(state)) {
+        if (key === "contextAwareness") continue
+        const v = state[key]
+        if (typeof v === "function") continue
+        out[key] = JSON.stringify(v, jsonSafe)
+    }
+    for (const key of Object.keys(state.contextAwareness)) {
+        out[`contextAwareness.${key}`] = JSON.stringify(state.contextAwareness[key], jsonSafe)
+    }
+    return out
+}
+
+function changedFields(before: Record<string, string>, after: Record<string, string>): string[] {
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)])
+    return [...keys].filter((k) => before[k] !== after[k]).sort()
+}
+
+/** Exactly the fields `applyContextUsageTransition` writes, plus the two durability
+ *  transients `markPersistPending` sets and the §9.3/§9.4 overflow seam transient
+ *  `updateContextUsage` carries. Anything outside this set escaping the transition is the
+ *  regression §14 names. */
+const APPLIER_OWNED = new Set([
+    "contextAwareness.lastTokenCount",
+    "contextAwareness.lastTokenCountProvenance",
+    "contextAwareness.lastUsagePct",
+    "contextAwareness.overflowReasoningCarry",
+    "contextAwareness.activated",
+    "contextAwareness.criticalActive",
+    "contextAwareness.managementPhaseActive",
+    "contextAwareness.advisoryShown",
+    "contextAwareness.managementPhaseShown",
+    "contextAwareness.criticalShown",
+    "contextAwareness.postManagementBaseline",
+    "accumulationCounter",
+    "accumulationAnchor",
+    "accumulationNeedsDerive",
+    "accumulationAnchorNeedsReset",
+    "assessmentCheckpointActive",
+    "checkpointEpoch",
+    "initManagementUsedThisEpoch",
+    "managementEntryTokenCount",
+    "assessmentStepCounter",
+    "assessmentCompletePending",
+    "phaseReason",
+    "stepsSinceManagement",
+    "turnBoundaryExit",
+    "turnBoundaryGeneration",
+    "turnBoundaryVoluntary",
+    "executeCompletedPendingExit",
+    "cooldownPending",
+    "lastExitTier",
+    "cliManagementOccurredLastStep",
+    // durability side effects carried as application.durableReasons
+    "persistPending",
+    "persistPendingReason",
+    // CP-038 §9.3/§9.4 bound-effects carry
+    "overflowBoundEffects",
+])
+
+describe("CP-038 §14 — no accounting-mutated field escapes the transition", () => {
+    const scenarios: Array<[string, () => { state: any; config: any; messages: any[]; isNewTurn: boolean }]> = [
+        [
+            "clean step",
+            () => ({ state: makeState(), config: cfg(), messages: msgs(500_000), isNewTurn: false }),
+        ],
+        [
+            "checkpoint fires",
+            () => {
+                const state = makeState()
+                state.contextAwareness.lastTokenCount = 300_000
+                state.accumulationCounter = 149_000
+                return { state, config: cfg(), messages: msgs(460_000), isNewTurn: false }
+            },
+        ],
+        [
+            "capacity entry",
+            () => ({ state: makeState(), config: cfg(90), messages: msgs(950_000), isNewTurn: false }),
+        ],
+        [
+            "exit while phase active",
+            () => {
+                const state = makeState(cfg(0))
+                state.contextAwareness.managementPhaseActive = true
+                state.executeCompletedPendingExit = true
+                return { state, config: cfg(0), messages: msgs(500_000), isNewTurn: false }
+            },
+        ],
+        [
+            "sticky-baseline hold at a turn boundary",
+            () => {
+                const state = makeState()
+                state.contextAwareness.lastTokenCount = 400_000
+                state.contextAwareness.postManagementBaseline = {
+                    active: true,
+                    baselineCount: 300_000,
+                    baselineUsagePct: 30,
+                    anchorMessageId: "a1",
+                    anchorCreatedAt: 9_000,
+                    overflowReasoningCarry: 7,
+                }
+                return {
+                    state,
+                    config: cfg(),
+                    messages: msgs(900_000, { created: 9_000, id: "a1" }),
+                    isNewTurn: true,
+                }
+            },
+        ],
+    ]
+
+    for (const [name, build] of scenarios) {
+        it(`${name}: every changed field is applier-owned`, () => {
+            const { state, config, messages, isNewTurn } = build()
+            const before = snapshotFields(state)
+            updateContextUsage(state, config, noopLogger, messages, isNewTurn)
+            const changed = changedFields(before, snapshotFields(state))
+
+            assert.ok(changed.length > 0, "scenario changed nothing — it proves nothing")
+            const escaped = changed.filter((k) => !APPLIER_OWNED.has(k))
+            assert.deepEqual(escaped, [], `fields written outside the applier: ${escaped.join(", ")}`)
+        })
+    }
+
+    it("POSITIVE CONTROL: the differ reports a field written outside the applier", () => {
+        // Proves the assertions above discriminate rather than always returning empty.
+        const state = makeState()
+        const before = snapshotFields(state)
+        updateContextUsage(state, cfg(), noopLogger, msgs(500_000), false)
+        state.resetCount = 42 // stands in for an accounting path writing an unowned field
+
+        const changed = changedFields(before, snapshotFields(state))
+        assert.ok(changed.includes("resetCount"), "differ missed a known out-of-set write")
+        assert.deepEqual(
+            changed.filter((k) => !APPLIER_OWNED.has(k)),
+            ["resetCount"],
+        )
+    })
+})
+
+// ================================================================
+// 3. Full resulting-state equality against independent expected values (§14)
+// ================================================================
+
+describe("CP-038 §14 — full resulting-state equality", () => {
+    it("clean step: all three slices equal independently computed values", () => {
+        const state = makeState()
+        state.contextAwareness.lastTokenCount = 480_000
+        state.accumulationCounter = 1_000
+        state.accumulationAnchor = 400_000
+
+        const outcome = reconcile(state, cfg(), msgs(500_000)) as any
+        assert.equal(outcome.readingUsable, true)
+        const t: ContextUsageTransition = outcome.transition
+
+        // count = (500_000 - 100) + 100 = 500_000; ceiling and usable are both 1M.
+        assert.deepEqual(t.resultingContextAwareness, {
+            count: { count: 500_000, usagePct: 50, provenance: "measured" },
+            overflowReasoningCarry: 0,
+            activated: true,
+            criticalActive: false,
+            managementPhaseActive: false,
+            advisoryShown: false,
+            managementPhaseShown: false,
+            criticalShown: false,
+            postManagementBaseline: null,
+        })
+        assert.deepEqual(t.resultingAccumulation, {
+            // 1_000 + (500_000 - 480_000) = 21_000
+            counter: 21_000,
+            anchor: 400_000,
+            needsDerive: false,
+            anchorNeedsReset: false,
+        })
+        assert.deepEqual(t.resultingPhaseState, {
+            assessmentCheckpointActive: false,
+            checkpointEpoch: 0,
+            initManagementUsedThisEpoch: false,
+            managementEntryTokenCount: 0,
+            assessmentStepCounter: 0,
+            assessmentCompletePending: false,
+            phaseReason: null,
+            stepsSinceManagement: 0,
+            turnBoundaryExit: false,
+            turnBoundaryGeneration: null,
+            turnBoundaryVoluntary: false,
+            executeCompletedPendingExit: false,
+            cooldownPending: false,
+            lastExitTier: null,
+            cliManagementOccurredLastStep: false,
+        })
+        assert.deepEqual(t.ordinary, {
+            counterId: "provider-usage",
+            affectedViewDelta: 0,
+            effectiveCount: 500_000,
+        })
+        assert.deepEqual(t.overflow, { fullProjectionRequired: false, growthCharge: 0 })
+        assert.deepEqual(t.selectedRevisionChanges, [])
+        assert.deepEqual(t.application, { class: "local", durableReasons: [] })
+    })
+
+    it("capacity entry: durable, phase-reason set, counter re-anchored at the live count", () => {
+        const state = makeState(cfg(90))
+        state.contextAwareness.lastTokenCount = 500_000
+        state.accumulationCounter = 40_000
+        // Anchored already, so this isolates `capacity-entry`. Without it the session-start
+        // seed fires first — correct behaviour, and the pre-extraction source order
+        // (accumulation block, then capacity entry) is pinned by the applier suite.
+        state.accumulationAnchor = 400_000
+
+        const outcome = reconcile(state, cfg(90), msgs(950_000)) as any
+        const t: ContextUsageTransition = outcome.transition
+
+        assert.equal(t.resultingContextAwareness.managementPhaseActive, true)
+        assert.equal(t.resultingContextAwareness.criticalActive, true) // 95 >= 94
+        assert.equal(t.resultingPhaseState.phaseReason, "capacity-threshold")
+        assert.equal(t.resultingPhaseState.managementEntryTokenCount, 950_000)
+        assert.equal(t.resultingPhaseState.initManagementUsedThisEpoch, false)
+        assert.equal(t.resultingAccumulation.counter, 0)
+        assert.equal(t.resultingAccumulation.anchor, 950_000)
+        assert.deepEqual(t.application, { class: "durable", durableReasons: ["capacity-entry"] })
+    })
+
+    it("sticky-baseline HOLD reports derived provenance and the icm-estimate counter", () => {
+        const state = makeState()
+        state.contextAwareness.lastTokenCount = 300_000
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 300_000,
+            baselineUsagePct: 30,
+            anchorMessageId: "a1",
+            anchorCreatedAt: 9_000,
+            overflowReasoningCarry: 7,
+        }
+
+        // Scan message IS the anchor → provably stale → HOLD.
+        const outcome = reconcile(
+            state,
+            cfg(),
+            msgs(925_000, { created: 9_000, id: "a1", reasoning: 13 }),
+        ) as any
+        const t: ContextUsageTransition = outcome.transition
+
+        assert.equal(t.resultingContextAwareness.count.provenance, "derived")
+        assert.equal(t.ordinary.counterId, "icm-estimate")
+        // HOLD keeps the estimate, never the stale-high 925K raw scan.
+        assert.ok((t.resultingContextAwareness.count.count as number) < 925_000)
+        // carry = baseline's own carry (7) + the anchor's reasoning looked up BY ID (13)
+        assert.equal(t.resultingContextAwareness.overflowReasoningCarry, 20)
+    })
+
+    it("no usable reading: nothing is applied, and overflow must full-project", () => {
+        const state = makeState()
+        const before = snapshotFields(state)
+
+        const outcome = computeReconciliation({
+            state,
+            config: cfg(),
+            policy: policyOf(state),
+            messages: [{ info: { id: "u1", role: "user" }, parts: [] }],
+            isNewTurn: false,
+        })
+
+        assert.equal(outcome.readingUsable, false)
+        assert.deepEqual((outcome as any).overflow, {
+            fullProjectionRequired: true,
+            growthCharge: 0,
+        })
+
+        updateContextUsage(state, cfg(), noopLogger, [{ info: { id: "u1", role: "user" }, parts: [] }], false)
+        const changed = changedFields(before, snapshotFields(state))
+        assert.deepEqual(
+            changed,
+            ["overflowBoundEffects"],
+            "PA-3 conservative-unknown must write no accounting or phase state",
+        )
+        assert.equal(state.overflowBoundEffects.fullProjectionRequired, true)
+    })
+})
+
+// ================================================================
+// 4. Exact lastExitTier across every exit tier (§14)
+// ================================================================
+
+describe("CP-038 §14 — exact lastExitTier per exit tier", () => {
+    function activePhase(config: any): any {
+        const state = makeState(config)
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.lastTokenCount = 500_000
+        return state
+    }
+
+    it("Tier 0 — execute-management completion", () => {
+        const state = activePhase(cfg(0))
+        state.executeCompletedPendingExit = true
+        const t = (reconcile(state, cfg(0)) as any).transition as ContextUsageTransition
+        assert.equal(t.resultingPhaseState.lastExitTier, 0)
+        assert.equal(t.resultingPhaseState.cooldownPending, true)
+        assert.equal(t.resultingPhaseState.executeCompletedPendingExit, false)
+    })
+
+    it("Tier 1 — over-management floor", () => {
+        const config = cfg(0, true)
+        const state = activePhase(config)
+        // floor = 900_000 * 0.5 = 450_000 → 45% ; reading 100_000 → 10% < 45%
+        state.managementEntryTokenCount = 900_000
+        const t = (reconcile(state, config, msgs(100_000)) as any).transition as ContextUsageTransition
+        assert.equal(t.resultingPhaseState.lastExitTier, 1)
+        assert.equal(t.resultingPhaseState.cooldownPending, true)
+    })
+
+    it("Tier 2 — turn-end closure, with the admitted grade retained", () => {
+        const state = activePhase(cfg(0))
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = 3
+        state.managementActivityGeneration = 3
+        state.turnBoundaryVoluntary = true
+        const t = (reconcile(state, cfg(0)) as any).transition as ContextUsageTransition
+        assert.equal(t.resultingPhaseState.lastExitTier, 2)
+        assert.equal(t.resultingPhaseState.turnBoundaryExit, false)
+        assert.equal(t.resultingPhaseState.turnBoundaryGeneration, null)
+        assert.equal(t.resultingPhaseState.turnBoundaryVoluntary, true, "grade V carried to inject")
+    })
+
+    it("Tier 3 — within-turn sunset", () => {
+        const state = activePhase(cfg(0))
+        state.stepsSinceManagement = 5 // +1 == sunsetSteps 6
+        state.lastStepHadManagementTool = false
+        const t = (reconcile(state, cfg(0)) as any).transition as ContextUsageTransition
+        assert.equal(t.resultingPhaseState.lastExitTier, 3)
+        assert.equal(t.resultingPhaseState.stepsSinceManagement, 6)
+    })
+
+    it("PATH A — above threshold pins the counter at 0 and does not exit", () => {
+        const state = activePhase(cfg(90))
+        const t = (reconcile(state, cfg(90), msgs(950_000)) as any)
+            .transition as ContextUsageTransition
+        assert.equal(t.resultingPhaseState.lastExitTier, null)
+        assert.equal(t.resultingPhaseState.cooldownPending, false)
+        assert.equal(t.resultingPhaseState.stepsSinceManagement, 0)
+    })
+})
+
+// ================================================================
+// 5. The applier is mechanical — it writes the slices verbatim
+// ================================================================
+
+describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
+    it("lands every slice and fires durable reasons in authored order", () => {
+        const state = makeState()
+        const transition: ContextUsageTransition = {
+            providerReading: null,
+            readingUsable: true,
+            selectedRevisionChanges: [],
+            ordinary: { counterId: "provider-usage", affectedViewDelta: 0, effectiveCount: 7 },
+            overflow: { fullProjectionRequired: false, growthCharge: 0 },
+            resultingContextAwareness: {
+                count: { count: 123, usagePct: 45, provenance: "derived" },
+                overflowReasoningCarry: 9,
+                activated: true,
+                criticalActive: true,
+                managementPhaseActive: true,
+                advisoryShown: true,
+                managementPhaseShown: true,
+                criticalShown: true,
+                postManagementBaseline: null,
+            },
+            resultingAccumulation: {
+                counter: 11,
+                anchor: 22,
+                needsDerive: true,
+                anchorNeedsReset: true,
+            },
+            resultingPhaseState: {
+                assessmentCheckpointActive: true,
+                checkpointEpoch: 4,
+                initManagementUsedThisEpoch: true,
+                managementEntryTokenCount: 55,
+                assessmentStepCounter: 2,
+                assessmentCompletePending: true,
+                phaseReason: "capacity-threshold",
+                stepsSinceManagement: 3,
+                turnBoundaryExit: true,
+                turnBoundaryGeneration: 8,
+                turnBoundaryVoluntary: true,
+                executeCompletedPendingExit: true,
+                cooldownPending: true,
+                lastExitTier: 2,
+                cliManagementOccurredLastStep: true,
+            },
+            application: { class: "durable", durableReasons: ["first-reason", "last-reason"] },
+        }
+
+        applyContextUsageTransition(state, transition)
+
+        assert.equal(state.contextAwareness.lastTokenCount, 123)
+        assert.equal(state.contextAwareness.lastUsagePct, 45)
+        assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
+        assert.equal(state.contextAwareness.overflowReasoningCarry, 9)
+        assert.equal(state.contextAwareness.criticalActive, true)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.accumulationCounter, 11)
+        assert.equal(state.accumulationAnchor, 22)
+        assert.equal(state.accumulationNeedsDerive, true)
+        assert.equal(state.accumulationAnchorNeedsReset, true)
+        assert.equal(state.checkpointEpoch, 4)
+        assert.equal(state.managementEntryTokenCount, 55)
+        assert.equal(state.phaseReason, "capacity-threshold")
+        assert.equal(state.turnBoundaryGeneration, 8)
+        assert.equal(state.lastExitTier, 2)
+        assert.equal(state.cliManagementOccurredLastStep, true)
+        assert.equal(state.persistPending, true)
+        assert.equal(
+            state.persistPendingReason,
+            "last-reason",
+            "durable reasons fire in order; the last wins, matching the pre-extraction emission order",
+        )
+    })
+
+    it("does NOT own the two fields PA-2 wrongly enumerated (68b396e correction)", () => {
+        const state = makeState()
+        state.capacityManagementOccurred = true
+        state.postManagementBaselineNeedsValidation = true
+
+        updateContextUsage(state, cfg(), noopLogger, msgs(500_000), false)
+
+        assert.equal(
+            state.capacityManagementOccurred,
+            true,
+            "accounting must not clobber inject.ts's exit-time latch gating reset eligibility",
+        )
+        assert.equal(
+            state.postManagementBaselineNeedsValidation,
+            true,
+            "accounting must not consume the flag post-management-baseline.ts owns",
+        )
+    })
+})
+
+// ================================================================
+// 6. Overflow bound-effects seam (§9.3/§9.4)
+// ================================================================
+
+describe("CP-038 §9.4 — bound growth charge reaches the projection base", () => {
+    const overflowCfg = (): any => {
+        const c = cfg()
+        c.contextAwareness.overflowProtection = {
+            enabled: true,
+            safetyMargin: 10_000,
+            operationalRoom: 20_000,
+        }
+        c.compactionAuto = false
+        return c
+    }
+
+    function projectionState(): any {
+        const state = makeState(overflowCfg())
+        state.modelInputLimit = 1_000_000
+        state.contextAwareness.lastTokenCount = 500_000
+        return state
+    }
+
+    /** The overflow path dereferences `msg.info.time.created` via `isMessageCompacted`,
+     *  so these fixtures carry a timestamp the accounting-only fixtures can omit. */
+    const overflowMsgs = (): any[] => msgs(500_000, { created: 1_000 })
+
+    it("a nonzero charge raises the base by exactly that amount", () => {
+        const zero = projectionState()
+        zero.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 }
+        const charged = projectionState()
+        charged.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 25_000 }
+
+        const p0 = projectOverflow(zero, overflowCfg(), overflowMsgs())
+        const p1 = projectOverflow(charged, overflowCfg(), overflowMsgs())
+
+        assert.ok(p0 && p1)
+        assert.equal(p1!.components.baseTokens - p0!.components.baseTokens, 25_000)
+        assert.equal(p1!.projected - p0!.projected, 25_000)
+    })
+
+    it("the charge does NOT become an eighth summed component", () => {
+        // `projected` is pinned to the exact seven-term sum; §9.4 says the charge is added
+        // "before the first projection", i.e. to the base.
+        const state = projectionState()
+        state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 25_000 }
+        const p = projectOverflow(state, overflowCfg(), overflowMsgs())!
+        assert.equal(
+            p.projected,
+            p.components.baseTokens +
+                p.components.reasoningCarry +
+                p.components.postReadingGrowth +
+                p.components.imageMediaTokens +
+                p.components.providerToolOverhead +
+                p.components.futureIcmInjection +
+                p.components.messageIdTags,
+        )
+    })
+
+    it("a negative charge can never lower the base (§9.4 prefers overestimation)", () => {
+        const state = projectionState()
+        state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: -50_000 }
+        const p = projectOverflow(state, overflowCfg(), overflowMsgs())!
+        assert.equal(p.components.baseTokens, 500_000)
+    })
+
+    it("an absent seam transient is tolerated as no charge", () => {
+        const state = projectionState()
+        delete state.overflowBoundEffects
+        const p = projectOverflow(state, overflowCfg(), overflowMsgs())!
+        assert.equal(p.components.baseTokens, 500_000)
+    })
+
+    it("updateContextUsage carries the transition's bound effects onto state each step", () => {
+        const state = projectionState()
+        state.overflowBoundEffects = { fullProjectionRequired: true, growthCharge: 999 }
+
+        updateContextUsage(state, overflowCfg(), noopLogger, msgs(600_000), false)
+
+        assert.deepEqual(
+            state.overflowBoundEffects,
+            { fullProjectionRequired: false, growthCharge: 0 },
+            "the transient must self-reset from the transition, never accumulate",
+        )
+    })
+})

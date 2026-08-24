@@ -119,6 +119,27 @@ const getOverflowConfig = (config: PluginConfig) =>
     config.contextAwareness.overflowProtection ?? DEFAULT_OVERFLOW_PROTECTION_CONFIG
 
 /**
+ * CP-038 §9.4 — the projection base is the reconciled count plus any conservative growth
+ * charge the pre-accounting transition bound for this step (`state.overflowBoundEffects`,
+ * set from `ContextUsageTransition.overflow`).
+ *
+ * Folded into the BASE, deliberately NOT added as an eighth summed component: `projected`
+ * is pinned to the exact seven-term sum of `ProjectionComponents`
+ * (`tests/reasoning-token-overflow.test.ts`), and §9.4 says to add the charge "before the
+ * first projection" — a base adjustment, not a new term. Charge is clamped at >= 0 so the
+ * rule can only ever overestimate, which is what §9.4 asks for.
+ *
+ * The charge is nonzero only for a larger-predecessor selection (a compression undo GROWS
+ * context), which requires the output-revision journal that 1d introduces. Until then this
+ * is arithmetically inert and the base is exactly `lastTokenCount`.
+ */
+function getProjectionBase(state: SessionState): number | null {
+    const base = state.contextAwareness.lastTokenCount
+    if (base === null) return null
+    return base + Math.max(0, state.overflowBoundEffects?.growthCharge ?? 0)
+}
+
+/**
  * §8: resolve the OVERFLOW-ONLY provider-accurate token counter for the active model. Reads
  * providerID/modelID from the last real user message (available in BOTH the `enabled` and
  * `enabled=false` overflow paths — the same fields getCurrentParams reads) plus the configured
@@ -249,7 +270,7 @@ export function applyOverflowProtection(
     // (side a), the recovery estimate (side b), and the reach floor (scan depth) — all in the same
     // tokenizer currency so `projectedAfter = projectedBefore − netSaved` stays unit-consistent.
     const counter = resolveOverflowCounter(config, messages)
-    const baseTokens = state.contextAwareness.lastTokenCount
+    const baseTokens = getProjectionBase(state)
     const projection = projectOverflow(state, config, messages, counter)
     if (projection === null) {
         return emptyResult(baseTokens ?? 0, getEffectiveInputBoundary(state, config) ?? 0)
@@ -288,6 +309,14 @@ export function applyOverflowProtection(
         // §8: the resolved overflow tokenizer (o200k / claude2x<factor> / bytelen / claude2), so the
         // tokenizer choice is log-verifiable in feat-verify.
         overflowTokenizer: counter.kind,
+        // CP-038 §9.3/§9.4 bound effects from the pre-accounting transition. `growthCharge`
+        // is already folded into components.baseTokens; logged separately so the base stays
+        // decomposable. `fullProjectionRequired` records that reconciliation had NO usable
+        // provider reading this step — the transition's conclusion, which is authoritative
+        // over a re-scan here (PA-1) because `applyManagement` rebuilds the message array
+        // between the two (apply-management.ts:107-111, :320-321).
+        boundGrowthCharge: state.overflowBoundEffects?.growthCharge ?? 0,
+        boundFullProjectionRequired: state.overflowBoundEffects?.fullProjectionRequired ?? false,
         components: projection.components,
     })
 
@@ -499,7 +528,8 @@ export function projectOverflow(
 ): OverflowProjection | null {
     const cfg = getOverflowConfig(config)
     const effectiveBoundary = getEffectiveInputBoundary(state, config)
-    const baseTokens = state.contextAwareness.lastTokenCount
+    // §9.4: reconciled count + bound conservative growth charge (inert at 0 today).
+    const baseTokens = getProjectionBase(state)
     if (!cfg.enabled || effectiveBoundary === null || baseTokens === null) {
         return null
     }
