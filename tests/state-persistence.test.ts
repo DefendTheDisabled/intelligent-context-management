@@ -1381,7 +1381,12 @@ describe("save-side cadence integration (F5)", () => {
                     time: { created: 3 },
                     tokens: { input: 48_000, output: 1_000, cache: { read: 0, write: 0 } },
                 },
-                parts: [],
+                // CB-4 needs a provable ordered part sequence on the newest raw message, so
+                // this carries the step-finish part a real assistant message always has.
+                // Deliberately step-finish: `estimatePostReadingGrowthForOverflow` skips
+                // step-start/step-finish, so the fixture gains CB-4 provability without
+                // perturbing the projection that makes overflow trigger here.
+                parts: [{ type: "step-finish", id: "sf-a2" }],
             },
         ]
 

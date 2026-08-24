@@ -208,24 +208,35 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
         assert.equal(record.createdBlockId, 1)
     })
 
-    it("NEGATIVE CONTROL: an unprovable tail degrades, proving the assertion above discriminates", () => {
+    it("NEGATIVE CONTROL: an unprovable tail RETAINS the queue and withholds — it does not apply", () => {
         // Same inputs, except the newest message carries a part with no id — so the ordered
         // part sequence CB-4 fingerprints cannot be proven. Without this control, the test
-        // above could pass on a build where the degrade branch is simply unreachable.
+        // above could pass on a build where the unresolvable branch is simply unreachable.
+        //
+        // CB-4's disposition is NOT CB-3's. §2.4/CJ-5/§4.2/§9 rule 2 all say the same thing:
+        // do not autoapply, retain the queue, withhold. Overflow's autoapply is ICM's own
+        // convenience rather than an agent request, so declining costs nothing the agent
+        // chose — and the retained queue survives for a later explicit execute that can bind
+        // it with exact records.
         const state = seededWithCompress()
+        const queuedBefore = state.stagedOps.length
         const { logger, warnings } = capturingLogger()
         const msgs = messagesWithProvableTail()
         msgs[1].parts.push({ type: "text", text: "no id here" })
 
         const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, msgs)
 
-        assert.notEqual(applied, null, "the queue still applies — degrade, not refuse")
+        assert.equal(applied, null, "no queue application without a provable boundary")
+        assert.equal(state.stagedOps.length, queuedBefore, "the queue is retained WHOLE")
+        assert.equal(state.compressSummaries.length, 0, "nothing reached live state")
+        assert.equal(state.compressJournal.length, 0, "and no records were committed")
         assert.equal(
             warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED).length,
             1,
-            "and it says so, once, under the single-homed signature",
+            "it says why it declined, once, under the single-homed signature",
         )
-        assert.equal(state.compressJournal.length, 0, "no records committed without a boundary")
+        // Returning null is precisely what lets `applyOverflowProtection` proceed to
+        // withholding — overflow's native, always transport-safe recovery.
     })
 })
 
