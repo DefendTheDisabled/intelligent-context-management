@@ -30,6 +30,7 @@ import {
     type ReconciliationDiagnostics,
 } from "./messages/sync"
 import { checkSession, setContextCount } from "./state"
+import { reconcileInitControlRecord } from "./state/init-control"
 import { renderSystemPrompt, renderResetPrompt } from "./prompts"
 import { handleStatsCommand } from "./commands/stats"
 import { handleContextCommand } from "./commands/context"
@@ -1485,6 +1486,14 @@ export function createChatMessageTransformHandler(
                         p.tool === "compress" ||
                         p.tool === "execute-management"),
             ) ?? false
+
+        // CP-038 QF-4 / DD-40 — the `init-management` row of the cleanup reconciliation.
+        //
+        // Sited BEFORE accounting, and the ordering is the substantive part: if cleanup
+        // removed the invoker, this closes the orphan optimization phase and restores the
+        // pre-command latch, so `updateContextUsage` computes its transition from the
+        // repaired phase rather than from the orphan and then has to be corrected after.
+        reconcileInitControlRecord(state, output.messages, slog)
 
         await hydrateCurrentModelLimits(
             client,

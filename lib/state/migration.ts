@@ -189,6 +189,37 @@ function validateRevisionJournalShape(revisions: unknown): ToolRevisionJournal {
  * `compressSummaries` or `manage.messageIds` — that is the whole content of "never
  * remigrate".
  */
+/**
+ * §4.12 QF-3 — shape of the one persisted branch control.
+ *
+ * Every field is load-bearing at restore: the three invoker identities are what QF-4 tests
+ * for survival, `preCommandInitManagementUsedThisEpoch` is the value it writes back, and
+ * `checkpointEpoch` is the scope key that distinguishes a current record from a stale one.
+ * A record missing any of them cannot be reconciled, and reconciling it partially would be
+ * worse than refusing the file.
+ */
+function validateInitControlRecordShape(value: unknown): void {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("initControlRecord is not an object")
+    }
+    const record = value as Record<string, any>
+    const invoker = record.invoker
+    if (!invoker || typeof invoker !== "object" || invoker.kind !== "tool-call") {
+        throw new Error("initControlRecord.invoker is not a tool-call boundary")
+    }
+    for (const field of ["messageId", "partId", "callId"] as const) {
+        if (!isNonEmptyString(invoker[field])) {
+            throw new Error(`initControlRecord.invoker.${field} is not a non-empty string`)
+        }
+    }
+    if (typeof record.preCommandInitManagementUsedThisEpoch !== "boolean") {
+        throw new Error("initControlRecord.preCommandInitManagementUsedThisEpoch is not a boolean")
+    }
+    if (typeof record.checkpointEpoch !== "number" || !Number.isSafeInteger(record.checkpointEpoch)) {
+        throw new Error("initControlRecord.checkpointEpoch is not an integer")
+    }
+}
+
 export function validatePersistedV4(
     parsed: unknown,
     currentVersion: number,
@@ -237,6 +268,14 @@ export function validatePersistedV4(
         }
 
         if (state.manage?.revisions !== undefined) validateRevisionJournalShape(state.manage.revisions)
+
+        // §4.12 QF-3 — the one persisted branch control. Validated for the same reason the
+        // journal is: QF-4 RESTORES a latch from it, so a malformed record would write a
+        // fabricated branch-control value into a live session. Absent and `null` are both
+        // "no record outstanding" and pass.
+        if (state.initControlRecord !== undefined && state.initControlRecord !== null) {
+            validateInitControlRecordShape(state.initControlRecord)
+        }
 
         // Topology last: the shape checks above are what make a topology failure legible.
         // `nextCompressBlockId` is passed so CJ-4.4's high-water ceiling is enforced on the

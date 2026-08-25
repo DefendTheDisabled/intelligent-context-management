@@ -122,6 +122,7 @@ export function createSessionState(): SessionState {
         assessmentCheckpointActive: false,
         checkpointEpoch: 0,
         initManagementUsedThisEpoch: false,
+        initControlRecord: null,
         managementEntryTokenCount: 0,
         assessmentStepCounter: 0,
         assessmentCompletePending: false,
@@ -249,6 +250,7 @@ export function resetSessionState(state: SessionState): void {
     state.assessmentCheckpointActive = false
     state.checkpointEpoch = 0
     state.initManagementUsedThisEpoch = false
+    state.initControlRecord = null
     state.managementEntryTokenCount = 0
     state.assessmentStepCounter = 0
     state.assessmentCompletePending = false
@@ -546,6 +548,14 @@ export async function restoreFromPersistence(
     // init-management and E.12 re-injection / reset re-eligibility after resume.
     if (persisted.checkpointEpoch != null && persisted.initManagementUsedThisEpoch != null) {
         state.initManagementUsedThisEpoch = persisted.initManagementUsedThisEpoch
+        // §4.12 QF-3 — the record travels with the latch it repairs, under the same pairing
+        // rule and for a sharper reason than the latch has: DD-40 scopes the record by
+        // `checkpointEpoch`, so a record restored without its scope key could not be tested
+        // for currency and would be indistinguishable from a stale one. Restored only
+        // alongside its scope, or not at all.
+        if (persisted.initControlRecord != null) {
+            state.initControlRecord = persisted.initControlRecord
+        }
     }
     if (persisted.capacityManagementOccurred != null && persisted.resetNoticeShown != null) {
         state.resetNoticeShown = persisted.resetNoticeShown

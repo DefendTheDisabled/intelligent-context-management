@@ -13,6 +13,7 @@ import type {
     CommitBoundary,
     CompressJournal,
     ForkLineageHop,
+    InitControlRecord,
     LegacyCompressRecord,
     SessionState,
     ToolRevision,
@@ -198,6 +199,7 @@ export function remapForkedState(
     // `verifyRemappedState` fails the whole fork closed on one (see `forkedCompressJournal`).
     const legacyCompressedMessageIds = uniqueMap(source.legacyCompressedMessageIds ?? [], input.messageIDMap)
     const compressJournal = forkedCompressJournal(source.compressJournal ?? [], input, legacyCompressedMessageIds)
+    const initControlRecord = forkedInitControlRecord(source.initControlRecord, input, target)
 
     return {
         manage: {
@@ -240,6 +242,14 @@ export function remapForkedState(
         resetCount: source.resetCount,
         capacityManagementOccurred: source.capacityManagementOccurred,
         initManagementUsedThisEpoch: source.initManagementUsedThisEpoch,
+        // §4.12 QF-3 — persisted-literal constructor 2 of 3. Same rule and same reason as
+        // `remapRevision` above: carrying the record byte-unchanged would embed SOURCE host
+        // identities, so QF-4 would test a boundary that cannot exist in the target and
+        // would restore the pre-command latch on the fork's very first transform. Remap
+        // when the invoker was copied, DROP when it was not — a command authored after the
+        // fork point did not happen in this timeline, and a record that outlives its
+        // invoker is precisely what QF-4 treats as evidence of cleanup.
+        ...(initControlRecord ? { initControlRecord } : {}),
         resetNoticeShown: source.resetNoticeShown,
         persistedVersion: PERSISTED_VERSION,
         lastUpdated: new Date().toISOString(),
@@ -538,6 +548,24 @@ function buildForkTargetIndex(targetMessages: WithParts[]): ForkTargetIndex {
  * that resolved onto some surviving target part would UNDER-render and hide content the fork
  * should show.
  */
+/**
+ * §4.12 QF-3 — the `InitControlRecord`'s fork disposition.
+ *
+ * Reuses `remapCommitBoundary`'s `tool-call` case rather than re-deriving it, so the invoker
+ * boundary and every revision commit agree about what "expressible in the target" means.
+ * Absent in → absent out; unmappable in → absent out (DROP, per the note at the call site).
+ */
+function forkedInitControlRecord(
+    record: InitControlRecord | null | undefined,
+    input: SessionForkInfo,
+    target: ForkTargetIndex,
+): InitControlRecord | undefined {
+    if (!record) return undefined
+    const invoker = remapCommitBoundary(record.invoker, input, target)
+    if (!invoker || invoker.kind !== "tool-call") return undefined
+    return { ...record, invoker }
+}
+
 function remapForkedRevisions(
     revisions: ToolRevisionJournal,
     input: SessionForkInfo,

@@ -15,6 +15,7 @@ import type {
     SessionStats,
     CompressSummary,
     CompressJournal,
+    InitControlRecord,
     OverflowWithheldEntry,
     ToolRevisionJournal,
 } from "./types"
@@ -124,6 +125,13 @@ export interface PersistedSessionState {
     /** One-shot gate (DD-3/B2): limits init-management to once per accumulation interval.
      *  Restored only when its scope key checkpointEpoch is present. */
     initManagementUsedThisEpoch?: boolean
+    /** v4 (§4.12 QF-3/B5): the ONE persisted branch control — the invoker boundary of the
+     *  outstanding `init-management` plus the latch value it replaced, so QF-4 can restore
+     *  that latch exactly if cleanup removes the command. Absent when none is outstanding;
+     *  restored only alongside its `checkpointEpoch` scope key. Added within v4 rather than
+     *  behind a version bump: it is presence-guarded on both sides, so a v4 file written
+     *  before it reads as "no record outstanding", which is the truth about such a file. */
+    initControlRecord?: InitControlRecord | null
     /** One-shot gate (DD-3/B2): true after the E.12 reset notice injected. Restored only
      *  when its partner capacityManagementOccurred is present. Prevents E.12 re-injection
      *  (and, per CP-ICM-cli-gating B3, spurious `icm-cmd reset` re-eligibility) after resume. */
@@ -303,6 +311,12 @@ export function snapshotPersistedSessionState(
         capacityManagementOccurred: sessionState.capacityManagementOccurred,
         // One-shot gates travel with their partner latch (restore is paired).
         initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
+        // §4.12 QF-3 — persisted-literal constructor 1 of 3 (see `remapForkedState` and
+        // `migratePersistedStateToV4`). Omitted rather than written as `null` when there is
+        // no outstanding command, so an absent key and "no record" are the same fact.
+        ...(sessionState.initControlRecord
+            ? { initControlRecord: sessionState.initControlRecord }
+            : {}),
         resetNoticeShown: sessionState.resetNoticeShown,
         // Stamp the current shape. Loading an older file then re-saving rewrites it in the
         // current schema (legacy keys dropped, overflow metadata normalized) — EXCEPT while
@@ -426,8 +440,32 @@ export async function saveSessionState(
         return false
     }
 
-    // Chain onto the per-session queue; tolerate a prior write's failure so the chain
-    // never deadlocks, but always run THIS write after the previous one (submission order).
+    return enqueueSerializedWrite(sessionId, content, byteLength, extractDistillEntries, logger)
+}
+
+/**
+ * Queue an ALREADY-SERIALIZED snapshot for writing (DD-6 ordering), returning whether it
+ * landed.
+ *
+ * Extracted so a caller with an explicit CANDIDATE literal — §4.12's persist-before-live-swap
+ * for `init-management` — writes through the SAME per-session queue as the ordinary snapshot
+ * path. That sharing is the substantive part: `savePersistedSessionState` writes directly,
+ * so a candidate written through it could be overwritten moments later by a concurrent hook
+ * save carrying pre-command state, which is precisely the divergence persist-before-swap
+ * exists to prevent.
+ *
+ * Chains synchronously (no `await` before touching `saveQueues`), preserving the
+ * snapshot-then-queue submission ordering the caller above documents.
+ */
+function enqueueSerializedWrite(
+    sessionId: string,
+    content: string,
+    byteLength: number,
+    extractDistillEntries: number,
+    logger: Logger,
+): Promise<boolean> {
+    // Tolerate a prior write's failure so the chain never deadlocks, but always run THIS
+    // write after the previous one (submission order).
     const prev = saveQueues.get(sessionId) ?? Promise.resolve()
     const thisWrite = prev
         .catch(() => undefined)
@@ -437,16 +475,45 @@ export async function saveSessionState(
         thisWrite.catch(() => undefined),
     )
 
+    return thisWrite.then(
+        () => true,
+        (error: any) => {
+            logger.error("Failed to save session state", {
+                sessionId,
+                error: error?.message,
+            })
+            return false
+        },
+    )
+}
+
+/**
+ * §4.12 — write an explicit persisted CANDIDATE through the ordinary per-session queue.
+ *
+ * The one caller is `init-management`, whose candidate is "current state, plus the latch and
+ * the `InitControlRecord` this command is about to install". Persisting it before the live
+ * swap is what makes "did not persist ⇒ did not apply" true by construction (ML-3's
+ * ordering) for the one branch control ICM keeps on disk.
+ */
+export async function saveCandidateSessionState(
+    sessionId: string,
+    candidate: PersistedSessionState,
+    logger: Logger,
+): Promise<boolean> {
+    let content: string
+    let byteLength: number
     try {
-        await thisWrite
-        return true
+        content = JSON.stringify(candidate, null, 2)
+        byteLength = Buffer.byteLength(content, "utf-8")
     } catch (error: any) {
-        logger.error("Failed to save session state", {
+        logger.error("Failed to serialize candidate session state", {
             sessionId,
             error: error?.message,
         })
         return false
     }
+    const extractDistillEntries = Object.keys(candidate.extractDistillReplacements ?? {}).length
+    return enqueueSerializedWrite(sessionId, content, byteLength, extractDistillEntries, logger)
 }
 
 /**

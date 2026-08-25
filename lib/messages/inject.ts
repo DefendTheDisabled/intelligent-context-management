@@ -25,6 +25,7 @@ import {
     stayOpenManagementPhase,
 } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
+import { clearInitControlRecord } from "../state/init-control"
 import { stagedTotals } from "../state/staged-queue"
 import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
@@ -1097,6 +1098,10 @@ export const insertManagementContext = (
                 state.contextAwareness.managementCycleCount = 0
                 state.capacityManagementOccurred = false
                 state.initManagementUsedThisEpoch = false
+                // DD-40 (c): `reset` retires the record. Like compaction, reset clears the
+                // latch on its own terms, so replaying a pre-command value over it would
+                // fight the event that just ran.
+                clearInitControlRecord(state, "reset-retire-init-control")
                 state.assessmentCheckpointActive = false // belt-and-suspenders
                 state.resetNoticeShown = false // allow re-trigger after reset
 

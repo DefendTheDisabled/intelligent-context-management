@@ -1,7 +1,8 @@
-import { describe, it } from "node:test"
+import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
 import { handleReset } from "../lib/commands/reset.js"
 import { handlePromote } from "../lib/commands/promote.js"
@@ -28,8 +29,20 @@ const noopLogger: any = {
 const createSessionState = (): any => {
     const state = createRawSessionState()
     state.agentName = "test-agent"
+    // CP-038 §4.12: `init-management` is candidate-first — it persists the latch and its
+    // `InitControlRecord` BEFORE the live swap and refuses the command if that write does
+    // not land. A state with no `sessionId` cannot persist at all, so leaving it null made
+    // these fixtures assert a success path whose durable half was silently failing.
+    // Production always carries one (`ipc-server.ts` passes the real session state).
+    state.sessionId = "ses_test"
     return state
 }
+
+// Paired with the sessionId above: exercise the real persist ORDERING without touching the
+// developer's actual state directory. Installed for the whole file because any handler here
+// may now write.
+before(() => __setPhysicalWriteForTests(async () => {}))
+after(() => __setPhysicalWriteForTests(null))
 
 // Full-ish config mirroring lib/config.ts defaultConfig for the paths these handlers and
 // insertManagementContext touch. Returns a fresh object each call.

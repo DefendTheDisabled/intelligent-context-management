@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto"
 import type { PluginConfig } from "./config"
 import type { Logger } from "./logger"
-import type { SessionState, WithParts } from "./state"
+import type { SessionState, ToolCallBoundary, WithParts } from "./state"
 import { handleInitManagement } from "./commands/init-management"
 import { handlePromote } from "./commands/promote"
 import { handleQueueClear } from "./commands/queue-clear"
@@ -187,6 +187,11 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 // failing; "unresolvable" means a boundary that was there and is not. §3.7
                 // makes the live env→CLI→IPC→raw-storage match a build-time gate, and these
                 // two messages are what that gate reads.
+                // Retained beyond the fence for `init-management`: §4.12's `InitControlRecord`
+                // stores exactly this boundary, so QF-4 can later ask whether the command
+                // that consumed the epoch's opportunity still exists. Resolving it a second
+                // time inside the handler would risk the two answers disagreeing.
+                let invokerBoundary: ToolCallBoundary | null = null
                 const isAuthorityCommand = AUTHORITY_COMMANDS.has(payload.command)
                 if (isAuthorityCommand) {
                     if (!payload.invokerCallId) {
@@ -211,6 +216,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     // NEVER succeeds in production is indistinguishable from one that always
                     // does unless the success is observable. Every fixture supplies a
                     // resolvable boundary, so only a field reading separates the two worlds.
+                    invokerBoundary = boundary
                     slog.debug("Invoker boundary resolved", {
                         command: payload.command,
                         messageId: boundary.messageId,
@@ -228,6 +234,9 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                             logger: slog,
                             sessionId: payload.sessionId,
                             messages,
+                            // §4.12: non-null here by the fence above, which refuses the
+                            // command outright when it cannot be resolved.
+                            invoker: invokerBoundary ?? undefined,
                         })
                     }
                     if (payload.command === "promote") {

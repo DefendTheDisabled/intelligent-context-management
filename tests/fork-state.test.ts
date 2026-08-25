@@ -168,6 +168,59 @@ function sourceRevisions(): any {
 }
 
 describe("ICM fork state remapping", () => {
+    // CP-038 §4.12 QF-3 — persisted-literal constructor 2 of 2. The cascade lesson this
+    // file already carries for the journal applies identically here: a record carried
+    // byte-unchanged embeds SOURCE host identities, so QF-4 would test a boundary that
+    // cannot exist in the target and restore the pre-command latch on its first transform.
+    const initControlRecord = (invoker: any) => ({
+        invoker,
+        preCommandInitManagementUsedThisEpoch: false,
+        checkpointEpoch: 1,
+    })
+
+    it("remaps the init control record when its invoker was copied", () => {
+        const source: any = {
+            ...sourceState(),
+            initControlRecord: initControlRecord({
+                kind: "tool-call",
+                messageId: "msg-source-1",
+                partId: "part-source-1",
+                callId: "call-copied",
+            }),
+        }
+
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        assert.deepEqual(remapped.initControlRecord.invoker, {
+            kind: "tool-call",
+            messageId: "msg-target-1",
+            partId: "part-target-1",
+            callId: "call-copied",
+        })
+        assert.equal(remapped.initControlRecord.preCommandInitManagementUsedThisEpoch, false)
+        assert.equal(remapped.initControlRecord.checkpointEpoch, 1)
+    })
+
+    it("DROPS the init control record when its invoker was not copied", () => {
+        const source: any = {
+            ...sourceState(),
+            initControlRecord: initControlRecord({
+                kind: "tool-call",
+                messageId: "msg-dropped",
+                partId: "part-dropped",
+                callId: "call-dropped",
+            }),
+        }
+
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        assert.equal(
+            remapped.initControlRecord,
+            undefined,
+            "a command authored past the fork point did not happen in this timeline",
+        )
+    })
+
     it("remaps message IDs, filters copied call IDs, and resets fork-shape fields", () => {
         const source = sourceState()
         const remapped = remapForkedState(source, payload, targetMessages)

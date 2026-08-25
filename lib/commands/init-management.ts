@@ -12,7 +12,7 @@
  * Rate-limited to once per accumulation interval (epoch).
  */
 
-import type { SessionState, WithParts } from "../state"
+import type { InitControlRecord, SessionState, ToolCallBoundary, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
 import type { Logger } from "../logger"
@@ -25,7 +25,7 @@ import {
     hasCheckpointDistanceAuthority,
     NO_USAGE_READING_MESSAGE,
 } from "./context-status"
-import { markPersistPending, saveSessionState } from "../state/persistence"
+import { saveCandidateSessionState, snapshotPersistedSessionState } from "../state/persistence"
 
 export interface InitManagementContext {
     client: any
@@ -34,6 +34,13 @@ export interface InitManagementContext {
     logger: Logger
     sessionId: string
     messages: WithParts[]
+    /**
+     * §2.6 QF-2's resolved invoker boundary, threaded from the fence that already proved it
+     * exists. Optional in the TYPE because the in-process callers this module also serves
+     * cannot always supply one, and a required field they satisfy with `undefined` would be
+     * a guarantee the runtime does not hold; the handler warns rather than pretending.
+     */
+    invoker?: ToolCallBoundary
 }
 
 export async function handleInitManagement(ctx: InitManagementContext): Promise<CommandResult> {
@@ -120,7 +127,61 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         return { success: false, message }
     }
 
-    // === STATE TRANSITION ===
+    // === CANDIDATE (§4.12) — persist BEFORE the live swap ===
+    //
+    // This command changes a LATCH that outlives the process, so §4.12 makes it the one
+    // durable candidate in the branch-control family: "persist record + persisted latch
+    // projection before live phase swap", and "persistence failure installs no candidate".
+    //
+    // The ordering is what makes "did not persist ⇒ did not apply" true by construction
+    // (ML-3). The former shape mutated first and saved afterwards, so a failed write left
+    // the latch consumed in memory and absent on disk — the divergence a restart would
+    // resolve by silently handing the epoch's opportunity back.
+    //
+    // Written through the ordinary per-session save queue (DD-6), NOT a direct write: a
+    // concurrent hook save carrying pre-command state must not land after this candidate.
+    //
+    // The exclusive lane is already held by the caller (`ipc-server.ts` routes every
+    // authority command through `runLocalMutation`), which is what makes the persist
+    // `await` below safe to span — re-entering the lane here would deadlock, so this
+    // performs ML-3's ORDERING locally rather than calling `runDurableMutation`.
+    const record: InitControlRecord | null = ctx.invoker
+        ? {
+              invoker: ctx.invoker,
+              preCommandInitManagementUsedThisEpoch: state.initManagementUsedThisEpoch,
+              checkpointEpoch: state.checkpointEpoch,
+          }
+        : null
+    if (!record) {
+        // Unreachable from the IPC path: QF-2's fence refuses an authority command whose
+        // invoker cannot be resolved, so production always supplies one. Warned rather than
+        // refused because the caller that can reach it is a direct in-process caller, and
+        // the honest consequence is narrow: the latch still persists, but QF-4 has no
+        // boundary to repair it against if cleanup later removes the command.
+        logger.warn("init-management has no invoker boundary — QF-4 cannot repair this latch", {
+            sessionId: state.sessionId,
+        })
+    }
+
+    const sessionId = state.sessionId
+    const candidate = snapshotPersistedSessionState(state)
+    candidate.initManagementUsedThisEpoch = true
+    if (record) candidate.initControlRecord = record
+    if (candidate.contextAwareness) candidate.contextAwareness.managementPhaseActive = true
+
+    if (!sessionId || !(await saveCandidateSessionState(sessionId, candidate, logger))) {
+        logger.error("init-management refused — control candidate could not be persisted", {
+            sessionId,
+        })
+        return {
+            success: false,
+            message: appendContextReadout(
+                "init-management unavailable: ICM could not durably record the command, so nothing was changed.",
+            ),
+        }
+    }
+
+    // === INSTALL — no fallible work past this point (ML-3) ===
 
     // Close assessment if active (§8.3 step 1)
     if (state.assessmentCheckpointActive) {
@@ -134,6 +195,7 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "optimization-checkpoint"
     state.initManagementUsedThisEpoch = true
+    state.initControlRecord = record
     const entryTokenCount = state.contextAwareness.lastTokenCount
     state.managementEntryTokenCount = entryTokenCount ?? 0
     // H6: cycle count increments at exit, not entry (§3.6)
@@ -143,22 +205,8 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
         entryTokens: entryTokenCount,
         entryFloorAvailable: entryTokenCount !== null,
         cycleCount: state.contextAwareness.managementCycleCount,
+        initControlRecorded: record !== null,
     })
-
-    // A2: flush so initManagementUsedThisEpoch=true survives a restart (DD-3). Runs on the
-    // IPC path (outside the message pipeline), so a direct write carries no §3.9 concern;
-    // the per-session queue (DD-6) orders it with hook saves. `state` is the real session
-    // state (ipc-server.ts: sessions.get) and `logger` is already session-scoped (slog).
-    //
-    // CP-038 §2.14 / DD-61 `required` half: awaited and checked, not fire-and-forget.
-    // `saveSessionState` NEVER rejects — every path returns a boolean (no sessionId,
-    // serialize failure, write failure, success) — so the former `.catch()` was dead code
-    // and a failed write was silently lost. Check the resolved boolean instead, and re-arm
-    // the coalesced flush so the divergence is transient rather than permanent.
-    if (!(await saveSessionState(state, logger))) {
-        logger.error("Failed to persist init-management state", { sessionId: state.sessionId })
-        markPersistPending(state, "init-management-save-failed")
-    }
 
     const message =
         entryTokenCount === null

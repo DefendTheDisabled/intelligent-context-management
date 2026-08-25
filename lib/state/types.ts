@@ -355,6 +355,13 @@ export interface SessionState {
     checkpointEpoch: number
     /** Limits init-management CLI to once per accumulation interval */
     initManagementUsedThisEpoch: boolean
+    /**
+     * §4.12 QF-3 — the ONE persisted branch control. Records the invoker boundary of the
+     * `init-management` command that set the latch above, plus the latch value it replaced,
+     * so QF-4 can restore it exactly if cleanup later removes that command. `null` whenever
+     * no init-management is outstanding. Lifecycle: `lib/state/init-control.ts` (DD-40).
+     */
+    initControlRecord: InitControlRecord | null
     /** Tokens at management phase entry — feeds entry-relative hard floor */
     managementEntryTokenCount: number
     /** Steps since assessment checkpoint started; closes at assessmentStepLimit */

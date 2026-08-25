@@ -1,6 +1,7 @@
 import type { SessionState, WithParts } from "./types"
 import type { Logger } from "../logger"
 import { isMessageCompacted } from "../shared-utils"
+import { clearInitControlRecord } from "./init-control"
 
 export async function isSubAgentSession(client: any, sessionID: string): Promise<boolean> {
     try {
@@ -128,6 +129,11 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // === ICM v2.0 fields — reset on compaction ===
     state.assessmentCheckpointActive = false
     state.initManagementUsedThisEpoch = false
+    // DD-40 (d): successful compaction retires the record. The latch it would restore has
+    // just been cleared on compaction's own terms, so there is nothing left for QF-4 to
+    // repair — and a retained record would test an invoker boundary against a conversation
+    // the compaction replaced.
+    clearInitControlRecord(state, "compaction-retire-init-control")
     state.managementEntryTokenCount = 0
     state.assessmentStepCounter = 0
     state.assessmentCompletePending = false
