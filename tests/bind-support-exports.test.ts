@@ -350,22 +350,33 @@ describe("bindPreparedQueue", () => {
         // Both paths must bind. `null` is a legitimate value — it makes the plan's projection
         // base `current-active-view`, the type-level statement that no provider reading
         // anchors this commit — so the absent case is a real contract, not a degenerate one.
+        //
+        // BUT "both bind" is not what this test is named for, and asserting only that is what
+        // the delta re-audit caught: an implementation that ignored the bound reading entirely
+        // would produce a non-null candidate on both branches and pass. The discriminating
+        // output is `overflowEffects.projectionBase`, which is exactly where the reading goes,
+        // so both branches assert THAT — including the reading's identity, which can only have
+        // come from `state.overflowBoundEffects`.
         const withReading = createSessionState()
         const messages = baseMessages()
         ;(withReading as any).overflowBoundEffects = { reading: currency.reading, growthCharge: 0 }
         stageOperation(withReading, compressDraft())
-        assert.notEqual(
-            bindPreparedQueue({
-                state: withReading,
-                messages,
-                prepared: prepared(withReading, messages),
-                currency,
-                commitBoundary: COMMIT,
-                countSummaryTokens: COUNT,
-                path: "execute-management",
-                logger: noopLogger,
-            }),
-            null,
+        const boundWithReading: any = bindPreparedQueue({
+            state: withReading,
+            messages,
+            prepared: prepared(withReading, messages),
+            currency,
+            commitBoundary: COMMIT,
+            countSummaryTokens: COUNT,
+            path: "execute-management",
+            logger: noopLogger,
+        })
+        assert.notEqual(boundWithReading, null)
+        assert.equal(boundWithReading.overflowEffects.projectionBase.kind, "provider-reading")
+        assert.deepEqual(
+            boundWithReading.overflowEffects.projectionBase.reading,
+            currency.reading,
+            "the bound reading's identity travels into the plan, unaltered",
         )
 
         // `createSessionState` seeds a fresh `overflowBoundEffects` literal, so the object is
@@ -379,19 +390,25 @@ describe("bindPreparedQueue", () => {
             "fixture precondition: bound effects exist this step, but carry no reading",
         )
         stageOperation(withoutReading, compressDraft())
-        assert.notEqual(
-            bindPreparedQueue({
-                state: withoutReading,
-                messages,
-                prepared: prepared(withoutReading, messages),
-                currency,
-                commitBoundary: COMMIT,
-                countSummaryTokens: COUNT,
-                path: "execute-management",
-                logger: noopLogger,
-            }),
-            null,
-            "an unanchored commit still binds",
+        const boundWithout: any = bindPreparedQueue({
+            state: withoutReading,
+            messages,
+            prepared: prepared(withoutReading, messages),
+            currency,
+            commitBoundary: COMMIT,
+            countSummaryTokens: COUNT,
+            path: "execute-management",
+            logger: noopLogger,
+        })
+        assert.notEqual(boundWithout, null, "an unanchored commit still binds")
+        // The contrast that makes the pair a test: same inputs but for the bound reading, and
+        // the plan's base changes kind. This is the assertion an implementation that ignored
+        // `overflowBoundEffects` could not satisfy.
+        assert.equal(
+            boundWithout.overflowEffects.projectionBase.kind,
+            "current-active-view",
+            "with no reading bound, the plan is not anchored to one",
         )
+        assert.equal(boundWithout.overflowEffects.projectionBase.reading, undefined)
     })
 })

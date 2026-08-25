@@ -201,11 +201,16 @@ describe("buildManagementActiveView / activeOutputFor", () => {
     it("returns the view's own entry rather than substituting the sentinel", () => {
         // Built as a whole rather than mutated: `ActiveRepresentationTable` is read-only to
         // consumers by type, which is part of why the total accessor exists at all.
-        const entry: any = { kind: "absent", callID: "cX", reason: "compacted" }
+        // `fork-filtered`, not `compacted`: `TargetAbsentReason` admits exactly
+        // missing-target | missing-parent | missing-part | fork-filtered, and the `any` here
+        // was hiding a shape production cannot construct. The accessor-identity property this
+        // test is for discriminates either way — but a fixture that cannot occur teaches the
+        // next reader a union member that does not exist.
+        const entry: any = { kind: "absent", callID: "cX", reason: "fork-filtered" }
         const view = new Map([["cX", entry]]) as ActiveRepresentationTable
         // A built-but-absent entry keeps ITS OWN reason. Collapsing every absence to
         // `missing-target` would erase the cause the reject templates derive from.
-        assert.equal((activeOutputFor(view, "cX") as any).reason, "compacted")
+        assert.equal((activeOutputFor(view, "cX") as any).reason, "fork-filtered")
     })
 })
 

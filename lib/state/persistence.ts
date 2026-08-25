@@ -311,9 +311,14 @@ export function snapshotPersistedSessionState(
         capacityManagementOccurred: sessionState.capacityManagementOccurred,
         // One-shot gates travel with their partner latch (restore is paired).
         initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
-        // §4.12 QF-3 — persisted-literal constructor 1 of 3 (see `remapForkedState` and
-        // `migratePersistedStateToV4`). Omitted rather than written as `null` when there is
-        // no outstanding command, so an absent key and "no record" are the same fact.
+        // §4.12 QF-3 — persisted-literal constructor 1 of 2 (the other is `remapForkedState`).
+        // The count was 3 while `migratePersistedStateToV4` was named as the third; it is not
+        // one — it MUTATES live state field by field rather than constructing a literal, so it
+        // cannot omit a field by forgetting to write it, which is the whole hazard this pair
+        // enumeration exists to fence. Miscounting it invited the reader to audit a site that
+        // is structurally safe while implying the enumeration was longer than it is.
+        // Omitted rather than written as `null` when there is no outstanding command, so an
+        // absent key and "no record" are the same fact.
         ...(sessionState.initControlRecord
             ? { initControlRecord: sessionState.initControlRecord }
             : {}),

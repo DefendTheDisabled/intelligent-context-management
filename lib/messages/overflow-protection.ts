@@ -591,7 +591,9 @@ export function projectOverflow(
 ): OverflowProjection | null {
     const cfg = getOverflowConfig(config)
     const effectiveBoundary = getEffectiveInputBoundary(state, config)
-    // §9.4: reconciled count + bound conservative growth charge (inert at 0 today).
+    // §9.4: reconciled count + the bound conservative growth charge. That charge was inert at
+    // 0 until `computeJournalReconciliation` began producing it; the sentence outlived the
+    // condition it described by one commit.
     const baseTokens = getProjectionBase(state)
     if (!cfg.enabled || effectiveBoundary === null || baseTokens === null) {
         return null

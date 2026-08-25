@@ -474,8 +474,24 @@ export function updateContextUsage(
     // scan can supply, while `sync.ts` deliberately imports no journal machinery. Both
     // halves stay pure — this closure reads state and messages and writes nothing.
     //
-    // The counter is resolved ONCE per step, outside the closure, so the growth charge and
-    // the overflow projection it adjusts are provably denominated in the same units (C-4).
+    // Resolved once HERE, outside the closure, so every charge this transition produces shares
+    // one currency (C-4).
+    //
+    // ⚠ THAT IS NOT YET THE SAME AS "once per step", which this comment previously claimed and
+    // the delta re-audit falsified. `applyOverflowProtection` resolves the counter a SECOND
+    // time, later in this same transform, and it resolves it from a DIFFERENT array:
+    // `resolveOverflowCounter` reads provider/model off the last real user message, and
+    // `applyManagement` runs in between and rebuilds the array in place. Under a valid
+    // `protectedUserMessages:false`, compress does not exclude user messages, so the newest
+    // model-bearing user message can be omitted between the two resolutions — a demonstrated
+    // o200k → claude2×1.35 swing inside one transform. Determinism from (model, factor) does
+    // not close this: the deterministic function's INPUT changes. The consequence is that a
+    // charge denominated here can be added to a projection base denominated there, which can
+    // undercharge transport risk rather than merely over-project.
+    //
+    // Threading one resolution across the whole transform is designed but GATED, not landed;
+    // the claim is withdrawn here rather than restated so the next reader does not reason from
+    // a coherent false model of the currency guarantee.
     const overflowCounter = resolveOverflowCounter(config, messages)
     const outcome = computeReconciliation({
         state,

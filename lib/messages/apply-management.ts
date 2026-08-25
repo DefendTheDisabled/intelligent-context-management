@@ -99,6 +99,22 @@ export const applyManagement = (
  * predecessor the suppressed record consumed becomes active again and can cover the region its
  * unrenderable successor no longer covers.
  *
+ * THE RESIDUAL IS GRADE-NEUTRAL. A suppressed block's omissions are not retracted with it, and
+ * that holds for an EXACT block as much as a legacy one — not only for the legacy grade an
+ * earlier reading named. `legacyOmitFloor` is the UNION of `legacyCompressedMessageIds` and
+ * `manage.messageIds`, and `installQueueApplication` writes every commit's omissions into the
+ * flat set regardless of grade, so filtering an exact record out drops its own
+ * `omittedMessageIds` contribution and changes nothing: the same IDs are still in the floor.
+ * The floor is also computed ONCE below, before the loop, and passed unchanged into every
+ * re-derive. This ends when §15 step 9 demotes the flat field; until then, the operator warning
+ * (which is already grade-neutral) is the accurate surface and this is the accurate rationale.
+ *
+ * ONE CONSEQUENCE WORTH STATING, because it bounds what suppression can cost: with omissions
+ * held by the floor, the view change is confined to summaries — the suppressed block's stops
+ * rendering, and any predecessor it consumed starts again. No source message returns. That is
+ * why the accounting seam this opens (a reactivated predecessor larger than its suppressed
+ * successor) is bounded by summary size rather than by the compressed source behind it.
+ *
  * Prevention (anchor-tolerance for legacy records in replay) was considered and NOT adopted:
  * it would contradict D-D/CJ-8's "a legacy record ... must never be skipped by replay", which
  * is settled design and not amendable from an implementation lane. The catch is also strictly
@@ -138,9 +154,24 @@ function deriveRenderableCompressionView(
             // one, and CJ-7's abort is the correct answer to it.
             if (suppressed.has(error.blockId) || suppressed.size >= journal.length) throw error
             suppressed.add(error.blockId)
-            logger.error("Compression block suppressed — unrenderable on the authoritative pass", {
+            // ERROR on the FIRST step this block fails, DEBUG on every step after.
+            //
+            // The condition is per-step and persistent: a block whose anchor is gone re-throws
+            // on every transform for the life of the session, so an unconditional ERROR here
+            // emitted an ERROR-level line per block per step, indefinitely — enough to bury
+            // unrelated errors in the daily log, which is the one thing an error channel must
+            // not do. Dropping to DEBUG after the first keeps the per-step trace an operator
+            // diagnosing a live session needs, at a level that does not compete with real
+            // errors. `unrenderableBlocksWarned` is the discriminator and needs no new state:
+            // `noteUnrenderableBlocks` populates it only after this loop returns, so it is
+            // false exactly on the first step this block is suppressed. That also keeps the
+            // two channels honest with each other — "once per block" now describes both.
+            const firstSighting = !state.unrenderableBlocksWarned.has(error.blockId)
+            const report = firstSighting ? logger.error : logger.debug
+            report.call(logger, "Compression block suppressed — unrenderable on the authoritative pass", {
                 blockId: error.blockId,
                 reason: error.message,
+                firstSighting,
             })
         }
     }

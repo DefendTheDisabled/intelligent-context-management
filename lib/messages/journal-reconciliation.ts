@@ -217,6 +217,39 @@ export function computeJournalReconciliation(input: {
         // same-currency lower bound is the governing rule — charge all introduced content,
         // credit only proven removal — and a one-block summary is small against the source
         // it stood for, so the asymmetry costs little and can only over-project.
+        //
+        // ── TWO PROPERTIES OF THIS BLOCK THAT ARE NOT DEFECTS HERE ──
+        //
+        // (a) THE SOURCE-RESTORATION LOOP ABOVE IS STRUCTURALLY ZERO TODAY, and it is right to
+        // be. `legacyOmitFloor` seeds BOTH replays, and it unions `manage.messageIds`, which
+        // `installQueueApplication` populates for every commit regardless of grade. So a
+        // skipped exact record's own `omittedMessageIds` contribution vanishes while the same
+        // IDs remain in the floor, and the loop finds nothing to restore. That reads like a
+        // missing charge and is not one: the AUTHORITATIVE RENDERER computes its floor from
+        // the identical `legacyOmitFloor(state)`, so those messages do not render either.
+        // Valuation and render agree, which is the property that matters here. Charging for
+        // content the next request will not carry would be an over-projection with no referent
+        // — it would withhold real capacity to cover bytes that are not there.
+        //
+        // The genuine defect this exposes is upstream and is NOT an accounting one: ordinary
+        // exact-compression undo does not restore its source messages, because the flat floor
+        // outlives the record whose skip was supposed to be the undo. Its home is the
+        // dual-home note on `legacyOmitFloor`, and its fix is §15 step 9 — at which point this
+        // loop starts producing the charge it was written for, with no change here.
+        //
+        // (b) THIS PASS CANNOT SEE RENDER SUPPRESSION, and that is a real gap rather than a
+        // benign one. F-17 may filter an unrenderable record at RENDER time, which reactivates
+        // a predecessor this pass counted as consumed. `commitSurvives` reports that record as
+        // surviving, so nothing here charges for it. When the reactivated predecessor's summary
+        // is LARGER than the suppressed successor's, rendered content exceeds the projection —
+        // an UNDER-estimate against the model input limit, the one direction §9.4's
+        // prefer-overestimation stance cannot absorb. Consolidating compresses usually shorten,
+        // so reactivation usually grows the view, and a sealed graph-valid control has measured
+        // the delta at 23,999 tokens against a default 16,000-token safety-margin-plus-
+        // operational-room allowance: no code-enforced summary bound makes that allowance an
+        // invariant. Closing it belongs at the suppression site, which is the only place the
+        // outcome is known, and is GATED design work — named here so it is not re-derived as a
+        // fresh finding, and not silently assumed absorbed.
     }
 
     if (callIDs.length === 0) {

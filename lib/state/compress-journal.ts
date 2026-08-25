@@ -50,12 +50,27 @@ export class UnrenderableCompressionError extends Error {
 /**
  * F-17's operator-channel text for per-block suppression.
  *
- * It names the residual rather than eliding it. A suppressed LEGACY block's omissions ride in
- * the flat floor (`legacyCompressedMessageIds`), not in the record, so they cannot be
- * retracted for that block alone — the covered messages stay compressed while the summary
+ * It names the residual rather than eliding it: a suppressed block's omissions cannot be
+ * retracted for that block alone, so the covered messages stay compressed while the summary
  * standing in for them stops rendering. That is a real, if transient, gap in what the user can
  * see, and saying "temporarily unavailable" without saying what is unavailable would be the
  * reassuring half of the truth.
+ *
+ * **The residual is grade-neutral, and this text is right to be.** An earlier reading scoped it
+ * to LEGACY blocks, on the ground that only their omissions ride in the flat floor while an
+ * exact record carries its own `omittedMessageIds`. True of the record, false of the render:
+ * the floor `deriveRenderableCompressionView` computes is `legacyOmitFloor`, the UNION of
+ * `legacyCompressedMessageIds` with `manage.messageIds`, and `installQueueApplication` writes
+ * EVERY commit's omissions to the flat set — exact and degraded alike, with no grade
+ * discrimination near the push site. Filtering an exact record out therefore drops its own
+ * omission contribution and changes nothing, because the same IDs remain in the floor. It is
+ * also computed once, before the retry loop, and passed unchanged into every re-derive. So
+ * suppressing an exact block leaves its omissions standing exactly as a legacy one does, and
+ * will until §15 step 9 demotes the flat field.
+ *
+ * The bound that makes the disposition acceptable is unaffected by grade: the source range was
+ * already omitted while the block rendered, so suppression costs the summary's RENDERING, not
+ * the source's availability.
  */
 export function buildUnrenderableBlocksWarning(blockIds: readonly number[]): string {
     const refs = blockIds.map((id) => `b${id}`).join(", ")
@@ -595,6 +610,36 @@ export function legacyOmitFloor(
     //
     // Both sets are retired together by `resetOnCompaction`, so the union cannot outlive
     // either half.
+    //
+    // ── THE COST OF THE UNION, recorded here because this is where step 9 is tracked ──
+    //
+    // While this function returns a union, EVERY clear, retract or carry of compression state
+    // is a TWO-FIELD operation, and the second field is not named in its own type. Two
+    // independent audit lanes and two independent fix lanes each reasoned about "the floor" as
+    // though it were `legacyCompressedMessageIds` alone; the same assumption produced three
+    // separate findings — a fork that cleared three fields and rendered history with holes
+    // (D-1/F2), a residual documented as legacy-only that is grade-neutral in fact (D-2/
+    // F17-PROSE), and an exact-compression undo that does not restore its source messages
+    // (B1-FLAT). None is a defect in this function. All three are the shape of the union.
+    //
+    // WHY STEP 9 CANNOT BE TAKEN IN HALVES. It is tempting to land the floor half early —
+    // stop the commit paths writing here, keep the union for migration-era state. Source says
+    // no, for two independent reasons, either of which alone is decisive:
+    //
+    //   (1) `manage.messageIds` is not only a floor. It backs `isMessageCompacted`
+    //       (`shared-utils.ts`), consumed at ~25 sites across token counting, overflow
+    //       candidate scanning and reach, the five render mutators, the post-management
+    //       baseline, tool-cache sync, sweep, migration and compress selection. Stopping the
+    //       writes would silently un-compact every exact-compressed message at all of them —
+    //       the dominant case post-v4, and squarely inside transport accounting. Rehoming that
+    //       predicate onto the derived view is renderer-adoption work, deferred (F-14).
+    //   (2) A degraded (CB-3) record carries NO omission set of its own, by design: CJ-1 says
+    //       in as many words that its omissions ride in the flat floor. A blanket write-stop
+    //       loses them outright, and giving degraded records their own set amends settled
+    //       design rather than implementing it.
+    //
+    // So the demotion is one unit with the renderer adoption, and the two-field discipline
+    // above stands until both land together.
     const floor = new Set<string>(state.legacyCompressedMessageIds ?? [])
     for (const messageId of state.manage?.messageIds ?? []) floor.add(messageId)
     return [...floor]
