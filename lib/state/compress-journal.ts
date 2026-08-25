@@ -533,32 +533,6 @@ function validateExactRecordTopology(
 }
 
 /**
- * CJ-1 — survival-filtered replay.
- *
- * Legacy records form the ordered base (ascending `createdBlockId`); they are always
- * "surviving" because `legacy-unanchored` carries no commit proof to test (D-D). Exact
- * records are then walked in authored order, which for block-creating records is realized
- * by ascending `createdBlockId` (CJ-2 allocates in authored order and never reuses).
- */
-/**
- * The journal replay input for the LIVE path (CJ-1 + CJ-8).
- *
- * `state.compressJournal` is authority, but a session can still hold blocks that predate any
- * record: v3 state restored from the sidecar (`PERSISTED_VERSION` is 3, so `compressJournal`
- * restores empty by construction) and anything created before the first bind. Those reach
- * replay through the `legacyRecordsFromV3` bridge, and are EXCLUDED from it once a real
- * record covers the same block, or the graph would carry a duplicate `createdBlockId` and
- * CJ-4 would fail closed on it.
- *
- * This is the ONE definition of that composition. Homed here rather than in `bind.ts` because
- * both the renderer and the commit paths need it, and a second inline copy is exactly the
- * two-call-sites-disagreeing-about-a-derived-set defect this file already guards against.
- *
- * Note it bridges every active block absent from the journal, which is why no separate
- * "ensure blocks journaled" pass is needed before consuming one: any consumable predecessor
- * is either already journaled or bridged here.
- */
-/**
  * F-20 — the ONE definition of CJ-8's legacy omit floor.
  *
  * Two call sites consume it and they disagreed: the renderer passed `state.manage.messageIds`
@@ -635,6 +609,24 @@ export function sealLegacyRecord(
     }
 }
 
+/**
+ * The journal replay input for the LIVE path (CJ-1 + CJ-8).
+ *
+ * `state.compressJournal` is authority, but a session can still hold blocks that predate any
+ * record: v3 state restored from the sidecar (`PERSISTED_VERSION` is 3, so `compressJournal`
+ * restores empty by construction) and anything created before the first bind. Those reach
+ * replay through the `legacyRecordsFromV3` bridge, and are EXCLUDED from it once a real
+ * record covers the same block, or the graph would carry a duplicate `createdBlockId` and
+ * CJ-4 would fail closed on it.
+ *
+ * This is the ONE definition of that composition. Homed here rather than in `bind.ts` because
+ * both the renderer and the commit paths need it, and a second inline copy is exactly the
+ * two-call-sites-disagreeing-about-a-derived-set defect this file already guards against.
+ *
+ * Note it bridges every active block absent from the journal, which is why no separate
+ * pre-pass is needed to journal a block before consuming it: any consumable predecessor is
+ * either already journaled or bridged here.
+ */
 export function composeCompressionJournal(
     state: Pick<SessionState, "compressJournal" | "compressSummaries">,
 ): CompressJournal {
@@ -699,6 +691,19 @@ export function degradedCompressRecords(input: {
     })
 }
 
+/**
+ * CJ-1 — survival-filtered replay, in ONE ascending-`createdBlockId` pass.
+ *
+ * A legacy record always survives, because `legacy-unanchored` carries no commit proof to
+ * test (D-D); an exact record is survival-filtered, and the skip IS the undo.
+ *
+ * D-17 — this block previously described the **two-pass** model ("legacy records form the
+ * ordered base … exact records are then walked in authored order") and sat 160 lines away
+ * from this function, above `legacyOmitFloor`. It therefore taught the algorithm F-1
+ * removed, from the top of the file's replay section, with nothing to signal it was stale —
+ * and it agreed with CJ-1's own stale text, so a reader checking both got consistent and
+ * consistently wrong confirmation. The body comment below states the model the code runs.
+ */
 export function replayCompressionJournal(input: ReplayInput): ReplayResult {
     // ONE ascending-`createdBlockId` pass over every record, legacy and exact alike.
     //

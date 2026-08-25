@@ -302,7 +302,7 @@ describe("fingerprints", () => {
     // comparing proves only repeatability; it cannot detect an accidental format rewrite.
     // Each literal below is a byte vector — if one changes, a persisted-format change has
     // happened and the version tag must change with it.
-    describe("pinned v1 digest vectors (persisted byte contract)", () => {
+    describe("pinned digest vectors (persisted byte contract)", () => {
         const commit = pinnedCommit
         const key = pinnedKey
 
@@ -462,11 +462,26 @@ describe("fingerprints", () => {
      * and the CB-3 degrade path writes them too, so at v4 they persist — and §2.15 requires
      * deterministic values while §4.12 has load validate them.
      */
+    // `consumedBlocks` is OPTIONAL on a legacy record, and the degraded CB-3 path is what
+    // populates it — that record kind exists precisely to carry the consumed edges a degrade
+    // would otherwise lose (F-1). `sealLegacyRecord` derives `currentTopology` by rest
+    // destructuring, so the edge enters the digest whenever present; a fixture without one
+    // therefore leaves the field this record kind was introduced to carry unpinned (D-03).
+    // The edge is kept semantically valid — a consumed block has a LOWER id than its
+    // consumer — so the fixture cannot be read as licensing a shape the graph rejects.
     const pinnedLegacyTopology: CurrentRecordTopology = {
         kind: "legacy-compress",
-        createdBlockId: 1,
+        createdBlockId: 2,
         anchorMessageId: "m1",
-        storedSummary: "[Compressed conversation b1]",
+        storedSummary: "[Compressed conversation b2]",
+        consumedBlocks: [
+            {
+                blockId: 1,
+                producerKind: "exact-compress",
+                anchorMessageId: "m0",
+                storedSummaryFingerprint: "fp-1",
+            },
+        ],
     }
 
     it("legacy and exact topologies cannot alias, even sharing every common field", () => {
@@ -495,7 +510,7 @@ describe("fingerprints", () => {
             })
         const baseline = of(pinnedLegacyTopology)
         const owned = Object.keys(pinnedLegacyTopology)
-        assert.equal(owned.length, 4, "every owned field must be exercised")
+        assert.equal(owned.length, 5, "every owned field must be exercised")
 
         for (const field of owned) {
             const current = (pinnedLegacyTopology as unknown as Record<string, unknown>)[field]
@@ -504,9 +519,15 @@ describe("fingerprints", () => {
                 [field]:
                     field === "kind"
                         ? "exact-compress"
-                        : typeof current === "number"
-                          ? current + 1
-                          : `${current}-MUTANT`,
+                        : // The edge moves WITHIN its own shape rather than being replaced by a
+                          // string: stringifying it would change the field's type, which any
+                          // serializer distinguishes, so the mutation would pass without
+                          // testing that the edge's CONTENTS reach the digest.
+                          Array.isArray(current)
+                          ? [{ ...(current[0] as object), blockId: 99 }]
+                          : typeof current === "number"
+                            ? current + 1
+                            : `${current}-MUTANT`,
             } as unknown as CurrentRecordTopology
             assert.notEqual(of(mutated), baseline, `${field} does not affect the fingerprint`)
         }

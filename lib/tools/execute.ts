@@ -53,6 +53,19 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             // in must be withdrawn: a degrade that never landed is not a degrade. The debug
             // WARN is deliberately NOT withdrawn — it records an attempt that genuinely
             // happened, which is what a field diagnosis wants to see.
+            //
+            // D-11 — this is a MARK-AND-RESTORE, which is structurally a lost-update: it
+            // restores an ABSOLUTE value, so it would erase any increment that landed in the
+            // window, not only this attempt's. It is correct today, and the precondition is
+            // recorded rather than left implicit (the F-8 lesson from this same wave — a
+            // sound behaviour resting on an unstated premise): the ONLY incrementers are
+            // `noteCommitDegraded` at the CB-3 branch below and inside `bindPreparedQueue`,
+            // both within this `prepare`, under the lane — and they are mutually exclusive
+            // branches, so an attempt notes at most one. A decrement, or a per-attempt count
+            // reconciled at the end, would be invariant to that precondition instead of
+            // depending on it; both need per-attempt state threaded through
+            // `bindPreparedQueue`, which is why this stays a recorded premise rather than a
+            // refactor. **If any site ever increments outside this lane, this must change.**
             const degradeMark = state.pendingDegradeWarnings
             const withdrawUnlandedDegrade = (): void => {
                 state.pendingDegradeWarnings = degradeMark
@@ -127,19 +140,23 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 "execute-management",
                             )
                             if (!authoredKey) {
-                                // DEVIATION, deliberate and bounded. §14 reads the 0/≥2 case as
-                                // failing the whole execute; this degrades instead — apply the
-                                // queue, commit NO journal records. Rationale: the fail-closed
-                                // that matters is on the BOUNDARY, and fabricating one would be
-                                // the real defect (CB-2 makes it what every revision in a commit
-                                // shares, so an invented boundary yields revisions no survival
-                                // check could ever evaluate). Applying without records is a
-                                // graceful degradation — those blocks become legacy-grade
-                                // through `composeCompressionJournal`'s bridge and are simply
-                                // not exact-undoable — whereas refusing the agent's execute
-                                // outright is an agent-facing behavioural change this sub-wave
-                                // does not own. F-4 closes it end to end, for both the
-                                // 0-candidate and ≥2-candidate entrances, in
+                                // CB-3's fail-closed scopes to the BOUNDARY, not to the
+                                // execute (§2.4, §4.2, §14). On 0/≥2 the queue applies and
+                                // commits NO journal records; it does not refuse the agent's
+                                // execute. Fabricating a boundary would be the real defect —
+                                // CB-2 makes it what every revision in a commit shares, so an
+                                // invented one yields revisions no survival check (RJ-2) could
+                                // ever evaluate. Committing none instead degrades this batch to
+                                // what CJ-8's legacy bridge already represents, PROVIDED its
+                                // consumed edges are still recorded: `buildDegradedRecords`
+                                // writes a `legacy-compress` record per created block, or
+                                // replay would resurrect a consumed predecessor (F-1).
+                                //
+                                // This was authored as a DEVIATION from a §14 that read 0/≥2
+                                // as failing the whole execute. It is no longer one: §14 and
+                                // §2.4 now state this contract, so the comment no longer
+                                // claims to depart from them. F-4 closes it end to end, for
+                                // both the 0-candidate and ≥2-candidate entrances, in
                                 // `tests/tool-staging.test.ts` (the execute-tool harness).
                                 noteCommitDegraded(state, logger, {
                                     path: "execute-management",

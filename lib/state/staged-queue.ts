@@ -513,10 +513,11 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
  * mutate arrays the projection shares with live state, and the throwaway run that exists
  * only to produce persistable bytes would silently corrupt the session it is modelling.
  *
- * `materializedLegacyRecords` land BEFORE the exact records, and must land at all: a block
- * one of those exact records consumes leaves `compressSummaries` on install, so if its
- * legacy record were dropped the next replay would fail CJ-4.4 on a consumed block it
- * cannot find (see `ensureBlocksJournaled`).
+     * `materializedLegacyRecords` land BEFORE the exact records, and must land at all: a block
+     * one of those exact records consumes leaves `compressSummaries` on install, so if its
+     * legacy record were dropped the next replay would fail CJ-4.4 on a consumed block it
+     * cannot find. Bind builds them inline from `composeCompressionJournal`'s bridge; the
+     * former `ensureBlocksJournaled` pass is retired (audit F-21).
  */
 /**
  * F-1 — the records the CB-3 degrade path owes the graph.

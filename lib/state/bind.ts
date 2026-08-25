@@ -113,9 +113,11 @@ import {
 /**
  * Everything §6.1 binds except `candidateState`, which only the durable path builds.
  *
- * `materializedLegacyRecords` is an implementation carrier, NOT part of §6.1's normative
- * shape. Bind may have to give a pre-journal block a `legacy-compress` record so this
- * commit's graph is closed (see `ensureBlocksJournaled`); those records must reach the
+     * `materializedLegacyRecords` is an implementation carrier, NOT part of §6.1's normative
+     * shape. Bind may have to give a pre-journal block a `legacy-compress` record so this
+     * commit's graph is closed (built inline below from `composeCompressionJournal`'s bridge;
+     * the former `ensureBlocksJournaled` pass is retired — see the note at its old site);
+     * those records must reach the
  * journal with the commit that needed them, or the very next replay would fail CJ-4.4 on a
  * consumed block it cannot find. Carrying them here keeps `install` a pure data move.
  */
@@ -150,10 +152,14 @@ export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
  * additionally raise an operator-facing warning through `noteCommitDegraded` below, because
  * a debug-gated signal reaches no one in the default configuration (F-6).
  *
- * Deliberately NOT in the agent-visible result text, at any site — the queue applied exactly
- * as the agent asked, and the only consequence, that these compressions are legacy-grade and
- * therefore not exact-undoable, is one the agent has no available action against. Surfacing
- * it there would spend the agent's attention on something it cannot act on.
+ * Deliberately NOT in the agent-visible result text at any site — but the reason BRANCHES by
+ * disposition, and stating one reason for both would be false at one of them:
+ *   · at the two DEGRADE sites, the queue applied exactly as the agent asked, and the only
+ *     consequence — those compressions are legacy-grade, hence not exact-undoable — is one
+ *     the agent has no available action against;
+ *   · at CB-4, nothing applied. The queue is retained whole and the agent may execute it
+ *     later against a provable tail, so there is no loss to report and nothing to act on.
+ * Either way, surfacing it would spend the agent's attention on something it cannot use.
  */
 export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
 
