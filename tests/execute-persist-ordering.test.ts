@@ -213,6 +213,78 @@ describe("prepare leaves live persisted state clean, so a persist failure applie
             "the comparison must be able to see an application, or the test above is vacuous",
         )
     })
+
+    /**
+     * F-16 — the guard the projection's own claim needs.
+     *
+     * `projectPostInstallState` says its faithfulness is STRUCTURAL: it runs the real
+     * `installStagedQueue` over shallow-cloned containers, so "a field added to install lands
+     * in the projection automatically." That is true only for fields INSIDE the containers it
+     * happens to clone. The coupling moved from field granularity to CONTAINER granularity;
+     * it did not disappear. A future install write to an un-cloned container — `promotedCallIds`,
+     * `messageRefs`, `manageableIdMap` — would write through to live state during `prepare`,
+     * BEFORE `persist`, silently breaking "did not persist ⇒ did not apply".
+     *
+     * The test above cannot see that: it compares PERSISTED bytes, and every container at
+     * risk is process-local under QF-3 — which is also exactly the class DD-61's
+     * discriminating interleaving is about. So the residue was precise, and a comment
+     * narrowing the claim would have documented the hole rather than closed it.
+     *
+     * CAVEAT, stated because it bounds what this proves: `Object.freeze` does not stop
+     * `Map.set` or `Set.add`. Freezing alone would catch only property assignment, so the
+     * mutating methods of every live Map/Set are replaced with throwing stubs as well. The
+     * two together cover both ways an un-cloned container can be written.
+     */
+    function trapLiveWrites(live: SessionState): void {
+        const seen = new Set<unknown>()
+        const trap = (node: any): void => {
+            if (node === null || typeof node !== "object" || seen.has(node)) return
+            seen.add(node)
+            if (node instanceof Map || node instanceof Set) {
+                // Held as a fresh `any`: the `instanceof` narrows `node` to `Map | Set`, which
+                // has no string index signature, so the assignment below needs the wider view.
+                const container = node as unknown as Record<string, unknown>
+                const label = node.constructor.name
+                for (const method of ["set", "add", "delete", "clear"]) {
+                    if (typeof container[method] === "function") {
+                        container[method] = () => {
+                            throw new Error(`live ${label}.${method} was written`)
+                        }
+                    }
+                }
+                return
+            }
+            for (const value of Object.values(node)) trap(value)
+            Object.freeze(node)
+        }
+        trap(live)
+    }
+
+    it("prepare's projection writes through to NO live container, persisted or process-local", () => {
+        const live = seeded()
+        const msgs = messages()
+        // Obligation 1 (`managementActivityGeneration++`) is a deliberate live write and
+        // belongs to prepare, so the trap arms after it — the claim under test is about the
+        // PROJECTION, not about prepare as a whole.
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        trapLiveWrites(live)
+
+        assert.doesNotThrow(() =>
+            projectPostInstallState(live, prepared, null, 1_234, makeConfig(), msgs),
+        )
+    })
+
+    it("POSITIVE CONTROL: the same trap catches the real install writing live state", () => {
+        // Without this the test above passes on an instrument that sees nothing. The real
+        // install writes the very containers the projection must not, so it must trip the
+        // trap — which is what makes the projection's clean pass evidence rather than silence.
+        const live = seeded()
+        const msgs = messages()
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        trapLiveWrites(live)
+
+        assert.throws(() => installStagedQueue(live, prepared))
+    })
 })
 
 describe("saveSessionState's boolean carries two meanings", () => {

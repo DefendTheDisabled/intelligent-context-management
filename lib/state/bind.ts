@@ -83,6 +83,30 @@ import {
  * it was built from) but not re-checked here. Raw identity is genuinely recomputed: the
  * caller passes a fresh index and its ordered message sequence is digested into the
  * fingerprint.
+ *
+ * F-8 — TWO QUALIFICATIONS on "the state cannot move underneath it", because the sentence
+ * above is the whole basis for omitting ML-6 and, stated flat, it is not yet earned:
+ *
+ *   1. It holds *once every mutator routes through the lane*. Today `execute.ts` is the only
+ *      `runExclusive` caller; `promote`, `queue-clear` and `reset` are NOT lane-routed —
+ *      that is unlanded item **1f**, and 1f is therefore a hard precondition for this
+ *      decision rather than an unrelated increment. DD-61's own discriminating interleaving
+ *      (one assistant message carrying `execute-management` *and*
+ *      `Bash("icm-cmd promote …")`) is still open in production; it is closed in the test
+ *      only because the fixture voluntarily wraps its promote in `runLocalMutation`, i.e.
+ *      supplies the discipline the production caller does not yet have. Not currently
+ *      harmful — in-place install means a mid-window promote is not erased anyway, and
+ *      promotion grants are process-local under QF-3, so nothing diverges on disk — but if
+ *      1f were descoped this justification would lose its basis silently.
+ *   2. On the OVERFLOW path the load-bearer is not the lane at all: overflow deliberately
+ *      stays out of it (§9 rule 7). What actually forecloses interleaving there is
+ *      **OpenCode's step model** — no transform can fire during a tool's execution. Worth
+ *      naming because nothing else documents it as load-bearing: if a future path ever made
+ *      a transform reachable during the persist await, overflow's `installStagedQueue` would
+ *      land while execute held a candidate computed from pre-overflow state, and execute's
+ *      install would then overwrite `state.compressSummaries` wholesale — dropping
+ *      overflow's block and double-counting `manageTokenCounter`. That is precisely the
+ *      hazard ML-6 retires.
  */
 
 /**
@@ -619,10 +643,20 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         preReadingDelta,
         postReadingDelta,
         // §9.4's charge answers a LARGER-PREDECESSOR selection — a compression undo that
-        // restores source and therefore grows context. Bind applies forward operations, so
-        // nothing it commits can grow the view; the charge that matters is the one
-        // reconciliation binds when a commit stops surviving (§9.3, `overflowBoundEffects`).
-        // Zero here is a determination, not a deferral.
+        // restores source and therefore grows context. Bind never performs an undo: the
+        // charge that matters is the one reconciliation binds when a commit stops surviving
+        // (§9.3, `overflowBoundEffects`). Zero here is a determination, not a deferral.
+        //
+        // F-18 — the reason above is narrow ON PURPOSE, replacing a false one. This used to
+        // read "bind applies forward operations, so nothing it commits can grow the view."
+        // Forward operations CAN grow the view: `plannedDelta` is explicitly SIGNED (savings
+        // positive, growth negative), a distillation can exceed the output it replaces, and a
+        // growth-heavy queue can raise the projection before ICM re-projects. Forward growth
+        // is not uncharged — it rides, signed, in `postReadingDelta` above. What bind does
+        // not do is SELECT a larger predecessor, which is the only thing §9.4's charge is
+        // about. The distinction matters to whoever implements §15 step 7, because
+        // `conservativeGrowthCharge` is the surface that consumes it and a false invariant
+        // inherited there would be consumed as a licence.
         conservativeGrowthCharge: 0,
         provenRemovalCredit: nonnegativeManagedCredit,
         perIntent: overflowPerIntent,
@@ -649,7 +683,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
 
     // --- (11) fingerprints + the shared commit ----------------------------
     const boundFingerprint = computeBoundFingerprint({
-        sourceGeneration: state.managementActivityGeneration,
+        managementActivityGeneration: state.managementActivityGeneration,
         rawIdentity: computeOrderedPartIdsFingerprint(raw.orderedMessageIds),
         commitBoundary,
         orderedIntentKeys,
@@ -700,7 +734,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     }
 
     return {
-        sourceGeneration: state.managementActivityGeneration,
+        managementActivityGeneration: state.managementActivityGeneration,
         orderedIntentKeys,
         commitBoundary,
         outputRevisions,

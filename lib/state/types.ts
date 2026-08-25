@@ -1177,7 +1177,22 @@ export type QueueCompileResult =
  * placeholder estimate or a frozen `plannedDelta` (F-68).
  */
 export interface BoundCommitCandidate {
-    sourceGeneration: number
+    /**
+     * G-03 — CP-042's PHASE-LIFECYCLE generation, under its own name.
+     *
+     * It was called `sourceGeneration` while being assigned `state.managementActivityGeneration`,
+     * which quietly made lifecycle evidence wear the plan-generation name. CP-038 §5.3 is
+     * explicit that plan generation and `managementActivityGeneration` advance on different
+     * events, are consumed by different code, and that "neither substitutes for the other" —
+     * so a field whose value is one and whose name reads as the other is the substitution the
+     * clause forbids, performed silently.
+     *
+     * What is captured here is real and useful: it dates the candidate to the phase-lifecycle
+     * state it was built from. It is simply not plan identity. TRUE plan identity belongs with
+     * `composedPlan`, which this sub-wave does not build (the CP records the deferral), and it
+     * would need its own advance events rather than a rename of this one.
+     */
+    managementActivityGeneration: number
     orderedIntentKeys: AuthoredMutationKey[]
     commitBoundary: CommitBoundary
     /** Target-bearing: a bare `ToolRevision[]` cannot say which output it changed. */

@@ -210,7 +210,7 @@ describe("stableCanonicalJson", () => {
 // ================================================================
 describe("fingerprints", () => {
     const boundInput = {
-        sourceGeneration: 3,
+        managementActivityGeneration: 3,
         rawIdentity: "raw-1",
         commitBoundary: { kind: "tool-call", messageId: "m1", partId: "p1", callId: "c1" } as CommitBoundary,
         orderedIntentKeys: [],
@@ -228,7 +228,7 @@ describe("fingerprints", () => {
     // These build the same value with genuinely different key orders.
     it("bound fingerprint is stable across a genuinely different key order", () => {
         const a: Record<string, unknown> = {}
-        a.sourceGeneration = boundInput.sourceGeneration
+        a.managementActivityGeneration = boundInput.managementActivityGeneration
         a.rawIdentity = boundInput.rawIdentity
         a.commitBoundary = boundInput.commitBoundary
         a.orderedIntentKeys = boundInput.orderedIntentKeys
@@ -249,7 +249,7 @@ describe("fingerprints", () => {
         b.orderedIntentKeys = boundInput.orderedIntentKeys
         b.commitBoundary = boundInput.commitBoundary
         b.rawIdentity = boundInput.rawIdentity
-        b.sourceGeneration = boundInput.sourceGeneration
+        b.managementActivityGeneration = boundInput.managementActivityGeneration
 
         assert.equal(computeBoundFingerprint(a as any), computeBoundFingerprint(b as any))
     })
@@ -306,10 +306,16 @@ describe("fingerprints", () => {
         const commit = pinnedCommit
         const key = pinnedKey
 
-        it("bound-v1", () => {
+        // v1 → v2: G-03 renamed the payload key `sourceGeneration` →
+        // `managementActivityGeneration`. Canonical serialization sorts by key, so the digest
+        // bytes move — and this vector is what made that visible rather than silent, which is
+        // the whole reason a literal is pinned here instead of calling the implementation
+        // twice. Nothing had been persisted under v1 (`PERSISTED_VERSION` is 3), so no corpus
+        // was invalidated; the tag moved regardless, per the module's own rule.
+        it("bound-v2", () => {
             assert.equal(
                 computeBoundFingerprint({
-                    sourceGeneration: 1,
+                    managementActivityGeneration: 1,
                     rawIdentity: "raw-1",
                     commitBoundary: commit,
                     orderedIntentKeys: [key],
@@ -322,7 +328,7 @@ describe("fingerprints", () => {
                     ordinaryEffects: { d: 1 },
                     overflowEffects: { d: 2 },
                 }),
-                "a02abad2b5a0c08a6412fa2993600e049f0c00d87601f13863d6595e0b067ef7",
+                "1748b2e44cae778a9865b45829c3c360ebbad05e4e26a5e8e0ca360fbf3efdde",
             )
         })
 
@@ -379,7 +385,7 @@ describe("fingerprints", () => {
     it("bound fingerprint changes when any input value changes", () => {
         assert.notEqual(
             computeBoundFingerprint(boundInput),
-            computeBoundFingerprint({ ...boundInput, sourceGeneration: 4 }),
+            computeBoundFingerprint({ ...boundInput, managementActivityGeneration: 4 }),
         )
     })
 

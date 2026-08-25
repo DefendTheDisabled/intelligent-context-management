@@ -30,7 +30,13 @@ import type {
  */
 
 /** Version tags. A tag change is a PERSISTED-FORMAT change, not a local refactor. */
-const BOUND_V1 = "icm-cp038-bound-v1"
+// G-03 — v1 → v2 is a PAYLOAD KEY rename (`sourceGeneration` → `managementActivityGeneration`),
+// and the rule above admits no exception for a rename: the canonical serialization sorts by
+// key, so the digest bytes move. Nothing has ever been persisted under v1 — `PERSISTED_VERSION`
+// is still 3 and the journals are process-local — so no corpus is being invalidated; the tag
+// moves anyway, because a reader cannot tell that from the code and a silent format change is
+// exactly what the tag exists to prevent.
+const BOUND_V2 = "icm-cp038-bound-v2"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
 const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
@@ -150,7 +156,8 @@ function tagged(tag: string, payload: unknown): string {
  * install stale.
  */
 export function computeBoundFingerprint(input: {
-    sourceGeneration: number
+    /** CP-042 phase-lifecycle evidence, named for what it is (G-03) — NOT plan identity. */
+    managementActivityGeneration: number
     rawIdentity: string
     commitBoundary: CommitBoundary
     orderedIntentKeys: readonly AuthoredMutationKey[]
@@ -163,7 +170,7 @@ export function computeBoundFingerprint(input: {
     ordinaryEffects: unknown
     overflowEffects: unknown
 }): string {
-    return tagged(BOUND_V1, input)
+    return tagged(BOUND_V2, input)
 }
 
 /**

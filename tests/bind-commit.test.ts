@@ -494,7 +494,13 @@ describe("§6.1 step 9 — both currencies", () => {
         assert.equal(
             bound.overflowEffects.conservativeGrowthCharge,
             0,
-            "bind commits forward operations; nothing it applies can grow the view",
+            // F-18 — zero because bind never SELECTS a larger predecessor, which is the only
+            // thing §9.4's charge answers. NOT because forward operations cannot grow the
+            // view: `plannedDelta` is signed and a distillation can exceed its original, so
+            // the old wording here ("nothing it applies can grow the view") pinned a false
+            // premise in the suite, where §15 step 7 would have inherited it as settled.
+            // Forward growth is charged — signed, in `postReadingDelta`, asserted above.
+            "bind performs no undo, so §9.4's larger-predecessor charge does not arise",
         )
     })
 
@@ -565,9 +571,14 @@ describe("§6.1 steps 10-11 — validation and fingerprints", () => {
         assert.notEqual(a.boundFingerprint, b.boundFingerprint)
     })
 
-    it("captures the source generation the candidate was built from", () => {
+    it("captures CP-042's phase-lifecycle generation, under its own name (G-03)", () => {
+        // The field carries `managementActivityGeneration` and is now NAMED for it. While it
+        // was called `sourceGeneration`, this same assertion read as though it proved plan
+        // identity was captured; CP-038 §5.3 says the two "neither substitutes for the
+        // other", so the old name made the assertion quietly claim the opposite of the truth.
+        // True plan identity rides with `composedPlan`, which this sub-wave does not build.
         const state = createSessionState()
         const { bound } = bindFrom(state, [compressDraft()])
-        assert.equal(bound.sourceGeneration, state.managementActivityGeneration)
+        assert.equal(bound.managementActivityGeneration, state.managementActivityGeneration)
     })
 })
