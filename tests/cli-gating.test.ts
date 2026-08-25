@@ -465,30 +465,69 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
 // B3 / A3 / D1: reset criteria gate + entry cleanup (§13.5.3)
 // ================================================================
 describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
-    it("B3: rejected when !resetNoticeShown", async () => {
+    /**
+     * CP-036 §3.1 — the REAL entry prerequisites. Before the repair these fixtures set
+     * `resetNoticeShown = true` and nothing else, because the notice latch WAS the gate. That
+     * is R-1: a presentation record used as an authority token, which a restart even restored
+     * as one. The latch now grants nothing (DD-2), so a fixture that wants entry must supply
+     * what actually authorizes it.
+     */
+    function eligibleResetState() {
         const state = createSessionState()
-        state.resetNoticeShown = false
+        state.contextAwareness.activated = true
+        state.capacityManagementOccurred = true
+        return state
+    }
+
+    it("B3 REPAIRED: the notice latch alone grants NOTHING (R-1)", async () => {
+        // The exact shape of R-1: notice shown, but no capacity-conditioned management has
+        // applied. The old handler accepted this. The repaired one names the real reason.
+        const state = createSessionState()
+        state.contextAwareness.activated = true
+        state.resetNoticeShown = true
+        state.capacityManagementOccurred = false
+
         const result = await handleReset(cmdCtx(state, makeConfig()))
+
         assert.equal(result.success, false)
-        assert.match(result.message, /reset criteria not yet met\. Continue with normal management/)
+        assert.match(result.message, /no capacity-conditioned management has applied yet/)
         assert.equal(state.resetActive, false, "no state transition on rejection")
         assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
 
-    it("B3: accepted when resetNoticeShown (E.12 fired)", async () => {
-        const state = createSessionState()
-        state.resetNoticeShown = true
+    it("B3 REPAIRED: accepted on the predicate, with the latch never shown", async () => {
+        // The converse half: eligibility is mechanical, so an agent that already knows the
+        // command may invoke it even if E.12 never fired (§3.4).
+        const state = eligibleResetState()
+        state.resetNoticeShown = false
+
         const result = await handleReset(cmdCtx(state, makeConfig()))
+
         assert.equal(result.success, true)
         assert.equal(state.resetActive, true)
         assert.equal(state.allPromoted, true)
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.phaseReason, "in-session-reset")
+        // §7.3 — the result states the exact residual scope, and no longer claims "all content
+        // eligible" or that protection checks are bypassed (R-7).
+        assert.match(result.message, /tool-name or step protection are now eligible/)
+        assert.doesNotMatch(result.message, /All content eligible|bypasses all protection/)
+    })
+
+    it("reset does not self-activate: `activated` is required and never set (§1.2)", async () => {
+        const state = createSessionState()
+        state.capacityManagementOccurred = true
+        state.contextAwareness.activated = false
+
+        const result = await handleReset(cmdCtx(state, makeConfig()))
+
+        assert.equal(result.success, false)
+        assert.match(result.message, /has not activated in this session/)
+        assert.equal(state.contextAwareness.activated, false, "the handler must not activate")
     })
 
     it("A3: clears + unfreezes the manageable map and promotedCallIds on entry", async () => {
-        const state = createSessionState()
-        state.resetNoticeShown = true
+        const state = eligibleResetState()
         // Simulate an EXISTING (already frozen) management phase — defect 3.
         state.manageableIdMap.set("msg0001-aaaaaa", "toolu_x")
         state.manageableIdMapFrozen = true
@@ -509,8 +548,7 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
     })
 
     it("D1: clears stale phase-local exit state on entry", async () => {
-        const state = createSessionState()
-        state.resetNoticeShown = true
+        const state = eligibleResetState()
         state.stepsSinceManagement = 5
         state.turnBoundaryExit = true
         state.managementActivityGeneration = 8
@@ -536,20 +574,49 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         assert.equal(state.cliManagementOccurredLastStep, false)
     })
 
-    it("clears any pre-reset staged queue and notes the cleared count", async () => {
+    it("DD-5 (R-2 REVERSED): a nonempty queue refuses entry and nothing is destroyed", async () => {
+        // This test previously asserted the DEFECT: entry cleared the agent's staged queue and
+        // reported the loss only after the destructive transition had already happened. Reset
+        // now refuses outright, and the agent keeps the intent it authored.
         const state = stageQueueFixture()
-        state.resetNoticeShown = true
+        state.contextAwareness.activated = true
+        state.capacityManagementOccurred = true
         assert.equal(state.stagedOps.length, 3)
         assert.equal(state.stagedPrimaryTargets.size, 3)
 
         const result = await handleReset(cmdCtx(state, makeConfig()))
 
-        assert.equal(result.success, true)
-        assert.match(result.message, /Cleared 3 pre-reset queued operation\(s\)\./)
-        assert.equal(state.stagedOps.length, 0)
-        assert.equal(state.stagedPrimaryTargets.size, 0)
-        assert.equal(state.resetActive, true)
-        assert.equal(state.phaseReason, "in-session-reset")
+        assert.equal(result.success, false)
+        assert.match(result.message, /the management queue holds 3 staged operation\(s\)/)
+        assert.match(
+            result.message,
+            /Execute it or use icm-cmd queue-clear; reset made no changes\./,
+        )
+
+        // Zero mutation on rejection (§3.3) — the queue survives whole and no transition ran.
+        assert.equal(state.stagedOps.length, 3, "staged work must survive a refused reset")
+        assert.equal(state.stagedPrimaryTargets.size, 3)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.allPromoted, false)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+        assert.notEqual(state.phaseReason, "in-session-reset")
+    })
+
+    it("DD-19: the queue-rejection diagnostic withholds a total it cannot vouch for", async () => {
+        // An INVALID compiled plan carries errors without effects, so there is no authoritative
+        // total. The op count stays truthful and the delta clause is replaced rather than
+        // fabricated — consumers are forbidden from reading stale sums.
+        const state = stageQueueFixture()
+        state.contextAwareness.activated = true
+        state.capacityManagementOccurred = true
+        state.composedPlan = { valid: false, errors: [{ kind: "x" } as any], displaySummaries: [] }
+
+        const result = await handleReset(cmdCtx(state, makeConfig()))
+
+        assert.equal(result.success, false)
+        assert.match(result.message, /3 staged operation\(s\); planned effect not fully estimable/)
+        assert.doesNotMatch(result.message, /planned delta/)
+        assert.equal(state.stagedOps.length, 3)
     })
 
     it("rejected when reset disabled in config", async () => {

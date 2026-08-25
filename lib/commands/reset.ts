@@ -1,18 +1,21 @@
 /**
  * ICM reset CLI command handler.
- * Initiates in-session reset for full context management.
  *
  * CLI command (NOT a registered tool) — requires deliberate, prompt-informed
- * invocation. Anti-eagerness by design (§8.1).
+ * invocation. Anti-eagerness by design.
  *
- * Reset leverages existing v2 mechanisms:
- *   - allPromoted: bypasses all protection checks
- *   - Hard floor suspended via resetActive flag
- *   - Turn protection bypassed during reset
- *   - Management phase with phaseReason "in-session-reset"
+ * Reset opens ONE management phase for a deep re-curation of the whole context. Its residual
+ * scope is exactly three things (CP-036 §5.2, DD-6), and every broader claim this file used to
+ * make was false (R-7):
+ *   - protected-TOOL-NAME checks lift for existing outputs;
+ *   - step protection is bypassed, so recently produced outputs become eligible;
+ *   - the per-cycle retention floor is suspended.
+ * Everything else stays exactly as configured. Output-level file-path guards still protect
+ * output bodies, system/SAMS/synthetic exclusions still apply, and already-removed bodies do
+ * not return. Reset resurrects nothing and deletes no raw session record.
  *
- * Gated access (§13.5.1): agents learn about reset ONLY through one-shot
- * notice E.12, injected when trigger criteria are met.
+ * Entry is gated by the shared predicate in `state/reset-eligibility.ts` — never by whether
+ * the E.12 notice was shown. That latch is presentation state with no authority role (DD-2).
  */
 
 import type { SessionState, WithParts } from "../state"
@@ -21,7 +24,13 @@ import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers called from IPC server (F46).
 // Feedback via IPC JSON response + hook injection on next step.
 import type { CommandResult } from "./types"
-import { clearStagedOps } from "../state/staged-queue"
+import {
+    evaluateResetEligibility,
+    resolveManagementCapabilities,
+    resolveQueueDiagnostic,
+    type ResetIneligibilityCode,
+} from "../state/reset-eligibility"
+import { markPersistPending } from "../state/persistence"
 
 export interface ResetContext {
     client: any
@@ -32,63 +41,100 @@ export interface ResetContext {
     messages: WithParts[]
 }
 
+/**
+ * §7.3 — one message per reason code. `queue-not-empty` is built separately because it
+ * carries the tri-state diagnostic.
+ */
+const E13_MESSAGES: Record<Exclude<ResetIneligibilityCode, "queue-not-empty">, string> = {
+    "reset-disabled": "In-session reset is disabled in the current configuration.",
+    "context-awareness-disabled":
+        "icm-cmd reset unavailable: context awareness is disabled, so reset's phase machinery is unavailable.",
+    "not-activated":
+        "icm-cmd reset unavailable: ICM has not activated in this session. Reset does not self-activate.",
+    "capacity-management-required":
+        "icm-cmd reset unavailable: no capacity-conditioned management has applied yet in this session.",
+    "already-active": "icm-cmd reset unavailable: reset already active.",
+    "cooldown-pending":
+        "icm-cmd reset unavailable: a phase transition is pending. Let it close before retrying.",
+    "no-usable-management-path":
+        "icm-cmd reset unavailable: no management tool plus execute-management path is usable under the effective config and permissions.",
+}
+
 export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     const { state, config, logger } = ctx
 
-    // === VALIDATION (§13.5.3, E.13) ===
+    // === ELIGIBILITY (§3.3) ===
+    //
+    // ONE predicate, shared with the E.12 notice, so the two cannot disagree. Any ineligible
+    // result returns below WITHOUT MUTATING ANYTHING — queue, maps, promotions, phase state,
+    // reset fields, baselines, counters, or persistence dirtiness. That total-non-mutation
+    // property is why the checks all happen here, before the transition begins.
+    const capabilities = resolveManagementCapabilities(state, config)
+    const eligibility = evaluateResetEligibility(state, config, capabilities)
 
-    // Already in reset
-    if (state.resetActive) {
-        const message = "icm-cmd reset unavailable: reset already active."
-        logger.info("reset rejected — already active")
+    if (!eligibility.eligible) {
+        if (eligibility.code === "queue-not-empty") {
+            // DD-5 — reset NEVER discards staged work. Entry used to clear the queue and
+            // report the loss only AFTER the destructive transition (R-2); now a nonempty
+            // queue is a hard rejection and the agent keeps its authored intent.
+            //
+            // DD-19 tri-state: the op count is always truthful; the planned delta renders only
+            // when the queue representation provides an authoritative total. An invalid
+            // compiled plan carries errors without effects, so no total is fabricated.
+            // `operation(s)` is rendered LITERALLY, per §7.3's exact string. An earlier draft
+            // pluralized it; that is nicer prose but it is a change to agent-facing contract
+            // text, which §13.1 snapshot-pins. Improving it is a CP revision to propose, not a
+            // deviation to make silently.
+            const ops = eligibility.queueOpCount ?? 0
+            const message =
+                eligibility.queuePlannedDelta !== undefined
+                    ? `icm-cmd reset unavailable: the management queue holds ${ops} staged operation(s) (planned delta ~${eligibility.queuePlannedDelta}). Execute it or use icm-cmd queue-clear; reset made no changes.`
+                    : `icm-cmd reset unavailable: the management queue holds ${ops} staged operation(s); planned effect not fully estimable. Execute it or use icm-cmd queue-clear; reset made no changes.`
+            logger.info("reset rejected — staged queue not empty", {
+                opCount: ops,
+                plannedDelta: eligibility.queuePlannedDelta ?? null,
+            })
+            return { success: false, message }
+        }
+        const message = E13_MESSAGES[eligibility.code]
+        logger.info("reset rejected", { code: eligibility.code })
         return { success: false, message }
     }
 
-    // Reset disabled in config
-    if (!config.contextAwareness.reset.enabled) {
-        const message = "In-session reset is disabled in the current configuration."
-        logger.info("reset rejected — disabled in config")
-        return { success: false, message }
-    }
+    // === STATE TRANSITION (§5.1) ===
+    // The predicate has already guaranteed the queue is empty, so nothing below can destroy
+    // agent-authored work. `handleReset` runs inside the caller's exclusive mutation lane
+    // (`ipc-server.ts` routes it through `runLocalMutation`), which is what preserves the
+    // atomicity this transition assumes.
 
-    // B3 (§13.5.3, E.13): criteria gate. resetNoticeShown is the single source of truth —
-    // it is set only when the E.12 notice fired (criteria met, §13.5.2). There is NO
-    // user-directed bypass: the handler enforces criteria for ALL invocations. This gate
-    // also guarantees the agent saw the E.12 state-persistence MUST before any reset proceeds.
-    if (!state.resetNoticeShown) {
-        const message =
-            "icm-cmd reset unavailable: reset criteria not yet met. Continue with normal management."
-        logger.info("reset rejected — criteria not met (resetNoticeShown false)")
-        return { success: false, message }
-    }
-
-    // Invariant: a reset should not be initiated mid-cooldown — the prior injection should
-    // have consumed cooldownPending. Surface a violation rather than silently overriding.
-    if (state.cooldownPending) {
-        logger.warn("INVARIANT: cooldownPending true at reset command time", {
-            cooldownPending: state.cooldownPending,
+    // §5.1 item 1 — cycle-credit settlement. Retargeting an ACTIVE ordinary phase that already
+    // applied a queue would otherwise silently destroy that phase's earned credit: the
+    // increment normally happens only at normal cooldown, which retargeting skips. A fresh
+    // WORK/assessment entry, or an active phase with no successful apply, settles nothing.
+    if (state.contextAwareness.managementPhaseActive && state.phaseHadManagementTool) {
+        state.contextAwareness.managementCycleCount++
+        markPersistPending(state, "reset-entry-cycle-settlement")
+        logger.info("Reset settled one earned cycle credit before retargeting", {
+            managementCycleCount: state.contextAwareness.managementCycleCount,
         })
     }
 
-    // === STATE TRANSITION (§13.5.3) ===
-
-    // A3: rebuild the frozen manageable map under all-promote. Clearing the frozen flag
-    // forces buildManageableIdMap to re-run on the next injection with allPromoted active,
-    // so formerly-protected items enter the list. The manage.toolIds skip stays intact, so
-    // managed/auto-removed content is correctly excluded (P4).
+    // §5.1 item 2 — rebuild the frozen manageable map under all-promote. Clearing the frozen
+    // flag forces buildManageableIdMap to re-run on the next injection with allPromoted
+    // active, so formerly-protected items enter the list. The manage.toolIds skip stays
+    // intact, so managed/auto-removed content is correctly excluded.
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
     state.promotedCallIds.clear()
 
-    // Step 1: allPromoted — bypasses protected-tool + step-protection checks for EXISTING
-    // content (does NOT resurrect managed content or auto-removals; file-path safeguards stay — P4)
+    // allPromoted lifts protected-TOOL-NAME and step-protection checks for EXISTING content.
+    // It does not resurrect managed content or auto-removals, and file-path safeguards stay.
     state.allPromoted = true
-
-    // Step 2: resetActive — gates reset-specific behavior (and hard-floor suspension)
+    // resetActive gates reset-specific behaviour (hard-floor suspension, step bypass).
     state.resetActive = true
 
-    // D1: reset phase-local exit/management state so stale values from a prior management
-    // phase cannot cause premature closure during reset review/planning (defect 4).
+    // §5.1 item 3 — clear phase-local exit/management staleness so stale values from a prior
+    // management phase cannot cause premature closure during reset review/planning (D1).
     state.stepsSinceManagement = 0
     state.managementActivityGeneration = 0
     state.turnBoundaryExit = false
@@ -102,42 +148,45 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.entryListOverflow = ""
     state.cliManagementOccurredLastStep = false
 
-    const clearedQueue = state.stagedOps.length
-    const clearedPlanned = state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0)
-    clearStagedOps(state)
-    if (clearedQueue > 0) {
-        logger.info("Reset cleared pre-reset staged queue", { clearedQueue, clearedPlanned })
-    }
+    // §5.1 item 4 / DD-18 — PRESERVE the held sticky baseline, its validation flag, and the
+    // paired `overflowReasoningCarry`. Entry used to clear all three here; that is superseded.
+    //
+    // Between entry and the first apply NOTHING has transformed, so the held pair is still
+    // accurate. Clearing it early exposes stale-high counts (the over-management cascade
+    // `post-management-baseline.ts` documents) and orphans the reasoning carry. Cancellation
+    // therefore returns the untouched triple to ordinary management.
+    //
+    // CARRY-TRANSFER RULE (supersede, never zero): at the first successful reset apply the
+    // baseline and its validation flag are SUPERSEDED by fresh arming, while
+    // `overflowReasoningCarry` is carried through untouched. `armPostManagementBaseline` reads
+    // the live carry into the new baseline, and that field is the ONLY provenance for R_prev;
+    // the overflow projection base is `lastTokenCount + overflowReasoningCarry`, so zeroing it
+    // would UNDER-project the next request — the one error direction the transport floor
+    // cannot absorb. ICM's "every baseline-null path clears the carry" invariant is untouched,
+    // because supersession never nulls the baseline.
 
-    // CP-ICM-sticky-baseline-accounting (MED-3): clear any PRE-EXISTING baseline at reset
-    // INITIATION (a stale hold from prior management must not survive into the reset). NOT
-    // cleared at reset completion — that would erase the reset op's own fresh post-op baseline.
-    state.contextAwareness.postManagementBaseline = null
-    state.postManagementBaselineNeedsValidation = false // uniform with resetOnCompaction (clears both)
-    // CP-ICM-reasoning-token-overflow-accounting (M3): clear the paired carry alongside the nulled
-    // baseline, else the live carry orphans and leaks into the next projection as phantom reasoning.
-    state.contextAwareness.overflowReasoningCarry = 0
-
-    // Step 3: Close assessment if active
+    // §5.1 item 5 — close an active assessment without emitting a false assessment-complete
+    // notice.
     if (state.assessmentCheckpointActive) {
         state.assessmentCheckpointActive = false
         state.assessmentStepCounter = 0
         state.assessmentCompletePending = false
     }
 
-    // Step 4: Enter management phase. No self-activation — reset is reachable only after
-    // resetNoticeShown, which requires prior ICM activation (B2/B3 verified foundation).
+    // §5.1 item 6 — enter/retarget management. No self-activation: `activated` is a
+    // prerequisite the predicate enforces, and nothing here sets it.
     state.contextAwareness.managementPhaseActive = true
     state.phaseReason = "in-session-reset"
-
-    // Step 5: Capture managementEntryTokenCount (for relative hard floor — suspended during reset)
     state.managementEntryTokenCount = state.contextAwareness.lastTokenCount ?? 0
 
-    // CP-ICM-cache-injection-gating (audit M2): reset typically starts INSIDE an already-active
-    // management phase, so managementPhaseEntryThisStep is false next transform and the status
-    // line would not accompany the reset manageable-items list. Flag the status as due so the
-    // phase-transition + list-refresh event carries status. Independent of the sunset-reset flag.
+    // Reset typically starts INSIDE an already-active management phase, so
+    // managementPhaseEntryThisStep is false next transform and the status line would not
+    // accompany the reset manageable-items list. Flag the status as due so the phase-transition
+    // + list-refresh event carries status.
     state.managementStatusDueThisStep = true
+
+    // §5.1 item 8 — touch nothing else: `activated`, evidence, latch, `resetCount`,
+    // accumulation state, and the journals/floor/high-water are all unchanged at entry.
 
     logger.info("In-session reset initiated", {
         phaseReason: state.phaseReason,
@@ -145,8 +194,9 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         resetCount: state.resetCount,
     })
 
+    // §7.3 — states the exact residual scope. No "all content eligible", no "bypasses all
+    // protection checks", and no after-the-fact cleared-queue count (nothing is cleared).
     const message =
-        "In-session reset initiated. All content eligible for management. Hard floor suspended. Review context, plan management in batches, execute in close sequence." +
-        (clearedQueue > 0 ? ` Cleared ${clearedQueue} pre-reset queued operation(s).` : "")
+        "In-session reset initiated. Outputs under tool-name or step protection are now eligible; the retention floor is suspended; all other rules unchanged. Review your context and plan before staging; `execute-management` applies the queue."
     return { success: true, message }
 }

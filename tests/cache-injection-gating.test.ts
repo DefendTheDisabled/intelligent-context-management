@@ -2000,7 +2000,9 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
 
     it("M2: icm-cmd reset → next transform injects status AND the reset manageable-items list", async () => {
         const state = midPhaseState()
-        state.resetNoticeShown = true // reset criteria met (E.12 fired earlier)
+        // CP-036 §3.1 — entry is authorized by the shared predicate, not by the notice latch
+        // (R-1/DD-2). The real prerequisite is capacity-conditioned management having applied.
+        state.capacityManagementOccurred = true
         state.contextAwareness.lastTokenCountProvenance = "derived"
         const retainedCount = state.contextAwareness.lastTokenCount
 
