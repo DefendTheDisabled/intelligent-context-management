@@ -177,6 +177,20 @@ const plugin: Plugin = (async (ctx) => {
             output.env.ICM_RUNTIME = runtimePath
             output.env.ICM_CLI = cliPath
 
+            // CP-038 §2.6 QF-2 / §3.7 — the invoker-boundary fence. `input.callID` is the
+            // Bash tool-call ID that invoked this shell: OpenCode's Shell tool passes
+            // `callID: ctx.callID` into the `shell.env` trigger, so ICM can hand the CLI a
+            // name for its own invoking call and later prove that call still exists.
+            //
+            // Set only when present. The hook's own type marks `callID` optional, and an
+            // absent value must stay absent rather than become an empty string that would
+            // resolve to nothing while LOOKING like a boundary. The IPC server owns the
+            // refusal, so a host that does not supply one fails authority-changing commands
+            // there — with one truthful message — rather than being silently unfenced here.
+            if (input.callID) {
+                output.env.ICM_CALL_ID = input.callID
+            }
+
             const existingPath = output.env.PATH ?? process.env.PATH ?? ""
             output.env.PATH = shimDir + delimiter + existingPath
         },

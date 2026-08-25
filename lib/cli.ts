@@ -57,6 +57,18 @@ async function main(): Promise<void> {
     const ipcToken = requireEnv("ICM_IPC_TOKEN")
     const sessionId = requireEnv("ICM_SESSION_ID")
 
+    // CP-038 §2.6 QF-2 — forward the invoking Bash tool-call ID so the server can validate
+    // the invoker boundary against raw storage before mutating anything.
+    //
+    // Read, never required. `requireEnv` would fail HERE with the generic "ICM CLI
+    // unavailable in this session", which is the wrong error for two of the five commands:
+    // `context-status` is a pure read and is deliberately unfenced (§5.1 gating "none"), and
+    // an authority command missing its boundary deserves the server's specific refusal
+    // rather than a client-side message that names no cause. Single-homing the decision on
+    // the server also keeps the client from having to know which commands are authority
+    // changing.
+    const invokerCallId = process.env.ICM_CALL_ID
+
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5_000)
 
@@ -71,6 +83,7 @@ async function main(): Promise<void> {
                 command,
                 args: commandArgs,
                 sessionId,
+                ...(invokerCallId ? { invokerCallId } : {}),
             }),
             signal: controller.signal,
         })

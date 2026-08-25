@@ -86,19 +86,26 @@ import {
  * fingerprint.
  *
  * F-8 — TWO QUALIFICATIONS on "the state cannot move underneath it", because the sentence
- * above is the whole basis for omitting ML-6 and, stated flat, it is not yet earned:
+ * above is the whole basis for omitting ML-6 and, stated flat, it would not be earned:
  *
- *   1. It holds *once every mutator routes through the lane*. Today `execute.ts` is the only
- *      `runExclusive` caller; `promote`, `queue-clear` and `reset` are NOT lane-routed —
- *      that is unlanded item **1f**, and 1f is therefore a hard precondition for this
- *      decision rather than an unrelated increment. DD-61's own discriminating interleaving
- *      (one assistant message carrying `execute-management` *and*
- *      `Bash("icm-cmd promote …")`) is still open in production; it is closed in the test
- *      only because the fixture voluntarily wraps its promote in `runLocalMutation`, i.e.
- *      supplies the discipline the production caller does not yet have. Not currently
- *      harmful — in-place install means a mid-window promote is not erased anyway, and
- *      promotion grants are process-local under QF-3, so nothing diverges on disk — but if
- *      1f were descoped this justification would lose its basis silently.
+ *   1. It holds *once every mutator routes through the lane*. **That precondition is
+ *      DISCHARGED — item 1f landed it.** `lib/ipc-server.ts` now runs every authority
+ *      command — `init-management`, `promote`, `reset`, `queue-clear` — inside
+ *      `runLocalMutation`, joining `execute.ts`'s `runDurableMutation`. DD-61's own
+ *      discriminating interleaving (one assistant message carrying `execute-management`
+ *      *and* `Bash("icm-cmd promote …")`) is therefore closed in PRODUCTION, not only in a
+ *      fixture that volunteered the discipline. `context-status` is outside the lane
+ *      because it mutates nothing.
+ *
+ *      **The residual, named so this is not read as universal:** `/icm sweep`
+ *      (`commands/sweep.ts`, reached from `command.execute.before`) still mutates and
+ *      persists outside the lane. Its durable-candidate conversion is §4.14's, not this
+ *      wave's, and its mutation region interleaves notification `await`s, so where the lane
+ *      boundary belongs there is a real question rather than a wrap. Whether a user slash
+ *      command can even fire while a tool executes is UNVERIFIED here — deliberately not
+ *      asserted in either direction, because the honest scope of the discharge is "every
+ *      mutator ICM itself invokes on the CLI/tool paths", and sweep is the one that falls
+ *      outside it.
  *   2. On the OVERFLOW path the load-bearer is not the lane at all: overflow deliberately
  *      stays out of it (§9 rule 7). What actually forecloses interleaving there is
  *      **OpenCode's step model** — no transform can fire during a tool's execution. Worth

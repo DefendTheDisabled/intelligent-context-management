@@ -8,6 +8,8 @@ import { handleQueueClear } from "./commands/queue-clear"
 import { handleReset } from "./commands/reset"
 import { handleContextStatus } from "./commands/context-status"
 import { ICM_CLI_COMMANDS, type CommandResult } from "./commands/types"
+import { resolveInvokerBoundary } from "./state/invoker-boundary"
+import { runLocalMutation } from "./state/mutation-lane"
 
 const MAX_PAYLOAD_BYTES = 8 * 1024
 const HOSTNAME = "127.0.0.1"
@@ -44,7 +46,22 @@ interface IpcPayload {
     command: string
     args: string[]
     sessionId: string
+    /** CP-038 §2.6 QF-2 — the Bash tool-call ID that invoked the CLI, when the host supplied one. */
+    invokerCallId?: string
 }
+
+/**
+ * CP-038 §2.6 QF-2 — the commands that change ICM authority and therefore carry an invoker
+ * boundary. `context-status` is deliberately absent: it is a pure read whose §5.1 gating is
+ * "none", available even before activation, so fencing it would convert a read that cannot
+ * move state into one more thing that can fail.
+ */
+const AUTHORITY_COMMANDS: ReadonlySet<string> = new Set([
+    "init-management",
+    "promote",
+    "reset",
+    "queue-clear",
+])
 
 function jsonResponse(result: CommandResult, status: number): Response {
     return new Response(JSON.stringify(result), {
@@ -64,7 +81,8 @@ function isValidPayload(value: unknown): value is IpcPayload {
         typeof payload.command === "string" &&
         typeof payload.sessionId === "string" &&
         Array.isArray(payload.args) &&
-        payload.args.every((arg) => typeof arg === "string")
+        payload.args.every((arg) => typeof arg === "string") &&
+        (payload.invokerCallId === undefined || typeof payload.invokerCallId === "string")
     )
 }
 
@@ -150,57 +168,135 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                 })
                 const messages = (messagesResponse.data || messagesResponse) as WithParts[]
 
-        // SCOPE NOTE (CP-038 §2.14 / §4.4-4.5) — these authority-changing handlers are NOT
-        // yet routed through the per-session mutation lane, and this is deliberately
-        // recorded rather than left to inference.
-        //
-        // `execute-management` already runs inside the exclusive critical section
-        // (`tools/execute.ts`), but `promote` / `queue-clear` / `reset` still mutate live
-        // state directly off this path. That is precisely the interleaving reproduced in
-        // `tests/mutation-lane.test.ts`: a promote landing inside another mutation's persist
-        // window can be erased by a whole-object reference swap AFTER the agent was told it
-        // succeeded. Today the window is narrow because those mutations are synchronous, but
-        // it widens as soon as persist-before-install lands for the queue path.
-        //
-        // Lane-routing these handlers belongs with the `ICM_CALL_ID` invoker-boundary fence
-        // (QF-2), which is the same edit to the same call sites — splitting them would touch
-        // each handler twice. Until that lands, treat this dispatch as unrouted.
-        let result: CommandResult
-        if (payload.command === "init-management") {
-                    result = await handleInitManagement({
-                        client,
-                        state,
-                        config,
-                        logger: slog,
-                        sessionId: payload.sessionId,
-                        messages,
+                // === CP-038 §2.6 QF-2 / §3.7 — the invoker-boundary fence ===
+                //
+                // An authority-changing command must prove the Bash tool call that invoked
+                // it still exists in raw storage BEFORE anything mutates. The proof is the
+                // callID ICM handed this shell through `shell.env`, resolved against the
+                // messages just fetched.
+                //
+                // Fail-closed is the specified disposition, and the cost of getting the
+                // direction wrong is asymmetric: an unfenced grant survives cleanup that
+                // removed the command authorizing it, leaving authority nobody asked for
+                // and QF-4 no boundary to reconcile against. A refused command changes
+                // nothing and says so.
+                //
+                // The two refusal causes are reported separately on purpose. "No callID at
+                // all" means the host never delivered one — a build/integration fact that
+                // would otherwise present as every ICM CLI authority command mysteriously
+                // failing; "unresolvable" means a boundary that was there and is not. §3.7
+                // makes the live env→CLI→IPC→raw-storage match a build-time gate, and these
+                // two messages are what that gate reads.
+                const isAuthorityCommand = AUTHORITY_COMMANDS.has(payload.command)
+                if (isAuthorityCommand) {
+                    if (!payload.invokerCallId) {
+                        slog.warn("ICM CLI authority command refused — no invoker call ID", {
+                            command: payload.command,
+                        })
+                        return reject(
+                            `icm-cmd ${payload.command} was not authorized: ICM received no invoking shell tool-call ID, so it cannot confirm which call authored this command. Nothing was changed.`,
+                        )
+                    }
+                    const boundary = resolveInvokerBoundary(messages, payload.invokerCallId)
+                    if (!boundary) {
+                        slog.warn("ICM CLI authority command refused — invoker boundary unresolved", {
+                            command: payload.command,
+                            invokerCallId: payload.invokerCallId,
+                        })
+                        return reject(
+                            `icm-cmd ${payload.command} was not authorized: ICM could not confirm the invoking shell tool call in this session's messages. Nothing was changed.`,
+                        )
+                    }
+                    // F-5's observability lesson applied to this fence: a resolution that
+                    // NEVER succeeds in production is indistinguishable from one that always
+                    // does unless the success is observable. Every fixture supplies a
+                    // resolvable boundary, so only a field reading separates the two worlds.
+                    slog.debug("Invoker boundary resolved", {
+                        command: payload.command,
+                        messageId: boundary.messageId,
+                        partId: boundary.partId,
+                        callId: boundary.callId,
                     })
-                } else if (payload.command === "promote") {
-                    result = await handlePromote({
-                        client,
-                        state,
-                        config,
-                        logger: slog,
-                        sessionId: payload.sessionId,
-                        messages,
-                        args: payload.args,
-                    })
-                } else if (payload.command === "reset") {
-                    result = await handleReset({
-                        client,
-                        state,
-                        config,
-                        logger: slog,
-                        sessionId: payload.sessionId,
-                        messages,
-                    })
-                } else if (payload.command === "queue-clear") {
-                    result = handleQueueClear(state, payload.args, slog)
-                } else if (payload.command === "context-status") {
-                    result = handleContextStatus({ state, config })
-                } else {
-                    return reject(`Unknown ICM CLI command: ${payload.command}`)
                 }
+
+                const dispatch = async (): Promise<CommandResult> => {
+                    if (payload.command === "init-management") {
+                        return await handleInitManagement({
+                            client,
+                            state,
+                            config,
+                            logger: slog,
+                            sessionId: payload.sessionId,
+                            messages,
+                        })
+                    }
+                    if (payload.command === "promote") {
+                        return await handlePromote({
+                            client,
+                            state,
+                            config,
+                            logger: slog,
+                            sessionId: payload.sessionId,
+                            messages,
+                            args: payload.args,
+                        })
+                    }
+                    if (payload.command === "reset") {
+                        return await handleReset({
+                            client,
+                            state,
+                            config,
+                            logger: slog,
+                            sessionId: payload.sessionId,
+                            messages,
+                        })
+                    }
+                    if (payload.command === "queue-clear") {
+                        return handleQueueClear(state, payload.args, slog)
+                    }
+                    if (payload.command === "context-status") {
+                        return handleContextStatus({ state, config })
+                    }
+                    return { success: false, message: `Unknown ICM CLI command: ${payload.command}` }
+                }
+
+                // CP-038 §2.14 / §4.12 — authority mutations run in the session's exclusive
+                // critical section (1f). Before this, `execute-management` was the lane's
+                // ONLY caller, so DD-61's discriminating interleaving — one assistant message
+                // carrying `execute-management` AND `Bash("icm-cmd promote …")` — was closed
+                // in `tests/mutation-lane.test.ts` only because the fixture voluntarily
+                // wrapped its promote, i.e. supplied a discipline production did not have.
+                // It is now the production path's.
+                //
+                // `runLocalMutation` (ML-2), not `runDurableMutation`: QF-3 makes promotion
+                // grants, reset/all-promoted grants and queue-clear state PROCESS-LOCAL, so
+                // there is no sidecar candidate to persist first. QF-3's own words — "this
+                // does not mean those mutations bypass serialization: they use the local
+                // lane; only their sidecar persistence is omitted."
+                //
+                // `init-management` is here too, and its inclusion is deliberate beyond the
+                // three the scope note named. It persists (`saveSessionState` after the
+                // transition), so it is a mutator by any reading, and `bind.ts`'s F-8
+                // justification rests on "every mutator routes through the lane" — a premise
+                // that would still have been false with init outside. Today it cannot in
+                // fact collide with a bind, because it refuses when `managementPhaseActive`
+                // is true and `execute-management` requires that flag; but that is an
+                // EMERGENT guarantee resting on two unrelated checks agreeing, which is the
+                // class of unstated premise this wave has repeatedly had to go back and fix.
+                // One lane call makes it structural.
+                //
+                // What init does NOT get here is §4.12's candidate-first durability: its
+                // `InitControlRecord` persist-before-live-swap, and the record itself, are
+                // the control-durability increment's (§15 step 7). Its ordering remains
+                // install-then-persist-with-re-arm, unchanged by 1f. Stated so the lane call
+                // is not misread as having delivered ML-3 for this path.
+                //
+                // `context-status` is excluded because it mutates nothing; taking the lane
+                // for a read would let an in-flight mutation block a status the agent is
+                // entitled to at any time (§5.1 gating: "none").
+                const result = isAuthorityCommand
+                    ? await runLocalMutation(payload.sessionId, dispatch)
+                    : await dispatch()
 
                 return jsonResponse(result, result.success ? 200 : 400)
             } catch (error) {
