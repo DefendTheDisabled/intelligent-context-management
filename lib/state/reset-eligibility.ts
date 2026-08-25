@@ -1,0 +1,187 @@
+import type { PluginConfig } from "../config"
+import type { SessionState } from "./types"
+import { stagedTotals } from "./staged-queue"
+
+/**
+ * CP-036 §3 — the ONE reset-eligibility definition, shared by the E.12 notice and the
+ * `icm-cmd reset` handler.
+ *
+ * WHY THIS MODULE EXISTS. R-1: today the handler's only criteria check is
+ * `if (!state.resetNoticeShown)` (`commands/reset.ts:58`) — a PRESENTATION record used as an
+ * authority token, which a restart even restores as one. The notice and the handler are two
+ * separate conditions that can disagree, and drift between them is the defect class. A single
+ * side-effect-free predicate is the only non-drifting form (DD-1); the latch becomes
+ * presentation state with no authority role (DD-2).
+ *
+ * PURITY IS LOAD-BEARING, not stylistic. §3.3 requires that an ineligible invocation mutate
+ * NOTHING — queue, maps, promotions, phase state, reset fields, baselines, counters,
+ * persistence dirtiness. A predicate that touched state could not be called by the notice
+ * path, which runs on every qualifying transform.
+ */
+
+export type ResetIneligibilityCode =
+    | "reset-disabled"
+    | "context-awareness-disabled"
+    | "not-activated"
+    | "capacity-management-required"
+    | "already-active"
+    | "cooldown-pending"
+    | "queue-not-empty"
+    | "no-usable-management-path"
+
+export type ResetEligibility =
+    | { eligible: true }
+    | {
+          eligible: false
+          code: ResetIneligibilityCode
+          /** Always truthful when `code === "queue-not-empty"` (§3.3). */
+          queueOpCount?: number
+          /** Rendered ONLY when the queue representation provides an authoritative total. */
+          queuePlannedDelta?: number
+      }
+
+/**
+ * The effective stage+execute capability view (§3.1, change 20).
+ *
+ * THREE SITES computed this independently before extraction, which is exactly the drift the
+ * shared resolver closes:
+ *   - `index.ts:199-229`  — tool REGISTRATION, config-only
+ *   - `inject.ts:838-848` — injection's manageable-list gating, config + per-agent host deny
+ *   - `hooks.ts:1270-1272` — conditional prompt rendering, config + per-agent host deny
+ */
+export interface ManagementCapabilities {
+    prune: boolean
+    distill: boolean
+    compress: boolean
+    /** At least one staging tool can stage under the effective view. */
+    anyStageTool: boolean
+    /** `execute-management` is registered AND not host-denied for this agent. */
+    execute: boolean
+    /** §3.1's `hasUsableManagementAndExecutePath`: something can stage AND be executed. */
+    hasUsableManagementAndExecutePath: boolean
+}
+
+/**
+ * Resolve the effective capability view for THIS session's agent.
+ *
+ * The `execute` term carries a real asymmetry that must not be smoothed away. ICM registers
+ * `execute-management` at plugin init when ANY of the three staging tools is config-enabled
+ * (`index.ts:226-229`) — registration happens before any agent exists, so it cannot consult
+ * per-agent host permissions. Host deny is therefore applied HERE, at runtime, against the
+ * resolved agent. Modelling `execute` as "registered && not host-denied" is what makes the
+ * predicate true of the system rather than of the config file.
+ */
+export function resolveManagementCapabilities(
+    state: SessionState,
+    config: PluginConfig,
+): ManagementCapabilities {
+    const agentPerms = state.agentName
+        ? config.hostPermissions.agentToolPermissions.get(state.agentName)
+        : undefined
+    const hostDenies = (toolName: string): boolean => agentPerms?.deny?.includes(toolName) ?? false
+
+    const prune = config.tools.prune.permission !== "deny" && !hostDenies("prune")
+    const distill = config.tools.distill.permission !== "deny" && !hostDenies("extract-distill")
+    const compress = config.tools.compress.permission !== "deny" && !hostDenies("compress")
+    const anyStageTool = prune || distill || compress
+
+    // Registration is config-only and disregards host deny (see the doc comment above).
+    const executeRegistered =
+        config.tools.prune.permission !== "deny" ||
+        config.tools.distill.permission !== "deny" ||
+        config.tools.compress.permission !== "deny"
+    const execute = executeRegistered && !hostDenies("execute-management")
+
+    return {
+        prune,
+        distill,
+        compress,
+        anyStageTool,
+        execute,
+        hasUsableManagementAndExecutePath: anyStageTool && execute,
+    }
+}
+
+/**
+ * §3.3 / DD-19 — the tri-state queue diagnostic.
+ *
+ * The op count is always truthful: it comes from the staged intents themselves. The planned
+ * delta is reported ONLY when the queue representation provides an authoritative total. An
+ * INVALID compiled plan deliberately carries errors without effects (`QueueCompileResult`'s
+ * `{valid:false}` variant), and consumers are forbidden from reading stale sums — so the delta
+ * is WITHHELD rather than fabricated, and E.13 renders its "not fully estimable" variant.
+ */
+export function resolveQueueDiagnostic(state: SessionState): {
+    opCount: number
+    plannedDelta?: number
+} {
+    const totals = stagedTotals(state)
+    const planAuthoritative = state.composedPlan?.valid === true
+    return planAuthoritative
+        ? { opCount: totals.opCount, plannedDelta: totals.plannedTotal }
+        : { opCount: totals.opCount }
+}
+
+/**
+ * The pure predicate (§3.1). Reads live state plus the resolved capability view; mutates
+ * nothing. Contains no `resetNoticeShown`, cycle count, token target, or plateau inference —
+ * eligibility is a mechanical prerequisite, never a claim about the context's quality (DD-4).
+ *
+ * REASON PRECEDENCE (§3.2) is the §3.1 listing order and is test-pinned so the handler's E.13
+ * message and the notice's diagnostics cannot disagree:
+ *   disabled → awareness-disabled → not-activated → evidence-absent → already-active →
+ *   cooldown → queue-nonempty → no-path
+ *
+ * Note this REORDERS today's handler, which returns `already-active` first
+ * (`commands/reset.ts:41`). The new order reports the more fundamental cause: a reset invoked
+ * while disabled reports "disabled", not "already active". Deliberate, and pinned.
+ *
+ * Under CP-038 the QF-2 `ICM_CALL_ID` invoker fence runs BEFORE this predicate — transport-
+ * layer authentication, layered rather than merged; the predicate is unchanged by it.
+ */
+export function evaluateResetEligibility(
+    state: SessionState,
+    config: PluginConfig,
+    capabilities: ManagementCapabilities,
+): ResetEligibility {
+    if (!config.contextAwareness.reset.enabled) {
+        return { eligible: false, code: "reset-disabled" }
+    }
+    if (!config.contextAwareness.enabled) {
+        return { eligible: false, code: "context-awareness-disabled" }
+    }
+    // Reset does NOT self-activate (§1.2). `activated` becomes an explicit prerequisite here,
+    // and this module never sets it — the "Y (stronger)" preservation row.
+    if (!state.contextAwareness.activated) {
+        return { eligible: false, code: "not-activated" }
+    }
+    // §4 semantics: at least one nonempty management queue has successfully applied in this
+    // session under capacity conditions. A weak anti-first-action prerequisite (DD-4).
+    if (!state.capacityManagementOccurred) {
+        return { eligible: false, code: "capacity-management-required" }
+    }
+    if (state.resetActive) {
+        return { eligible: false, code: "already-active" }
+    }
+    if (state.cooldownPending) {
+        return { eligible: false, code: "cooldown-pending" }
+    }
+    if (state.stagedOps.length > 0) {
+        // DD-5: reset NEVER discards staged work. The diagnostic tells the agent its real
+        // options; entry is refused before any mutation.
+        const diagnostic = resolveQueueDiagnostic(state)
+        return {
+            eligible: false,
+            code: "queue-not-empty",
+            queueOpCount: diagnostic.opCount,
+            ...(diagnostic.plannedDelta !== undefined
+                ? { queuePlannedDelta: diagnostic.plannedDelta }
+                : {}),
+        }
+    }
+    if (!capabilities.hasUsableManagementAndExecutePath) {
+        // R-13: reset must not enter when the machinery it needs cannot function.
+        return { eligible: false, code: "no-usable-management-path" }
+    }
+    return { eligible: true }
+}
