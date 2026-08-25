@@ -49,6 +49,7 @@ import {
     COMMIT_DEGRADED_USER_WARNING,
     resolveRequestTailBoundary,
 } from "./state/bind"
+import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary } from "./state/phase-lifecycle"
@@ -1527,6 +1528,18 @@ export function createChatMessageTransformHandler(
             })
             state.pendingDegradeWarnings = 0
             pendingUserWarnings.push({ message: COMMIT_DEGRADED_USER_WARNING })
+        }
+
+        // F-17 — drain per-block render suppressions into the same operator channel.
+        // `applyManagement` (above, same step) suppresses a block it cannot render rather than
+        // failing the whole request closed, so this is the surface that keeps the degradation
+        // visible instead of silent. ONE warning naming every newly-suppressed block: unlike a
+        // degraded commit, each block is a distinct loss, so the IDs are the information.
+        if (state.pendingUnrenderableBlockIds.length > 0) {
+            const blockIds = [...state.pendingUnrenderableBlockIds]
+            state.pendingUnrenderableBlockIds = []
+            slog.warn("Unrenderable compression blocks reported to the operator", { blockIds })
+            pendingUserWarnings.push({ message: buildUnrenderableBlocksWarning(blockIds) })
         }
 
         const overflowResult = applyOverflowProtection(state, slog, config, output.messages)

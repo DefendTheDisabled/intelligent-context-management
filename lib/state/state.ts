@@ -151,6 +151,8 @@ export function createSessionState(): SessionState {
             compactionMisconfigWarned: false,
             overflowMarginConfigWarned: false,
             pendingDegradeWarnings: 0,
+            pendingUnrenderableBlockIds: [],
+            unrenderableBlocksWarned: new Set<number>(),
         // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
         manageableListSurfacedRefs: new Set<string>(),
         capacitySurfaceCounter: 0,
@@ -276,6 +278,10 @@ export function resetSessionState(state: SessionState): void {
         state.compactionMisconfigWarned = false
         state.overflowMarginConfigWarned = false
         state.pendingDegradeWarnings = 0
+        state.pendingUnrenderableBlockIds = []
+        // Cleared with the journals this reset retires: a block that no longer exists cannot
+        // be re-reported, and a later block reusing an ID must not inherit its silence.
+        state.unrenderableBlocksWarned = new Set<number>()
     // CP-ICM-capacity-list-refresh transients (phase-local, NOT persisted)
     state.manageableListSurfacedRefs = new Set<string>()
     state.capacitySurfaceCounter = 0

@@ -466,6 +466,25 @@ export interface SessionState {
      * Nothing is outstanding after a restart, so it is not persisted.
      */
     pendingDegradeWarnings: number
+    /**
+     * F-17 — active blocks that could not be rendered on THIS step's authoritative pass, set
+     * by `applyManagement` and drained into the operator channel a few lines later in the same
+     * transform. An array rather than a counter because each block is a distinct loss (a
+     * specific summary stopped rendering), so the IDs are the information.
+     *
+     * Same-step by construction, unlike `pendingDegradeWarnings`: the producer and the drain
+     * are both inside the transform, so nothing has to survive a step boundary.
+     */
+    pendingUnrenderableBlockIds: number[]
+    /**
+     * F-17 — blocks already reported this session, so the warning fires once per block rather
+     * than every step. Suppression is recomputed from raw on every transform (see
+     * `applyManagement`), so without this the same condition would re-announce indefinitely.
+     *
+     * Transient, and deliberately NOT persisted: a block whose anchor returns renders again,
+     * and a fresh process re-deriving the condition should re-report it to whoever is there.
+     */
+    unrenderableBlocksWarned: Set<number>
     // === CP-ICM-capacity-list-refresh transients (phase-local — NOT persisted) ===
     /** Compound refs actually DISPLAYED in the manageable-items list (after the display cap),
      *  not merely eligible. Seeded with displayed refs at entry; the capped-out overflow stays

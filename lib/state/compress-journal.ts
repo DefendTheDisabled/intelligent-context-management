@@ -47,6 +47,29 @@ export class UnrenderableCompressionError extends Error {
     }
 }
 
+/**
+ * F-17's operator-channel text for per-block suppression.
+ *
+ * It names the residual rather than eliding it. A suppressed LEGACY block's omissions ride in
+ * the flat floor (`legacyCompressedMessageIds`), not in the record, so they cannot be
+ * retracted for that block alone — the covered messages stay compressed while the summary
+ * standing in for them stops rendering. That is a real, if transient, gap in what the user can
+ * see, and saying "temporarily unavailable" without saying what is unavailable would be the
+ * reassuring half of the truth.
+ */
+export function buildUnrenderableBlocksWarning(blockIds: readonly number[]): string {
+    const refs = blockIds.map((id) => `b${id}`).join(", ")
+    const one = blockIds.length === 1
+    return (
+        `[ICM] ${one ? "One compressed conversation block" : `${blockIds.length} compressed conversation blocks`} ` +
+        `(${refs}) cannot be rendered on this request, so some compressed content is temporarily ` +
+        `unavailable: the messages behind ${one ? "it" : "them"} stay compressed while ` +
+        `${one ? "its summary is" : "their summaries are"} not shown. Nothing is deleted — ICM keeps the ` +
+        `stored ${one ? "summary" : "summaries"}, and a block renders again as soon as its anchor message ` +
+        "is present. See the ICM debug log (`Compression block suppressed`) for the cause."
+    )
+}
+
 /** CJ-4: the persisted graph is malformed. Binder and loader raise the same failure. */
 export class CompressionGraphError extends Error {
     constructor(message: string, readonly blockId?: number) {

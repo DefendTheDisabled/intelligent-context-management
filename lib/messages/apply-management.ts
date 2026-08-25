@@ -3,6 +3,7 @@ import {
     composeCompressionJournal,
     deriveCompressionView,
     legacyOmitFloor,
+    UnrenderableCompressionError,
 } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { buildRawMessageIndex, commitSurvives } from "./active-representation"
@@ -60,13 +61,7 @@ export const applyManagement = (
     // With no records the composition is exactly the old bridge, so pre-bind behaviour is
     // unchanged — which is what the differential fixtures assert.
     const raw = buildRawMessageIndex(messages)
-    const compressionView = deriveCompressionView({
-        journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: legacyOmitFloor(state),
-        raw,
-        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
-        enforceRenderability: options.speculative !== true,
-    })
+    const compressionView = deriveRenderableCompressionView(state, logger, raw, options.speculative === true)
 
     filterCompressedRanges(state, logger, messages, compressionView)
     removeManagedFullTools(state, logger, messages)
@@ -74,6 +69,96 @@ export const applyManagement = (
     removeManagedToolOutputs(state, logger, messages)
     removeManagedToolInputs(state, logger, messages)
     removeManagedToolErrors(state, logger, messages)
+}
+
+/**
+ * CJ-7 fails closed on an unrenderable active block. F-17: that throw originates HERE, inside
+ * `deriveCompressionView`, and `applyManagement` is called from the transform handler with no
+ * catch open anywhere above it — so a single unrenderable block failed EVERY subsequent
+ * provider request, indefinitely, with no in-session exit (`/icm reset` does not retire the
+ * journals, `resetOnCompaction` is unreachable under this project's permanent
+ * `compaction.auto=false`, and the agent cannot reach `icm-cmd` without a request succeeding
+ * first). Recovery was out-of-band only.
+ *
+ * The remedy is per-block, never per-session: suppress the offending block and re-derive.
+ *
+ * Retry is safe BY CONSTRUCTION, and that fact is what makes this a loop rather than a
+ * delicate unwind: `deriveCompressionView` runs before `filterCompressedRanges` and the five
+ * mutators, so the throw is always PRE-MUTATION. Nothing partial has to be undone, and the
+ * retry re-enters a function that has not touched `messages`.
+ *
+ * Suppression is per-step and unpersisted — the set is local to this call and re-derived from
+ * raw on every transform — so a block whose anchor returns (a fork, a restore, ordinary host
+ * behaviour) renders again on its own. That is the continuable-terminal property; persisting
+ * it would convert a transient view condition into a durable mutation.
+ *
+ * Suppressing by FILTERING THE RECORD OUT rather than dropping it from the active map at the
+ * end is deliberate: it reuses replay's existing "the skip IS the undo" semantics, so a
+ * predecessor the suppressed record consumed becomes active again and can cover the region its
+ * unrenderable successor no longer covers.
+ *
+ * Prevention (anchor-tolerance for legacy records in replay) was considered and NOT adopted:
+ * it would contradict D-D/CJ-8's "a legacy record ... must never be skipped by replay", which
+ * is settled design and not amendable from an implementation lane. The catch is also strictly
+ * wider — it covers the two causes prevention could not reach, an empty/invalid stored summary
+ * and an anchor collision (EX-2(ii)).
+ */
+function deriveRenderableCompressionView(
+    state: SessionState,
+    logger: Logger,
+    raw: ReturnType<typeof buildRawMessageIndex>,
+    speculative: boolean,
+): DerivedCompressionView {
+    const journal = composeCompressionJournal(state)
+    const legacyCompressedMessageIds = legacyOmitFloor(state)
+    const suppressed = new Set<number>()
+
+    for (;;) {
+        try {
+            const view = deriveCompressionView({
+                journal:
+                    suppressed.size === 0
+                        ? journal
+                        : journal.filter((record) => !suppressed.has(record.createdBlockId)),
+                legacyCompressedMessageIds,
+                raw,
+                commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
+                // A speculative pass values a message SUBSET and never enforces renderability,
+                // so it cannot throw and this loop runs exactly once.
+                enforceRenderability: !speculative,
+            })
+            if (suppressed.size > 0) noteUnrenderableBlocks(state, logger, suppressed)
+            return view
+        } catch (error) {
+            if (!(error instanceof UnrenderableCompressionError)) throw error
+            // Rethrow when suppression cannot make progress, or when there is nothing left to
+            // suppress. That residue is a genuine fail-closed condition rather than a per-block
+            // one, and CJ-7's abort is the correct answer to it.
+            if (suppressed.has(error.blockId) || suppressed.size >= journal.length) throw error
+            suppressed.add(error.blockId)
+            logger.error("Compression block suppressed — unrenderable on the authoritative pass", {
+                blockId: error.blockId,
+                reason: error.message,
+            })
+        }
+    }
+}
+
+/** Queue newly-suppressed blocks for the operator channel, once per block per session. */
+function noteUnrenderableBlocks(
+    state: SessionState,
+    logger: Logger,
+    suppressed: ReadonlySet<number>,
+): void {
+    for (const blockId of suppressed) {
+        if (state.unrenderableBlocksWarned.has(blockId)) continue
+        state.unrenderableBlocksWarned.add(blockId)
+        state.pendingUnrenderableBlockIds.push(blockId)
+    }
+    logger.debug("Compression view rendered with suppressed blocks", {
+        suppressed: [...suppressed],
+        pendingReport: state.pendingUnrenderableBlockIds.length,
+    })
 }
 
 const removeManagedFullTools = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
