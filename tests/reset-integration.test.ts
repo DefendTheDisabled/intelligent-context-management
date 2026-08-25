@@ -22,11 +22,14 @@ let insertManagementContext: any
 let buildOverflowDirectiveText: any
 let wrapManageableItems: any
 let createExecuteTool: any
+let createSystemPromptHandler: any
 
 before(async () => {
     ;({ createSessionState } = await import("../lib/state/state.js"))
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
-    ;({ applyQueueOnOverflowPreflight } = await import("../lib/hooks.js"))
+    ;({ applyQueueOnOverflowPreflight, createSystemPromptHandler } = await import(
+        "../lib/hooks.js"
+    ))
     ;({ applyOverflowProtection, buildOverflowDirectiveText } = await import(
         "../lib/messages/overflow-protection.js"
     ))
@@ -1009,6 +1012,103 @@ describe("CP-036 §7.2 — the E.12b manageable-list header", () => {
         assert.ok(!out.includes("all context eligible"))
         assert.ok(!out.includes("hard floor suspended"))
         assert.ok(!out.includes("bypasses all protection"))
+    })
+})
+
+// ================================================================
+// T-05 — host order: no stale reset prompt on the completing request
+// ================================================================
+
+describe("CP-036 §10.3 (T-05) — an overflow-completed reset leaves no stale reset prompt", () => {
+    /**
+     * The host runs the MESSAGES transform before the SYSTEM transform on one request. So an
+     * overflow apply that completes a reset clears `resetActive` in the first half, and the
+     * second half — which pushes `reset.md` on exactly that flag — still runs on the SAME
+     * request. If the two ever disagreed, the agent would be handed reset-protocol instructions
+     * for a phase that had already closed, against a state where every management call throws.
+     *
+     * This is the same class as F-1 one surface further out: F-1 was ICM claiming licensure in
+     * the overflow DIRECTIVE against a closed phase; this is ICM teaching the reset PROTOCOL
+     * against a closed phase. The audit recorded T-05 as absent.
+     */
+    const RESET_PROMPT_MARKER = "## In-Session Reset"
+
+    const observedModel = (): any => ({
+        modelID: "test-model",
+        limit: { context: 250_000, output: 32_000 },
+    })
+
+    async function systemPromptFor(state: any): Promise<string> {
+        const sessions = new Map<string, any>([["ses_ri", state]])
+        const handler = createSystemPromptHandler(sessions, noopLogger, makeConfig())
+        const output = { system: ["base system"] }
+        await handler({ sessionID: "ses_ri", model: observedModel() }, output)
+        return output.system.join("\n")
+    }
+
+    it("the reset prompt is ABSENT once the same request's apply completed the reset", async () => {
+        const state = u4State()
+        stagePreAnchorPrune(state, 8_000) // crosses the boundary ⇒ completes
+
+        // First half of the request: the messages transform.
+        const applied = applyQueueOnOverflowPreflight(
+            state, makeConfig(), noopLogger, anchoredMessages(),
+        )
+        assert.ok(applied, "precondition: the queue applied")
+        assert.equal(state.resetActive, false, "precondition: and the reset completed")
+
+        // Second half of the SAME request: the system transform.
+        const system = await systemPromptFor(state)
+
+        assert.ok(
+            !system.includes(RESET_PROMPT_MARKER),
+            "no reset protocol may be taught for a phase that closed earlier in this request",
+        )
+    })
+
+    it("CONTROL: while the reset is still active the same handler DOES render it", async () => {
+        // Without this, the absence above would be satisfied by a handler that never renders
+        // `reset.md` at all — under this config, this model, or this fixture's state shape.
+        const state = u4State()
+
+        const system = await systemPromptFor(state)
+
+        assert.ok(
+            system.includes(RESET_PROMPT_MARKER),
+            "the conditional prompt must genuinely render when `resetActive` holds",
+        )
+    })
+
+    it("CONTROL: a NON-completing apply on the same request keeps the prompt", async () => {
+        // The discriminating middle. Proves the prompt tracks COMPLETION rather than merely
+        // "an overflow apply happened this request" — an apply that leaves capacity binding must
+        // leave the agent its reset instructions.
+        const state = u4State()
+        stagePreAnchorPrune(state, 1_000) // stays at/above the boundary ⇒ no completion
+
+        const applied = applyQueueOnOverflowPreflight(
+            state, makeConfig(), noopLogger, anchoredMessages(),
+        )
+        assert.ok(applied)
+        assert.equal(state.resetActive, true, "precondition: the reset persists")
+
+        const system = await systemPromptFor(state)
+
+        assert.ok(system.includes(RESET_PROMPT_MARKER), "so its protocol must persist too")
+    })
+
+    it("CONTROL: the handler rendered ICM's prompt at all, so absence is not silence", async () => {
+        // Named check #2. Every assertion above reads a string out of `output.system`; if the
+        // handler had returned early — internal-agent signature, missing sessionID, no stage
+        // tool — the negative would pass vacuously.
+        const state = u4State()
+        stagePreAnchorPrune(state, 8_000)
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, anchoredMessages())
+
+        const system = await systemPromptFor(state)
+
+        assert.ok(system.length > "base system".length, "ICM appended its own system prompt")
+        assert.ok(system.includes("base system"), "on top of the host's, not replacing it")
     })
 })
 
