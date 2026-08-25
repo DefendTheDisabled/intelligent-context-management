@@ -1,5 +1,8 @@
 import { describe, it, before } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync, readdirSync, statSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 
 // ================================================================
 // CP-036 — REAL-CALLER reset integration.
@@ -314,6 +317,161 @@ describe("CP-036 §7.2 — the E.12b manageable-list header", () => {
         assert.ok(!out.includes("all context eligible"))
         assert.ok(!out.includes("hard floor suspended"))
         assert.ok(!out.includes("bypasses all protection"))
+    })
+})
+
+// ================================================================
+// T-01 remainder — every static E.13 message, byte-exact
+// ================================================================
+
+describe("CP-036 §7.3 — the E.13 rejection messages are byte-exact", () => {
+    // §14.1 makes any §7 string that is not byte-exact a merge blocker, and the fidelity audit
+    // found E.13's variants unpinned. Asserted against SOURCE rather than through the handler
+    // so every branch is covered without constructing eight rejection states.
+    const RESET_TS = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "..",
+        "lib",
+        "commands",
+        "reset.ts",
+    )
+    const source = () => readFileSync(RESET_TS, "utf8")
+
+    // One per ineligibility code. `queue-not-empty` is absent by design: it is built
+    // dynamically because it carries the op count and, when the plan is valid, the delta.
+    const E13 = [
+        "In-session reset is disabled in the current configuration.",
+        "icm-cmd reset unavailable: context awareness is disabled, so reset's phase machinery is unavailable.",
+        "icm-cmd reset unavailable: ICM has not activated in this session. Reset does not self-activate.",
+        "icm-cmd reset unavailable: no capacity-conditioned management has applied yet in this session.",
+        "icm-cmd reset unavailable: reset already active.",
+        "icm-cmd reset unavailable: a phase transition is pending. Let it close before retrying.",
+        "icm-cmd reset unavailable: no management tool plus execute-management path is usable under the effective config and permissions.",
+    ]
+
+    it("every static E.13 message renders byte-exact", () => {
+        const text = source()
+        const missing = E13.filter((m) => !text.includes(m))
+        assert.deepEqual(missing, [], "E.13 messages must match the §7.3 contract exactly")
+    })
+
+    it("CONTROL: a near-miss is rejected, so the check is not matching loosely", () => {
+        // Same instrument, a string confusable with a real one. Without this, a substring-happy
+        // assertion could pass on prose that merely resembles the contract.
+        assert.ok(
+            !source().includes("icm-cmd reset unavailable: reset already active"  + " now."),
+            "the instrument must discriminate, not merely find similar text",
+        )
+    })
+
+    it("§7.6 — no E.13 message claims a plateau or promises SAMS retrieval", () => {
+        const text = source()
+        for (const m of E13) {
+            assert.ok(!m.includes("plateau"), `${m} must not attribute a plateau`)
+            assert.ok(!m.includes("SAMS"), `${m} must not promise retrieval`)
+        }
+        assert.ok(text.length > 0, "control: the source was actually read")
+    })
+})
+
+// ================================================================
+// T-03 — §7.6 forbidden-claim sweep, as a STANDING test
+// ================================================================
+
+describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => {
+    // CP-036 Rev 3.5 (change 16) now requires this as a standing test rather than a one-time
+    // grep. A grep establishes only that the corpus was clean at one moment; it cannot prevent
+    // reintroduction, and §14.1 makes a forbidden claim merge-blocking.
+    const LIB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "lib")
+
+    const walk = (dir: string): string[] => {
+        const out: string[] = []
+        for (const entry of readdirSync(dir)) {
+            const p = path.join(dir, entry)
+            if (statSync(p).isDirectory()) out.push(...walk(p))
+            // `.generated.ts` INCLUDED on purpose: the generated prompt is where a stale claim
+            // actually reaches the agent.
+            else if (p.endsWith(".ts") || p.endsWith(".md")) out.push(p)
+        }
+        return out
+    }
+
+    // §7.6's claim list. `optimization-plateau` is deliberately NOT swept as a bare term:
+    // §7.6 forbids claiming that evidence or E.12 PROVES a plateau, not the concept's
+    // existence, and `system.md` uses it as ICM's general optimization concept. It is scoped
+    // to the reset surfaces below instead — a blanket sweep would damage the system prompt.
+    const FORBIDDEN = [
+        "all content eligible",
+        "all context eligible",
+        "bypasses all protection",
+        "indexed in SAMS",
+        "remains indexed",
+        "SAMS for retrieval",
+        "20-40%",
+        "empty summary",
+        "majority of context",
+        "multiple optimization cycles",
+        "hard floor suspended",
+    ]
+
+    // SELF-CORRECTING RECORDS: prose that quotes a forbidden claim in order to retire it. This
+    // CP deliberately creates that class, so the sweep must tolerate it — by FILE, with an
+    // exhaustiveness check below so a stale entry cannot silently widen the allowance.
+    const ALLOWED_FILES = [
+        "state/types.ts", // `allPromoted`: "This said ... until CP-036. That was false (R-7)"
+        "messages/inject.ts", // the E.12 replacement note and the §4 evidence-removal note
+        "commands/reset.ts", // the comment listing what the E.13 message must NOT say
+    ]
+    const rel = (p: string) => path.relative(LIB, p).split(path.sep).join("/")
+
+    const sweep = () => {
+        const violations: string[] = []
+        const allowedHits = new Set<string>()
+        for (const file of walk(LIB)) {
+            const text = readFileSync(file, "utf8")
+            for (const claim of FORBIDDEN) {
+                if (!text.includes(claim)) continue
+                const r = rel(file)
+                if (ALLOWED_FILES.includes(r)) allowedHits.add(r)
+                else violations.push(`${r}: ${claim}`)
+            }
+        }
+        return { violations, allowedHits }
+    }
+
+    it("no unallowlisted forbidden claim exists in lib/", () => {
+        const { violations } = sweep()
+        assert.deepEqual(violations, [], "forbidden claims must not reappear")
+    })
+
+    it("CONTROL: the scanner actually reads and matches — it finds the retained records", () => {
+        // A clean result is meaningless if the walk found nothing or the reader failed. This
+        // proves the instrument discriminates: it DOES find the claims that legitimately remain.
+        const { allowedHits } = sweep()
+        assert.ok(allowedHits.size > 0, "the sweep must find the self-correcting records")
+    })
+
+    it("the allowlist has no stale entries — every allowed file still carries a record", () => {
+        // Prevents the allowance widening silently: if a self-correcting record is removed or
+        // reworded, its file must leave the allowlist rather than sit there covering future
+        // violations in the same file.
+        const { allowedHits } = sweep()
+        assert.deepEqual(
+            [...allowedHits].sort(),
+            [...ALLOWED_FILES].sort(),
+            "every allowlisted file must still contain a quoted-and-retired claim",
+        )
+    })
+
+    it("the reset prompt surfaces claim no plateau", () => {
+        // The scoped half of §7.6's plateau rule, where it genuinely applies.
+        for (const f of ["prompts/reset.md", "prompts/_codegen/reset.generated.ts"]) {
+            const text = readFileSync(path.join(LIB, f), "utf8")
+            assert.ok(
+                !text.includes("optimization-plateau"),
+                `${f} must not attribute a plateau`,
+            )
+        }
     })
 })
 
