@@ -215,6 +215,83 @@ describe("CP-038 4.15.8 - help surfaces and the SF6 channel split", () => {
     })
 })
 
+/**
+ * §19 items 21 and 32 close here. Both rode on §4.15.5/§4.15.6's templates existing, which
+ * they now do (`lib/tools/manage-rejects.ts`, `lib/commands/promote.ts`); the per-cause
+ * discrimination those templates must show is proved by fixture in
+ * `manage-reject-templates.test.ts`. What belongs HERE is the half that is a property of the
+ * static corpus: the help channel's truthfulness, and the standing prose staying free of the
+ * guidance that now lives at the failure moment.
+ */
+describe("CP-038 §19 item 21 - help surfaces truthful", () => {
+    it("help.ts lists every user slash command in its ACTUAL syntax, with sweep's undo scope", () => {
+        const h = src("lib/commands/help.ts")
+        // The existing H-1 test asserts `/icm help` alone. "Actual syntax" is the operative
+        // phrase in item 21: a help surface listing a command under a syntax the parser does
+        // not accept is precisely the untruth this item exists to catch.
+        for (const cmd of ["/icm help", "/icm context", "/icm stats", "/icm sweep [n]"]) {
+            assert.ok(h.includes(cmd), `help.ts must list ${cmd}`)
+        }
+        // Sweep's undo scope, which distinguishes it from every queued operation.
+        assert.ok(h.includes("immediate; not queued; coarse undo only"))
+    })
+
+    it("no surface claims a target is open to every tool", () => {
+        // §2.11: "Result/error templates, stats, and commit all consume this one enum (§4.15);
+        // never claim 'all tools applicable.'" The templates are matrix-derived now, so the
+        // claim cannot be made truthfully by construction — this pins that no surface
+        // reintroduces it as prose. Runs behind a positive control.
+        const surfaces: Array<[string, string]> = [
+            ["system", system()],
+            ["prune-tool-spec", loadPrompt("prune-tool-spec")],
+            ["extract-distill-tool-spec", loadPrompt("extract-distill-tool-spec")],
+            ["compress-tool-spec", loadPrompt("compress-tool-spec")],
+            ["help.ts", src("lib/commands/help.ts")],
+            ["cli.ts", src("lib/cli.ts")],
+            ["manage-rejects.ts", src("lib/tools/manage-rejects.ts")],
+        ]
+        assert.ok(
+            surfaces.every(([, text]) => text.length > 100),
+            "POSITIVE CONTROL: every surface loaded with real content",
+        )
+        for (const [name, text] of surfaces) {
+            assert.ok(!text.includes("all tools applicable"), name)
+            assert.ok(!text.includes("all tools apply"), name)
+        }
+    })
+})
+
+describe("CP-038 §19 item 32 - the tag stays matchable, the guidance stays at the failure moment", () => {
+    it("E-2 NO CHANGE: standing prose carries no match guidance and no <icm-id>", () => {
+        const e = loadPrompt("extract-distill-tool-spec")
+        // E-2 proposed a standing-prose version of the match guidance and was WITHDRAWN in
+        // favour of the failure-moment template (§4.15.6). An agent needs to know what to
+        // match against when its match has just failed, not as background it read earlier.
+        assert.ok(!e.includes("Match the text exactly as it appears in the output now"))
+        // `<icm-id>` is request presentation (AM-4), never part of a body. Naming it in
+        // standing prose would teach transform-layer internals to an agent with no decision
+        // to make about it until an extraction actually misses.
+        assert.ok(!e.includes("<icm-id>"))
+        // POS: the tag itself legitimately survives here — it is what the agent's own managed
+        // output is labelled with, and its presence is why the failure template can say the
+        // tag is matchable. Without this the negatives above could pass on an empty read.
+        assert.ok(e.includes("tagged `[extract-distill output]`"))
+    })
+
+    it("the failure-moment template is the one that carries it", () => {
+        const d = src("lib/tools/distill.ts")
+        assert.ok(
+            d.includes(
+                "Match the text exactly as it appears in the output now \u2014 including the [extract-distill output] tag when present, not the trailing <icm-id> tag;",
+            ),
+        )
+        // The superseded standalone sentences, which named a remedy but never said what to
+        // match against.
+        assert.ok(!d.includes('"Use more specific boundary strings."'))
+        assert.ok(!d.includes('"Expand boundary strings with more surrounding context."'))
+    })
+})
+
 describe("CP-038 4.15.10 - parity routes", () => {
     it("tool specs resolve through loadPrompt", () => {
         for (const key of ["compress-tool-spec", "prune-tool-spec", "extract-distill-tool-spec"]) {

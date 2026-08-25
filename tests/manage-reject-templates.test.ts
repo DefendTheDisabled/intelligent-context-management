@@ -353,6 +353,92 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
     })
 })
 
+describe("CP-038 §19 item 32 — `[extract-distill output]` stays matchable, and the failure moment says so", () => {
+    async function distillTarget(state: any, messages: any[], target: any): Promise<string> {
+        const client: any = {
+            session: { messages: async () => ({ data: messages }), prompt: async () => {} },
+            tui: { showToast: async () => {} },
+        }
+        const tool = createDistillTool({
+            client,
+            config: makeConfig(),
+            workingDirectory: "",
+            logger: noopLogger,
+            getState: () => state,
+        } as any) as any
+        return (await tool.execute(
+            { targets: [target] },
+            { sessionID: null as any, messageID: "" },
+        )) as string
+    }
+
+    const ACTIVE_TEXT = "[extract-distill output]\n\nDistilled:\nthe retained summary body"
+
+    it("the tag is matchable: a re-distill boundary can name it and succeed", async () => {
+        // This is defect 3 working end to end. Before the matrix wiring, distill read HOST RAW
+        // for its boundary source, so an agent matching what it could actually see — the
+        // distillation, tag and all — matched against text that was not there and failed
+        // wholesale. The tag is only matchable because `getManageableBody` returns the ACTIVE
+        // body.
+        const state = makeState()
+        revise(state, { kind: "extract-distill", text: ACTIVE_TEXT })
+        const result = await distillTarget(state, conversation(toolPart({})), {
+            id: REF,
+            extractions: [{ startString: "[extract-distill output]", endString: "summary body" }],
+        })
+        assert.ok(result.startsWith("Queued extract-distill for 1 target(s):"), result)
+    })
+
+    it("POSITIVE CONTROL: the same boundary fails against the raw body", async () => {
+        // Without this the test above could pass for the wrong reason. The raw fixture body
+        // contains no tag, so a run that still read raw MUST fail here — which is what makes
+        // the success above evidence about WHICH body was read.
+        const result = await distillTarget(makeState(), conversation(toolPart({})), {
+            id: REF,
+            extractions: [{ startString: "[extract-distill output]", endString: "summary body" }],
+        })
+        assert.ok(result.includes("start boundary not found"), result)
+    })
+
+    for (const [label, extraction, detail] of [
+        [
+            "not found",
+            { startString: "nowhere in this output", endString: "also nowhere" },
+            "start boundary not found",
+        ],
+        [
+            "multiple matches",
+            { startString: "RAW OUTPUT", endString: "RAW OUTPUT" },
+            "multiple matches for start boundary",
+        ],
+    ] as const) {
+        it(`boundary mismatch (${label}) names both tags and the specific remedy`, async () => {
+            const result = await distillTarget(makeState(), conversation(toolPart({})), {
+                id: REF,
+                extractions: [extraction],
+            })
+            assert.ok(result.includes(detail), result)
+            assert.ok(
+                result.includes(
+                    "Match the text exactly as it appears in the output now — including the [extract-distill output] tag when present, not the trailing <icm-id> tag;",
+                ),
+                result,
+            )
+            assert.ok(
+                result.includes(
+                    label === "multiple matches"
+                        ? "use more specific boundary strings."
+                        : "expand boundary strings with more surrounding context.",
+                ),
+                result,
+            )
+            // The superseded standalone-sentence forms, which said nothing about WHAT to match.
+            assert.ok(!result.includes("Use more specific boundary strings."), result)
+            assert.ok(!result.includes("Expand boundary strings with more surrounding context."), result)
+        })
+    }
+})
+
 describe("CP-038 §4.15.5 — promote result branches", () => {
     /**
      * §4.15.5 requires "one full-string assertion for every success/reject branch with

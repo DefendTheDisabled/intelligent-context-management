@@ -391,13 +391,23 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         target.extractions!,
                     )
                     if ("error" in extractionResult) {
-                        // Determine guidance based on error type
-                        const guidance = extractionResult.error.includes("multiple matches")
-                            ? "Use more specific boundary strings."
-                            : "Expand boundary strings with more surrounding context."
+                        // §4.15.6 — the failure moment is the home of match guidance, and
+                        // E-2's standing-prose version was withdrawn in its favour: an agent
+                        // needs to know WHAT to match against exactly when its match just
+                        // failed, not as background prose it read long before. The two tags
+                        // are named because they are the two ways an agent gets this wrong —
+                        // matching the raw body under an active distillation (the tag is
+                        // present and matchable), or matching the `<icm-id>` tag, which is
+                        // request presentation and never part of the body (AM-4).
+                        //
+                        // `${specific}` is lower-case and unterminated: it now completes this
+                        // sentence rather than standing as its own.
+                        const specific = extractionResult.error.includes("multiple matches")
+                            ? "use more specific boundary strings"
+                            : "expand boundary strings with more surrounding context"
                         failures.push({
                             ref,
-                            message: `Extraction failed for ${ref} range ${extractionResult.rangeIndex}: ${extractionResult.error}. No changes applied to this target. ${guidance}`,
+                            message: `Extraction failed for ${ref} range ${extractionResult.rangeIndex}: ${extractionResult.error}. No changes applied to this target. Match the text exactly as it appears in the output now — including the [extract-distill output] tag when present, not the trailing <icm-id> tag; ${specific}.`,
                         })
                         continue
                     }
