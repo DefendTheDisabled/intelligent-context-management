@@ -475,6 +475,25 @@ export interface SessionState {
          * to its own scan, which is precisely the pre-C-4 behaviour.
          */
         counter?: OverflowCounterIdentity | null
+        /**
+         * §9.4 F-17×B-1 — what RENDER SUPPRESSION added to the view that the survival pass
+         * could not see, denominated in `counter`.
+         *
+         * A second charge rather than a term folded into `growthCharge`, because the two are
+         * produced by different passes at different points in the step and only one of them
+         * can see suppression. `computeJournalReconciliation` keys purely on commit survival,
+         * and a `legacy-unanchored` successor ALWAYS survives — so when F-17 filters that
+         * record at render time and a predecessor it consumed reactivates, reconciliation has
+         * already reported zero. The reactivated summary is also injected at its own anchor,
+         * typically BEFORE the bound reading, so `estimatePostReadingGrowthForOverflow` does
+         * not count it either. A sealed graph-valid case measured 23,999 unprojected tokens
+         * against the default 16,000-token safety-margin-plus-operational-room allowance, and
+         * no code-enforced summary bound makes that allowance an invariant.
+         *
+         * Written on EVERY non-speculative render (0 when nothing was suppressed), so it
+         * self-resets exactly like `growthCharge` and cannot outlive the step that earned it.
+         */
+        suppressionCharge?: number
     }
     /** Queue-first overflow preflight applied staged management on this transform step. Transient;
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */

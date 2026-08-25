@@ -37,6 +37,11 @@ let UnrenderableCompressionError: any
 let buildRawMessageIndex: any
 let defaultConfig: any
 let deepCloneConfig: any
+let sealLegacyRecord: any
+let validateCompressionGraph: any
+let computeStoredSummaryFingerprint: any
+let resolveOverflowTokenCounter: any
+let projectOverflow: any
 
 function fakeLogger(): any {
     const l: any = { debug() {}, info() {}, warn() {}, error() {}, async saveContext() {} }
@@ -56,6 +61,10 @@ before(async () => {
     } = await import("../lib/state/compress-journal.js"))
     ;({ buildRawMessageIndex } = await import("../lib/messages/active-representation.js"))
     ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
+    ;({ sealLegacyRecord, validateCompressionGraph } = await import("../lib/state/compress-journal.js"))
+    ;({ computeStoredSummaryFingerprint } = await import("../lib/state/fingerprints.js"))
+    ;({ resolveOverflowTokenCounter } = await import("../lib/token-utils.js"))
+    ;({ projectOverflow } = await import("../lib/messages/overflow-protection.js"))
 })
 
 /**
@@ -212,6 +221,146 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
     // test that cannot exist: it rethrows anything failing `instanceof
     // UnrenderableCompressionError`, and `composeCompressionJournal` is invoked OUTSIDE the
     // try, so a journal that cannot even be composed fails closed as §2.9 requires.
+
+    // ============================================================
+    // F-17 x B-1 — suppression is an ACCOUNTING event (§9.4)
+    //
+    // THE DEFECT THIS PINS. B-1's survival pass keys purely on commit survival, and a
+    // `legacy-unanchored` record ALWAYS survives (D-D: no commit proof to test) — so it
+    // reports zero for a record that survives replay and is then filtered at RENDER.
+    // Filtering reuses "the skip IS the undo", so a predecessor the record consumed
+    // reactivates and its summary renders. That summary is injected at its own anchor,
+    // typically BEFORE the bound reading, so `estimatePostReadingGrowthForOverflow` misses
+    // it too. Neither pass sees it, and the rendered request is larger than the projection.
+    // ============================================================
+    describe("charges what suppression added to the view", () => {
+        /** ~24K o200k tokens — the sealed case's magnitude, against a 16,000-token default
+         *  safetyMargin + operationalRoom. No code-enforced summary bound makes that
+         *  allowance an invariant, which is why the delta is not safely absorbed. */
+        const BIG = "Restored conversation content a compression block stood in for. 1234567890 ".repeat(1600)
+        const SMALL = "tiny"
+        const o200k = () => resolveOverflowTokenCounter({ providerId: "openai", modelId: "gpt-5.6" })
+
+        /** A user message carrying a real model, so the counter resolves o200k rather than
+         *  falling through to the byte-length upper bound. */
+        const modelMessage = (id: string): WithParts =>
+            ({
+                info: {
+                    id,
+                    sessionID: "ses_f17",
+                    role: "user",
+                    time: { created: 1000 },
+                    model: { providerID: "openai", modelID: "gpt-5.6" },
+                },
+                parts: [{ id: `prt_${id}`, sessionID: "ses_f17", messageID: id, type: "text", text: "hello" }],
+            }) as any
+
+        const legacy = (blockId: number, anchor: string, summary: string, consumes?: any) =>
+            sealLegacyRecord(
+                {
+                    kind: "legacy-compress",
+                    createdBlockId: blockId,
+                    anchorMessageId: anchor,
+                    storedSummary: summary,
+                    commit: { kind: "legacy-unanchored" },
+                    originProof: { kind: "legacy-migration", originMigrationFingerprint: "" },
+                    forkLineage: [],
+                    recordIntegrityFingerprint: "",
+                    ...(consumes ? { consumedBlocks: [consumes] } : {}),
+                },
+                [],
+            )
+
+        /** Successor (b2, anchor GONE) consumes predecessor (b1, anchor PRESENT, LARGE). */
+        function sealedPair(): any {
+            const state = createSessionState() as any
+            state.sessionId = "ses_f17"
+            const predecessor = legacy(1, "present", BIG)
+            const successor = legacy(2, "gone", SMALL, {
+                blockId: 1,
+                producerKind: "legacy-compress",
+                anchorMessageId: "present",
+                storedSummaryFingerprint: computeStoredSummaryFingerprint(BIG),
+            })
+            state.compressJournal = [predecessor, successor]
+            return state
+        }
+
+        it("PRODUCTION-VALID: the fixture passes the real graph validator", () => {
+            // Without this the case could be dismissed as contrived. It is not: this is a
+            // well-formed journal that the production gate accepts.
+            assert.doesNotThrow(() => validateCompressionGraph(sealedPair().compressJournal))
+        })
+
+        it("charges the reactivated predecessor the survival pass reported as zero", () => {
+            const state = sealedPair()
+            const messages = [modelMessage("present")]
+
+            applyManagement(state, fakeLogger(), config(), messages)
+
+            // The rendered outcome first, so the charge is anchored to something real: b2 is
+            // suppressed and b1's large summary is what the provider will actually receive.
+            assert.deepEqual(state.pendingUnrenderableBlockIds, [2])
+            assert.equal(rendered(messages).includes(SMALL), false, "the unrenderable successor is gone")
+            assert.ok(rendered(messages).includes(BIG.slice(0, 60)), "and the predecessor renders instead")
+
+            const expected = o200k().count(BIG)
+            assert.equal(
+                state.overflowBoundEffects.suppressionCharge,
+                expected,
+                "the charge covers exactly the summary suppression put back into the view",
+            )
+            // The magnitude claim, asserted rather than assumed: this is not absorbable by
+            // the configured allowance, which is what made it a blocker rather than a note.
+            assert.ok(expected > 16_000, `sealed-case magnitude (${expected}) exceeds the 16,000 default margin`)
+        })
+
+        it("NEGATIVE CONTROL: a step that suppresses nothing charges nothing", () => {
+            // Without this, an implementation that charged on every step would pass above.
+            const state = sealedPair()
+            const messages = [modelMessage("present"), modelMessage("gone")]
+
+            applyManagement(state, fakeLogger(), config(), messages)
+
+            assert.deepEqual(state.pendingUnrenderableBlockIds, [], "nothing is unrenderable")
+            assert.equal(state.overflowBoundEffects.suppressionCharge, 0)
+        })
+
+        it("does NOT charge from a speculative valuation pass", () => {
+            // A speculative pass values a message SUBSET and relaxes renderability, so
+            // anything it 'suppresses' is an artefact of the subset rather than a fact about
+            // the next request. Seeded non-zero so the assertion proves the write is SKIPPED
+            // rather than merely happening to be zero.
+            const state = sealedPair()
+            state.overflowBoundEffects.suppressionCharge = 4242
+
+            applyManagement(state, fakeLogger(), config(), [modelMessage("present")], { speculative: true })
+
+            assert.equal(state.overflowBoundEffects.suppressionCharge, 4242, "untouched by a valuation pass")
+        })
+
+        it("the charge reaches the projection base", () => {
+            // The charge is only worth computing if it lands. Both terms are clamped
+            // independently in `getProjectionBase`, so a suppression charge raises the base
+            // on its own without needing a compression-undo charge beside it.
+            const state = sealedPair()
+            state.modelInputLimit = 1_000_000
+            state.contextAwareness.lastTokenCount = 500_000
+            state.contextAwareness.usableCapacity = 1_000_000
+            const messages = [modelMessage("present")]
+            applyManagement(state, fakeLogger(), config(), messages)
+
+            const cfg = config()
+            cfg.compactionAuto = false
+            const projection = projectOverflow(state, cfg, messages)
+            assert.ok(projection, "the fixture projects")
+            assert.equal(
+                projection.components.baseTokens,
+                500_000 + o200k().count(BIG),
+                "base = reconciled count + the suppression charge",
+            )
+        })
+    })
 
     it("the warning names the residual rather than eliding it", () => {
         const text = buildUnrenderableBlocksWarning([1, 4])

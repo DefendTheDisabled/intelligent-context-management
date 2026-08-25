@@ -145,7 +145,17 @@ const getOverflowConfig = (config: PluginConfig) =>
 function getProjectionBase(state: SessionState): number | null {
     const base = state.contextAwareness.lastTokenCount
     if (base === null) return null
-    return base + Math.max(0, state.overflowBoundEffects?.growthCharge ?? 0)
+    // TWO charges, clamped independently, because they are produced by different passes that
+    // see different things. `growthCharge` is the survival pass's compression-undo term;
+    // `suppressionCharge` is F-17's render-time term, which that pass structurally cannot see
+    // (a `legacy-unanchored` record always survives replay and is filtered only at render).
+    // Clamping each separately rather than their sum keeps a negative in one from silently
+    // cancelling a real charge in the other.
+    return (
+        base +
+        Math.max(0, state.overflowBoundEffects?.growthCharge ?? 0) +
+        Math.max(0, state.overflowBoundEffects?.suppressionCharge ?? 0)
+    )
 }
 
 /**

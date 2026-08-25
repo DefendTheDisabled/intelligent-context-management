@@ -10,8 +10,10 @@ import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
+import { collectMessageContents } from "../token-utils"
+import { resolveStepOverflowCounter } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
-import { createSyntheticUserMessage, generateStableId } from "./utils"
+import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 
 // M4 fix: updated placeholder per SPEC §6.5
@@ -63,7 +65,29 @@ export const applyManagement = (
     // With no records the composition is exactly the old bridge, so pre-bind behaviour is
     // unchanged — which is what the differential fixtures assert.
     const raw = buildRawMessageIndex(messages)
-    const compressionView = deriveRenderableCompressionView(state, logger, raw, options.speculative === true)
+    const speculative = options.speculative === true
+    const { view: compressionView, suppressed } = deriveRenderableCompressionView(
+        state,
+        logger,
+        raw,
+        speculative,
+    )
+
+    // §9.4 F-17×B-1 — suppression is an ACCOUNTING EVENT, and this is the only place its
+    // outcome is known. The survival pass that produced `growthCharge` ran before this and
+    // keys purely on commit survival, so it cannot see a record that survives replay and is
+    // then filtered at render.
+    //
+    // Never on a speculative pass: that one values a message SUBSET (the compress estimate's
+    // clone) and relaxes renderability, so anything it "suppressed" is an artefact of the
+    // subset rather than a fact about the next request. Writing from it would charge the real
+    // projection for a valuation the real view never sees.
+    if (!speculative) {
+        state.overflowBoundEffects.suppressionCharge =
+            suppressed.size === 0
+                ? 0
+                : computeSuppressionCharge(state, config, messages, raw, compressionView)
+    }
 
     filterCompressedRanges(state, logger, messages, compressionView)
     removeManagedFullTools(state, logger, messages)
@@ -126,7 +150,7 @@ function deriveRenderableCompressionView(
     logger: Logger,
     raw: ReturnType<typeof buildRawMessageIndex>,
     speculative: boolean,
-): DerivedCompressionView {
+): { view: DerivedCompressionView; suppressed: ReadonlySet<number> } {
     const journal = composeCompressionJournal(state)
     const legacyCompressedMessageIds = legacyOmitFloor(state)
     const suppressed = new Set<number>()
@@ -146,7 +170,7 @@ function deriveRenderableCompressionView(
                 enforceRenderability: !speculative,
             })
             if (suppressed.size > 0) noteUnrenderableBlocks(state, logger, suppressed)
-            return view
+            return { view, suppressed }
         } catch (error) {
             if (!(error instanceof UnrenderableCompressionError)) throw error
             // Rethrow when suppression cannot make progress, or when there is nothing left to
@@ -192,6 +216,70 @@ function noteUnrenderableBlocks(
         suppressed: [...suppressed],
         pendingReport: state.pendingUnrenderableBlockIds.length,
     })
+}
+
+/**
+ * §9.4 F-17×B-1 — value what suppression ADDED to the rendered view.
+ *
+ * The counterfactual is the view the survival pass valued: the whole journal with nothing
+ * suppressed. `enforceRenderability: false` is what makes deriving it safe — an unrenderable
+ * block is precisely the condition that made the authoritative pass throw, and this pass must
+ * not fail closed on it. That flag is the same speculative-valuation mechanism CJ-7 already
+ * uses for one predicate serving a certifying render and a non-certifying valuation; this is
+ * the valuation side.
+ *
+ * The cost is one extra replay, and ONLY on a step that actually suppressed something — the
+ * healthy path never reaches here.
+ *
+ * ASYMMETRIC BY RULE, matching the sibling term in `computeJournalReconciliation`: charge
+ * everything suppression introduced, credit nothing it removed. The suppressed block's own
+ * summary stops rendering, and that reduction is deliberately NOT credited — §9.5's
+ * same-currency lower bound charges introduced content and credits only proven removal, and
+ * crediting here would let an estimate lower the projection on the strength of a degraded
+ * state the next request has not been measured in.
+ */
+function computeSuppressionCharge(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+    raw: ReturnType<typeof buildRawMessageIndex>,
+    rendered: DerivedCompressionView,
+): number {
+    const counter = resolveStepOverflowCounter(state, config, messages)
+    const counterfactual = deriveCompressionView({
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: legacyOmitFloor(state),
+        raw,
+        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
+        enforceRenderability: false,
+    })
+
+    let charge = 0
+
+    // A predecessor the suppressed record had consumed renders again — the dominant term, and
+    // the one the sealed 23,999-token case is made of. Filtering reuses "the skip IS the undo",
+    // so consumption is undone along with the record.
+    for (const [blockId, summary] of rendered.activeBlocks) {
+        if (counterfactual.activeBlocks.has(blockId)) continue
+        charge += counter.count(summary.summary)
+    }
+
+    // Source messages that render again. INERT TODAY and written anyway: while the flat omit
+    // floor outlives the record (`legacyOmitFloor`'s union), a filtered record's omissions stay
+    // in the floor and nothing returns, so this loop finds nothing. §15 step 9 changes that,
+    // and a charge that silently under-counted from the day the floor was demoted would be far
+    // harder to find than one written correctly now. Same discipline, and the same reason, as
+    // the restoration loop in `computeJournalReconciliation`.
+    for (const messageId of counterfactual.omittedMessageIds) {
+        if (rendered.omittedMessageIds.has(messageId)) continue
+        const msg = raw.messagesById.get(messageId) as WithParts | undefined
+        if (!msg) continue // absent from raw contributes nothing to the next request
+        if (isMessageCompacted(state, msg)) continue
+        if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
+        charge += counter.countBatch(collectMessageContents(msg))
+    }
+
+    return charge
 }
 
 const removeManagedFullTools = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
