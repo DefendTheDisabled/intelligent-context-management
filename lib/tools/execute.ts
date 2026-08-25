@@ -19,9 +19,12 @@ import { runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
 import {
     capturePreApplyEvidence,
+    postApplyThresholdPct,
     qualifiesForCapacityEvidence,
+    qualifiesForResetCompletion,
     type PreApplyEvidenceCapture,
 } from "../state/reset-eligibility"
+import { completeAppliedReset, settleAppliedReset } from "../state/phase-lifecycle"
 import type { Logger } from "../logger"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
@@ -136,7 +139,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     "explicit",
                 )
 
-                const { applied, approx } = await runDurableMutation(sessionId, {
+                const { applied, approx, completedReset } = await runDurableMutation(sessionId, {
                     prepare: () => {
                         const now = Date.now()
                         const prepared = prepareStagedQueue(state, messages, logger)
@@ -289,14 +292,51 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         if (qualifiesForCapacityEvidence(evidenceCapture, applied.opCount)) {
                             state.capacityManagementOccurred = true
                         }
+                        // CP-036 §6.1/§6.3 — completion SITE (a) on the explicit path.
+                        //
+                        // The verdict is computed HERE, before `armCumulativeBaseline` writes
+                        // the post-apply estimate into `lastTokenCount`: the test needs the
+                        // estimate, and reading it back after arming would work today but
+                        // would silently depend on arming's writeback continuing to be the
+                        // same value. `projectPostInstallState` runs the identical call over
+                        // the same capture, the same `applied.opCount` and the same pre-apply
+                        // `lastTokenCount`, so the candidate and the live install cannot
+                        // disagree about whether this apply completed the reset.
+                        const completesReset = qualifiesForResetCompletion(
+                            evidenceCapture,
+                            applied.opCount,
+                            postApplyThresholdPct(
+                                state,
+                                postApplyTokenEstimate(state, applied.totalDelta),
+                            ),
+                        )
+                        if (evidenceCapture.wasResetActive && applied.opCount > 0) {
+                            // §5.1 item 4 / §6.3 — the FIRST reset apply releases the held
+                            // pre-reset baseline and its validation flag. The baseline itself
+                            // is superseded by the arming below (never nulled, so the paired
+                            // `overflowReasoningCarry` is carried through untouched and
+                            // recaptured at `post-management-baseline.ts:145`); the flag has
+                            // no other owner on this path. Process-local, so it is
+                            // deliberately absent from the persisted candidate.
+                            state.postManagementBaselineNeedsValidation = false
+                        }
                         const approx = armCumulativeBaseline(
                             state,
                             config,
                             messages,
                             applied.totalDelta,
                         )
-                        state.executeCompletedPendingExit = true
-                        return { applied, approx }
+                        // §6.3 — never set for a completed reset. `exitManagementPhase` would
+                        // clear it a moment later anyway; the gate states the contract at the
+                        // assignment rather than resting on a downstream clear.
+                        if (!completesReset) {
+                            state.executeCompletedPendingExit = true
+                        }
+                        // Last, so §6.6's tuple is pinned after every generic assignment above.
+                        if (completesReset) {
+                            completeAppliedReset(state, now)
+                        }
+                        return { applied, approx, completedReset: completesReset }
                     },
                 })
 
@@ -308,9 +348,16 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     sessionId,
                     applied,
                     getCurrentParams(state, messages, logger),
+                    completedReset,
                 )
 
-                return buildExecuteResult(applied, beforePct, approx, state.stats.totalManageTokens)
+                return buildExecuteResult(
+                    applied,
+                    beforePct,
+                    approx,
+                    state.stats.totalManageTokens,
+                    completedReset,
+                )
             } catch (error) {
                 // RULING 4 — a persist failure settles §4.7 obligation 3 in FULL, through the
                 // same single-homed transition every other failure site uses. It is a failed
@@ -494,9 +541,53 @@ export function projectPostInstallState(
     if (qualifiesForCapacityEvidence(evidenceCapture, applied.opCount)) {
         projected.capacityManagementOccurred = true
     }
+    // CP-036 §6.1 — and so must the COMPLETION, for the same reason and one more. Under ML-3
+    // the sidecar is written BEFORE the live mutation, so a completion applied only to live
+    // state would persist bytes claiming an applied queue with the reset still active, and the
+    // completion would survive only to the next flush. §14.1 blocks exactly that ("its
+    // snapshot precedes the live completion/tuple"). Folded here, "did not persist ⇒ did not
+    // apply" covers the completion as well: a persist failure installs no completion, and the
+    // reset stays active and truthfully repairable.
+    //
+    // Same capture, same `applied.opCount`, and the same pre-apply `lastTokenCount` the live
+    // install will read — this runs in `prepare` and nothing between here and `install` moves
+    // it — so the two sites cannot reach different verdicts.
+    const completesReset = qualifiesForResetCompletion(
+        evidenceCapture,
+        applied.opCount,
+        postApplyThresholdPct(projected, postApplyTokenEstimate(projected, applied.totalDelta)),
+    )
     armCumulativeBaseline(projected, config, messages, applied.totalDelta)
-    projected.executeCompletedPendingExit = true
+    if (!completesReset) {
+        projected.executeCompletedPendingExit = true
+    }
+    if (completesReset) {
+        // `settleAppliedReset`, NOT `completeAppliedReset`. The full completion ends in
+        // `exitManagementPhase`, which clears `promotedCallIds`, `manageableIdMap` and
+        // `manageableListSurfacedRefs` — none of which this projection clones, so it would
+        // clear them on the LIVE session before the persist that is supposed to gate the whole
+        // mutation. The settlement half writes exactly the persisted subset; the only field
+        // the candidate therefore misses is the `managementPhaseActive` DIAGNOSTIC, which
+        // `snapshotPersistedSessionState` documents as written-but-never-read-back and which
+        // readers are told to take from live state. Stated rather than left implicit, because
+        // §14.1 treats an undisclosed extension of the apply candidate as a blocker.
+        settleAppliedReset(projected, now)
+    }
     return projected
+}
+
+/**
+ * The post-apply token estimate — `lastTokenCount` less what this queue removed, floored at 0.
+ *
+ * One definition, two consumers: the sticky baseline arms from it, and CP-036 §6.1's
+ * completion test measures it against the management threshold. They must be the same number
+ * or the phase could close on a figure the baseline never reported.
+ *
+ * `null` when no count has been established; callers decide what that means for them.
+ */
+function postApplyTokenEstimate(state: SessionState, totalDelta: number): number | null {
+    const lastTokens = state.contextAwareness.lastTokenCount
+    return lastTokens === null ? null : Math.max(0, lastTokens - totalDelta)
 }
 
 function armCumulativeBaseline(
@@ -505,13 +596,12 @@ function armCumulativeBaseline(
     messages: WithParts[],
     totalDelta: number,
 ): { approxNewPct: number; remaining: number } | null {
-    const lastTokens = state.contextAwareness.lastTokenCount
+    const approxNewTokens = postApplyTokenEstimate(state, totalDelta)
     const displayCeiling = getDisplayCeiling(state)
-    if (lastTokens === null || displayCeiling <= 0) {
+    if (approxNewTokens === null || displayCeiling <= 0) {
         return null
     }
 
-    const approxNewTokens = Math.max(0, lastTokens - totalDelta)
     const approxNewPct = Math.round((approxNewTokens / displayCeiling) * 100)
     armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
 
@@ -524,6 +614,7 @@ function buildExecuteResult(
     beforePct: number,
     approx: { approxNewPct: number; remaining: number } | null,
     sessionTotalManaged: number,
+    completedReset: boolean,
 ): string {
     const lines = [
         `Executed management queue — ${applied.opCount} operations applied as one transformation:`,
@@ -534,6 +625,15 @@ function buildExecuteResult(
         lines.push(
             "",
             `Context: ~${approx.approxNewPct}% (~${formatTokenCount(approx.remaining)} before model input limit) — was ~${beforePct}%.`,
+        )
+    }
+    if (completedReset) {
+        // CP-036 §7.4. This is the ONLY in-model disclosure of a site-(a) completion: the
+        // phase closed synchronously inside this call, so `cooldownPending` is already false
+        // and `insertManagementContext`'s close notice never fires. Byte-exact per §13.1.
+        lines.push(
+            "",
+            "In-session reset completed: the staged queue applied and reset elevation closed. Ordinary management authority resumes from the transformed context.",
         )
     }
     return lines.join("\n")

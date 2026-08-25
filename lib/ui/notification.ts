@@ -317,6 +317,11 @@ export async function sendExecuteNotification(
     sessionId: string,
     applied: ApplyStagedQueueResult,
     params: any,
+    /**
+     * CP-036 §7.4 — passed explicitly rather than read from `state.resetActive`, which
+     * `completeAppliedReset` has already cleared by the time this runs.
+     */
+    completedReset: boolean,
 ): Promise<boolean> {
     if (config.manageNotification === "off") {
         return false
@@ -331,7 +336,14 @@ export async function sendExecuteNotification(
     })
     const totalRecovered = Math.max(0, applied.totalDelta)
     const sessionTotalManaged = Math.max(0, state.stats.totalManageTokens)
-    const message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — total ~${formatTokenCount(totalRecovered, false)} recovered; session total ~${formatTokenCount(sessionTotalManaged)} managed.`
+    let message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — total ~${formatTokenCount(totalRecovered, false)} recovered; session total ~${formatTokenCount(sessionTotalManaged)} managed.`
+
+    // CP-036 §7.4 — the out-of-model execute telemetry gains the completion fact. Appended
+    // BEFORE the branch so both channels carry it; the agent learns it from the tool RESULT
+    // instead (`buildExecuteResult`), which is a different surface for a different reader.
+    if (completedReset) {
+        message += "\nIn-session reset completed."
+    }
 
     if (config.manageNotificationType === "toast") {
         await client.tui.showToast({

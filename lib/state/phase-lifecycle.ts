@@ -1,5 +1,12 @@
 import type { SessionState } from "./types"
 import { restComposedPlan } from "./composed-plan"
+// Mutual import with `init-control.ts`, which imports `exitManagementPhase` from here. Safe by
+// construction and consistent with the module graph already in this tree (`bind.ts` ↔
+// `staged-queue.ts`): both sides use hoisted function declarations, called at runtime, never
+// during module initialization. The alternative — inlining DD-40 (c)'s two-line record
+// retirement here — would un-single-home a rule that `init-control.ts` owns.
+import { clearInitControlRecord } from "./init-control"
+import { markPersistPending } from "./persistence"
 
 /**
  * Shared management-phase EXIT cleanup (CP-ICM-cli-gating D2).
@@ -103,5 +110,99 @@ export function stayOpenManagementPhase(state: SessionState): void {
 export function cancelUnappliedReset(state: SessionState): void {
     state.allPromoted = false
     state.resetActive = false
+    exitManagementPhase(state)
+}
+
+/**
+ * CP-036 §6.2 — the SETTLEMENT half of an applied reset's completion: every field a completed
+ * reset must settle, and nothing that touches a process-local container.
+ *
+ * WHY THE SPLIT, since a single helper would read better. `tools/execute.ts` must fold
+ * completion into the PERSISTED CANDIDATE: under CP-038's persist-before-install ordering the
+ * sidecar is written before the live mutation, so a completion applied only to live state
+ * would leave the bytes claiming an applied queue with the reset still active until some later
+ * flush (§6.1's persist-before-swap contract; §14.1 blocks a snapshot that precedes the live
+ * completion). That candidate is built by `projectPostInstallState` over SHALLOW-cloned
+ * containers, and it deliberately does NOT clone `promotedCallIds`, `manageableIdMap` or
+ * `manageableListSurfacedRefs` — all three of which `exitManagementPhase` CLEARS. Running the
+ * whole completion over the candidate would therefore clear them on the LIVE session, before
+ * the persist that is supposed to gate it.
+ *
+ * The split is drawn where the persistence boundary already is, not for convenience. Every
+ * field written here is persisted (`resetCount`, `capacityManagementOccurred`,
+ * `initManagementUsedThisEpoch`, `initControlRecord`, `resetNoticeShown`,
+ * `managementCycleCount`, `lastManagementTimestamp`) or is reset-lifecycle scalar state, while
+ * everything `exitManagementPhase` adds on top is process-local — except the
+ * `managementPhaseActive` diagnostic, which `snapshotPersistedSessionState` documents as
+ * written but never read back, and which readers are told to treat as non-authoritative.
+ *
+ * `now` is threaded in rather than read here so a candidate and the live install it models
+ * carry the SAME timestamp — the discipline `execute.ts` already applies to its own `now`.
+ */
+export function settleAppliedReset(state: SessionState, now: number): void {
+    state.allPromoted = false
+    state.resetActive = false
+    state.resetCount++
+    state.accumulationCounter = 0
+    // DD-1/B5 — re-anchor on the next non-writeback step, kept uniform with the compaction
+    // path rather than inlined here (inlining would couple the reset anchor to
+    // lastTokenCount/writeback semantics). Accepted narrow edge, audit F7: a restart in the
+    // one-step window between here and the next capture restores the OLD (pre-reset) anchor
+    // with needsDerive=true; the max(0, count - anchor) clamp covers the common case and the
+    // residual is at most one premature checkpoint that self-heals at the next zeroing.
+    state.accumulationAnchorNeedsReset = true
+    state.contextAwareness.managementCycleCount = 0
+    // Reset's own applied work never establishes the prerequisite for the NEXT reset —
+    // `qualifiesForCapacityEvidence` refuses it at the apply for the same reason. The epoch
+    // this reset closes takes its evidence with it.
+    state.capacityManagementOccurred = false
+    state.initManagementUsedThisEpoch = false
+    // DD-40 (c) — `reset` RETIRES the init-control record rather than replaying it. Reset
+    // clears the latch on its own terms, so restoring a pre-command value on top would fight
+    // the event that just ran.
+    clearInitControlRecord(state, "reset-retire-init-control")
+    // Assessment remnants, mirroring what reset ENTRY clears (`commands/reset.ts` §5.1 item 5)
+    // so a completed reset cannot leave a half-open checkpoint behind it.
+    state.assessmentCheckpointActive = false
+    state.assessmentStepCounter = 0
+    state.assessmentCompletePending = false
+    // Presentation only (DD-2): eligibility may be re-earned, and the notice must be able to
+    // fire again when it is.
+    state.resetNoticeShown = false
+    // §6.6 tuple members that are NOT process-local, so they belong in the persisted half.
+    state.lastManagementSucceeded = true
+    state.contextAwareness.lastManagementTimestamp = now
+    // Self-marking rather than relying on all three call sites to remember. Two of them mark
+    // for their own reasons a moment later (`overflow-queue-apply`, `phase-exit-cooldown`) and
+    // `persistPendingReason` is last-writer-wins, so this is the floor, not the label.
+    markPersistPending(state, "reset-completed")
+}
+
+/**
+ * CP-036 §6.1/§6.2 — an applied reset COMPLETES: a successful nonempty queue application left
+ * capacity below the management threshold (or thresholds are disabled), so the elevation ends
+ * and ordinary management authority resumes from the transformed context.
+ *
+ * Precondition: `resetActive && phaseHadManagementTool && stagedOps.length === 0`. Under
+ * UD-R4(B) a newer staged tail defers completion and every passive close — the caller holds
+ * the phase open instead of calling this. Applied overlays are preserved: completion ends the
+ * elevation, it does not undo the work.
+ *
+ * §6.6's tuple is pinned BY CONSTRUCTION rather than by a trailing assignment list: the
+ * settlement runs first, `exitManagementPhase` supplies the shared cleanup that clears
+ * `phaseHadManagementTool`, `executeCompletedPendingExit`, the turn boundary,
+ * `turnHasUnresolvedManagementRetry` and `managementActivityGeneration`, and nothing runs
+ * after it. `lastObservedTerminalAssistantId` is deliberately untouched — session-level
+ * duplicate-observation protection, not phase authority.
+ *
+ * CALLER ORDERING (§6.4) — AND IT FAILS SILENTLY. `exitManagementPhase` clears
+ * `overflowQueueAppliedThisStep`, `overflowEventThisStep` and `lastOverflowProjection`. The
+ * overflow path's queue-applied event — including its reset-completion marker — must therefore
+ * be assigned AFTER this returns. Assigning it before raises no error and breaks no naive
+ * fixture; the overflow directive simply never mentions the reset, and every other consumer of
+ * the event goes quiet too.
+ */
+export function completeAppliedReset(state: SessionState, now: number): void {
+    settleAppliedReset(state, now)
     exitManagementPhase(state)
 }

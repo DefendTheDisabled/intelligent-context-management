@@ -392,8 +392,16 @@ export function verifyRemappedState(
     if ((state.legacyCompressedMessageIds ?? []).length !== forkableFloor.length) {
         compressionCarry.push("forked legacy compression floor does not match the remappable source floor")
     }
+    // The version test is invariant-TRUE by construction and deliberately left in place: this
+    // inspects the literal `remapForkedState` just stamped, so it always carries the current
+    // constant and the guard reduces to its high-water check. It costs nothing and it moves
+    // with the constant. The MESSAGE is version-agnostic on purpose — it named "v4" until
+    // CP-036 §8.1 bumped the constant to 5, which is precisely the class of staleness a
+    // version-naming string acquires silently at every future bump.
     if (state.persistedVersion === PERSISTED_VERSION && state.nextCompressBlockId === undefined) {
-        hard.push("v4 target is missing nextCompressBlockId; forking must copy the source high-water")
+        hard.push(
+            "current-version target is missing nextCompressBlockId; forking must copy the source high-water",
+        )
     }
     const targetMessageIDs = new Set(targetMessages.map((msg) => msg.info.id))
     const targetCreatedAt = new Map(targetMessages.map((msg) => [msg.info.id, msg.info.time?.created]))

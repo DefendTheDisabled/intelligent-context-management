@@ -40,7 +40,9 @@ import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import {
     capturePreApplyEvidence,
+    postApplyThresholdPct,
     qualifiesForCapacityEvidence,
+    qualifiesForResetCompletion,
     resolveManagementCapabilities,
 } from "./state/reset-eligibility"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
@@ -63,8 +65,9 @@ import {
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
-import { clearTurnBoundary } from "./state/phase-lifecycle"
+import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
 import {
+    armPostManagementBaseline,
     estimatePostAnchorGrowth,
     maxRealMessageCreatedAt,
     resolvePostManagementUsage,
@@ -390,20 +393,48 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
     logQueueExecuted(logger, applied)
+    // CP-036 §6.4 — a reset apply on this path, which drives both the baseline supersession
+    // below and the completion test. `opCount > 0` is what makes it an APPLY rather than an
+    // attempt.
+    const isResetApply = evidenceCapture.wasResetActive && applied.opCount > 0
     const baseTokens = state.contextAwareness.lastTokenCount
+    // §6.4's "post-apply projection". `preAnchorDelta`, not `totalDelta`: this path already
+    // corrects its own count by the pre-anchor half, and the completion test must measure the
+    // figure this path actually reports rather than the explicit path's arithmetic.
+    let postApplyTokens: number | null = null
     if (baseTokens !== null) {
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
+        postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
-        setContextCount(state, {
-            count: adjusted,
-            usagePct:
-                displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null,
-            provenance: "derived",
-        })
-    }
-    state.overflowQueueAppliedThisStep = {
-        opCount: applied.opCount,
-        totalDelta: applied.totalDelta,
+        const adjustedPct = displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
+        if (isResetApply && adjustedPct !== null) {
+            // §5.1 item 4 / §6.4 — SUPERSEDE the held pre-reset baseline at the first reset
+            // apply. DD-18 now preserves that baseline through reset ENTRY, and this path
+            // never armed, so without this line the stale pre-reset `baselineCount` would keep
+            // being reported after reset work landed — the exact stale-high count the
+            // preservation rule exists to avoid, reintroduced by this CP's own change.
+            // (`setContextCount` writes the count but does not touch the baseline, so the
+            // discriminator would go on holding the old one.)
+            //
+            // Supersede, NEVER null: `armPostManagementBaseline` overwrites the baseline and
+            // recaptures the LIVE `overflowReasoningCarry` into it, so the carry is carried
+            // through untouched. Zeroing it — which every baseline-NULLING path correctly does
+            // — would destroy the only provenance for R_prev, and this path is where that
+            // does its damage: the overflow projection base is
+            // `lastTokenCount + overflowReasoningCarry`, so a lost carry UNDER-projects the
+            // next request, the one error direction the transport floor cannot absorb.
+            armPostManagementBaseline(state, messages, adjusted, adjustedPct)
+            // §6.3's second half — the held baseline's validation flag goes with it. A fresh
+            // baseline is not a restored one, so a pending "validate the restored baseline"
+            // check has nothing left to mean.
+            state.postManagementBaselineNeedsValidation = false
+        } else {
+            setContextCount(state, {
+                count: adjusted,
+                usagePct: adjustedPct,
+                provenance: "derived",
+            })
+        }
     }
     // CP-036 §4.2 — capacity evidence on the overflow path.
     //
@@ -417,11 +448,44 @@ export function applyQueueOnOverflowPreflight(
     if (qualifiesForCapacityEvidence(evidenceCapture, applied.opCount)) {
         state.capacityManagementOccurred = true
     }
+    // CP-036 §6.1/§6.4 — completion SITE (a) on the overflow path. Same boundary and the same
+    // rule as the explicit path: the reset completes only when this apply leaves capacity
+    // BELOW the management threshold; otherwise it persists with full eligibility and overflow
+    // recovery continues under the same elevation.
+    //
+    // `Date.now()` rather than a threaded value: this path has no persisted candidate to keep
+    // a timestamp consistent with (§4.2 — it takes the local-swap branch), so the completion
+    // instant IS the only instant.
+    const completesReset = qualifiesForResetCompletion(
+        evidenceCapture,
+        applied.opCount,
+        postApplyThresholdPct(state, postApplyTokens),
+    )
+    if (completesReset) {
+        completeAppliedReset(state, Date.now())
+    }
+    // §6.4's ORDERING CONSTRAINT — the event is assigned AFTER completion, and the order is
+    // the substance. `completeAppliedReset` ends in `exitManagementPhase`, which sets
+    // `overflowQueueAppliedThisStep = undefined`; assigning the event first — the natural
+    // reading of "the event gains one field" — would erase the marker and every other consumer
+    // of the event, with NO error and no naive-fixture breakage. The directive would simply
+    // never mention the reset.
+    //
+    // The same helper also clears `overflowEventThisStep` and `lastOverflowProjection`, and
+    // those two need no such care: `applyOverflowProtection` runs later in this same transform
+    // and re-establishes both from the transformed view. This event is the one field nothing
+    // downstream rebuilds.
+    state.overflowQueueAppliedThisStep = {
+        opCount: applied.opCount,
+        totalDelta: applied.totalDelta,
+        completedReset: completesReset,
+    }
     markPersistPending(state, "overflow-queue-apply")
     logger.info("Overflow queue-execution applied", {
         opCount: applied.opCount,
         totalDelta: applied.totalDelta,
         preAnchorDelta: applied.preAnchorDelta,
+        completedReset: completesReset,
     })
     return applied
 }
@@ -599,8 +663,15 @@ export function updateContextUsage(
  *     `inject.ts` until CP-036 removed that assignment (R-3/R-4/R-15). The PROHIBITION is
  *     unchanged and still load-bearing: writing it here, on every accounting step, would
  *     clobber the evidence that gates `icm-cmd reset` eligibility.
- *   - `postManagementBaselineNeedsValidation` — armed at restore, consumed/cleared by the
- *     first-use validation in `post-management-baseline.ts`, exactly as PA-3 specifies.
+ *   - `postManagementBaselineNeedsValidation` — armed at restore and consumed/cleared by the
+ *     first-use validation in `post-management-baseline.ts`, as PA-3 specifies. CP-036 §6.3
+ *     adds one more writer, in THIS file: the first reset apply in
+ *     `applyQueueOnOverflowPreflight` releases the held pre-reset baseline's validation flag
+ *     along with the baseline itself. So "never assigned in `hooks.ts`" — the premise this
+ *     row originally rested on — is no longer true. The exclusion stands on the same ground
+ *     as the row above it: the per-step accounting APPLIER must not own the flag, because
+ *     consuming it on every accounting step would discard the one-shot resume check that
+ *     `post-management-baseline.ts` owns.
  *
  * The phase state applied here is a CANDIDATE, not settled: `resolvePostOverflowDisposition`
  * (`inject.ts`) may afterwards recheck PATH A or resolve Grade × A/Q/R and hold the phase

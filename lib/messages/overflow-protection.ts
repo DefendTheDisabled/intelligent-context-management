@@ -343,8 +343,12 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     const headroom = state.lastOverflowProjection?.headroomAfter ?? 0
     const hasWithheld = state.overflowWithheldCallIds.size > 0
     const queueApplied = state.overflowQueueAppliedThisStep
+    // CP-036 §7.4 — reset completion EXTENDS this line rather than opening a channel of its
+    // own. The queue-applied fact and the reset-completion fact are one event told in order,
+    // and the agent reads them in one place. The marker is the only carrier available:
+    // `completeAppliedReset` cleared `resetActive` before this builder ever runs.
     const queueAppliedLine = queueApplied
-        ? `Your queued management (${queueApplied.opCount} operations, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first — your own planned recovery, realized early.`
+        ? `Your queued management (${queueApplied.opCount} operations, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first — your own planned recovery, realized early.${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"

@@ -562,7 +562,18 @@ export interface SessionState {
     }
     /** Queue-first overflow preflight applied staged management on this transform step. Transient;
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
-    overflowQueueAppliedThisStep?: { opCount: number; totalDelta: number }
+    overflowQueueAppliedThisStep?: {
+        opCount: number
+        totalDelta: number
+        /**
+         * CP-036 §6.4 — this applied queue COMPLETED an in-session reset. Required rather
+         * than optional on purpose: the directive builder runs after `completeAppliedReset`
+         * has already cleared `resetActive` and cannot infer the fact, and an omittable field
+         * is exactly how a fixture reproduces the silent failure the ordering constraint
+         * exists to prevent.
+         */
+        completedReset: boolean
+    }
     /** Last overflow projection snapshot for logging and one-shot directive rendering. */
     lastOverflowProjection?: OverflowProjectionSnapshot
     /** Session one-shot: OpenCode auto-compaction is on, so ICM targets usableCapacity. */
@@ -1199,9 +1210,14 @@ export type PersistedPostManagementBaseline =
  *     The exclusion rests on applier-ownership ALONE: an applier owning it would clobber the
  *     evidence gating reset eligibility. Note the original premise — "zero occurrences in
  *     `hooks.ts`" — is no longer true and must not be used to re-derive this row.
- *   REMOVED — `postManagementBaselineNeedsValidation`: never assigned in `hooks.ts`. It is
+ *   REMOVED — `postManagementBaselineNeedsValidation`: not an accounting-mutated field. It is
  *     armed at restore and consumed/cleared by the first-use validation in
- *     `post-management-baseline.ts:91`, exactly as PA-3 specifies.
+ *     `post-management-baseline.ts:91`, as PA-3 specifies. Since CP-036 §6.3 a second writer
+ *     exists — the first reset apply releases the held pre-reset baseline's validation flag
+ *     on both apply paths, one of which (`applyQueueOnOverflowPreflight`) lives in
+ *     `hooks.ts` — so the original premise, "never assigned in `hooks.ts`", is no longer true
+ *     and must not be used to re-derive this row. Like the row above, the exclusion rests on
+ *     applier-ownership ALONE.
  *   ADDED — `lastTokenCountProvenance`: written by `setContextCount` on both the baseline
  *     and clean paths, but absent from PA-2's `Pick`. PA-2 directs implementation to
  *     "extend these records if source shows any additional accounting-mutated field".

@@ -189,6 +189,7 @@ describe("CP-036 §4.2 — the capture uses the MANAGEMENT denominator", () => {
 describe("CP-036 change 4 — the exit-time assignment is gone (R-3/R-15)", () => {
     const LIB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "lib")
     const inject = () => readFileSync(path.join(LIB, "messages", "inject.ts"), "utf8")
+    const phaseLifecycle = () => readFileSync(path.join(LIB, "state", "phase-lifecycle.ts"), "utf8")
     const stripComments = (s: string): string =>
         s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "")
 
@@ -201,12 +202,39 @@ describe("CP-036 change 4 — the exit-time assignment is gone (R-3/R-15)", () =
         )
     })
 
-    it("CONTROL: the instrument still finds the evidence CLEAR that legitimately remains", () => {
-        // Proves the negative above is a fact about the code and not about the search: the
-        // reset-completion branch still clears the flag, and the scan sees it.
+    it("CONTROL: the same scan discriminates over inject.ts", () => {
+        // Proves the negative above is a fact about the CODE and not about the SEARCH. The
+        // original control used `capacityManagementOccurred = false` as its known-present
+        // specimen; CP-036 §6 relocated that clear into `settleAppliedReset`, so the control
+        // needs a specimen that still lives in this file. `insertManagementContext` is the
+        // module's principal export and cannot vanish while this scan is meaningful — if the
+        // read, the path or `stripComments` breaks, this fails loudly instead of letting the
+        // negative pass vacuously.
         assert.ok(
-            stripComments(inject()).includes("capacityManagementOccurred = false"),
-            "control: the completion-path clear must still be found by this scan",
+            stripComments(inject()).includes("insertManagementContext"),
+            "control: the scan must find a token that IS present in inject.ts",
+        )
+    })
+
+    it("CONTROL: the evidence CLEAR still exists, at its relocated home", () => {
+        // The other half of the relocation: §6 moved the clear rather than dropping it. Same
+        // instrument, applied to the file that now owns it.
+        assert.ok(
+            stripComments(phaseLifecycle()).includes("capacityManagementOccurred = false"),
+            "control: settleAppliedReset must still clear the evidence flag",
+        )
+    })
+
+    it("§6.2 — the reset settlement no longer lives in inject.ts at all", () => {
+        // Stronger than the `= true` negative above, and a different contract: §6.2 single-homes
+        // the settlement in `completeAppliedReset` so completion sites (a) and (b) cannot
+        // diverge. An assignment of EITHER polarity here would mean the settlement had been
+        // re-inlined at the exit path — the same notice/handler drift class (R-1) this CP exists
+        // to close. The `capacityManagementOccurred:` log field at the E.12 site is a read, not
+        // an assignment, and is deliberately not matched.
+        assert.ok(
+            !stripComments(inject()).includes("capacityManagementOccurred ="),
+            "the reset settlement must stay single-homed in completeAppliedReset",
         )
     })
 

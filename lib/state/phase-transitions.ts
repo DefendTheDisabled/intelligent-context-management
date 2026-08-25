@@ -77,7 +77,9 @@ export function evaluateExitCondition(input: ExitEvaluationInput): ExitEvaluatio
     } = input
 
     // In-session reset: hard floor (Tier 1) is SUSPENDED by the caller passing
-    // overManagementFloor = 0 (hooks.ts computes 0 when resetActive). Tier 2 (turn-end)
+    // overManagementFloor = 0 (`messages/sync.ts` computes 0 when resetActive; CP-038's 1e-ii
+    // extracted `computeReconciliation` out of `updateContextUsage`, so this is no longer in
+    // `hooks.ts`). Tier 2 (turn-end)
     // and Tier 3 (sunset) still evaluate normally — SPEC §13.5.5: "Exit via exit hierarchy
     // or explicit completion." The exit hierarchy works during reset, just without hard floor.
 

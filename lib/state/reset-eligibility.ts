@@ -150,10 +150,7 @@ export function capturePreApplyEvidence(
     managementPhaseThreshold: number,
     applyPath: "explicit" | "overflow",
 ): PreApplyEvidenceCapture {
-    // The same denominator the phase machine uses (`inject.ts` getThresholdPct,
-    // `sync.ts`). Using the display ceiling here would silently shift the qualification
-    // boundary for input-limited models, where the two denominators genuinely differ.
-    const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? 0
+    const usable = managementDenominator(state)
     const count = state.contextAwareness.lastTokenCount ?? 0
     return {
         wasResetActive: state.resetActive,
@@ -162,6 +159,68 @@ export function capturePreApplyEvidence(
         managementPhaseThreshold,
         applyPath,
     }
+}
+
+/**
+ * The MANAGEMENT denominator — the same one the phase machine uses (`inject.ts`'s
+ * `getThresholdPct`, `sync.ts`). Using the display ceiling instead would silently shift both
+ * the evidence qualification boundary and the completion boundary for input-limited models,
+ * where the two denominators genuinely differ.
+ */
+function managementDenominator(state: SessionState): number {
+    return state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? 0
+}
+
+/**
+ * §6.1 — the POST-apply estimate expressed in the management denominator.
+ *
+ * `null` tokens means there is no reading to measure (the count has never been established),
+ * which reports as 0: no measurable pressure is holding a phase open, so nothing is left for
+ * the completion test to refuse.
+ */
+export function postApplyThresholdPct(
+    state: SessionState,
+    postApplyTokens: number | null,
+): number {
+    if (postApplyTokens === null) return 0
+    const usable = managementDenominator(state)
+    return usable > 0 ? (postApplyTokens / usable) * 100 : 0
+}
+
+/**
+ * §6.1 — the completion boundary, in the same shape as `qualifiesForCapacityEvidence` and for
+ * the same reason: on the explicit path the persisted candidate and the live install must
+ * reach ONE verdict, and a shared pure function over a shared capture is what guarantees they
+ * cannot disagree.
+ *
+ * An applied reset completes at the successful nonempty application that leaves capacity BELOW
+ * the management threshold. An apply that leaves capacity at or above it does not complete the
+ * reset: the phase and its full eligibility persist and the agent keeps staging under the same
+ * elevation (DD-17's capacity-recovery model).
+ *
+ * U-4 falls out of this rather than needing its own latch. `installStagedQueue` sets
+ * `phaseHadManagementTool` on `ops.length > 0` alone, with no test of what the operations
+ * achieved, so a zero-delta or net-ADDITIVE queue is observed as a qualifying application. But
+ * the post-apply estimate such a queue produces is `max(0, count − delta)` with `delta ≤ 0` —
+ * equal to or HIGHER than the pre-apply count — so it cannot cross a boundary the pre-apply
+ * count did not already sit below. Non-positive work therefore never earns completion, and it
+ * buys no reset-specific persistence either: above the threshold the phase is held by PATH A
+ * exactly as an ordinary capacity phase would be, and below it the ordinary exit tiers govern.
+ * That is §6.1's disposition — "reset persistence must not rest on non-positive-delta work" —
+ * with no apparatus added for it (DD-14, §6.2).
+ */
+export function qualifiesForResetCompletion(
+    capture: PreApplyEvidenceCapture,
+    opCount: number,
+    postApplyPct: number,
+): boolean {
+    if (!capture.wasResetActive) return false
+    // "Successful NONEMPTY apply" — the same nonemptiness the evidence rule requires.
+    if (opCount <= 0) return false
+    // A disabled/zero threshold has no boundary to be "below", so any successful nonempty
+    // apply completes (§6.1).
+    if (capture.managementPhaseThreshold <= 0) return true
+    return postApplyPct < capture.managementPhaseThreshold
 }
 
 /**

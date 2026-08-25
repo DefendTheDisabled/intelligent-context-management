@@ -21,11 +21,11 @@ import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from
 import {
     cancelUnappliedReset,
     clearTurnBoundary,
+    completeAppliedReset,
     exitManagementPhase,
     stayOpenManagementPhase,
 } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
-import { clearInitControlRecord } from "../state/init-control"
 import { stagedTotals } from "../state/staged-queue"
 import {
     evaluateResetEligibility,
@@ -1067,6 +1067,10 @@ export const insertManagementContext = (
     }
 
     if (state.cooldownPending) {
+            // UD-R4(B) can UNWIND a provisional exit here rather than closing it, so the
+            // persist-pending mark at the end of this block must follow the actual outcome
+            // instead of assuming the block always closes a phase.
+            let phaseClosed = true
             if (state.resetActive && !state.phaseHadManagementTool) {
                 // CP-042 minimum reset routing: a reset that never applied a queue is a
                 // cancellation, not reset completion. Preserve maturity/capacity/grant evidence.
@@ -1092,48 +1096,50 @@ export const insertManagementContext = (
                     exitPct,
                     discardedCount: discardedQueue.count,
                 })
+            } else if (state.resetActive && state.stagedOps.length > 0) {
+                // UD-R4(B) — a newer staged tail DEFERS site-(b) completion and every passive
+                // close. The queue postdates the apply that earned completion, so preserving it
+                // extends DD-5's rule that reset never discards agent-authored work; reset and
+                // the queue stay live until the agent executes or explicitly clears it.
+                //
+                // Belt-and-braces by design rather than by redundancy.
+                // `resolvePostOverflowDisposition` already holds Tier-2 and Tier-3 exits in this
+                // state, and Tier 0 and Tier 1 both require an EMPTY queue — so nothing should
+                // reach here. But §14.1 makes "UD-R4(B)'s newer tail is discarded, stranded, or
+                // allowed to close the phase" a merge blocker, and today that guarantee lives
+                // entirely in a different function. This states the precondition at the site
+                // that must not violate it, which is where a later refactor would break it.
+                phaseClosed = false
+                stayOpenManagementPhase(state)
+                logger.debug("Reset completion deferred — newer staged tail (UD-R4(B))", {
+                    stagedOps: state.stagedOps.length,
+                    exitTier: state.lastExitTier,
+                })
             } else if (state.resetActive) {
-                // Full reset completion (§13.5.5)
+                // CP-036 §6.1 completion SITE (b): an ordinary BELOW-threshold phase exit with
+                // prior applies (`A,!Q`). Reaching this branch IS the below-threshold proof —
+                // `resolvePostOverflowDisposition` re-checks PATH A against the freshest count
+                // and holds the phase open at or above the threshold — so a second threshold
+                // test here would be re-deciding a question already decided. Site (b) exists
+                // for post-apply estimate lag: a conservative estimate left capacity looking
+                // high at site (a), and the next real reading landed below.
+                //
+                // What stood here was the pre-CP minimum seam — an inline field list that
+                // completed on `phaseHadManagementTool` alone, with no capacity qualification
+                // and no settled tuple. The settlement now single-homes in
+                // `completeAppliedReset` so sites (a) and (b) cannot diverge.
                 const cycleCount = state.contextAwareness.managementCycleCount
                 const exitPct = getThresholdPct(state)
+                // Telemetry derived first (CQ-10) — the completion rests the queue and plan.
+                // Provably empty by this branch's own condition; captured anyway so the notice
+                // shape stays uniform with every other close path.
                 const discardedQueue = captureDiscardedQueue(state)
-                if (discardedQueue.count > 0) {
-                    logger.debug("Queue discarded at phase close", {
-                        count: discardedQueue.count,
-                        plannedTokens: discardedQueue.plannedTokens,
-                        hadDistill: discardedQueue.hadDistill,
-                    })
-                }
 
-                // Reset-specific cleanup
-                state.allPromoted = false
-                state.resetActive = false
-                state.resetCount++
-                state.accumulationCounter = 0
-                // DD-1/B5: re-anchor on the next non-writeback step (kept uniform with the
-                // compaction path). Accepted narrow edge (audit F7): a restart in the one-step
-                // window after this reset but before the next-step capture restores the OLD
-                // (pre-reset) anchor with needsDerive=true. The max(0, count - anchor) clamp covers
-                // the common case (post-reset count usually drops below the old anchor → 0); the
-                // residual is a rare one-step overestimate → at most one premature checkpoint that
-                // self-heals at the next zeroing — homologous to the management-path underestimate.
-                // Not inlined here (would couple the reset anchor to lastTokenCount/writeback
-                // semantics); documented-accept keeps reset and compaction on one mechanism.
-                state.accumulationAnchorNeedsReset = true
-                state.contextAwareness.managementCycleCount = 0
-                state.capacityManagementOccurred = false
-                state.initManagementUsedThisEpoch = false
-                // DD-40 (c): `reset` retires the record. Like compaction, reset clears the
-                // latch on its own terms, so replaying a pre-command value over it would
-                // fight the event that just ran.
-                clearInitControlRecord(state, "reset-retire-init-control")
-                state.assessmentCheckpointActive = false // belt-and-suspenders
-                state.resetNoticeShown = false // allow re-trigger after reset
+                completeAppliedReset(state, Date.now())
 
-                // Shared phase-exit cleanup (D2) — see exitManagementPhase
-                exitManagementPhase(state)
-
-                // E.4: Management complete notice (uses pre-reset cycle count)
+                // E.4: management genuinely occurred, so the ordinary complete notice is the
+                // truthful close. Site (a) has its own §7.4 result line instead, because it
+                // closes inside the tool call and never reaches this notice.
                 contentParts.push(
                     appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
                 )
@@ -1141,6 +1147,7 @@ export const insertManagementContext = (
                     resetCount: state.resetCount,
                     cycleCount,
                     exitPct,
+                    site: "b",
                 })
             } else {
                 // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
@@ -1247,13 +1254,18 @@ export const insertManagementContext = (
                 })
             }
 
-            // Both cooldown sub-branches (reset-completion and normal) mutate persisted
-            // fields (resetCount / managementCycleCount / capacityManagementOccurred / gates).
-            // Flag once here — the final statement INSIDE the cooldownPending true-branch.
-            // NEVER in the `else` below: it runs every management-phase step (entry directive +
-            // manageable-list injection), so a flag-set there would fire a write every step,
-            // violating §3.9.
-            markPersistPending(state, "phase-exit-cooldown")
+            // Every cooldown sub-branch that CLOSES mutates persisted fields (resetCount /
+            // managementCycleCount / capacityManagementOccurred / gates). Flag once here — the
+            // final statement INSIDE the cooldownPending true-branch. NEVER in the `else`
+            // below: it runs every management-phase step (entry directive + manageable-list
+            // injection), so a flag-set there would fire a write every step, violating §3.9.
+            //
+            // Gated on the outcome because UD-R4(B) can unwind instead of closing. A hold
+            // mutates only phase-local scalars and would otherwise be recorded under a reason
+            // — "phase-exit-cooldown" — describing an exit that did not happen.
+            if (phaseClosed) {
+                markPersistPending(state, "phase-exit-cooldown")
+            }
         } else if (anyToolEnabled) {
             // A7/B3 (Pass 2b): the standalone "Entering management" directive — the SINGLE entry
             // imperative (folds in the former cyclic nudge so they never stack). Fires ONCE at
