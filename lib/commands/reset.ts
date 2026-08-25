@@ -125,6 +125,18 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
     state.promotedCallIds.clear()
+    // F-6 (§13.5 design audit, INFO) — DISMISSED, source-verified. Entry deliberately does NOT
+    // clear `manageableListSurfacedRefs`, `capacitySurfaceCounter` or `capacityRearmCount`,
+    // which `exitManagementPhase` does clear, so a reset that RETARGETS an active capacity
+    // phase carries them. They are inert while it does: every consumer is gated on
+    // `capacityActive` (`inject.ts:917-920`), which requires `phaseReason` to be
+    // `capacity-threshold` or `overflow` — and entry sets it to `in-session-reset`. That gate
+    // covers the map growth, the `manageableListSurfacedRefs` "new" filter, and the
+    // surface/re-arm counters alike. They cannot leak past the phase either: both
+    // `completeAppliedReset` and `cancelUnappliedReset` end in `exitManagementPhase`, which
+    // clears all three. Left uncleared rather than cleared for symmetry, because clearing the
+    // surfaced-refs set would be a real behaviour change for a retarget that later returns to
+    // capacity work, and nothing requires it.
 
     // allPromoted lifts protected-TOOL-NAME checks for EXISTING content. Step protection is
     // NOT its lift: that is resetActive's, set just below. The two are distinct (CP-036 5.2)

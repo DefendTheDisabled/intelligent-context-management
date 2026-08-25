@@ -29,6 +29,7 @@ let buildOverflowDirectiveText: any
 let insertManagementContext: any
 let stageOperation: any
 let sendExecuteNotification: any
+let snapshotPersistedSessionState: any
 
 before(async () => {
     ;({ qualifiesForResetCompletion, postApplyThresholdPct, capturePreApplyEvidence } =
@@ -41,7 +42,27 @@ before(async () => {
     ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
     ;({ sendExecuteNotification } = await import("../lib/ui/notification.js"))
+    ;({ snapshotPersistedSessionState } = await import("../lib/state/persistence.js"))
 })
+
+/** Every differing leaf between two objects, as dotted paths. Shape-agnostic on purpose. */
+function differingPaths(a: any, b: any, prefix = ""): string[] {
+    const out: string[] = []
+    const keys = new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])
+    for (const k of keys) {
+        const av = a?.[k]
+        const bv = b?.[k]
+        const path = prefix ? `${prefix}.${k}` : k
+        const bothPlain =
+            av && bv && typeof av === "object" && typeof bv === "object" && !Array.isArray(av)
+        if (bothPlain) {
+            out.push(...differingPaths(av, bv, path))
+        } else if (JSON.stringify(av) !== JSON.stringify(bv)) {
+            out.push(path)
+        }
+    }
+    return out
+}
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
@@ -383,6 +404,52 @@ describe("CP-036 §6.2 — the settle/complete split protects the persisted cand
         assert.equal(state.manageableIdMap.size, 0)
         assert.equal(state.manageableListSurfacedRefs.size, 0)
     })
+
+    it("F-3 — the settlement's PERSISTED BYTES match full completion's, bar one documented field", () => {
+        // §13.5 design audit F-3 (MEDIUM). `projectPostInstallState` deliberately avoids field
+        // enumeration — "faithfulness is STRUCTURAL, not remembered" — because enumeration is
+        // what produced the CP-046 provenance-pair regression. The settle/complete split
+        // reintroduces exactly that coupling one layer up: if a future CP adds a PERSISTED field
+        // to `exitManagementPhase`, the live path writes it and the candidate silently does not,
+        // so the sidecar disagrees with live state after a completion — no error, no failing
+        // test. The container fixtures above pin only today's three names.
+        //
+        // This converts the convention into an invariant. `managementPhaseActive` becomes the
+        // single DECLARED difference rather than a comment, and any new persisted field fails
+        // here immediately.
+        const a = dirtyResetState()
+        const b = dirtyResetState()
+        settleAppliedReset(a, 12_345)
+        completeAppliedReset(b, 12_345)
+
+        const diffs = differingPaths(
+            snapshotPersistedSessionState(a, "s"),
+            snapshotPersistedSessionState(b, "s"),
+        ).filter((p) => !p.endsWith("lastUpdated")) // wall-clock, not a settlement field
+
+        assert.deepEqual(
+            diffs,
+            ["contextAwareness.managementPhaseActive"],
+            "the ONLY persisted difference may be the documented write-only diagnostic",
+        )
+    })
+
+    it("CONTROL: the differ detects a planted persisted difference", () => {
+        // Without this, an empty/expected diff could mean the comparison is broken rather than
+        // that the states agree — the same silence-vs-absence trap the evidence control closes.
+        const a = dirtyResetState()
+        const b = dirtyResetState()
+        settleAppliedReset(a, 12_345)
+        completeAppliedReset(b, 12_345)
+        a.resetCount = 99 // a genuinely persisted field
+
+        const diffs = differingPaths(
+            snapshotPersistedSessionState(a, "s"),
+            snapshotPersistedSessionState(b, "s"),
+        ).filter((p) => !p.endsWith("lastUpdated"))
+
+        assert.ok(diffs.includes("resetCount"), "the differ must see a planted persisted change")
+    })
 })
 
 // ================================================================
@@ -421,11 +488,20 @@ describe("CP-036 §6.4 — the overflow marker survives completion only in the r
         )
     })
 
-    it("the two sibling fields it also clears are re-established downstream", () => {
-        // `exitManagementPhase` clears `overflowEventThisStep` and `lastOverflowProjection`
-        // too. Those need no ordering care because `applyOverflowProtection` runs LATER in the
-        // same transform and rebuilds both from the transformed view. Recorded so a reader does
-        // not conclude these clears are bugs of the same class.
+    it("completion also clears the two sibling overflow fields", () => {
+        // NAMED for what it asserts. It previously claimed the siblings "are re-established
+        // downstream" while asserting only the clearing — the load-bearing half was never
+        // exercised (§13.5 design audit F-5).
+        //
+        // The rebuild itself is sharpened, too: `applyOverflowProtection` does run later in the
+        // same transform, but its rebuild branch is GATED ON `overflowQueueAppliedThisStep`, so
+        // the siblings recover *because* the marker was re-assigned, not independently of it.
+        // That rebuild is exercised for real in `reset-integration.test.ts`, whose F-1 control
+        // asserts the overflow directive renders at all after a completion — which it cannot do
+        // unless `overflowEventThisStep` was re-established.
+        //
+        // Kept here so a reader does not conclude these clears are bugs of the same class as
+        // the marker's.
         const state = dirtyResetState()
         state.overflowEventThisStep = true
         state.lastOverflowProjection = { headroomAfter: 10 } as any

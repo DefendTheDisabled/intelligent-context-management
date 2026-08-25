@@ -55,7 +55,7 @@ export const applyManagement = (
     //
     // `composeCompressionJournal` is what makes that true now that bind writes exact
     // records: it returns the real records, plus the v3 bridge for blocks that predate any
-    // record. That residue is no longer "restored sidecar state" — `PERSISTED_VERSION` is 4
+    // record. That residue is no longer "restored sidecar state" — the journals persist
     // and a v4 restore carries its journal directly, while a pre-v4 file is migration-
     // converted before it ever reaches rendering — so what the bridge now covers is anything
     // created before the first bind, plus whatever that conversion left flat. A block

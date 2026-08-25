@@ -48,7 +48,7 @@ import type {
 // move regardless, since canonical serialization sorts by key and there is now one more.
 // Still nothing persisted under v1 or v2 — at that time `PERSISTED_VERSION` was 3 and the
 // journals were process-local — so again no corpus was invalidated. That window has since
-// CLOSED: `PERSISTED_VERSION` is 4, the journals persist, and v4 stores
+// CLOSED: the journals persist from v4 onward, and v4 stores
 // `originBoundFingerprint` inside compression records, so changing this payload is no longer
 // free. A further hop now invalidates a real corpus and needs a migration, not just a tag.
 const BOUND_V3 = "icm-cp038-bound-v3"

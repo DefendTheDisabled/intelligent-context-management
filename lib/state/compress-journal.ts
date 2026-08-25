@@ -582,7 +582,7 @@ function validateExactRecordTopology(
  * Homed beside `composeCompressionJournal` for the same reason that one is: it is a derived
  * set both the renderer and the commit paths need, and a second inline copy is the defect.
  *
- * **§15 step 8 switches the source, not the site.** Once `PERSISTED_VERSION` is 4, CJ-8's
+ * **§15 step 8 switches the source, not the site.** Once the journals persist (v4 onward), CJ-8's
  * `legacyCompressedMessageIds` is seeded once from v3 `manage.messageIds` and becomes
  * authoritative — *"a valid v4 field (including empty) is authoritative: never remigrate it
  * from stale flat fields"* — at which point this function returns that field and
@@ -659,7 +659,7 @@ export function legacyOmitFloor(
  * `originMigrationFingerprint` and `recordIntegrityFingerprint`. That was justified in place
  * while the bridge was purely in-memory and "never persists" — but bind now installs
  * materialized legacy records into `state.compressJournal` (F-1 made the degrade path write
- * them too), so once `PERSISTED_VERSION` becomes 4 they persist. §2.15 requires deterministic
+ * them too), so from v4 onward they persist. §2.15 requires deterministic
  * fingerprint values and §4.12 has v4 load validate origin and current integrity before
  * rebuilding caches; a record carrying `""` would fail that, or worse, pass a check that
  * treats empty as "nothing to verify". The bridge's justification stopped covering its use.
@@ -710,7 +710,7 @@ export function sealLegacyRecord(
  * The journal replay input for the LIVE path (CJ-1 + CJ-8).
  *
  * `state.compressJournal` is authority, but a session can still hold blocks that predate any
- * record. That residue is no longer restored v3 sidecar state: `PERSISTED_VERSION` is 4, a
+ * record. That residue is no longer restored v3 sidecar state: the journals persist, a
  * v4 restore carries its journal directly, and a pre-v4 file is migration-converted before
  * rendering. What remains is anything created before the first bind, plus whatever that
  * conversion left flat. Those reach

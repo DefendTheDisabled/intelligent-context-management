@@ -17,6 +17,7 @@ let applyQueueOnOverflowPreflight: any
 let applyOverflowProtection: any
 let insertManagementContext: any
 let buildOverflowDirectiveText: any
+let wrapManageableItems: any
 
 before(async () => {
     ;({ createSessionState } = await import("../lib/state/state.js"))
@@ -25,7 +26,9 @@ before(async () => {
     ;({ applyOverflowProtection, buildOverflowDirectiveText } = await import(
         "../lib/messages/overflow-protection.js"
     ))
-    ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
+    ;({ insertManagementContext, wrapManageableItems } = await import(
+        "../lib/messages/inject.js"
+    ))
 })
 
 const noopLogger: any = {
@@ -269,4 +272,48 @@ describe("CP-036 F-1 — the directive must not claim licensure against a closed
  * `safetyMargin + operationalRoom`. Until that lands, F-1's linkage rests on the design audit's
  * source trace (which closed its one open premise at `inject.ts:770`), not on runtime evidence.
  */
+
+// ================================================================
+// §7.2 / T-01 — `wrapManageableItems`, exercised DIRECTLY
+// ================================================================
+
+describe("CP-036 §7.2 — the E.12b manageable-list header", () => {
+    // The fidelity audit's changed-export sweep found this was the one changed callable export
+    // with zero direct test calls, and its new exact header had no literal assertion anywhere.
+    // `insertManagementContext` invokes it indirectly, so it EXECUTES — but execution is not
+    // assertion, and silence is not evidence.
+    const RESET_HEADER =
+        "Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other eligibility rules unchanged."
+    const ORDINARY_HEADER =
+        "Manageable outputs — extract-distill or prune by ref; compress targets message ranges (by icm-id), not listed here."
+
+    it("renders the §7.2 reset header BYTE-EXACT during an in-session reset", () => {
+        const out = wrapManageableItems("<items/>", true, "in-session-reset")
+        assert.ok(out.includes(RESET_HEADER), "the §7.2 header must render byte-exact")
+    })
+
+    it("CONTROL: an ordinary management phase gets the ordinary header, not the reset one", () => {
+        // Proves the reset header is selected BY `phaseReason` rather than emitted whenever a
+        // list is built — without this, the assertion above could pass on a header that always
+        // claims a reset.
+        const out = wrapManageableItems("<items/>", true, "capacity-threshold")
+        assert.ok(out.includes(ORDINARY_HEADER), "ordinary management keeps its own label")
+        assert.ok(!out.includes(RESET_HEADER), "and must not claim a reset")
+    })
+
+    it("CONTROL: outside a management cycle neither management header renders", () => {
+        const out = wrapManageableItems("<items/>", false, "in-session-reset")
+        assert.ok(!out.includes(RESET_HEADER))
+        assert.ok(!out.includes(ORDINARY_HEADER))
+    })
+
+    it("§7.6 — the reset header makes none of the forbidden claims", () => {
+        // The header this replaced said "all context eligible, hard floor suspended", which
+        // overclaimed reset's reach (R-7/R-8). Guarded here so it cannot return.
+        const out = wrapManageableItems("<items/>", true, "in-session-reset")
+        assert.ok(!out.includes("all context eligible"))
+        assert.ok(!out.includes("hard floor suspended"))
+        assert.ok(!out.includes("bypasses all protection"))
+    })
+})
 

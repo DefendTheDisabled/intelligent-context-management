@@ -170,6 +170,14 @@ export function capturePreApplyEvidence(
 function managementDenominator(state: SessionState): number {
     return state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? 0
 }
+// F-7 (§13.5 design audit, INFO) — the fallback's BIAS, recorded because its direction is worth
+// knowing. `usableCapacity` is `limit.context − maxOutput` or `limit.input − reserved`, so the
+// `modelContextLimit` fallback is the LARGER number and yields a LOWER percentage. In a session
+// whose limits never resolved, completion therefore becomes more likely and evidence
+// qualification less likely — opposite directions, both toward leniency. Not a defect: the
+// fallback is deliberate, both boundaries provably share one rule (a test pins
+// `capturePreApplyEvidence` and `postApplyThresholdPct` to the same value), and a degraded-limits
+// session has no better denominator available.
 
 /**
  * §6.1 — the POST-apply estimate expressed in the management denominator.
@@ -198,16 +206,29 @@ export function postApplyThresholdPct(
  * reset: the phase and its full eligibility persist and the agent keeps staging under the same
  * elevation (DD-17's capacity-recovery model).
  *
- * U-4 falls out of this rather than needing its own latch. `installStagedQueue` sets
- * `phaseHadManagementTool` on `ops.length > 0` alone, with no test of what the operations
- * achieved, so a zero-delta or net-ADDITIVE queue is observed as a qualifying application. But
- * the post-apply estimate such a queue produces is `max(0, count − delta)` with `delta ≤ 0` —
- * equal to or HIGHER than the pre-apply count — so it cannot cross a boundary the pre-apply
- * count did not already sit below. Non-positive work therefore never earns completion, and it
- * buys no reset-specific persistence either: above the threshold the phase is held by PATH A
- * exactly as an ordinary capacity phase would be, and below it the ordinary exit tiers govern.
- * That is §6.1's disposition — "reset persistence must not rest on non-positive-delta work" —
- * with no apparatus added for it (DD-14, §6.2).
+ * U-4 needs no latch of its own, but NOT for the reason first recorded here. `installStagedQueue`
+ * sets `phaseHadManagementTool` on `ops.length > 0` alone, with no test of what the operations
+ * achieved, so a zero-delta or net-ADDITIVE queue is observed as a qualifying application.
+ *
+ * The original argument was arithmetic: the post-apply estimate is `max(0, count − delta)` with
+ * `delta ≤ 0`, hence at or above the pre-apply count, hence unable to cross a boundary the count
+ * did not already sit below. **That holds on the EXPLICIT path only.** The §13.5 audit falsified
+ * it for the overflow path, which estimates from `preAnchorDelta` — a genuine PARTITION of the
+ * same signed deltas (`totalDelta = preAnchorDelta + postAnchorDelta`, `staged-queue.ts:398-404`).
+ * So `preAnchorDelta > 0` with `totalDelta ≤ 0` is reachable — pruning an old pre-anchor output
+ * while a compress injects post-anchor summary growth — and a net-additive queue CAN complete a
+ * reset there.
+ *
+ * The conclusion survives on this section's own separate ground: **the amount any single apply
+ * recovers is not a criterion for completion.** Completion tracks CAPACITY, not merit (§6.1), so
+ * non-positive work earns no reset-specific persistence either — above the threshold the phase is
+ * held by PATH A exactly as an ordinary capacity phase would be, and below it the ordinary exit
+ * tiers govern. That is §6.1's disposition, with no apparatus added for it (DD-14, §6.2).
+ *
+ * Do not restate the arithmetic as though it governed both paths. The reason it survived review
+ * is worth keeping: a fixture that re-implements the estimate locally, with a parameter named
+ * `totalDelta`, structurally cannot discriminate between two callers that pass different deltas.
+ * §13.1 now requires U-4 fixtures to drive the real callers on both paths.
  */
 export function qualifiesForResetCompletion(
     capture: PreApplyEvidenceCapture,

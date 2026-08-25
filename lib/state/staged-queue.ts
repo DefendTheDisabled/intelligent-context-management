@@ -437,7 +437,7 @@ function computeQueueApplication(
             // compaction, full compaction, or ordinary reset.
             //
             // G-10 — "restart" now BELONGS in that list. §15 step 8 shipped:
-            // `PERSISTED_VERSION` is 4 and the sidecar carries the high-water, so restore
+            // the sidecar carries the high-water from v4 onward, so restore
             // rebuilds the counter as `max(persisted high-water, max(active) + 1)` with a
             // real persisted term. An ID whose block was undone before the restart therefore
             // sits below that floor and is NOT allocatable again afterwards.
