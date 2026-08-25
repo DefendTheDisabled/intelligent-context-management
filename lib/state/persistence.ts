@@ -77,8 +77,18 @@ export interface PersistedContextAwareness {
     managementCycleCount?: number
     lastManagementTimestamp?: number | null
     /** CP-ICM-sticky-baseline-accounting: persisted only when an active baseline exists
-     *  (presence-guarded, like accumulationAnchor). staleRefDebug is telemetry — not persisted. */
+     *  (presence-guarded, like accumulationAnchor). staleRefDebug is telemetry - not persisted. */
     postManagementBaseline?: PersistedPostManagementBaselineV3
+    /**
+     * §9.4 F2-FIRST-PROJECTION — the one-shot full-projection latch.
+     *
+     * MUST persist: the only writer is the reduced-carry fork, which writes a sidecar the
+     * TARGET session later loads. A live-only latch would be dropped by that very write, so
+     * the property would hold in the writer's memory and nowhere the reader can see it.
+     * Presence-guarded and optional, so a file without it reads as "no latch" — true of every
+     * pre-existing file — and `PERSISTED_VERSION` stays 4.
+     */
+    firstProjectionMustBeFull?: boolean
 }
 
 export interface PersistedSessionState {
@@ -281,6 +291,12 @@ export function snapshotPersistedSessionState(
             managementPhaseActive: sessionState.contextAwareness.managementPhaseActive,
             managementCycleCount: sessionState.contextAwareness.managementCycleCount,
             lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
+            // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 1 of 2 carries the
+            // one-shot latch. Presence-guarded: written only when armed, so an ordinary
+            // session's bytes are unchanged and an absent key means "no latch".
+            ...(sessionState.contextAwareness.firstProjectionMustBeFull
+                ? { firstProjectionMustBeFull: true }
+                : {}),
             ...(sessionState.contextAwareness.postManagementBaseline?.active
                 ? {
                       postManagementBaseline: {

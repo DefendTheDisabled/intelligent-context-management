@@ -246,6 +246,13 @@ export function remapForkedState(
                   managementCycleCount: source.contextAwareness.managementCycleCount,
                   lastManagementTimestamp: source.contextAwareness.lastManagementTimestamp,
                   ...(postManagementBaseline ? { postManagementBaseline } : {}),
+                  // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 2 of 2 carries
+                  // the one-shot latch. An ordinary fork does not ARM it (the target inherits
+                  // its source's view unchanged, so the copied reading is still honest); it is
+                  // carried here only so an already-armed source cannot lose it in transit.
+                  ...(source.contextAwareness.firstProjectionMustBeFull
+                      ? { firstProjectionMustBeFull: true }
+                      : {}),
               }
             : undefined,
         isSubAgent: false,
@@ -471,19 +478,44 @@ function messageIdOfCommit(commit: CommitBoundary): string | null {
  * source's own baseline is untouched.
  */
 function withoutCompressionHistory(state: PersistedSessionState): PersistedSessionState {
+    // Dropping the baseline is necessary but NOT sufficient, and the difference is the whole
+    // of F2-FIRST-PROJECTION. The baseline only governs whether a CARRIED estimate is held; it
+    // has no say over a reading the backward scan finds for itself. The copied prefix still
+    // contains a tokenized assistant whose usage was measured against the COMPRESSED source
+    // view, so the target's first transform adopts it as a clean `measured` total, sets
+    // `fullProjectionRequired:false`, and then renders restored source that PRECEDES that
+    // reading — where post-reading growth cannot see it. Measured on a calibrated control:
+    // projection 4,040 against 48,001 tokens of restored source alone, overflow silent.
+    //
+    // So the target is armed into PA-3's conservative-unknown regime for exactly one
+    // transform. That regime already exists and already means the right thing — "no usable
+    // reading, full-project the current view" — which is precisely true here: a reading taken
+    // before the view changed is not usable for the view that will actually be sent.
+    const armed = { firstProjectionMustBeFull: true as const }
     const contextAwareness = state.contextAwareness
         ? (({ postManagementBaseline, ...rest }) => {
               void postManagementBaseline
-              return rest
+              return { ...rest, ...armed }
           })(state.contextAwareness)
-        : undefined
+        : // A source with no context-awareness block still forks a message prefix carrying a
+          // stale-view reading, so the latch cannot be conditional on the block existing. The
+          // remaining values are `createSessionState`'s own initial ones, and each is skipped
+          // by restore's presence guards — so this is a carrier for the latch and changes
+          // nothing else.
+          {
+              usableCapacity: null,
+              activated: false,
+              criticalActive: false,
+              managementPhaseActive: false,
+              ...armed,
+          }
     return {
         ...state,
         manage: { ...state.manage, messageIds: [] },
         compressSummaries: [],
         compressJournal: [],
         legacyCompressedMessageIds: [],
-        ...(contextAwareness ? { contextAwareness } : {}),
+        contextAwareness,
     }
 }
 

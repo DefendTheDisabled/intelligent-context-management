@@ -667,8 +667,24 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             effectiveCount: count,
         },
         overflow: {
-            // A usable reading exists, so overflow projects from it (§9.3).
-            fullProjectionRequired: false,
+            // A usable reading exists, so overflow projects from it (§9.3) — UNLESS this
+            // session inherited a message view that reading was not measured against
+            // (§9.4 F2-FIRST-PROJECTION).
+            //
+            // The latch widens the GROWTH term; it deliberately does NOT suppress the
+            // reading. Suppressing it was the first shape tried and it is wrong: the
+            // conservative-unknown branch returns before the applier, so `lastTokenCount`
+            // is never established, `getProjectionBase` returns null, and `projectOverflow`
+            // declines to project AT ALL. That trades an under-projection for no projection
+            // — strictly worse, and silently so.
+            //
+            // Adopting the reading as the BASE while forcing full projection is what the
+            // required property actually asks for: "full-project the same-currency current
+            // view". The base is the honest measured total of what the provider last saw;
+            // the full-projection growth then counts the whole current view rather than only
+            // what follows the reading anchor — which is precisely where the restored
+            // pre-reading source sits, and precisely why anchoring hid it.
+            fullProjectionRequired: state.contextAwareness.firstProjectionMustBeFull === true,
             // §9.4 conservative growth charge, computed above. A base adjustment only —
             // never an eighth summed projection component (see `getProjectionBase`).
             growthCharge,

@@ -22,6 +22,10 @@ let computeOrderedPartIdsFingerprint: any
 let applyManagement: any
 let defaultConfig: any
 let deepCloneConfig: any
+let restoreFromPersistence: any
+let updateContextUsage: any
+let projectOverflow: any
+let resolveOverflowCounter: any
 
 const noopLogger: any = {
     info() {},
@@ -44,6 +48,9 @@ before(async () => {
     ;({ computeOrderedPartIdsFingerprint } = await import("../lib/state/fingerprints.js"))
     ;({ applyManagement } = await import("../lib/messages/apply-management.js"))
     ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
+    ;({ restoreFromPersistence } = await import("../lib/state/state.js"))
+    ;({ updateContextUsage } = await import("../lib/hooks.js"))
+    ;({ projectOverflow, resolveOverflowCounter } = await import("../lib/messages/overflow-protection.js"))
 })
 
 /**
@@ -637,6 +644,164 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             undefined,
             "and the stale baseline goes with the compression it was measured against",
         )
+    })
+
+    // ============================================================
+    // F2-FIRST-PROJECTION — the transport half of the reduced carry.
+    //
+    // Clearing `postManagementBaseline` was necessary and NOT sufficient. The baseline only
+    // governs whether a CARRIED estimate is held; it has no say over a reading the backward
+    // scan finds for itself. The copied prefix still holds a tokenized assistant measured
+    // against the COMPRESSED source view, so the target's first transform adopted it as a
+    // clean `measured` total, set fullProjectionRequired:false, and then rendered restored
+    // source that PRECEDES that reading — where post-reading growth cannot see it.
+    // ============================================================
+    describe("forces a full first projection after compression is dropped", () => {
+        /**
+         * Mixed prose AND digit runs, deliberately. A first draft used `"a".repeat(48_001)`
+         * on the assumption that one ASCII byte is one token; it is not — a long run of one
+         * character is exactly what BPE merges best, and 48,001 bytes measured 6,025 tokens.
+         * The fixture's own size is therefore ASSERTED below against the counter the
+         * projection actually uses, rather than assumed from its length.
+         */
+        const RESTORED =
+            "Restored conversation content a compression block had suppressed. 1234567890 9876543210 ".repeat(
+                2_000,
+            )
+
+        const transportCfg = (): any => {
+            const c = deepCloneConfig(defaultConfig)
+            c.contextAwareness.enabled = true
+            c.contextAwareness.overflowProtection = {
+                ...c.contextAwareness.overflowProtection,
+                enabled: true,
+                safetyMargin: 4_000,
+                operationalRoom: 12_000,
+            }
+            c.compactionAuto = false
+            return c
+        }
+
+        /** The audit's production shape: a 48,001-token restored source body PRECEDING an
+         *  ordinary copied 1,010-token tokenized assistant reading. */
+        const targetView = (): any[] => [
+            {
+                info: { id: "msg-restored", role: "user", time: { created: 100 } },
+                parts: [{ id: "prt_restored", type: "text", text: RESTORED }],
+            },
+            {
+                info: {
+                    id: "a-reading",
+                    role: "assistant",
+                    time: { created: 200 },
+                    tokens: { input: 910, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+                parts: [],
+            },
+        ]
+
+        function liveTarget(state: any): any {
+            state.modelContextLimit = 40_000
+            state.modelInputLimit = 40_000
+            state.contextAwareness.usableCapacity = 40_000
+            state.agentName = "test-agent"
+            state.resolvedMode = "optimize"
+            return state
+        }
+
+        it("arms the latch, full-projects, and lets overflow SEE the restored source", async () => {
+            await savePersistedSessionState("source-fp", v4Source(), noopLogger)
+            const client = {
+                session: { messages: async () => ({ data: targetMessages }) },
+                tui: { showToast: async () => {} },
+            }
+            const handler = createSessionForkedHandler(client, new Map(), noopLogger)
+            // No forkPoint → the legacy hop cannot be authenticated → REDUCED CARRY.
+            await handler({ ...payload, sourceSessionID: "source-fp", targetSessionID: "target-fp" })
+
+            // The latch survives the sidecar round trip — which is the whole reason it is
+            // persisted: the writer is the fork, the reader is a different session.
+            const live: any = liveTarget(createSessionState())
+            await restoreFromPersistence(live, "target-fp", noopLogger)
+            assert.equal(live.contextAwareness.firstProjectionMustBeFull, true, "armed and restored")
+
+            const cfg = transportCfg()
+            const messages = targetView()
+            updateContextUsage(live, cfg, noopLogger, messages, false)
+
+            // The property the control must see (Principal's framing): the inherited reading
+            // is NOT usable for this session's first projection.
+            assert.equal(live.overflowBoundEffects.fullProjectionRequired, true)
+
+            // And the consequence that matters. Before this fix: base 1,010, projected ~4,040,
+            // trigger 36,000, overflow SILENT while the restored body alone is 48,001.
+            const projection = projectOverflow(live, cfg, messages)
+            assert.ok(projection, "the fixture projects")
+
+            // FIXTURE PRECONDITION, measured with the counter the projection itself uses
+            // rather than assumed from the body's length. Without this the trigger assertion
+            // below could pass or fail for reasons having nothing to do with the latch.
+            const restoredTokens = resolveOverflowCounter(cfg, messages).count(RESTORED)
+            assert.ok(
+                restoredTokens > projection.triggerThreshold,
+                `precondition: restored source alone (${restoredTokens}) must exceed the trigger (${projection.triggerThreshold})`,
+            )
+
+            // The consequence that matters. Before this fix: base 1,010, projected ~4,040,
+            // trigger 36,000 — overflow SILENT while the restored body alone exceeds the
+            // boundary. The full projection now counts the pre-reading body an anchored
+            // projection skips.
+            assert.ok(
+                projection.projected > projection.triggerThreshold,
+                `restored source must trigger overflow (projected ${projection.projected} vs trigger ${projection.triggerThreshold})`,
+            )
+            assert.ok(
+                projection.projected >= restoredTokens,
+                "the full projection counts the restored body, not just a stale base",
+            )
+        })
+
+        it("NEGATIVE CONTROL: an ordinary carried fork does NOT arm the latch", async () => {
+            // Without this, "always full-project" would pass the test above while imposing a
+            // permanent projection cost on every fork — a fix worse than the defect.
+            await savePersistedSessionState("source-ok", v4Source(), noopLogger)
+            const client = {
+                session: { messages: async () => ({ data: targetMessages }) },
+                tui: { showToast: async () => {} },
+            }
+            const handler = createSessionForkedHandler(client, new Map(), noopLogger)
+            await handler({ ...v4Payload, sourceSessionID: "source-ok", targetSessionID: "target-ok" })
+
+            const live: any = liveTarget(createSessionState())
+            await restoreFromPersistence(live, "target-ok", noopLogger)
+            assert.notEqual(live.contextAwareness.firstProjectionMustBeFull, true, "carried fork is honest")
+
+            updateContextUsage(live, transportCfg(), noopLogger, targetView(), false)
+            assert.equal(
+                live.overflowBoundEffects.fullProjectionRequired,
+                false,
+                "an inherited-view fork keeps its ordinary anchored projection",
+            )
+        })
+
+        it("is ONE-SHOT: the second transform is no longer latched", () => {
+            // A latch that never clears converts a one-transform correction into a standing
+            // cost, so its retirement is part of the contract.
+            const live: any = liveTarget(createSessionState())
+            live.contextAwareness.firstProjectionMustBeFull = true
+            const cfg = transportCfg()
+
+            updateContextUsage(live, cfg, noopLogger, targetView(), false)
+            assert.equal(live.overflowBoundEffects.fullProjectionRequired, true, "first: forced")
+            assert.equal(live.contextAwareness.firstProjectionMustBeFull, false, "consumed")
+
+            updateContextUsage(live, cfg, noopLogger, targetView(), false)
+            assert.equal(
+                live.overflowBoundEffects.fullProjectionRequired,
+                false,
+                "second: the session's own reading is measured against its own view",
+            )
+        })
     })
 
     it("NEGATIVE CONTROL: an ordinary carried fork keeps its floor, its omissions and its baseline", () => {

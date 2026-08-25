@@ -533,6 +533,25 @@ export function updateContextUsage(
           }
         : { ...outcome.overflow, reading: null, counter: overflowCounterIdentity }
 
+    // §9.4 F2-FIRST-PROJECTION — consume the one-shot latch.
+    //
+    // Cleared HERE, on both branches and before the conservative-unknown early return below,
+    // because that return is the branch the latch itself forces: clearing after it would latch
+    // the session into permanent full projection, turning a one-transform correction into a
+    // standing cost. The producer read it a few lines above and is pure, so this applier is
+    // the only place it can be retired.
+    //
+    // One transform is the correct lifetime. The latch exists because the INHERITED reading
+    // was measured against a view this session no longer has; every reading taken from here on
+    // is measured against the session's own view and needs no correction.
+    if (state.contextAwareness.firstProjectionMustBeFull) {
+        state.contextAwareness.firstProjectionMustBeFull = false
+        markPersistPending(state, "first-projection-latch-consumed")
+        logger.debug("First-projection full-projection latch consumed", {
+            reason: "inherited a message view the carried reading was not measured against",
+        })
+    }
+
     if (!outcome.readingUsable) {
         // PA-3 conservative-unknown: no genuine reading, so no accounting or phase write.
         // Identical to the pre-extraction behaviour of falling out of the backward scan.

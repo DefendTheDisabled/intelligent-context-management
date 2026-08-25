@@ -239,6 +239,28 @@ export interface ContextAwareness {
     /** Sticky post-management baseline (CP-ICM-sticky-baseline-accounting). null when no
      *  management op is currently being tracked across the turn boundary. */
     postManagementBaseline: PostManagementBaseline | null
+    /**
+     * §9.4 F2-FIRST-PROJECTION — a ONE-SHOT latch forcing PA-3's conservative-unknown regime
+     * on the next transform, regardless of what the backward reading scan finds.
+     *
+     * Set when a session inherits a message view its newest provider reading was NOT measured
+     * against. The reduced-carry fork is the case that forced it: dropping compression makes
+     * strictly MORE content render, while the copied prefix still carries a tokenized
+     * assistant whose usage was measured against the COMPRESSED source view. The scan adopts
+     * that reading as a clean `measured` total, `fullProjectionRequired` goes false, and the
+     * restored source — which precedes the reading, so post-reading growth cannot see it —
+     * renders uncounted. Measured on a calibrated control: projection 4,040 against 48,001
+     * tokens of restored source alone, with overflow silent.
+     *
+     * Deleting the sticky baseline does NOT produce this. The baseline governs whether a
+     * CARRIED estimate is held; it has no say over a reading the scan finds for itself. This
+     * latch is the one that does, and it is why "returns the target to the unmeasured state"
+     * was false as built.
+     *
+     * ONE-SHOT by construction: consumed and cleared on the first transform, after which the
+     * target's own readings are measured against its own view and are honest.
+     */
+    firstProjectionMustBeFull?: boolean
 }
 
 export interface SessionState {
