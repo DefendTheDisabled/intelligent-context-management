@@ -58,8 +58,21 @@ before(async () => {
     ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
 })
 
+/**
+ * A REAL user message — one carrying an ordinary text part.
+ *
+ * The part is not decoration. `isIgnoredUserMessage` treats a partless message as ignored, so
+ * `getLastUserMessage` returns null for it, and `filterCompressedRanges` needs that message as
+ * the base for the synthetic it injects: with none it logs "No user message found for compress
+ * summary" and injects NOTHING. Every fixture in this file was partless, so no summary had ever
+ * rendered here — which the pre-existing assertions (doesNotThrow, an empty warning list) could
+ * not detect, and which is exactly why the positive-capability assertions were added.
+ */
 function message(id: string): WithParts {
-    return { info: { id, sessionID: "ses_f17", role: "user", time: { created: 1000 } }, parts: [] } as any
+    return {
+        info: { id, sessionID: "ses_f17", role: "user", time: { created: 1000 } },
+        parts: [{ id: `prt_${id}`, sessionID: "ses_f17", messageID: id, type: "text", text: `body of ${id}` }],
+    } as any
 }
 
 /**
@@ -74,6 +87,13 @@ function stateWithSummaries(summaries: Array<{ blockId: number; anchorMessageId:
 }
 
 const config = () => deepCloneConfig(defaultConfig)
+
+/**
+ * The model-facing bytes `applyManagement` left behind. Summaries are injected as synthetic
+ * user messages, so serializing the transformed array is what actually answers "did this
+ * render?" — the question `doesNotThrow` and an empty warning list cannot reach.
+ */
+const rendered = (messages: WithParts[]): string => JSON.stringify(messages)
 
 describe("F-17 unrenderable blocks suppress per-block, never per-session", () => {
     it("CONTROL: the underlying CJ-7 throw still exists — this is what is being caught", () => {
@@ -121,6 +141,10 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
 
         applyManagement(state, fakeLogger(), config(), messages)
         assert.deepEqual(state.pendingUnrenderableBlockIds, [1], "only the unrenderable one is dropped")
+        // "Per-block" is a claim about the SURVIVOR, so the survivor's bytes are the evidence.
+        const view = rendered(messages)
+        assert.equal(view.includes("s2"), true, "the live-anchored sibling still renders")
+        assert.equal(view.includes("s1"), false, "and the suppressed one does not")
     })
 
     it("reports once per block, not once per step", () => {
@@ -137,16 +161,23 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
     it("suppression is per-step: a returning anchor renders again with no lingering state", () => {
         const state = stateWithSummaries([{ blockId: 1, anchorMessageId: "comesback", summary: "s1" }])
 
-        applyManagement(state, fakeLogger(), config(), [message("present")])
+        const suppressedStep = [message("present")]
+        applyManagement(state, fakeLogger(), config(), suppressedStep)
         assert.deepEqual(state.pendingUnrenderableBlockIds, [1])
+        // The NEGATIVE half of the pair. Asserting only `doesNotThrow` below would pass on an
+        // implementation that suppressed the block permanently, so the absence has to be
+        // pinned here for the presence below to mean anything.
+        assert.equal(rendered(suppressedStep).includes("s1"), false, "suppressed: the summary is not in the view")
 
         // Nothing was persisted or latched, so the block is simply renderable again — which is
-        // the continuable-terminal property the fix exists to provide.
+        // the continuable-terminal property the fix exists to provide. The POSITIVE capability
+        // is rendered bytes, not a silent step: `doesNotThrow` plus an empty warning list is
+        // satisfied by a view that renders nothing at all.
         state.pendingUnrenderableBlockIds = []
-        assert.doesNotThrow(() =>
-            applyManagement(state, fakeLogger(), config(), [message("present"), message("comesback")]),
-        )
+        const returnedStep = [message("present"), message("comesback")]
+        assert.doesNotThrow(() => applyManagement(state, fakeLogger(), config(), returnedStep))
         assert.deepEqual(state.pendingUnrenderableBlockIds, [])
+        assert.equal(rendered(returnedStep).includes("s1"), true, "returned: the summary bytes are in the view")
     })
 
     it("converges on an anchor COLLISION too, suppressing the loser and rendering the winner", () => {
@@ -159,8 +190,12 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
             { blockId: 2, anchorMessageId: "present", summary: "s2" },
         ])
 
-        assert.doesNotThrow(() => applyManagement(state, fakeLogger(), config(), [message("present")]))
+        const messages = [message("present")]
+        assert.doesNotThrow(() => applyManagement(state, fakeLogger(), config(), messages))
         assert.deepEqual(state.pendingUnrenderableBlockIds, [2], "one is suppressed; the other renders")
+        const view = rendered(messages)
+        assert.equal(view.includes("s1"), true, "the winner's summary bytes reach the view")
+        assert.equal(view.includes("s2"), false, "the loser's do not — convergence, not alternation")
     })
 
     // NOTE — why there is no "malformed graph still fails closed" test here.

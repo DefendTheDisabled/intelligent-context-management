@@ -19,6 +19,9 @@ let sealLegacyRecord: any
 let buildRawMessageIndex: any
 let commitSurvives: any
 let computeOrderedPartIdsFingerprint: any
+let applyManagement: any
+let defaultConfig: any
+let deepCloneConfig: any
 
 const noopLogger: any = {
     info() {},
@@ -39,7 +42,34 @@ before(async () => {
     ;({ sealLegacyRecord } = await import("../lib/state/compress-journal.js"))
     ;({ buildRawMessageIndex, commitSurvives } = await import("../lib/messages/active-representation.js"))
     ;({ computeOrderedPartIdsFingerprint } = await import("../lib/state/fingerprints.js"))
+    ;({ applyManagement } = await import("../lib/messages/apply-management.js"))
+    ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
 })
+
+/**
+ * Render a restored fork target and return the message IDs the model would actually see.
+ *
+ * A carry-path assertion has to land HERE rather than on cleared field names, because the
+ * defect it pins lived in the gap between the two: three compression fields were cleared while
+ * `manage.messageIds` — the other half of the union `legacyOmitFloor` builds — kept every
+ * source omission, so the target dropped those messages with no summary standing in.
+ */
+function renderTarget(restored: any, messageIds: string[]): string[] {
+    const live: any = createSessionState()
+    live.manage.messageIds = new Set(restored.manage.messageIds ?? [])
+    live.legacyCompressedMessageIds = [...(restored.legacyCompressedMessageIds ?? [])]
+    live.compressSummaries = restored.compressSummaries ?? []
+    live.compressJournal = restored.compressJournal ?? []
+    // A REAL text part, because `isIgnoredUserMessage` treats a partless message as ignored:
+    // `filterCompressedRanges` would then find no base user message and inject no summary,
+    // making the "still compresses" control below vacuously pass.
+    const messages: any[] = messageIds.map((id) => ({
+        info: { id, sessionID: "target-carry", role: "user", time: { created: 1000 } },
+        parts: [{ id: `prt_${id}`, sessionID: "target-carry", messageID: id, type: "text", text: `body of ${id}` }],
+    }))
+    applyManagement(live, noopLogger, deepCloneConfig(defaultConfig), messages)
+    return messages.map((m) => m.info.id)
+}
 
 after(async () => {
     await fs.rm(TEST_XDG, { recursive: true, force: true })
@@ -219,6 +249,65 @@ describe("ICM fork state remapping", () => {
             undefined,
             "a command authored past the fork point did not happen in this timeline",
         )
+    })
+
+    // The two tests below are ONE invariant asserted on both branches: the latch and the
+    // record that repairs it are a pair. Asserting record absence alone — which is what this
+    // file did — is satisfied by the defect, because the defect IS the unpaired half.
+    it("drops the latch back to its pre-command value when the record is dropped", () => {
+        const source: any = {
+            ...sourceState(), // initManagementUsedThisEpoch: true
+            initControlRecord: initControlRecord({
+                kind: "tool-call",
+                messageId: "msg-dropped",
+                partId: "part-dropped",
+                callId: "call-dropped",
+            }),
+        }
+
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        assert.equal(remapped.initControlRecord, undefined)
+        // The record is the ONLY thing QF-4 can restore from. Copying `true` while dropping it
+        // leaves the target remembering a command its timeline never had, with the repair
+        // evidence gone — the agent's one init-management per epoch spent before it began.
+        assert.equal(
+            remapped.initManagementUsedThisEpoch,
+            false,
+            "the effect of an uncopied command does not survive the command",
+        )
+    })
+
+    it("keeps the current latch when the record IS carried", () => {
+        // The discriminating half: the pre-command value here is `false` while the live latch
+        // is `true`, so a fix that always wrote the pre-command value would fail THIS test.
+        const source: any = {
+            ...sourceState(),
+            initControlRecord: initControlRecord({
+                kind: "tool-call",
+                messageId: "msg-source-1",
+                partId: "part-source-1",
+                callId: "call-copied",
+            }),
+        }
+
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        assert.ok(remapped.initControlRecord, "the record survives")
+        assert.equal(remapped.initControlRecord.preCommandInitManagementUsedThisEpoch, false)
+        assert.equal(
+            remapped.initManagementUsedThisEpoch,
+            true,
+            "the command DID happen in this timeline; QF-4 still holds its undo",
+        )
+    })
+
+    it("carries the latch unchanged when the source never held a record", () => {
+        // Third branch, and the reason the condition tests the SOURCE record rather than
+        // merely the absence of a remapped one: with no record there is no command to un-happen.
+        const remapped: any = remapForkedState(sourceState(), payload, targetMessages)
+        assert.equal(remapped.initControlRecord, undefined)
+        assert.equal(remapped.initManagementUsedThisEpoch, true)
     })
 
     it("remaps message IDs, filters copied call IDs, and resets fork-shape fields", () => {
@@ -525,6 +614,47 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         assert.equal(restored.stats.manageTokenCounter, 1)
         assert.equal(toasts.length, 1, "and it is announced, not silent")
         assert.match(toasts[0].body.title, /compression history/)
+
+        // The OTHER half of the omit floor. Clearing only the three named fields left this
+        // populated with the source's remapped compress omissions, so the target rendered
+        // history with holes and no summary — while the toast above announced the opposite.
+        assert.deepEqual(restored.manage.messageIds ?? [], [], "the flat floor is cleared too")
+
+        // And the claim the toast actually makes, tested as a claim: the message the source
+        // compressed away is present in the target's model view. Under the defect this array
+        // came back EMPTY — msg-target-1 dropped, nothing injected in its place.
+        assert.deepEqual(
+            renderTarget(restored, ["msg-target-1"]),
+            ["msg-target-1"],
+            "conversation compressed in the original session appears here in full",
+        )
+
+        // The carried count was denominated against the COMPRESSED source view. Dropping
+        // compression makes strictly more content render, so reusing it would project against
+        // a view that no longer exists — stale-LOW, the one direction transport cannot absorb.
+        assert.equal(
+            restored.contextAwareness?.postManagementBaseline,
+            undefined,
+            "and the stale baseline goes with the compression it was measured against",
+        )
+    })
+
+    it("NEGATIVE CONTROL: an ordinary carried fork keeps its floor, its omissions and its baseline", () => {
+        // Without this, the assertions above are satisfied by a fork that clears these fields
+        // unconditionally — which would silently disable compression for every fork.
+        const remapped: any = remapForkedState(v4Source(), v4Payload, targetMessages)
+
+        assert.deepEqual(remapped.manage.messageIds, ["msg-target-1"], "the flat floor is carried")
+        assert.deepEqual(remapped.legacyCompressedMessageIds, ["msg-target-1"])
+        assert.equal(remapped.compressJournal.length, 1)
+        assert.equal(remapped.contextAwareness.postManagementBaseline.baselineCount, 50)
+
+        // And it still compresses: the source message is omitted and the carried block's
+        // summary stands in its place — the exact outcome the carry path cannot produce.
+        const view = renderTarget(remapped, ["msg-target-1"])
+        assert.equal(view.length, 1)
+        assert.equal(view.includes("msg-target-1"), false, "the compressed source is omitted")
+        assert.match(view[0], /^msg_icm_summary/, "and a summary is injected in its place")
     })
 
     it("announces a total refusal instead of leaving a state that looks like a fresh session", async () => {

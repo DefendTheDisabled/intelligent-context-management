@@ -241,8 +241,22 @@ export function remapForkedState(
         checkpointEpoch: source.checkpointEpoch,
         resetCount: source.resetCount,
         capacityManagementOccurred: source.capacityManagementOccurred,
-        initManagementUsedThisEpoch: source.initManagementUsedThisEpoch,
-        // §4.12 QF-3 — persisted-literal constructor 2 of 3. Same rule and same reason as
+        // The latch travels WITH its repair record, or not at all — they are one fact in two
+        // fields, and separating them is what made this a defect rather than a disposition.
+        // `initManagementUsedThisEpoch=true` IS the effect of the `init-management` command;
+        // `record.preCommandInitManagementUsedThisEpoch` is the only thing that can undo it,
+        // and QF-4 is the only consumer. Dropping the record while copying the true latch
+        // therefore left the target remembering a command its own timeline says never
+        // happened, with the repair evidence gone and no transition able to reach it — the
+        // agent's one `init-management` per epoch spent before the session began. So when
+        // the record is dropped, the latch drops back to its pre-command value in the same
+        // breath. A source that never held a record carries its latch unchanged: there is no
+        // command to un-happen.
+        initManagementUsedThisEpoch:
+            !initControlRecord && source.initControlRecord
+                ? source.initControlRecord.preCommandInitManagementUsedThisEpoch
+                : source.initManagementUsedThisEpoch,
+        // §4.12 QF-3 — persisted-literal constructor 2 of 2. Same rule and same reason as
         // `remapRevision` above: carrying the record byte-unchanged would embed SOURCE host
         // identities, so QF-4 would test a boundary that cannot exist in the target and
         // would restore the pre-command latch on the fork's very first transform. Remap
@@ -423,13 +437,42 @@ function messageIdOfCommit(commit: CommitBoundary): string | null {
  * `nextCompressBlockId` is deliberately retained: CJ-2's high-water may only ever rise across a
  * lineage, and a target that starts above every ID its source issued can never collide with one
  * if that source's history is ever consulted.
+ *
+ * **`manage.messageIds` is cleared here, and that is not a fourth field so much as the second
+ * half of the third.** The omit floor rendering consults is `legacyOmitFloor` — the UNION of
+ * `legacyCompressedMessageIds` and `manage.messageIds` — because the commit paths still write
+ * compress omissions to the flat set (its demotion to a process-local cache is §15 step 9,
+ * unlanded). Clearing only the named field therefore left the union populated: `remapForkedState`
+ * had already remapped the source's compress omissions onto live target IDs, so
+ * `filterCompressedRanges` dropped every one of those messages from the model view while
+ * `summaryByAnchor` was empty — history with holes and no summary standing in, under a warning
+ * announcing the opposite. That is strictly worse than the total refusal this path replaced, on
+ * the very axis the split was made to improve. Clearing it whole is what "drop compression WHOLE"
+ * already meant; the field is compress-omission-only on this path (`installQueueApplication`
+ * populates it exclusively from the compress branch), so nothing else travels with it.
+ *
+ * **The baseline goes with them, for the same reason and in the same direction.** A carried
+ * `postManagementBaseline` holds a count measured against the COMPRESSED source view. Dropping
+ * compression makes strictly more content render, so reusing that count on the target's first
+ * request would denominate a projection against a view that no longer exists — and stale-LOW is
+ * the one direction transport safety cannot absorb. Dropping it returns the target to the
+ * unmeasured state, where `lastTokenCount` is null and the first projection is a full one. The
+ * source's own baseline is untouched.
  */
 function withoutCompressionHistory(state: PersistedSessionState): PersistedSessionState {
+    const contextAwareness = state.contextAwareness
+        ? (({ postManagementBaseline, ...rest }) => {
+              void postManagementBaseline
+              return rest
+          })(state.contextAwareness)
+        : undefined
     return {
         ...state,
+        manage: { ...state.manage, messageIds: [] },
         compressSummaries: [],
         compressJournal: [],
         legacyCompressedMessageIds: [],
+        ...(contextAwareness ? { contextAwareness } : {}),
     }
 }
 
