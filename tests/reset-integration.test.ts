@@ -21,6 +21,7 @@ let applyOverflowProtection: any
 let insertManagementContext: any
 let buildOverflowDirectiveText: any
 let wrapManageableItems: any
+let createExecuteTool: any
 
 before(async () => {
     ;({ createSessionState } = await import("../lib/state/state.js"))
@@ -32,6 +33,7 @@ before(async () => {
     ;({ insertManagementContext, wrapManageableItems } = await import(
         "../lib/messages/inject.js"
     ))
+    ;({ createExecuteTool } = await import("../lib/tools/execute.js"))
 })
 
 const noopLogger: any = {
@@ -46,6 +48,8 @@ const noopLogger: any = {
 
 function makeConfig(): any {
     return {
+        manageNotification: "off",
+        manageNotificationType: "chat",
         compactionAuto: false,
         contextAwareness: {
             enabled: true,
@@ -250,31 +254,410 @@ describe("CP-036 F-1 — the directive must not claim licensure against a closed
     })
 })
 
+// ================================================================
+// C-16 / design F-2 — U-4's non-positive-delta applies, through BOTH real callers
+// ================================================================
+
 /**
- * NOT YET RUNTIME-VERIFIED — the LINKAGE between the two describes above.
+ * The message shape U-4 needs, and the reason the earlier probe could not build it.
  *
- * Both ends of F-1's chain are now real: the preflight genuinely closes the phase (first
+ * `preAnchorDelta` is accumulated by `isPreAnchorOperation`, which resolves each op's TARGET
+ * MESSAGE INDEXES and asks whether they all sit at or before
+ * `findLastTokenizedAssistantIndex(messages)`. Two facts follow, both established by probe:
+ *
+ *  1. The anchor is a property of the MESSAGES ALONE — the last assistant message carrying
+ *     `output > 0 || reasoning > 0`. It does not consult the post-management baseline. The
+ *     succession handoff recorded an armed baseline as the blocker for this fixture; that
+ *     premise is false, and the real obstruction was fixture shape.
+ *  2. An op whose targets resolve to NO index is classified post-anchor
+ *     (`indexes.length > 0 && …`). The earlier probe staged a prune over `c1` while no message
+ *     carried a `c1` tool part, so it measured `preAnchorDelta = 0` and read that as a property
+ *     of the mechanism rather than of the fixture.
+ *
+ * A third trap sits one layer out: `resolveRequestTailBoundary` (CB-4) returns null if ANY part
+ * of the newest message lacks an `id`, and the overflow preflight then declines to apply at all
+ * — returning null while every assertion about "what the apply did" reads as a clean absence.
+ * Hence the `id` on every part below.
+ *
+ * Layout: u1(0) · a1(1, tokenized, carries the prunable `c1`) · a2(2, untokenized, the compress
+ * range). The anchor is a1, so a prune over `c1` is PRE-anchor and a compress over `a2` is POST.
+ */
+function toolPart(callID: string, tool = "read"): any {
+    return {
+        type: "tool",
+        id: `p-${callID}`,
+        callID,
+        tool,
+        state: {
+            status: "completed",
+            input: { filePath: `${callID}.txt` },
+            output: "TOOL OUTPUT ".repeat(200),
+        },
+    }
+}
+
+function anchoredMessages(): any[] {
+    return [
+        {
+            info: { id: "u1", sessionID: "ses_ri", role: "user", time: { created: 100 } },
+            parts: [{ type: "text", text: "go", id: "u1p", messageID: "u1", sessionID: "ses_ri" }],
+        },
+        {
+            info: {
+                id: "a1",
+                sessionID: "ses_ri",
+                role: "assistant",
+                time: { created: 200 },
+                tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+            parts: [
+                toolPart("c1"),
+                { type: "step-finish", id: "sf1", messageID: "a1", sessionID: "ses_ri" },
+            ],
+        },
+        {
+            info: { id: "a2", sessionID: "ses_ri", role: "assistant", time: { created: 300 } },
+            parts: [
+                toolPart("c2"),
+                {
+                    type: "tool",
+                    id: "p-exec",
+                    callID: "c-exec",
+                    tool: "execute-management",
+                    state: { status: "completed", input: {}, output: "" },
+                },
+                { type: "step-finish", id: "sf2", messageID: "a2", sessionID: "ses_ri" },
+            ],
+        },
+    ]
+}
+
+/**
+ * `usableCapacity` 400,000 with a 90% management threshold puts the boundary at 360,000, and
+ * `lastTokenCount` 362,000 starts the session 2,000 tokens ABOVE it — i.e. capacity binds.
+ * `modelContextLimit` 250,000 keeps the overflow trigger near 244,000 so the preflight
+ * auto-applies. The two denominators are different, which is what makes this state
+ * constructible at all.
+ */
+const U4_COUNT = 362_000
+
+function u4State(): any {
+    const state = createSessionState()
+    state.sessionId = "ses_ri"
+    state.agentName = "test-agent"
+    state.modelContextLimit = 250_000
+    state.contextAwareness.usableCapacity = 400_000
+    state.contextAwareness.lastTokenCount = U4_COUNT
+    state.contextAwareness.activated = true
+    state.contextAwareness.managementPhaseActive = true
+    state.resolvedMode = "optimize"
+    state.phaseReason = "in-session-reset"
+    state.resetActive = true
+    state.allPromoted = true
+    return state
+}
+
+/** A prune over the PRE-anchor `c1`. `plannedDelta > 0` is recovery. */
+function stagePreAnchorPrune(state: any, plannedDelta: number): void {
+    stageOperation(state, {
+        tool: "prune",
+        callIDs: ["c1"],
+        plannedDelta,
+        origins: new Map(),
+    } as any)
+}
+
+/**
+ * A compress over the POST-anchor `a2` whose summary is LARGER than what it removes — the
+ * net-additive shape design audit F-2 names, and the reason `totalDelta` and `preAnchorDelta`
+ * can carry opposite signs.
+ */
+function stagePostAnchorAdditiveCompress(state: any, plannedDelta: number): void {
+    stageOperation(state, {
+        tool: "compress",
+        anchorMessageId: "a2",
+        expandedSummary: "S".repeat(400),
+        consumedBlockIds: [],
+        manageableToolIds: ["c2"],
+        manageableMessageIds: ["a2"],
+        preserveCallIds: [],
+        newSummaryTokens: Math.max(0, -plannedDelta) + 100,
+        liveRemoved: 100,
+        plannedDelta,
+        origins: new Map(),
+    } as any)
+}
+
+function runOverflowApply(state: any) {
+    return applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, anchoredMessages())
+}
+
+/** The explicit caller. `messageID: "a2"` resolves CB-3 to the `execute-management` part there. */
+async function runExplicitApply(state: any): Promise<string> {
+    const msgs = anchoredMessages()
+    const client = {
+        session: {
+            messages: async () => ({ data: msgs }),
+            prompt: async () => {},
+        },
+        tui: { showToast: async () => {} },
+    }
+    const tool = createExecuteTool({
+        client,
+        config: makeConfig(),
+        workingDirectory: "",
+        logger: noopLogger,
+        getState: () => state,
+    }) as any
+    return tool.execute({}, { sessionID: "ses_ri", messageID: "a2" })
+}
+
+describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the real callers", () => {
+    // §13.1 requires these fixtures to drive the REAL CALLERS on both paths rather than a local
+    // re-implementation of the estimate arithmetic. That requirement is not stylistic: the two
+    // paths compute the post-apply estimate from DIFFERENT deltas — `totalDelta` on the explicit
+    // path (`execute.ts`) and `preAnchorDelta` on the overflow path (`hooks.ts`) — and the
+    // superseded fixture's helper took one parameter, literally named `totalDelta`. It was
+    // structurally incapable of telling the two apart, which is exactly how U-4's arithmetic
+    // rationale survived review while being false on one of the two paths.
+
+    it("EXPLICIT: a zero-delta apply is observed as management yet completes nothing", () => {
+        // The first half of §13.1's U-4 clause: `installStagedQueue` sets
+        // `phaseHadManagementTool` on `ops.length > 0` alone, with no test of what the
+        // operations achieved.
+        const state = u4State()
+        stagePreAnchorPrune(state, 0)
+
+        return runExplicitApply(state).then(() => {
+            assert.equal(state.phaseHadManagementTool, true, "observed as a qualifying apply")
+            assert.equal(state.resetActive, true, "yet the reset does not complete on it")
+            assert.equal(state.resetCount, 0)
+            assert.equal(
+                state.contextAwareness.managementPhaseActive,
+                true,
+                "the phase persists on PATH A's capacity authority, as an ordinary capacity phase would",
+            )
+        })
+    })
+
+    it("OVERFLOW: a zero-delta apply is observed as management yet completes nothing", () => {
+        const state = u4State()
+        stagePreAnchorPrune(state, 0)
+
+        const applied = runOverflowApply(state)
+
+        assert.ok(applied, "precondition: the projection was over trigger, so the queue applied")
+        assert.equal(applied.totalDelta, 0)
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.resetActive, true)
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
+    })
+
+    it("EXPLICIT: a NET-ADDITIVE apply raises the estimate and completes nothing", async () => {
+        // `postApplyTokenEstimate` is `max(0, count − totalDelta)`; a negative `totalDelta`
+        // therefore RAISES it, truthfully, because the context genuinely grew. No clamp is
+        // added to make this look like recovery — §13.1's former "cannot ratchet the estimate
+        // upward" clause was withdrawn as mechanically false for exactly that reason.
+        const state = u4State()
+        stagePreAnchorPrune(state, 8_000)
+        stagePostAnchorAdditiveCompress(state, -9_000)
+
+        await runExplicitApply(state)
+
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            U4_COUNT + 1_000,
+            "the estimate rose by the net growth — 362,000 − (−1,000)",
+        )
+        assert.equal(state.resetActive, true, "capacity still binds, so nothing is earned")
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+    })
+
+    it("OVERFLOW: the SAME net-additive queue completes, because this path measures preAnchorDelta", () => {
+        // ===== The path-discriminating fixture design audit F-2 asked for. =====
+        //
+        // Identical staged queue, identical pre-apply state, opposite verdicts. `totalDelta` and
+        // `preAnchorDelta` are a genuine PARTITION of the same signed deltas
+        // (`totalDelta = preAnchorDelta + postAnchorDelta`), so `preAnchorDelta > 0` with
+        // `totalDelta ≤ 0` is reachable: an old pre-anchor output pruned (+8,000) alongside a
+        // compress injecting post-anchor summary growth (−9,000).
+        //
+        // The outcome is CORRECT, on §6.1's ground rather than on the arithmetic one: completion
+        // tracks CAPACITY, not merit. This path corrects its own count by the pre-anchor half and
+        // reports 354,000 — a genuine reading, since post-anchor growth is accounted separately
+        // by `estimatePostAnchorGrowth` — and that reading is below the boundary.
+        const state = u4State()
+        stagePreAnchorPrune(state, 8_000)
+        stagePostAnchorAdditiveCompress(state, -9_000)
+
+        const applied = runOverflowApply(state)
+
+        assert.ok(applied)
+        assert.equal(applied.totalDelta, -1_000, "net ADDITIVE overall")
+        assert.equal(applied.preAnchorDelta, 8_000, "yet genuinely recovering pre-anchor capacity")
+        assert.equal(
+            state.contextAwareness.lastTokenCount,
+            U4_COUNT - 8_000,
+            "so this path's count FALLS where the explicit path's rose",
+        )
+        assert.equal(state.resetActive, false, "354,000 of 400,000 is 88.5% — below the boundary")
+        assert.equal(state.resetCount, 1)
+        assert.equal(state.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("OVERFLOW: a net-additive apply that does NOT cross the boundary still completes nothing", () => {
+        // The discriminating control for the case above. Without it, "the overflow path
+        // completes on a net-additive queue" would read as a property of net-additiveness rather
+        // than of where the corrected reading lands. Same queue shape, `preAnchorDelta` shrunk
+        // from 8,000 to 1,000: 361,000 of 400,000 is 90.25%, still at or above the boundary.
+        const state = u4State()
+        stagePreAnchorPrune(state, 1_000)
+        stagePostAnchorAdditiveCompress(state, -2_000)
+
+        const applied = runOverflowApply(state)
+
+        assert.ok(applied)
+        assert.equal(applied.totalDelta, -1_000, "net additive, exactly as above")
+        assert.equal(applied.preAnchorDelta, 1_000)
+        assert.equal(state.phaseHadManagementTool, true)
+        assert.equal(state.resetActive, true, "capacity still binds")
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.overflowQueueAppliedThisStep?.completedReset, false)
+    })
+
+    it("CONTROL: on BOTH paths a genuinely positive apply that crosses the boundary completes", async () => {
+        // Proves every negative above reports a refusal rather than a fixture that never
+        // applied, never reached the completion test, or never had a reset to complete.
+        const explicit = u4State()
+        stagePreAnchorPrune(explicit, 8_000)
+        await runExplicitApply(explicit)
+        assert.equal(explicit.resetActive, false, "explicit: 354,000 ⇒ 88.5% ⇒ completes")
+        assert.equal(explicit.resetCount, 1)
+
+        const overflow = u4State()
+        stagePreAnchorPrune(overflow, 8_000)
+        const applied = runOverflowApply(overflow)
+        assert.ok(applied)
+        assert.equal(overflow.resetActive, false, "overflow: same figure, same verdict")
+        assert.equal(overflow.resetCount, 1)
+    })
+
+    it("CONTROL: the two paths agree whenever the queue is wholly pre-anchor", () => {
+        // The partition's degenerate case, pinned so the divergence above is attributable to
+        // the SPLIT rather than to the two paths disagreeing in general. With no post-anchor
+        // operation, `totalDelta === preAnchorDelta` and the two estimates coincide.
+        const state = u4State()
+        stagePreAnchorPrune(state, 8_000)
+        const applied = runOverflowApply(state)
+        assert.ok(applied)
+        assert.equal(applied.totalDelta, applied.preAnchorDelta, "the partition is degenerate here")
+        assert.equal(applied.postAnchorDelta, 0)
+    })
+})
+
+/**
+ * F-1's LINKAGE — the step between the two describes above, now runtime-verified.
+ *
+ * Both ends of F-1's chain were already real: the preflight genuinely closes the phase (first
  * describe, real caller), and a closed phase genuinely yields a non-licensing directive (second
- * describe, real builder). What no fixture yet proves is the step between them — that
- * `applyOverflowProtection` LEAVES the phase closed on the queue-relieved path rather than
- * re-opening it via `enterOverflowPhase`.
+ * describe, real builder). What no fixture proved was the middle — that `applyOverflowProtection`
+ * LEAVES the phase closed on the queue-relieved path rather than re-opening it via
+ * `enterOverflowPhase`. It rested on the design audit's source trace.
  *
- * Why it is not trivial, established by probe rather than assumed. The preflight auto-applies
+ * WHY IT WAS BLOCKED, AND WHY THE RECORDED REASON WAS WRONG. The blocker was recorded as needing
+ * "an ARMED post-management baseline whose anchor sits after a real removable tool output",
+ * after a probe measured `preAnchorDelta = 0` on a queue with `totalDelta = 400`. That premise
+ * is false: the pre/post-anchor split is computed by `isPreAnchorOperation` against
+ * `findLastTokenizedAssistantIndex(messages)`, which reads the MESSAGES ALONE and never consults
+ * the baseline. The real cause was fixture shape — the probe's prune targeted a call ID that no
+ * message carried, and an op whose targets resolve to no index is classified post-anchor. See
+ * `anchoredMessages()` above, which fixes both that and the CB-4 part-`id` trap.
+ *
+ * What the fixture genuinely needs is only the threshold geometry: the preflight auto-applies
  * ONLY while `projected > triggerThreshold` (`hooks.ts:296`), and the under-trigger branch that
  * records an event WITHOUT re-opening a phase (`overflow-protection.ts:470-498`) requires the
- * RE-projection to have fallen under that same threshold. So the fixture must cross the
- * threshold downward through the apply. The count correction on this path is
- * `max(0, base − preAnchorDelta)`, and a probe of this exact setup produced
- * `preAnchorDelta = 0` with `totalDelta = 400` — with no armed baseline every removal
- * classifies as post-anchor, so the projection does not move and the withholding path
- * re-opens the phase.
- *
- * What the missing fixture therefore needs: an ARMED post-management baseline whose anchor sits
- * after a real removable tool output, `lastTokenCount` just above `triggerThreshold`, and a
- * staged prune over that pre-anchor output large enough to drop the re-projection by more than
- * `safetyMargin + operationalRoom`. Until that lands, F-1's linkage rests on the design audit's
- * source trace (which closed its one open premise at `inject.ts:770`), not on runtime evidence.
+ * RE-projection to have fallen under that same threshold — so the apply must cross it downward
+ * by more than `safetyMargin + operationalRoom`.
  */
+describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the transform", () => {
+    // Production call order, verified in source: `applyQueueOnOverflowPreflight` (`hooks.ts:1704`)
+    // → `applyOverflowProtection` (`:1751`) → `insertManagementContext` (`:1758`).
+    const RELIEVED_COUNT = 246_000 // just over the ≈244,000 trigger from a 250,000 boundary
+    const PRUNE = 30_000 // ≫ safetyMargin (2,000) + operationalRoom (4,000)
+
+    function relievedState(): any {
+        const state = u4State()
+        state.contextAwareness.lastTokenCount = RELIEVED_COUNT
+        stagePreAnchorPrune(state, PRUNE)
+        return state
+    }
+
+    it("the re-projection falls under the trigger and NOTHING re-opens the phase", () => {
+        const state = relievedState()
+        const messages = anchoredMessages()
+
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
+        assert.ok(applied, "step 1: the queue applied")
+        assert.equal(applied.preAnchorDelta, PRUNE, "and it was genuinely pre-anchor relief")
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "step 1 closed the phase")
+
+        // Step 2 — the previously unproven middle. The message array is deliberately NOT
+        // re-rendered through `applyManagement` first, which makes this projection an
+        // OVER-estimate of production's; the assertion is therefore conservative.
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), messages)
+
+        assert.equal(result.triggered, false, "the re-projection is under the trigger")
+        assert.ok(
+            result.projectedBefore <= result.triggerThreshold,
+            `projection ${result.projectedBefore} must sit under trigger ${result.triggerThreshold}`,
+        )
+        assert.equal(
+            state.contextAwareness.managementPhaseActive,
+            false,
+            "F-1's linkage: the queue-relieved path records an event and does NOT re-open the phase",
+        )
+        assert.equal(state.overflowEventThisStep, true, "the event is still disclosed")
+    })
+
+    it("so the directive the agent actually receives makes no licensure claim", () => {
+        // The whole chain end to end, at the surface the agent reads.
+        const state = relievedState()
+        const messages = anchoredMessages()
+
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
+        applyOverflowProtection(state, noopLogger, makeConfig(), messages)
+        const text = buildOverflowDirectiveText(state, makeConfig())
+
+        assert.ok(!text.includes(LICENSED), "no call is invited against a closed phase")
+        assert.ok(text.includes(CLOSED), "and the completion is disclosed instead")
+    })
+
+    it("CONTROL: a reduction too small to cross the trigger DOES re-open the phase", () => {
+        // The discriminating half. Without it, "the phase stayed closed" could be a property of
+        // this fixture rather than of falling under the trigger — and it is precisely the
+        // re-opening branch that made the earlier, mis-shaped probe unable to see the linkage.
+        const state = u4State()
+        state.contextAwareness.lastTokenCount = RELIEVED_COUNT
+        stagePreAnchorPrune(state, 1_000) // 245,000 — still over the trigger
+        const messages = anchoredMessages()
+
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "step 1 still closed it")
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), messages)
+
+        assert.equal(result.triggered, true, "still over the trigger, so withholding runs")
+        assert.equal(
+            state.contextAwareness.managementPhaseActive,
+            true,
+            "and THAT path re-opens the phase — which is why the geometry above is load-bearing",
+        )
+    })
+})
 
 // ================================================================
 // §7.2 / T-01 — `wrapManageableItems`, exercised DIRECTLY
