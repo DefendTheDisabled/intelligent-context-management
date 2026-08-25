@@ -34,12 +34,14 @@ import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
 import {
+    clearStagedOps,
     installStagedQueue,
     logQueueExecuted,
     prepareStagedQueue,
     settleFailedManagementAttempt,
     type ApplyStagedQueueResult,
 } from "./state/staged-queue"
+import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
 import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
@@ -1272,6 +1274,43 @@ export function createChatMessageTransformHandler(
                 slog.debug("Backfilled agentName from lastUser.info.agent", {
                     agentName: msgAgent,
                     sessionID,
+                })
+            }
+        }
+
+        // F-79 / ML-3 — poisoned-lane recovery, the RELOAD half.
+        //
+        // `runDurableMutation` tombstones the lane when an install throws AFTER a successful
+        // persist. That is the one failure where live state may diverge from the sidecar, and
+        // the sidecar is authoritative precisely because it holds the candidate that was
+        // written. ML-3 requires model work to stop until live state reloads from it. The
+        // tombstone half has existed since the lane landed; this is the half that was a named
+        // obligation rather than a dangling export.
+        //
+        // Sited here because the transform is the last point before a request is built, so no
+        // model request is ever constructed from state known to diverge.
+        //
+        // The staged queue is cleared with the reload, and that is not incidental: a persist
+        // that succeeded means those operations ARE durably applied, so a live queue still
+        // holding them would re-apply the same intents on the next execute. The sidecar
+        // cannot correct it, because the queue is process-local under QF-3 and therefore not
+        // in the file being reloaded.
+        //
+        // The tombstone clears ONLY on a successful reload. A failed reload leaves the lane
+        // poisoned, so every later mutation keeps failing closed — the safe direction, and the
+        // one that preserves the invariant rather than trading it for availability.
+        if (isLanePoisoned(sessionID)) {
+            try {
+                await restoreFromPersistence(state, sessionID, slog)
+                clearStagedOps(state)
+                clearLanePoison(sessionID)
+                slog.warn("Mutation lane recovered — live state reloaded from sidecar", {
+                    sessionID,
+                })
+            } catch (error) {
+                slog.error("Mutation lane recovery FAILED — lane remains tombstoned", {
+                    sessionID,
+                    error,
                 })
             }
         }
