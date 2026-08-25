@@ -1065,7 +1065,7 @@ export const insertManagementContext = (
         // persistence spends the within-turn sunset budget (§6.5, DD-20).
         contentParts.push(
             wrapDirective(
-                `IN-SESSION RESET AVAILABLE. Capacity-conditioned management has applied in this session, which makes \`icm-cmd reset\` (Bash CLI) available: one management phase for deep re-curation of your whole context — tool-name and step protection are lifted, and the per-cycle retention floor is suspended; every other management rule stays as configured. Availability is mechanical; it does not establish that reset is warranted. Weigh it against continuing ordinary management and against carrying the work to a fresh session. Entered under capacity pressure, reset persists until your management recovers capacity below the management threshold. If you proceed, persist state-worthy understanding first — then enter with \`icm-cmd reset\`; entry requires an empty management queue.`,
+                `IN-SESSION RESET AVAILABLE. Capacity-conditioned management has applied in this session, which makes \`icm-cmd reset\` (Bash CLI) available: one management phase for deep re-curation of your whole context — tool-name and step protection are lifted, and the per-cycle retention floor is suspended; every other management rule stays as configured. Availability is mechanical; it does not establish that reset is warranted. Weigh it against continuing ordinary management and against carrying the work to a fresh session. Entered under capacity pressure, reset persists until your management recovers capacity below the capacity-threshold. If you proceed, persist state-worthy understanding first — then enter with \`icm-cmd reset\`; entry requires an empty management queue.`,
             ),
         )
         state.resetNoticeShown = true
@@ -1109,7 +1109,7 @@ export const insertManagementContext = (
                 contentParts.push(
                     appendDiscardNotice(
                         wrapDirective(
-                            "WORK PHASE. The in-session reset closed without an applied management queue — no reset was recorded. Return your full attention to the work — respect phase boundaries.",
+                            "WORK PHASE. The in-session reset closed without an applied management queue — no reset was recorded, and reset remains available on the same terms. Return your full attention to the work — respect phase boundaries.",
                         ),
                         discardedQueue,
                     ),

@@ -474,7 +474,12 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         // to the reset branch rather than to the shared literal.
         assert.match(
             injected,
-            /The in-session reset closed without an applied management queue — no reset was recorded/,
+            // CP-036 construal fix: the regex is EXTENDED to cover the availability clause.
+            // It matched a prefix, so it would have kept passing after the notice changed —
+            // pinning bytes that no longer describe the shipped string while the load-bearing
+            // clause went unasserted. These two assertions exist to pin the notice's text, so
+            // they must fail if that text regresses.
+            /The in-session reset closed without an applied management queue — no reset was recorded, and reset remains available on the same terms/,
         )
         assert.doesNotMatch(injected, /Management complete/)
         assert.equal(state.resetActive, false)
@@ -616,7 +621,12 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
                                     // the pair below asserts both halves.
                                     assert.match(
                                         injected,
-                                        /The in-session reset closed without an applied management queue — no reset was recorded/,
+                                        // CP-036 construal fix: the regex is EXTENDED to cover the availability clause.
+            // It matched a prefix, so it would have kept passing after the notice changed —
+            // pinning bytes that no longer describe the shipped string while the load-bearing
+            // clause went unasserted. These two assertions exist to pin the notice's text, so
+            // they must fail if that text regresses.
+            /The in-session reset closed without an applied management queue — no reset was recorded, and reset remains available on the same terms/,
                                     )
                                     assert.doesNotMatch(injected, /Management complete/)
                                 }

@@ -50,7 +50,7 @@ keep must sit outside the range you compress — `preserve` reaches tool outputs
 
 ### Completion
 
-Reset completes at the apply that recovers capacity below the management threshold.
+Reset completes at the apply that recovers capacity below the capacity-threshold.
 Without capacity pressure, staging nothing is a valid outcome: the phase may close as an
 ordinary no-management cancellation, with no reset completion recorded. Two tests for your
 curation: the retained context represents your best judgment about the work ahead, and
