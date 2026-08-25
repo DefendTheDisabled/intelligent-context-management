@@ -439,6 +439,19 @@ export interface SessionState {
     compactionMisconfigWarned: boolean
     /** Session one-shot: overflow safety/room margins exceed the active boundary and are clamped. */
     overflowMarginConfigWarned: boolean
+    /**
+     * F-6 — degraded commits (queue applied, no journal records) awaiting the operator channel.
+     *
+     * A COUNTER rather than a one-shot flag, because both degrade sites run outside the
+     * transform — one in the `execute-management` tool, one in the overflow preflight — so
+     * the event has to survive until the next step can drain it, and more than one can land
+     * before that. Drained to a single warning per step (`hooks.ts`) since the consequence is
+     * a session-level property, identical for every occurrence.
+     *
+     * Transient by design (QF-3): a degrade is reported once, to the operator who was there.
+     * Nothing is outstanding after a restart, so it is not persisted.
+     */
+    pendingDegradeWarnings: number
     // === CP-ICM-capacity-list-refresh transients (phase-local — NOT persisted) ===
     /** Compound refs actually DISPLAYED in the manageable-items list (after the display cap),
      *  not merely eligible. Seeded with displayed refs at entry; the capped-out overflow stays

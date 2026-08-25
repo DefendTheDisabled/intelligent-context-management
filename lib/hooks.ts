@@ -40,7 +40,12 @@ import {
     settleFailedManagementAttempt,
     type ApplyStagedQueueResult,
 } from "./state/staged-queue"
-import { bindPreparedQueue, COMMIT_BOUNDARY_UNRESOLVED, resolveRequestTailBoundary } from "./state/bind"
+import {
+    bindPreparedQueue,
+    COMMIT_BOUNDARY_UNRESOLVED,
+    COMMIT_DEGRADED_USER_WARNING,
+    resolveRequestTailBoundary,
+} from "./state/bind"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary } from "./state/phase-lifecycle"
@@ -302,8 +307,13 @@ export function applyQueueOnOverflowPreflight(
     // mutates anything.
     const commitBoundary = resolveRequestTailBoundary(messages)
     if (!commitBoundary) {
+        // The shared signature, with the disposition that distinguishes this site from the
+        // two degrade entrances: nothing is applied here, so `noteCommitDegraded` is
+        // deliberately NOT called — there is no capability loss for an operator warning to
+        // report, and raising one would be a false positive.
         logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
             path: "overflow-preflight",
+            disposition: "retained-and-withheld",
             reason: "no provable raw request-tail sequence (CB-4) — queue retained, withholding instead",
             opCount: state.stagedOps.length,
         })
@@ -345,6 +355,7 @@ export function applyQueueOnOverflowPreflight(
             currency: resolveQueueCurrencyIdentity(state, config, messages),
             commitBoundary,
             countSummaryTokens: countTokens,
+            path: "overflow-preflight",
             logger,
         })
         applied = installStagedQueue(state, prepared, bound)
@@ -1402,6 +1413,20 @@ export function createChatMessageTransformHandler(
                 usableCapacity: state.contextAwareness.usableCapacity,
                 warningEmitted: true,
             })
+        }
+
+        // F-6 — drain any degraded commit into the operator channel. Both degrade sites run
+        // OUTSIDE this function (one in the `execute-management` tool, one in the overflow
+        // preflight above), so a counter on state is how the event reaches the only place
+        // ICM can address the user from. Drained to ONE warning however many events it
+        // holds: the consequence is a session-level property, identical each time, so
+        // repeating it per event would add noise and no information.
+        if (state.pendingDegradeWarnings > 0) {
+            slog.debug("Degraded commit reported to the operator", {
+                events: state.pendingDegradeWarnings,
+            })
+            state.pendingDegradeWarnings = 0
+            pendingUserWarnings.push({ message: COMMIT_DEGRADED_USER_WARNING })
         }
 
         const overflowResult = applyOverflowProtection(state, slog, config, output.messages)

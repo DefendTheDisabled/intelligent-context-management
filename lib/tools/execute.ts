@@ -10,7 +10,7 @@ import {
     settleFailedManagementAttempt,
 } from "../state/staged-queue"
 import type { BoundCommit } from "../state/bind"
-import { bindPreparedQueue, COMMIT_BOUNDARY_UNRESOLVED, toolCallBoundaryFromKey } from "../state/bind"
+import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { countTokens } from "../token-utils"
 import { saveSessionState } from "../state/persistence"
@@ -46,6 +46,16 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
             }
 
             state.lastManagementSucceeded = false
+            // F-6 — a degrade is DECIDED inside `prepare` but only becomes a real capability
+            // loss once the batch installs. If the attempt fails afterwards (persist, or any
+            // bind-stage throw) nothing was applied, so the operator warning noted on the way
+            // in must be withdrawn: a degrade that never landed is not a degrade. The debug
+            // WARN is deliberately NOT withdrawn — it records an attempt that genuinely
+            // happened, which is what a field diagnosis wants to see.
+            const degradeMark = state.pendingDegradeWarnings
+            const withdrawUnlandedDegrade = (): void => {
+                state.pendingDegradeWarnings = degradeMark
+            }
             try {
                 const messagesResponse = await client.session.messages({
                     path: { id: sessionId },
@@ -120,12 +130,25 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 // through `composeCompressionJournal`'s bridge and are simply
                                 // not exact-undoable — whereas refusing the agent's execute
                                 // outright is an agent-facing behavioural change this sub-wave
-                                // does not own. Recorded for a later increment to close with a
-                                // dedicated test.
-                                logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
+                                // does not own. F-4 closes it end to end in
+                                // `tests/execute-degrade.test.ts`.
+                                noteCommitDegraded(state, logger, {
                                     path: "execute-management",
                                     reason: "no unique execute-management part in the authoring message (CB-3)",
                                     messageId: toolCtx.messageID,
+                                })
+                            } else {
+                                // F-5's first precondition, observed. `resolveAuthoredKey`
+                                // needs the authoring part to carry an `id`; if the host does
+                                // not expose one, this line never appears and EVERY commit in
+                                // the session degrades — silently, and permanently. Every
+                                // fixture supplies the id, so only a field reading can tell
+                                // the two worlds apart.
+                                logger.debug("Commit boundary resolved", {
+                                    path: "execute-management",
+                                    messageId: authoredKey.messageId,
+                                    partId: authoredKey.partId,
+                                    callId: authoredKey.callId,
                                 })
                             }
                             const bound = authoredKey
@@ -140,6 +163,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                       ),
                                       commitBoundary: toolCallBoundaryFromKey(authoredKey),
                                       countSummaryTokens: countTokens,
+                                      path: "execute-management",
                                       logger,
                                   })
                                 : null
@@ -157,6 +181,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 ),
                             }
                         } catch (error) {
+                            withdrawUnlandedDegrade()
                             settleFailedManagementAttempt(state, logger, {
                                 stage: "commit",
                                 error,

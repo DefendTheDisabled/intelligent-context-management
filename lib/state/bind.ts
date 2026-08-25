@@ -99,24 +99,86 @@ export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
 }
 
 /**
- * The ONE log signature for a degraded commit — a queue applied while no commit boundary
- * could be resolved, so it carries no journal records.
+ * The ONE log signature for an unresolved commit boundary.
  *
- * Single-homed and byte-identical at both commit paths on purpose. This is the observable a
- * field diagnosis or an audit greps for, and the condition is rare by construction, so two
- * near-identical hand-written strings would be two things to discover instead of one. The
- * emitting path travels in the `path` FIELD rather than folded into the message, which keeps
- * the signature constant across both callers.
+ * Single-homed and byte-identical at every site on purpose. This is the observable a field
+ * diagnosis or an audit greps for, and the condition is rare by construction, so two
+ * near-identical hand-written strings would be two things to discover instead of one.
+ * Everything that VARIES travels in the structured detail — `path` names the caller,
+ * `disposition` names what was done about it, `reason` names the specific rule that failed —
+ * which is what keeps the signature constant across sites whose behaviour differs.
  *
- * Where it surfaces: WARN in the ICM debug log (`logger.ts` `warn` at :235-238 → `write` at
- * :199-223, gated by the logger's `enabled` flag, i.e. `debug: true` in `icm.jsonc`).
- * Deliberately NOT in the agent-visible result text — the queue applied exactly as the agent
- * asked, and the only consequence, that these compressions are legacy-grade and therefore not
- * exact-undoable, is one the agent has no available action against. Surfacing it there would
- * spend the agent's attention on something it cannot act on.
+ * The message deliberately asserts no disposition. It used to end *"queue applied without
+ * journal records"*, which stopped being true at one of its three sites when RULING 1
+ * reverted CB-4 to retain-and-withhold: there, nothing is applied at all. A shared signature
+ * may only claim what is shared, and what is shared is exactly the antecedent.
+ *
+ * The three sites and their dispositions:
+ *   · CB-3 unresolved (`execute.ts`)        — `applied-without-records`. A DEGRADE.
+ *   · compile-invalid (`bindPreparedQueue`) — `applied-without-records`. A DEGRADE, on
+ *     whichever path called it (F-7: this entrance formerly carried its own hand-written
+ *     string, so an audit keyed to the constant missed it entirely).
+ *   · CB-4 unresolved (`hooks.ts`)          — `retained-and-withheld`. NOT a degrade.
+ *
+ * Where it surfaces: WARN in the ICM debug log (`logger.ts` `warn` → `write`, gated by the
+ * logger's `enabled` flag, i.e. `debug: true` in `icm.jsonc`). The two DEGRADE sites
+ * additionally raise an operator-facing warning through `noteCommitDegraded` below, because
+ * a debug-gated signal reaches no one in the default configuration (F-6).
+ *
+ * Deliberately NOT in the agent-visible result text, at any site — the queue applied exactly
+ * as the agent asked, and the only consequence, that these compressions are legacy-grade and
+ * therefore not exact-undoable, is one the agent has no available action against. Surfacing
+ * it there would spend the agent's attention on something it cannot act on.
  */
-export const COMMIT_BOUNDARY_UNRESOLVED =
-    "Commit boundary unresolved — queue applied without journal records"
+export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
+
+/**
+ * F-6 — the operator-facing consequence of a degraded commit.
+ *
+ * The recorded rationale for keeping the degrade off the agent's result text is right about
+ * the AGENT and silent about the OPERATOR, who does have actions: re-run the execute, file
+ * the defect, stop relying on undo for this session. And the fact being withheld is exactly
+ * the class an operator cannot reconstruct later, because nothing else records it — with
+ * `debug: false` the single-homed WARN above produces no output anywhere.
+ *
+ * The severity ordering was also inverted: a *transient* transport outcome
+ * (`prevention-failed` overflow) raised a user-facing warning while a *permanent* capability
+ * loss did not.
+ *
+ * Routed through `pendingUserWarnings` → `sendIgnoredMessage`, which is user-visible in the
+ * TUI and excluded from the model context — so this is operator-facing with no agent-facing
+ * change, which is what F-6 recommends and all it recommends.
+ */
+export const COMMIT_DEGRADED_USER_WARNING =
+    "[ICM] A management queue was applied without exact journal records because its commit " +
+    "boundary could not be resolved. The queue applied in full; the compressions it created " +
+    "are legacy-grade for the rest of this session and are not exact-undoable. See the ICM " +
+    "debug log (`Commit boundary unresolved`) for the path and reason."
+
+/**
+ * Record a DEGRADE: the batch is applied, but no journal records prove it.
+ *
+ * Both channels fire from one function so a site cannot take half of the observability by
+ * accident — the same reason `settleFailedManagementAttempt` is a function rather than a
+ * rule. The CB-4 decline deliberately does NOT call this: it applies nothing, so there is no
+ * capability loss to report and raising the operator warning there would be a false positive.
+ *
+ * The counter is drained once per transform step (`hooks.ts`) into one warning rather than
+ * one per event. The consequence is a session-level property, identical for every
+ * occurrence, so N identical notices in a step would add noise and no information; the debug
+ * log keeps the per-event `path`/`reason` detail.
+ */
+export function noteCommitDegraded(
+    state: Pick<SessionState, "pendingDegradeWarnings">,
+    logger: Logger | undefined,
+    detail: { path: "execute-management" | "overflow-preflight"; reason: string } & Record<
+        string,
+        unknown
+    >,
+): void {
+    logger?.warn(COMMIT_BOUNDARY_UNRESOLVED, { disposition: "applied-without-records", ...detail })
+    state.pendingDegradeWarnings++
+}
 
 /**
  * The address-only active view `compileQueue` needs at commit time.
@@ -680,6 +742,8 @@ export function bindPreparedQueue(input: {
     currency: QueueCurrencyIdentity
     commitBoundary: CommitBoundary
     countSummaryTokens: (storedSummary: string) => number
+    /** Which commit path is binding — travels in the degrade signature's `path` field. */
+    path: "execute-management" | "overflow-preflight"
     logger?: Logger
 }): BoundCommit | null {
     const { state, messages, prepared, currency, commitBoundary, countSummaryTokens } = input
@@ -690,12 +754,33 @@ export function bindPreparedQueue(input: {
     const compiled = compileQueue(messages, view, prepared.ops, currency)
 
     if (!compiled.valid) {
-        input.logger?.warn("Queue did not compile at commit; applying without journal records", {
+        // F-7 — the SECOND degrade entrance, and per F-5 possibly the more common one. It
+        // formerly logged its own hand-written string, so an audit or field diagnosis keyed
+        // to the single-homed constant missed it completely.
+        noteCommitDegraded(state, input.logger, {
+            path: input.path,
+            reason: "the staged queue did not compile at commit (§6.1 total compiler)",
             errors: compiled.errors.map((error) => `${error.code}: ${error.message}`),
         })
         return null
     }
     if (compiled.empty) return null
+
+    // F-5 — the RESOLUTION-SUCCESS observation, and the single highest-value field reading
+    // available before merge. CB-3 is the only remaining degrade entrance for boundaries, so
+    // if resolution never succeeds in production every commit degrades silently and the CP's
+    // central promise never engages. Two preconditions can make that happen and neither is
+    // discriminable from the suite, because every fixture supplies the authoring part:
+    // `resolveAuthoredKey` needs a part `id` (execute logs its own success line), and compile
+    // is invalid unless EVERY staged op carries its authored key — which is what this line
+    // reads. `keyedOps`/`opCount` are emitted so a divergence is visible, not just the fact
+    // of success.
+    input.logger?.debug("Commit boundary bound", {
+        path: input.path,
+        boundaryKind: commitBoundary.kind,
+        opCount: prepared.ops.length,
+        keyedOps: prepared.ops.reduce((n, op) => n + (op.authoredKey ? 1 : 0), 0),
+    })
 
     return bindCommitCandidate({
         state,
