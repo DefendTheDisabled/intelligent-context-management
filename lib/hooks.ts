@@ -38,6 +38,7 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
+import { resolveManagementCapabilities } from "./state/reset-eligibility"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
 import {
     clearStagedOps,
@@ -1258,27 +1259,29 @@ export function createSystemPromptHandler(
             : enrolledPolicy.configuredMode
         state.resolvedMode = resolvedMode
 
-        // Host permissions: if host denies a tool for this agent, respect that.
-        // "Most restrictive wins" between ICM config and opencode.json.
-        const agentPerms = state.agentName
-            ? config.hostPermissions.agentToolPermissions.get(state.agentName)
-            : undefined
-        const hostDeniesForPrompt = (toolName: string) =>
-            agentPerms?.deny?.includes(toolName) ?? false
+        // CP-036 change 20 — the third of three sites that independently computed the
+        // stage-tool view (with `inject.ts` and the reset predicate). Host permissions
+        // ("most restrictive wins" between ICM config and opencode.json) now live in the
+        // shared resolver; this site consumes it, so the conditional prompt cannot render a
+        // tool the notice and handler consider unusable.
+        const promptCapabilities = resolveManagementCapabilities(state, config)
 
         const flags = {
-            prune: config.tools.prune.permission !== "deny" && !hostDeniesForPrompt("prune"),
-            distill:
-                config.tools.distill.permission !== "deny" &&
-                !hostDeniesForPrompt("extract-distill"),
-            compress:
-                config.tools.compress.permission !== "deny" && !hostDeniesForPrompt("compress"),
+            prune: promptCapabilities.prune,
+            distill: promptCapabilities.distill,
+            compress: promptCapabilities.compress,
             contextAwareness: config.contextAwareness.enabled,
             modeOptimize: resolvedMode === "optimize",
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
         }
 
-        const executeManagement = flags.prune || flags.distill || flags.compress
+        // DELIBERATELY `anyStageTool`, not the resolver's `execute` term. This gates whether
+        // ICM's system prompt renders AT ALL, and its established meaning is "some management
+        // tool exists to talk about". The `execute` term additionally accounts for a host deny
+        // of `execute-management` itself; substituting it here would suppress the entire ICM
+        // prompt for such an agent — a behaviour change CP-036 does not propose. The two terms
+        // are kept distinct on purpose; see §2.4's no-silent-expansion rule.
+        const executeManagement = promptCapabilities.anyStageTool
 
         if (!executeManagement) {
             return

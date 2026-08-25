@@ -27,6 +27,11 @@ import {
 import { markPersistPending } from "../state/persistence"
 import { clearInitControlRecord } from "../state/init-control"
 import { stagedTotals } from "../state/staged-queue"
+import {
+    evaluateResetEligibility,
+    resolveManagementCapabilities,
+    type ManagementCapabilities,
+} from "../state/reset-eligibility"
 import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
 
@@ -657,10 +662,27 @@ function isResetNoticeDue(
     state: SessionState,
     config: PluginConfig,
     configuredMode: ManagementMode,
+    capabilities: ManagementCapabilities,
 ): boolean {
-    if (!config.contextAwareness.reset.enabled || state.resetNoticeShown || state.resetActive) {
-        return false
-    }
+    // CP-036 §3.4 — E.12 is PRESENTATION ONLY. Eligibility is the one shared predicate; this
+    // function adds the latch and the cadence and decides nothing else. Splitting it this way
+    // is what makes notice/handler drift structurally impossible (DD-1).
+    //
+    // Two consequences of routing through the predicate, both intended:
+    //   - mode-CYCLIC now requires capacity evidence too. The old cyclic branch checked only
+    //     the cycle count, so a cyclic session could advertise reset before any qualifying
+    //     management had applied. Evidence is a mode-independent prerequisite (§4.1).
+    //   - the notice inherits `activated`, `!cooldownPending`, empty-queue and usable-path.
+    //     ICM must not advertise a reset the handler would reject — with a staged queue the
+    //     handler now refuses (DD-5), so advertising it would invite exactly the failure the
+    //     rejection exists to prevent.
+    if (!evaluateResetEligibility(state, config, capabilities).eligible) return false
+
+    // Presentation latch: one-shot per epoch. Carries no authority (DD-2) — it can only
+    // SUPPRESS a notice, never permit an entry.
+    if (state.resetNoticeShown) return false
+
+    // --- modePresentationEventDue: cadence only, never authority (DD-13) ---
     // Defense-in-depth: resolve "auto" inline (same pattern as updateContextUsage). If
     // state.resolvedMode is unresolved, "auto" → optimize/cyclic by model context limit.
     let effectiveMode = state.resolvedMode ?? configuredMode
@@ -671,12 +693,13 @@ function isResetNoticeDue(
                 : "cyclic"
     }
     if (effectiveMode === "optimize") {
-        // mode-optimize: after first capacity-triggered cycle, at next management-triggering
-        // event (capacity or assessment-checkpoint fire).
+        // mode-optimize: at a management-triggering event (capacity phase or the first step of
+        // an assessment checkpoint). Because evidence now records at APPLY time (§4.2), a
+        // pinned capacity phase can present E.12 on the next transform after its queue
+        // applies — it no longer has to wait for a phase exit that may never come (R-4).
         return (
-            state.capacityManagementOccurred &&
-            (state.contextAwareness.managementPhaseActive ||
-                (state.assessmentCheckpointActive && state.assessmentStepCounter === 1))
+            state.contextAwareness.managementPhaseActive ||
+            (state.assessmentCheckpointActive && state.assessmentStepCounter === 1)
         )
     }
     // mode-cyclic: when cycle count reaches threshold, at management phase.
@@ -835,17 +858,19 @@ export const insertManagementContext = (
         return
     }
 
-    // Host permissions: respect per-agent tool deny from opencode.json
-    // ("most restrictive wins" — if host denies a tool for this agent, ICM respects that)
-    const agentPerms = state.agentName
-        ? config.hostPermissions.agentToolPermissions.get(state.agentName)
-        : undefined
-    const hostDenies = (toolName: string) => agentPerms?.deny?.includes(toolName) ?? false
-    const pruneEnabled = config.tools.prune.permission !== "deny" && !hostDenies("prune")
-    const distillEnabled =
-        config.tools.distill.permission !== "deny" && !hostDenies("extract-distill")
-    const compressEnabled = config.tools.compress.permission !== "deny" && !hostDenies("compress")
-    const anyToolEnabled = pruneEnabled || distillEnabled || compressEnabled
+    // CP-036 change 20 — the stage+execute capability view resolves ONCE, in the shared
+    // resolver, so the notice, the handler and the conditional prompt cannot drift (§3.1).
+    // Host permissions ("most restrictive wins" — a per-agent deny in opencode.json is
+    // respected) now live there; this site consumes the result.
+    //
+    // The three booleans keep their names because downstream gating reads them; only their
+    // SOURCE changes. `capabilities` additionally carries the `execute` term, which this site
+    // never needed but the reset predicate does.
+    const capabilities = resolveManagementCapabilities(state, config)
+    const pruneEnabled = capabilities.prune
+    const distillEnabled = capabilities.distill
+    const compressEnabled = capabilities.compress
+    const anyToolEnabled = capabilities.anyStageTool
 
     if (!anyToolEnabled && !config.contextAwareness.enabled) {
         unwindUnavailableDisposition(state, logger, "all-disabled")
@@ -964,7 +989,7 @@ export const insertManagementContext = (
         state.overflowEventThisStep || // overflow withholding event (entry or nested active phase)
         thresholdStatusDue || // threshold notices (branch-prioritized; mirrors buildContextStatus first-match)
         capacitySurfaceDueThisStep || // CP-ICM-capacity-list-refresh: rate-limited delta / re-arm (Path B)
-        isResetNoticeDue(state, config, enrolledPolicy.configuredMode) // E.12 reset-availability notice
+        isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities) // E.12 reset-availability notice
 
     const contentParts: string[] = []
     // CP-ICM-injection-redesign (B1, increment 1): the manageable-items list rides U1
@@ -1021,7 +1046,7 @@ export const insertManagementContext = (
     // mode-cyclic: when managementCycleCount >= cyclicTriggerCount, at management entry.
     // Firing condition is isResetNoticeDue (shared with the status-injection event predicate
     // above, so the status line always accompanies this notice).
-    if (isResetNoticeDue(state, config, enrolledPolicy.configuredMode)) {
+    if (isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities)) {
         // A7/B3: E.12 content unchanged (per scope), rendered as a <system-reminder> directive.
         contentParts.push(
             wrapDirective(
