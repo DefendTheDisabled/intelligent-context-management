@@ -436,14 +436,16 @@ function computeQueueApplication(
             // forward, so within a session an ID is never reused after undo, GC, native
             // compaction, full compaction, or ordinary reset.
             //
-            // G-10 — "restart" is deliberately NOT in that list, because it is not true yet.
-            // `PERSISTED_VERSION` is 3 and the sidecar carries no high-water, so restore
-            // rebuilds the counter as `max(persisted high-water, max(active) + 1)`. An ID
-            // whose block was undone before the restart is no longer active, so it IS
-            // allocatable again afterwards. The restore-side comments state this boundary
-            // accurately; this site used to claim the post-migration guarantee as though it
-            // had already landed. Durable high-water persistence is §15 step 8, and the word
-            // belongs here only once that ships.
+            // G-10 — "restart" now BELONGS in that list. §15 step 8 shipped:
+            // `PERSISTED_VERSION` is 4 and the sidecar carries the high-water, so restore
+            // rebuilds the counter as `max(persisted high-water, max(active) + 1)` with a
+            // real persisted term. An ID whose block was undone before the restart therefore
+            // sits below that floor and is NOT allocatable again afterwards.
+            //
+            // The wording here is deliberately the inverse of what it once was: this site
+            // used to withhold the word because the guarantee had not landed, having earlier
+            // claimed it as though it had. Both states are now history — the guarantee holds,
+            // and the counter only ever moves forward across every entry in the list.
             // Re-taken per allocation, because the threaded array grows as each compress in
             // this batch upserts: successive compresses must see their predecessors, exactly
             // as the pre-CJ-2 live path produced.

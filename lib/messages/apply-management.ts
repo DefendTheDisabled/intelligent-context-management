@@ -53,8 +53,10 @@ export const applyManagement = (
     //
     // `composeCompressionJournal` is what makes that true now that bind writes exact
     // records: it returns the real records, plus the v3 bridge for blocks that predate any
-    // record — restored sidecar state (`PERSISTED_VERSION` is 3, so `compressJournal`
-    // restores empty by construction) and anything created before the first bind. A block
+    // record. That residue is no longer "restored sidecar state" — `PERSISTED_VERSION` is 4
+    // and a v4 restore carries its journal directly, while a pre-v4 file is migration-
+    // converted before it ever reaches rendering — so what the bridge now covers is anything
+    // created before the first bind, plus whatever that conversion left flat. A block
     // covered by a real record is EXCLUDED from the bridge, or the graph would carry a
     // duplicate `createdBlockId` and CJ-4 would fail closed on it.
     //

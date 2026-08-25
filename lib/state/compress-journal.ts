@@ -658,8 +658,10 @@ export function sealLegacyRecord(
  * The journal replay input for the LIVE path (CJ-1 + CJ-8).
  *
  * `state.compressJournal` is authority, but a session can still hold blocks that predate any
- * record: v3 state restored from the sidecar (`PERSISTED_VERSION` is 3, so `compressJournal`
- * restores empty by construction) and anything created before the first bind. Those reach
+ * record. That residue is no longer restored v3 sidecar state: `PERSISTED_VERSION` is 4, a
+ * v4 restore carries its journal directly, and a pre-v4 file is migration-converted before
+ * rendering. What remains is anything created before the first bind, plus whatever that
+ * conversion left flat. Those reach
  * replay through the `legacyRecordsFromV3` bridge, and are EXCLUDED from it once a real
  * record covers the same block, or the graph would carry a duplicate `createdBlockId` and
  * CJ-4 would fail closed on it.

@@ -22,9 +22,15 @@ import type {
  * STORED at compression time; it does not fingerprint the host's copy of the source in
  * order to grade the host's later divergence from it. Consequence, stated plainly: the
  * journal can no longer distinguish "the host still holds byte-identical source" from
- * "the host has since altered it" — and it no longer needs to, because the restore-time
- * `[Old tool result content cleared]` marker check keeps the result string honest
- * (CJ-6). Do not reintroduce a host hash here without reopening DD-60.
+ * "the host has since altered it". This block used to add "and it no longer needs to, because
+ * the restore-time `[Old tool result content cleared]` marker check keeps the result string
+ * honest (CJ-6)" — which describes an intent, not an implementation. There is NO restore
+ * result surface at all: undo is implicit, by replay skip, and the only executable occurrence
+ * of that literal is overflow projection accounting in `overflow-protection.ts`, a different
+ * concern. DD-60 named that marker check as the evidence subsystem's replacement, so cutting
+ * the subsystem leaves the disclosure need UNSERVED rather than discharged — an open seam
+ * recorded in CP-038, not a gap this comment may paper over. Do not reintroduce a host hash
+ * here without reopening DD-60.
  *
  * Because every retained input is now ICM-authored, `recordIntegrityFingerprint` changes
  * ONLY under the fork transform — ordinary reconciliation no longer recomputes it at all.
@@ -33,17 +39,18 @@ import type {
 /** Version tags. A tag change is a PERSISTED-FORMAT change, not a local refactor. */
 // G-03 — v1 → v2 is a PAYLOAD KEY rename (`sourceGeneration` → `managementActivityGeneration`),
 // and the rule above admits no exception for a rename: the canonical serialization sorts by
-// key, so the digest bytes move. Nothing has ever been persisted under v1 — `PERSISTED_VERSION`
-// is still 3 and the journals are process-local — so no corpus is being invalidated; the tag
-// moves anyway, because a reader cannot tell that from the code and a silent format change is
-// exactly what the tag exists to prevent.
+// key, so the digest bytes move. Nothing had ever been persisted under v1 — at that time
+// `PERSISTED_VERSION` was 3 and the journals were process-local — so no corpus was being
+// invalidated; the tag moved anyway, because a reader cannot tell that from the code and a
+// silent format change is exactly what the tag exists to prevent.
 // G-03 (second hop) — v2 → v3 ADDS a payload key (`planGeneration`), which the rule above
 // covers a fortiori: if a rename moves the tag, an added key certainly does. The digest bytes
 // move regardless, since canonical serialization sorts by key and there is now one more.
-// Still nothing persisted under v1 or v2 — `PERSISTED_VERSION` is 3 and the journals remain
-// process-local until the migration sub-wave — so again no corpus is invalidated. That is
-// precisely why this is the right moment to add it: once v4 persists `originBoundFingerprint`
-// inside compression records, changing this payload stops being free.
+// Still nothing persisted under v1 or v2 — at that time `PERSISTED_VERSION` was 3 and the
+// journals were process-local — so again no corpus was invalidated. That window has since
+// CLOSED: `PERSISTED_VERSION` is 4, the journals persist, and v4 stores
+// `originBoundFingerprint` inside compression records, so changing this payload is no longer
+// free. A further hop now invalidates a real corpus and needs a migration, not just a tag.
 const BOUND_V3 = "icm-cp038-bound-v3"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"

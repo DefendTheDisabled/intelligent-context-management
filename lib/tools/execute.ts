@@ -400,11 +400,14 @@ export function withBoundEffects(
  * `phaseHadManagementTool` and the retry flag are process-local (QF-3); they are cloned
  * only so this throwaway run cannot touch live state, not because they are persisted.
  *
- * The v4 journals (`manage.revisions`, `compressJournal`) are process-local too while
- * `PERSISTED_VERSION` is 3 — the v3→v4 migration is §15 step 8 — so they are cloned for
- * isolation rather than for the sidecar. `installBoundCommit` appends to both IMMUTABLY, so
- * a shallow clone is sufficient: it assigns fresh arrays onto the clone and never mutates
- * the live arrays these were copied from.
+ * The v4 journals (`manage.revisions`, `compressJournal`) are PERSISTED — §15 step 8 landed,
+ * `PERSISTED_VERSION` is 4, and `persistence.ts` serializes both — so they are cloned for
+ * two reasons rather than one: isolation of this throwaway run, and candidate fidelity,
+ * because what this clone holds is what the sidecar will be written from. (This block
+ * formerly called them "process-local too while `PERSISTED_VERSION` is 3", which inverted
+ * the contract it exists to state.) `installBoundCommit` appends to both IMMUTABLY, so a
+ * shallow clone is sufficient: it assigns fresh arrays onto the clone and never mutates the
+ * live arrays these were copied from.
  *
  * `now` is threaded in rather than read here so the persisted bytes and the live state
  * carry the same timestamp.

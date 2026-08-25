@@ -251,8 +251,12 @@ export interface SessionState {
     manage: Manage
     /**
      * PROCESS-LOCAL DERIVED CACHE of `compressJournal` replay (§2.15 CJ-1), not authority.
-     * Retained because every current renderer/valuation consumer reads it; 1c's
-     * `legacyRecordsFromV3` bridges v3 state into replay until migration lands.
+     * Retained because every current renderer/valuation consumer reads it.
+     *
+     * The v3→v4 migration HAS landed, so `legacyRecordsFromV3` no longer bridges "until
+     * migration"; it bridges the residue migration leaves behind — blocks that predate any
+     * record, which after v4 means anything created before the first bind. A restored v4
+     * sidecar carries its journal directly.
      */
     compressSummaries: CompressSummary[]
     /**
@@ -593,9 +597,14 @@ export interface SessionState {
 //
 // Two deliberate absences, both user rulings recorded in §12.1:
 //   DD-60 — NO SourceMessageEvidence / SourcePartEvidence / CompressionFidelityEntry
-//           and NO `host` fingerprint. The source-fidelity evidence subsystem is cut;
-//           restore honesty is carried at restore time by a check for the host's own
-//           `[Old tool result content cleared]` literal, not by persisted state.
+//           and NO `host` fingerprint. The source-fidelity evidence subsystem is cut.
+//           This entry used to continue "restore honesty is carried at restore time by a
+//           check for the host's own `[Old tool result content cleared]` literal" — an
+//           intent, never an implementation. No restore result surface exists (undo is
+//           implicit, by replay skip), and that literal's only executable occurrence is
+//           overflow projection accounting. DD-60 named the marker check as the cut
+//           subsystem's replacement, so the disclosure need is UNSERVED, not discharged;
+//           CP-038 records it as an open seam awaiting a ruling.
 //   DD-61 — NO reservation ledger (MutationSnapshot / MutationLedgerState /
 //           MutationReservation / MutationWaitSlot). That apparatus is `unresolved
 //           pending evidence`. `AuthoredMutationKey` is retained unconditionally as a

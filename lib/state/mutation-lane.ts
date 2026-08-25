@@ -214,14 +214,17 @@ export function isLanePoisoned(sessionId: string): boolean {
 /**
  * Clear the tombstone after live state has been reloaded from the authoritative sidecar.
  *
- * OUTSTANDING OBLIGATION — F-79 recovery has no caller yet. ML-3 requires that an
- * unexpected installation exception "tombstones the lane and aborts model work until live
- * state reloads from the authoritative sidecar". The tombstone half is implemented above;
- * the RELOAD half is not, so nothing currently invokes this. It is owned by the persistence
- * sub-wave, which is where sidecar reload lives — this is a named obligation for that
- * implementer, not a dangling export. Until it is wired, a poisoned lane fails every
- * subsequent mutation closed, which is the safe direction but not yet the recovery ML-3
- * specifies.
+ * OBLIGATION DISCHARGED — F-79 recovery is wired. ML-3 requires that an unexpected
+ * installation exception "tombstones the lane and aborts model work until live state reloads
+ * from the authoritative sidecar". The tombstone half is implemented above; the RELOAD half
+ * landed with the persistence sub-wave, and `hooks.ts` now calls it — `isLanePoisoned` gates
+ * a `restoreFromPersistence` + `clearStagedOps` + `clearLanePoison` sequence, sited in the
+ * transform because that is the last point before a request is built, so no model request is
+ * ever constructed from state known to diverge.
+ *
+ * The tombstone clears ONLY on a successful reload; a failed reload leaves the lane poisoned
+ * and every later mutation keeps failing closed. That remains the safe direction, but it is
+ * now the fallback rather than the standing condition.
  */
 export function clearLanePoison(sessionId: string): void {
     poisonedLanes.delete(sessionId)
