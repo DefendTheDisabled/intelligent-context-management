@@ -590,6 +590,26 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // post-anchor growth term and this charge can both cover the same content. §9.4 says
     // "prefer overestimation", so the overlap is resolved in favour of over-projecting. The
     // field-test rider on this change measures it (projection vs actual after an undo).
+    //
+    // ⚠ A SECOND OVERLAP THE ABOVE DOES NOT COVER (B1-4), because the implication runs one
+    // way only. "Derived ⟸ the baseline predates the undo" is sound; the converse is not.
+    // The journal is append-only with no ordinary GC, so a dead record persists — and a LATER
+    // unrelated management operation can arm a FRESH derived baseline from a view that
+    // already reflects that record's undo. The counterfactual then values the same old
+    // restoration again and charges it, solely because the NEW baseline is `derived`. Nothing
+    // here ties the restoration to a baseline or reading that could actually predate it.
+    //
+    // Live scope today, stated precisely rather than as a general alarm: the source-message
+    // half of `compressionUndoGrowth` is structurally zero while the flat omit floor outlives
+    // the record (see `journal-reconciliation.ts`), so only the PREDECESSOR-REACTIVATION term
+    // can repeat — bounded by summary size, not by the compressed source behind it. Step 9
+    // unmasks the larger half, so the discriminator is owed BEFORE that lands, not after.
+    //
+    // Not fixed here, and the direction is why: this over-projects, which §9.4 prefers, so it
+    // costs recoverable capacity rather than transport safety. The fix is a baseline/journal
+    // generation or cutoff discriminator, and it belongs with the gated accounting work that
+    // owns what this charge is denominated against — improvising a second scoping rule beside
+    // the first is how the two would drift.
     const growthCharge = Math.max(
         0,
         journal.postReadingOutputGrowth +

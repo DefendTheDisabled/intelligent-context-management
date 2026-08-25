@@ -104,6 +104,22 @@ export function createSessionForkedHandler(
 
         const compressionCarried = verification.compressionCarry.length === 0
         const toWrite = compressionCarried ? remapped : withoutCompressionHistory(remapped)
+
+        const ok = await savePersistedSessionState(input.targetSessionID, toWrite, slog, {
+            backupExisting: true,
+        })
+        if (!ok) return
+
+        // ANNOUNCED AFTER THE PERSIST SUCCEEDS, and the ordering is the substance (F2-2). This
+        // message tells the user what the target session now HAS — that output revisions,
+        // withholding metadata and statistics were carried, and only compression was not.
+        // Emitted before the write, a failed save left that claim standing over a target with
+        // no sidecar at all: the reassuring half reported, the outcome it described absent.
+        //
+        // The hard-refusal announcement above is deliberately NOT moved. Refusal writes
+        // nothing by design, so there is no persist for it to be true-after; reporting before
+        // the early return is the only truthful placement there. Same function, opposite
+        // ordering, because the two announcements make opposite claims.
         if (!compressionCarried) {
             await announceForkOutcome(
                 client,
@@ -122,11 +138,6 @@ export function createSessionForkedHandler(
                 },
             )
         }
-
-        const ok = await savePersistedSessionState(input.targetSessionID, toWrite, slog, {
-            backupExisting: true,
-        })
-        if (!ok) return
         slog.info("Migrated ICM state for forked session", {
             sourceSessionID: input.sourceSessionID,
             targetSessionID: input.targetSessionID,
