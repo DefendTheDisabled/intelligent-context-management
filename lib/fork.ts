@@ -7,7 +7,7 @@ import {
     snapshotPersistedSessionState,
 } from "./state/persistence"
 import { sealLegacyRecord } from "./state/compress-journal"
-import { findNewestTokenizedAssistant } from "./token-utils"
+import { inheritedReadingCutoffFor } from "./token-utils"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./state/fingerprints"
 import type {
     AuthoredMutationKey,
@@ -249,25 +249,29 @@ export function remapForkedState(
                   managementCycleCount: source.contextAwareness.managementCycleCount,
                   lastManagementTimestamp: source.contextAwareness.lastManagementTimestamp,
                   ...(postManagementBaseline ? { postManagementBaseline } : {}),
-                  // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 2 of 2 carries
-                  // the inherited-reading identity. An ordinary fork does not ARM one (the
-                  // target inherits its source's view unchanged, so the copied reading is
-                  // still honest); this carries an already-armed source's so it cannot be
-                  // lost in transit. The message ID is remapped like every other host
-                  // identity here — an unmapped one would name a message the target does not
-                  // have, and the latch would never retire.
-                  ...(source.contextAwareness.staleInheritedReading &&
-                  input.messageIDMap[source.contextAwareness.staleInheritedReading.messageId]
-                      ? {
-                            staleInheritedReading: {
-                                messageId:
-                                    input.messageIDMap[
-                                        source.contextAwareness.staleInheritedReading.messageId
-                                    ],
-                                timeCreated:
-                                    source.contextAwareness.staleInheritedReading.timeCreated,
-                            },
-                        }
+                  // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 2 of 2.
+                  //
+                  // An armed source RE-ARMS its descendant on the descendant's OWN prefix
+                  // rather than carrying the ancestor's cutoff. Armed means the source had
+                  // observed no reading it earned, so every tokenized assistant copied into
+                  // the descendant is still inherited from the same compressed ancestor —
+                  // whatever the fork point was, and whether or not any particular message
+                  // mapped.
+                  //
+                  // This is what dissolved the previous shape's defect AND its machinery. The
+                  // identity version carried the marker only when the recorded message ID
+                  // mapped, so a fork taken BEFORE that message silently dropped a correction
+                  // its whole prefix still needed. Re-arming has no mapping question to get
+                  // wrong, and it also keeps two sessions' clocks from ever being compared:
+                  // the cutoff a descendant holds is always one of its own timestamps.
+                  //
+                  // An ordinary fork of an UNARMED source arms nothing: the target inherits
+                  // its source's view unchanged, so the copied reading is still honest.
+                  ...(source.contextAwareness.inheritedReadingCutoff !== undefined
+                      ? (() => {
+                            const cutoff = inheritedReadingCutoffFor(targetMessages)
+                            return cutoff === undefined ? {} : { inheritedReadingCutoff: cutoff }
+                        })()
                       : {}),
               }
             : undefined,
@@ -501,7 +505,7 @@ function withoutCompressionHistory(
     state: PersistedSessionState,
     targetMessages: WithParts[],
 ): PersistedSessionState {
-    // Record WHICH reading is stale rather than a bare "be conservative once".
+    // Record WHEN the inherited readings end, rather than a bare "be conservative once".
     //
     // The copied prefix contains a tokenized assistant whose usage was measured against the
     // COMPRESSED source view. That reading stays a valid same-currency BASE — it is an honest
@@ -510,23 +514,16 @@ function withoutCompressionHistory(
     // projection cannot see anything earlier. Measured: projection 4,030 against 40,001 tokens
     // of restored source alone, overflow silent.
     //
-    // Storing the identity is what makes retirement honest. The correction is owed until the
-    // session has actually measured its own view, and only a DIFFERENT reading proves that; a
-    // transform count would discard it while the stale reading is still current, which is
-    // exactly the retry case — a first attempt reporting `prevention-failed` withholds nothing,
-    // so the second attempt would see the same reading and silently under-project.
+    // A CUTOFF is what makes retirement honest. The correction is owed until this session has
+    // measured its own view, and only a reading created strictly after everything it inherited
+    // proves that. Weaker keys have both failed in production-reachable ways: a transform count
+    // discards the correction on a retry that measured nothing, and a message IDENTITY is
+    // satisfied by host revert cleanup exposing an OLDER inherited reading.
     //
     // No tokenized assistant in the prefix means there is nothing stale to distrust: the target
     // will take its first reading against its own view, so nothing is armed.
-    const inherited = findNewestTokenizedAssistant(targetMessages)
-    const armed = inherited
-        ? {
-              staleInheritedReading: {
-                  messageId: inherited.info.id,
-                  timeCreated: (inherited.info as any).time?.created ?? 0,
-              },
-          }
-        : {}
+    const cutoff = inheritedReadingCutoffFor(targetMessages)
+    const armed = cutoff === undefined ? {} : { inheritedReadingCutoff: cutoff }
     const contextAwareness = state.contextAwareness
         ? (({ postManagementBaseline, ...rest }) => {
               void postManagementBaseline

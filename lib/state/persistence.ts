@@ -80,20 +80,21 @@ export interface PersistedContextAwareness {
      *  (presence-guarded, like accumulationAnchor). staleRefDebug is telemetry - not persisted. */
     postManagementBaseline?: PersistedPostManagementBaselineV3
     /**
-     * §9.4 F2-FIRST-PROJECTION — the identity of an INHERITED provider reading that must not
-     * anchor growth until the session observes one of its own.
+     * §9.4 F2-FIRST-PROJECTION — the cutoff instant separating readings this session INHERITED
+     * from one it earned against its own view.
      *
      * MUST persist: the only writer is the reduced-carry fork, which writes a sidecar the
      * TARGET session later loads. A live-only value would be dropped by that very write, so
      * the property would hold in the writer's memory and nowhere the reader can see it.
      *
-     * An IDENTITY rather than a boolean, because retirement is keyed on observing a DIFFERENT
-     * reading — a boolean can only record "some transform happened", which discards the
-     * correction while the stale reading is still current. Presence-guarded and optional, so a
-     * file without it reads as "no inherited reading" — true of every pre-existing file — and
-     * `PERSISTED_VERSION` stays 4.
+     * An ORDER rather than an identity or a flag. A flag records only that something happened;
+     * an identity records only that the newest reading is a different message, which host
+     * revert cleanup can satisfy by exposing an OLDER one. A cutoff is the weakest fact that
+     * actually implies forward progress. Presence-guarded and optional, so a file without it
+     * reads as "nothing inherited" — true of every pre-existing file — and `PERSISTED_VERSION`
+     * stays 4.
      */
-    staleInheritedReading?: { messageId: string; timeCreated: number }
+    inheritedReadingCutoff?: number
 }
 
 export interface PersistedSessionState {
@@ -297,10 +298,10 @@ export function snapshotPersistedSessionState(
             managementCycleCount: sessionState.contextAwareness.managementCycleCount,
             lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
             // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 1 of 2 carries the
-            // inherited-reading identity. Presence-guarded: written only while armed, so an
+            // inherited-reading cutoff. Presence-guarded: written only while armed, so an
             // ordinary session's bytes are unchanged and an absent key means "none inherited".
-            ...(sessionState.contextAwareness.staleInheritedReading
-                ? { staleInheritedReading: { ...sessionState.contextAwareness.staleInheritedReading } }
+            ...(sessionState.contextAwareness.inheritedReadingCutoff !== undefined
+                ? { inheritedReadingCutoff: sessionState.contextAwareness.inheritedReadingCutoff }
                 : {}),
             ...(sessionState.contextAwareness.postManagementBaseline?.active
                 ? {

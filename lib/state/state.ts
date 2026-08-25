@@ -430,21 +430,21 @@ export async function restoreFromPersistence(
     if (persisted.contextAwareness?.criticalActive === true) {
         state.contextAwareness.criticalActive = true
     }
-    // §9.4 F2-FIRST-PROJECTION — restore the inherited-reading identity.
+    // §9.4 F2-FIRST-PROJECTION — restore the inherited-reading cutoff.
     //
     // This read-back is the point of persisting it at all: the only writer is the reduced-carry
     // fork, which writes a sidecar that a DIFFERENT session later loads. Without this line it
     // would be written and never observed — the failure mode the persisted-literal cascade note
     // exists to prevent, arriving from the read side instead of the write side.
     //
-    // Shape-validated rather than trusted: a hand-edited or truncated sidecar must not install
-    // a latch that can never match a real message and so could never retire.
-    const inherited = persisted.contextAwareness?.staleInheritedReading
-    if (inherited && typeof inherited.messageId === "string" && inherited.messageId.length > 0) {
-        state.contextAwareness.staleInheritedReading = {
-            messageId: inherited.messageId,
-            timeCreated: typeof inherited.timeCreated === "number" ? inherited.timeCreated : 0,
-        }
+    // Validated rather than trusted, and the validation now MATTERS because the value is
+    // load-bearing for an ordering comparison: a hand-edited or truncated sidecar carrying a
+    // non-finite cutoff would make every reading compare as "not newer" and pin the session in
+    // permanent full projection. Rejecting it falls back to no correction, which is the same
+    // state every pre-existing file is already in.
+    const cutoff = persisted.contextAwareness?.inheritedReadingCutoff
+    if (typeof cutoff === "number" && Number.isFinite(cutoff)) {
+        state.contextAwareness.inheritedReadingCutoff = cutoff
     }
     // managementPhaseActive intentionally NOT restored from persistence.
     // Its companion fields (stepsSinceManagement, cooldownPending, lastStepHadManagementTool)

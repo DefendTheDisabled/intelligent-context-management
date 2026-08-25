@@ -59,12 +59,35 @@ export function findNewestTokenizedAssistant(messages: WithParts[]): WithParts |
  * cannot host it — `token-utils` imports THAT, so the arrow would close a cycle.
  */
 export function requiresFullCurrentViewProjection(state: SessionState, messages: WithParts[]): boolean {
-    const inherited = state.contextAwareness.staleInheritedReading
-    if (!inherited) return false
-    const reading = findNewestTokenizedAssistant(messages)
-    // No reading at all is not evidence the inherited one was superseded.
-    if (!reading) return true
-    return reading.info.id === inherited.messageId
+    const cutoff = state.contextAwareness.inheritedReadingCutoff
+    if (cutoff === undefined) return false
+    return !hasEarnedReadingAfter(messages, cutoff)
+}
+
+/**
+ * Is there a tokenized assistant created STRICTLY AFTER `cutoff`?
+ *
+ * The single ordering test both consumers share, so the predicate and the retirement can never
+ * disagree about what counts as earned. Three deliberate conservatisms, each keeping the
+ * correction armed when proof is absent:
+ *
+ *   - no reading at all is not evidence of supersession;
+ *   - a non-finite or missing timestamp is not proof of recency;
+ *   - a TIE is not proof either (`>`, never `>=`), since same-millisecond creation cannot
+ *     establish which came first.
+ *
+ * Scanning for ANY newer reading rather than testing only the newest is what makes this
+ * revert-safe: deleting the newest message must not be able to turn a genuinely-earned
+ * reading back into an inherited one.
+ */
+function hasEarnedReadingAfter(messages: WithParts[], cutoff: number): boolean {
+    for (const msg of messages) {
+        if (msg?.info?.role !== "assistant") continue
+        if (!hasTokenizedAssistantUsage((msg.info as any).tokens)) continue
+        const created = (msg.info as any).time?.created
+        if (typeof created === "number" && Number.isFinite(created) && created > cutoff) return true
+    }
+    return false
 }
 
 /**
@@ -80,12 +103,29 @@ export function requiresFullCurrentViewProjection(state: SessionState, messages:
  * Returns whether it retired, so the caller can log the transition without re-deriving it.
  */
 export function retireStaleInheritedReading(state: SessionState, messages: WithParts[]): boolean {
-    const inherited = state.contextAwareness.staleInheritedReading
-    if (!inherited) return false
-    const reading = findNewestTokenizedAssistant(messages)
-    if (!reading || reading.info.id === inherited.messageId) return false
-    delete state.contextAwareness.staleInheritedReading
+    const cutoff = state.contextAwareness.inheritedReadingCutoff
+    if (cutoff === undefined) return false
+    if (!hasEarnedReadingAfter(messages, cutoff)) return false
+    delete state.contextAwareness.inheritedReadingCutoff
     return true
+}
+
+/**
+ * The cutoff a session should carry given a message prefix it did not earn: the creation time
+ * of the newest tokenized assistant in that prefix, or `undefined` when the prefix holds none.
+ *
+ * `undefined` is a real answer rather than a failure: with no tokenized assistant there is no
+ * stale projection base to distrust, so the session will take its first reading against its
+ * own view and needs no correction.
+ *
+ * Shared by the two arming sites — the reduced-carry fork and a fork of an already-armed
+ * session — so a descendant re-anchors on ITS OWN prefix instead of inheriting an ancestor's
+ * instant. That is what keeps two sessions' clocks from ever being compared.
+ */
+export function inheritedReadingCutoffFor(messages: WithParts[]): number | undefined {
+    const reading = findNewestTokenizedAssistant(messages)
+    const created = (reading?.info as any)?.time?.created
+    return typeof created === "number" && Number.isFinite(created) ? created : undefined
 }
 
 /**

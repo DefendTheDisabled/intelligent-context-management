@@ -26,6 +26,7 @@ let restoreFromPersistence: any
 let updateContextUsage: any
 let preflightOverflowAccounting: any
 let projectOverflow: any
+let applyOverflowProtection: any
 let resolveOverflowCounter: any
 let retireStaleInheritedReading: any
 
@@ -53,7 +54,9 @@ before(async () => {
     ;({ restoreFromPersistence } = await import("../lib/state/state.js"))
     ;({ updateContextUsage, preflightOverflowAccounting } = await import("../lib/hooks.js"))
     ;({ retireStaleInheritedReading } = await import("../lib/token-utils.js"))
-    ;({ projectOverflow, resolveOverflowCounter } = await import("../lib/messages/overflow-protection.js"))
+    ;({ projectOverflow, applyOverflowProtection, resolveOverflowCounter } = await import(
+        "../lib/messages/overflow-protection.js"
+    ))
 })
 
 /**
@@ -738,17 +741,17 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             const live: any = liveTarget(createSessionState())
             await restoreFromPersistence(live, "target-fp", noopLogger)
             assert.equal(
-                live.contextAwareness.staleInheritedReading?.messageId,
-                "a-reading",
-                "armed with the IDENTITY of the inherited reading, and it survives the sidecar round trip",
+                live.contextAwareness.inheritedReadingCutoff,
+                200,
+                "armed at the inherited reading's instant, and it survives the sidecar round trip",
             )
 
             const cfg = transportCfg()
             const messages = targetView()
             updateContextUsage(live, cfg, noopLogger, messages, false)
 
-            // The property the control must see (Principal's framing): the inherited reading
-            // is NOT usable for this session's first projection.
+            // The property the control must see: the inherited reading remains usable as the
+            // same-currency BASE, and is not usable as this projection's GROWTH ANCHOR.
             assert.equal(live.overflowBoundEffects.fullProjectionRequired, true)
 
             // And the consequence that matters. Before this fix: base 1,010, projected ~4,040,
@@ -795,7 +798,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             const live: any = liveTarget(createSessionState())
             await restoreFromPersistence(live, "target-ok", noopLogger)
             assert.equal(
-                live.contextAwareness.staleInheritedReading,
+                live.contextAwareness.inheritedReadingCutoff,
                 undefined,
                 "an inherited-view fork has nothing stale to distrust",
             )
@@ -808,12 +811,32 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             )
         })
 
-        /** Arm directly, at the identity the fork would have recorded. */
+        /** Arm directly, at the instant the fork would have recorded (`a-reading`, created 200). */
         const armed = (): any => {
             const live: any = liveTarget(createSessionState())
-            live.contextAwareness.staleInheritedReading = { messageId: "a-reading", timeCreated: 200 }
+            live.contextAwareness.inheritedReadingCutoff = 200
             return live
         }
+
+        /**
+         * An OLDER copied reading — inherited from the same compressed ancestor, created before
+         * the one the cutoff records. Nothing about it measured this session's view.
+         */
+        const olderInherited = () => ({
+            info: {
+                id: "a-older-inherited",
+                role: "assistant",
+                time: { created: 150 },
+                tokens: { input: 500, output: 50, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+            parts: [],
+        })
+
+        /** What host revert cleanup leaves: the recorded reading deleted, an older one exposed. */
+        const revertExposedOlder = (): any[] => [
+            ...targetView().filter((m) => m.info.id !== "a-reading"),
+            olderInherited(),
+        ]
 
         /** A genuinely NEW post-fork reading: a different assistant, later, with its own usage. */
         const withNewReading = (): any[] => [
@@ -838,20 +861,56 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             // silently under-projecting exactly when the first attempt proved it must not.
             const live = armed()
             const cfg = transportCfg()
+            const first = targetView()
 
-            updateContextUsage(live, cfg, noopLogger, targetView(), false)
+            updateContextUsage(live, cfg, noopLogger, first, false)
             assert.equal(live.overflowBoundEffects.fullProjectionRequired, true, "first: corrected")
 
-            // The retry: identical messages, because that is what a failed request leaves behind.
+            // Run the transport path the title claims, rather than inferring it. There is no
+            // recoverable tool output in this fixture, so overflow must trigger and then fail
+            // to prevent — the exact state in which the correction is still owed.
+            const outcome = applyOverflowProtection(live, noopLogger, cfg, first)
+            assert.equal(outcome.triggered, true, "the projection crossed the trigger")
+            assert.equal(outcome.outcome, "prevention-failed", "nothing recoverable to withhold")
+            assert.equal(outcome.withheldCount ?? 0, 0)
+
+            // The retry: identical messages, because that is what a request that could not be
+            // made safe leaves behind.
             updateContextUsage(live, cfg, noopLogger, targetView(), false)
-            assert.ok(
-                live.contextAwareness.staleInheritedReading,
-                "still armed — no new reading was observed, so no evidence retired it",
+            assert.equal(
+                live.contextAwareness.inheritedReadingCutoff,
+                200,
+                "still armed — nothing newer was observed, so no evidence retired it",
             )
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 true,
                 "retry stays corrected rather than falling back to the stale anchor",
+            )
+        })
+
+        it("STAYS armed when revert cleanup exposes an OLDER inherited reading", () => {
+            // Blocker F2-READING-ORDER. Host revert cleanup deletes messages newest-first, so
+            // removing the recorded reading can expose an older copied one. Under the previous
+            // identity key that read as "a different message" and retired the correction on a
+            // BACKWARDS transition — no target request had measured the uncompressed view.
+            // Order is what distinguishes them; identity cannot.
+            const live = armed()
+            const cfg = transportCfg()
+            const messages = revertExposedOlder()
+
+            assert.equal(
+                retireStaleInheritedReading(live, messages),
+                false,
+                "an older reading is not evidence of forward progress",
+            )
+            assert.equal(live.contextAwareness.inheritedReadingCutoff, 200, "still armed")
+
+            updateContextUsage(live, cfg, noopLogger, messages, false)
+            assert.equal(
+                live.overflowBoundEffects.fullProjectionRequired,
+                true,
+                "and the restored source is still counted",
             )
         })
 
@@ -865,10 +924,17 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             const messages = withNewReading()
 
             // Retirement is keyed on evidence and lives at the transform seam, so drive it the
-            // way the handler does rather than reaching into the accounting functions.
+            // way the handler does rather than reaching into the accounting functions. Three
+            // contrasts, because only the third proves an ORDERING relation rather than mere
+            // inequality: same reading, a DIFFERENT-BUT-OLDER one, then a genuinely later one.
             assert.equal(retireStaleInheritedReading(live, targetView()), false, "same reading: no")
-            assert.equal(retireStaleInheritedReading(live, messages), true, "new reading: yes")
-            assert.equal(live.contextAwareness.staleInheritedReading, undefined, "retired")
+            assert.equal(
+                retireStaleInheritedReading(live, revertExposedOlder()),
+                false,
+                "different but OLDER: still no — this is the contrast identity could not make",
+            )
+            assert.equal(retireStaleInheritedReading(live, messages), true, "genuinely later: yes")
+            assert.equal(live.contextAwareness.inheritedReadingCutoff, undefined, "retired")
 
             updateContextUsage(live, cfg, noopLogger, messages, false)
             assert.equal(
@@ -876,6 +942,42 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
                 false,
                 "the session has now measured its own view; ordinary anchoring resumes",
             )
+        })
+
+        it("RE-ARMS a descendant fork taken BEFORE the recorded reading", () => {
+            // Blocker F2-DESCENDANT-FORK. The identity shape carried the marker only when the
+            // recorded message ID mapped into the descendant, so a fork whose prefix ends
+            // earlier dropped the correction outright — even though the source was still armed,
+            // which is precisely the evidence that every reading in that prefix is still
+            // inherited from the same compressed ancestor.
+            //
+            // Re-arming on the descendant's OWN prefix has no mapping question to get wrong,
+            // and it never compares two sessions' clocks.
+            const source = v4Source()
+            source.contextAwareness.inheritedReadingCutoff = 200
+
+            // A descendant whose prefix ends before `a-reading`: it retains only the older
+            // copied reading, and `a-reading` is not in its message-ID map.
+            const descendantMessages = [...targetMessages, olderInherited()]
+            const remapped: any = remapForkedState(source, payload, descendantMessages)
+
+            assert.equal(
+                remapped.contextAwareness.inheritedReadingCutoff,
+                150,
+                "re-armed on the descendant's own newest inherited reading, not dropped",
+            )
+        })
+
+        it("arms NOTHING when an armed source's descendant prefix holds no reading", () => {
+            // The third disposition, and it is a determination rather than a gap: with no
+            // tokenized assistant there is no stale projection base to distrust, so the
+            // descendant takes its first reading against its own view.
+            const source = v4Source()
+            source.contextAwareness.inheritedReadingCutoff = 200
+
+            const remapped: any = remapForkedState(source, payload, targetMessages)
+
+            assert.equal(remapped.contextAwareness.inheritedReadingCutoff, undefined)
         })
 
         it("applies in OVERFLOW-ONLY mode, where updateContextUsage never runs", () => {

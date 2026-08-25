@@ -258,18 +258,41 @@ export interface ContextAwareness {
      * leave `lastTokenCount` unset and produce no projection at all. It widens growth to the
      * full current view while keeping the reading as the base.
      *
-     * KEYED ON THE READING, NOT ON A TRANSFORM COUNT. The safety premise is not "one transform
-     * has occurred" — it is "the inherited reading is no longer the newest usable one". A
-     * provider rejection, a cancellation, or a `prevention-failed` overflow event with nothing
-     * recoverable all leave the inherited reading current, and a transform-counted latch
-     * forgets that evidence exactly when a retry needs it. Retired only on observing a reading
-     * whose identity differs from this one.
+     * KEYED ON ORDER, NOT ON IDENTITY OR A TRANSFORM COUNT. Both weaker keys have now failed
+     * in production-reachable ways, and the progression is worth keeping:
+     *
+     *   - A transform count says "something happened". A provider rejection, a cancellation,
+     *     or a `prevention-failed` event with nothing recoverable all leave the inherited
+     *     reading current, so the correction was discarded exactly when a retry needed it.
+     *   - Message IDENTITY says "the newest reading is a different message". That is not an
+     *     ordering relation. Host revert cleanup deletes messages newest-first, so removing
+     *     the recorded reading can expose an OLDER inherited one: identity differs, nothing
+     *     measured the uncompressed view, and the correction retired on a BACKWARDS
+     *     transition.
+     *
+     * So the marker is a CUTOFF INSTANT: any tokenized assistant created at or before it is
+     * inherited, and only one created strictly after it is evidence this session earned a
+     * reading against its own view. Ties and missing timestamps count as NOT newer, which
+     * keeps the correction armed — the safe direction.
+     *
+     * WHY NOT A LIVE COMPLETION EVENT, which would be the ideal anchor: ICM has none. Its
+     * transform hook fires at request ASSEMBLY, before the usage it would need to observe
+     * exists; `step-finish` is only ever read back out of the message array; and the generic
+     * `event` hook is subscribed for exactly one thing, `session.deleted`.
+     * `lastTokenCountProvenance` is not the discriminator either — it is set to `"measured"`
+     * from READING the array (`sync.ts`, clean-total path), so a forked target's first
+     * transform marks it measured off the INHERITED reading. Order is the strongest fact
+     * actually available.
+     *
+     * CROSS-TIMELINE COMPARISON IS AVOIDED RATHER THAN TRUSTED: a fork RE-ARMS on the target's
+     * own newest inherited reading instead of carrying this number, so two sessions' clocks are
+     * never compared and the marker needs no ID remapping.
      *
      * SCOPED TO THE FORK ON PURPOSE — do not generalize this to restore. An ordinary restart's
      * reading was denominated against its own view and needs no correction, so arming on every
      * restore would tax every session for a defect only the reduced carry creates.
      */
-    staleInheritedReading?: { messageId: string; timeCreated: number }
+    inheritedReadingCutoff?: number
 }
 
 export interface SessionState {
