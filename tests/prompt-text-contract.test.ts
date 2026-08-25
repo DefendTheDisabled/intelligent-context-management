@@ -1,0 +1,241 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { dirname, join } from "node:path"
+
+import { renderSystemPrompt, loadPrompt, type ToolFlags } from "../lib/prompts/index"
+
+/**
+ * CP-038 4.15 / 4.15-EXACT - the prompt, schema, and help contract (lane 1i).
+ *
+ * Asserts the GENERATED corpus, because that is what the model receives: source .md is
+ * compiled by `scripts/generate-prompts.ts` into `lib/prompts/_codegen/*.generated.ts`, and
+ * `renderSystemPrompt` / `loadPrompt` are the two real runtime routes (4.15.10 parity).
+ *
+ * Three assertion classes, all contract:
+ *   POS - the PROPOSED text landed.
+ *   NEG - the superseded form is gone. Its value depends on a POS on the same surface;
+ *         together they prove the surface is real rather than empty.
+ *   RET - a NO-CHANGE ruling still holds. Per 4.15.10 the NO-CHANGE rulings are contract and
+ *         are regression-tested like the changes; a silent loss here is a contract breach.
+ *
+ * Flags: rendered with every tool enabled. `system.md:12` (S-2's retained index line) sits
+ * inside a <compress> conditional, so a compress-disabled render would vacuously pass its RET.
+ */
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
+const src = (p: string): string => readFileSync(join(ROOT, p), "utf8")
+
+const ALL_TOOLS: ToolFlags = {
+    distill: true,
+    compress: true,
+    prune: true,
+    executeManagement: true,
+    contextAwareness: true,
+    modeOptimize: true,
+}
+
+const system = () => renderSystemPrompt(ALL_TOOLS)
+
+// --- 4.15-EXACT PROPOSED spans, byte-exact -------------------------------------------------
+
+const S7 = "Prune removes a tool output's content that carries no signal forward."
+const S1 =
+    "Compression flows *around* the whole message containing a protected task return by default \u2014 co-located reasoning and assistant text included. `preserve` extends that same whole-message retention to any output you name. To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
+
+describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7)", () => {
+    it("S-7 + S-1 land as ONE composed edit, S-7 immediately followed by S-1 byte-identical", () => {
+        // The composition assertion 4.15.1 requires. S-7 rewrites the sentence that
+        // immediately precedes the clause S-1 replaces; shipping either alone would leave
+        // the other's match to fail. Asserting adjacency is what pins them as one edit.
+        assert.ok(system().includes(`${S7} ${S1}`), "S-7 must be immediately followed by S-1")
+    })
+
+    it("S-6 carries the adopted term `recoverable`, not the authority token", () => {
+        const s = system()
+        assert.ok(s.includes("recent recoverable tool output"))
+        // Both reversed forms: the unqualified original and the `eligible` regression S-6 reverses.
+        assert.ok(!s.includes("withholds enough recent tool output to keep the request sendable"))
+        assert.ok(!s.includes("recent eligible tool output"))
+    })
+
+    it("negative corpus: superseded system.md forms are absent", () => {
+        const s = system()
+        assert.ok(!s.includes("Prune removes a whole tool output"))
+        assert.ok(!s.includes("they stay as anchors while the eligible surrounding process consolidates"))
+    })
+
+    it("RET: the S-2..S-5 NO-CHANGE rulings survive", () => {
+        const s = system()
+        assert.ok(s.includes("Context management decisions are irreversible."), "S-5")
+        assert.ok(s.includes("the same deliberation as any irreversible operation"), "S-3")
+        assert.ok(s.includes("Replaces the raw sequence with your summary."), "S-2")
+        assert.ok(s.includes("A compression replaces its whole range with your summary"), "S-4")
+        // S-7 changed two words in this paragraph; the reach contrast four clauses earlier
+        // is what makes `whole` non-load-bearing, so it must survive untouched.
+        assert.ok(s.includes("Extract-distill works *inside* a tool output"), "S-7 reach contrast")
+    })
+})
+
+describe("CP-038 4.15.2 - compress.md (C-0..C-10)", () => {
+    const compress = () => loadPrompt("compress-tool-spec")
+
+    it("POS: every proposed compress.md span landed", () => {
+        const c = compress()
+        assert.ok(c.includes("replacing the messages in the range"), "C-0")
+        assert.ok(c.includes("identified by message or compressed-block IDs."), "C-8")
+        assert.ok(c.includes("Protected anchors are retained"), "C-1 header")
+        assert.ok(c.includes("entire containing message"), "C-1 retention unit")
+        assert.ok(c.includes("keeping its whole containing message"), "C-2")
+        assert.ok(c.includes("whole containing message"), "C-3 preserve unit")
+        assert.ok(c.includes("where its text belongs"), "C-9")
+        assert.ok(c.includes("boundary must resolve"), "C-10")
+        assert.ok(c.includes("replacing the range's eligible messages."), "C-7")
+        assert.ok(c.includes("protected task returns pass through as anchors regardless"), "C-6")
+    })
+
+    it("NEG: every superseded compress.md form is absent", () => {
+        const c = compress()
+        assert.ok(!c.includes("replacing all messages in the range"), "C-0")
+        // The article-bearing form C-7 removes. Neither other negative entry is a substring
+        // of it, which is why it needs its own assertion.
+        assert.ok(!c.includes("replacing all content in the range"), "C-7")
+        assert.ok(!c.includes("identified by message IDs."), "C-8")
+        assert.ok(!c.includes("Protected anchors pass through"), "C-1")
+        assert.ok(!c.includes("stay in place as anchors while the eligible surrounding process"), "C-1")
+        assert.ok(!c.includes("whole step"), "C-3")
+        assert.ok(!c.includes("task returns always pass through as anchors regardless"), "C-6")
+        assert.ok(!c.includes("where that block's content is relevant"), "C-9")
+        assert.ok(!c.includes("must reference a message **at or before**"), "C-10")
+    })
+
+    it("RET: C-4/C-5 and the untouched neighbours survive", () => {
+        const c = compress()
+        assert.ok(c.includes("Compress is *irreversible*"), "C-3 sentence 1")
+        assert.ok(
+            c.includes("Compression is **irreversible**. The summary permanently replaces the original."),
+            "C-4",
+        )
+        assert.ok(c.includes("signal lost is *irreversible*"), "C-5")
+        assert.ok(
+            c.includes(
+                "This is why a trajectory-complete delegation-heavy range can be compressed without promoting anything.",
+            ),
+            "C-2 sentence 2",
+        )
+        // C-9 rules :53 NO CHANGE; both halves of that line must remain byte-present.
+        assert.ok(c.includes("you **must** reference them in your summary using"), "C-9 :53")
+        assert.ok(c.includes("The system validates that all required block references are present"), "C-9 :53")
+    })
+})
+
+describe("CP-038 4.15.3 / 4.15.4 - prune.md (P-1) and extract-distill.md (E-1, E-4)", () => {
+    it("P-1 scopes the deletion claim to the output's content", () => {
+        const p = loadPrompt("prune-tool-spec")
+        assert.ok(p.includes("a tool output's content"))
+        assert.ok(p.includes("leaving a short stub in its place"))
+        assert.ok(!p.includes("Removes tool outputs from context entirely"))
+    })
+
+    it("E-1 gives the re-refinement home prune's participation", () => {
+        assert.ok(loadPrompt("extract-distill-tool-spec").includes("or prune it when nothing does"))
+    })
+
+    it("E-4 removes the substring tier the runtime does not implement", () => {
+        const e = loadPrompt("extract-distill-tool-spec")
+        assert.ok(e.includes("the system tries case-insensitive. Choose boundaries that"))
+        assert.ok(!e.includes("then substring"))
+    })
+
+    it("RET: E-3's function word survives the E-4 edit", () => {
+        // Source wraps as "management is\nirreversible"; normalize before asserting.
+        const e = loadPrompt("extract-distill-tool-spec").replace(/\s+/g, " ")
+        assert.ok(e.includes("management is irreversible"), "E-3")
+    })
+})
+
+describe("CP-038 4.15.9 - compress argument-schema describes", () => {
+    it("summary and preserve describes carry the settled text", () => {
+        const s = src("lib/tools/compress.ts")
+        assert.ok(s.includes("Complete technical summary replacing the range's eligible messages"))
+        assert.ok(
+            s.includes(
+                "Compound refs of tool outputs to preserve within the range \u2014 each keeps its whole containing message beside the summary",
+            ),
+        )
+        // Negatives pin the COMPLETE emitted describe, not a fragment. 4.15.9's corpus governs
+        // model-visible surfaces; a bare fragment also matches developer-facing source comments,
+        // which are in no model channel and would make this assertion fail for the wrong reason.
+        assert.ok(!s.includes("Complete technical summary replacing all content in range"))
+        assert.ok(
+            !s.includes(
+                "Compound refs of tool outputs to preserve within the range \u2014 these survive alongside the summary",
+            ),
+        )
+    })
+})
+
+describe("CP-038 4.15.8 - help surfaces and the SF6 channel split", () => {
+    it("H-1: /icm help lists itself, sweep's coarse-undo limit, and the undo-fidelity block", () => {
+        const h = src("lib/commands/help.ts")
+        assert.ok(h.includes("/icm help"))
+        assert.ok(h.includes("coarse undo only"))
+        assert.ok(h.includes("come back exactly"))
+        assert.ok(h.includes("as OpenCode currently holds them"))
+        assert.ok(h.includes("not exactly restorable"))
+        assert.ok(h.includes("full compaction retires undo history"))
+    })
+
+    it("H-1 claims no host-cleared restore report (corrected to as-built)", () => {
+        // The approved PROPOSED block promised the restore would report OpenCode's
+        // `[Old tool result content cleared]` literal. That check does not exist: there is no
+        // restore result surface at all (undo is implicit via replay skip / commitSurvives),
+        // and the literal appears only in overflow projection plus two intent comments.
+        // Per the user ruling (accuracy is the only bar) the clause was corrected out.
+        const h = src("lib/commands/help.ts")
+        assert.ok(!h.includes("the restore says so"))
+        assert.ok(!h.includes("Old tool result content cleared"))
+        // Withdrawn earlier drafts stay withdrawn.
+        assert.ok(!h.includes("closest available form"))
+        assert.ok(!h.includes("one-time notice"))
+    })
+
+    it("channel split: user help omits shell-agent commands; shell USAGE omits slash commands", () => {
+        const help = src("lib/commands/help.ts")
+        const cli = src("lib/cli.ts")
+        for (const shellOnly of ["init-management", "queue-clear", "context-status"]) {
+            assert.ok(!help.includes(shellOnly), `help.ts must not advertise ${shellOnly}`)
+        }
+        assert.ok(!cli.includes("/icm "), "cli.ts USAGE must not advertise user slash commands")
+        // SF6 positive control: the shell surface really does list its own commands, so the
+        // negative above is discriminating rather than passing on an empty read.
+        assert.ok(cli.includes("init-management"))
+        assert.ok(cli.includes("context-status"))
+    })
+})
+
+describe("CP-038 4.15.10 - parity routes", () => {
+    it("tool specs resolve through loadPrompt", () => {
+        for (const key of ["compress-tool-spec", "prune-tool-spec", "extract-distill-tool-spec"]) {
+            assert.ok(loadPrompt(key).length > 0, key)
+        }
+    })
+
+    it("system base resolves through renderSystemPrompt", () => {
+        assert.ok(system().length > 0)
+    })
+
+    it("mode-cyclic does NOT resolve through loadPrompt", () => {
+        // 4.15.10's required negative: mode-cyclic reaches the prompt via MODE_CYCLIC and the
+        // renderSystemPrompt suffix, never via loadPrompt. A future refactor that registers it
+        // in PROMPTS would silently create a second route.
+        assert.throws(() => loadPrompt("mode-cyclic"), /Prompt not found/)
+    })
+
+    it("mode isolation holds: optimize and cyclic renders differ", () => {
+        const optimize = renderSystemPrompt(ALL_TOOLS)
+        const cyclic = renderSystemPrompt({ ...ALL_TOOLS, modeOptimize: false })
+        assert.notEqual(optimize, cyclic)
+    })
+})

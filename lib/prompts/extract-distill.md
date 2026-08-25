@@ -13,10 +13,11 @@ preserving — build confirmations, commit hashes, glob results listing file pat
 notes — use `prune` instead. Extract-distill is for preserving signal; when there's no signal,
 prune directly.
 
-Managed content can be further refined as your session's focus narrows — promote it back to
-eligible via `icm-cmd promote` and extract-distill again, retaining what still serves your
-trajectory. Extraction preserves full fidelity through successive passes; distillation of the
-remainder is progressively lossy, so each pass should be purposeful.
+Managed content can be further refined as your session's focus narrows: promote it back to
+eligible via `icm-cmd promote`, then extract-distill again, retaining what still serves your
+trajectory — or prune it when nothing does. Extraction preserves full fidelity through
+successive passes; distillation of the remainder is progressively lossy, so each pass should
+be purposeful.
 
 Use `extract-distill` when raw tool outputs contain valuable information that you've absorbed
 and can refine:
@@ -32,7 +33,7 @@ Extract and distill are conjoined — designed to work in concert on a single ta
 **Extraction** retains content verbatim. Specify boundary strings scoped to a single tool
 output — the system matches and copies bounded text exactly. No model reasoning, no
 distillation error. Multiple extraction ranges per output are supported. Matching is exact; if
-no exact match, the system tries case-insensitive, then substring. Choose boundaries that
+no exact match, the system tries case-insensitive. Choose boundaries that
 appear only once within the output — unique surrounding context makes better boundaries than
 repeated patterns. All operations on a target must succeed — if any extraction range fails,
 the target is unchanged and the error identifies which range(s) need correction.

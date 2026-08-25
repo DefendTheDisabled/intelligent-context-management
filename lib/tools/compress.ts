@@ -80,14 +80,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                         ),
                     summary: tool.schema
                         .string()
-                        .describe("Complete technical summary replacing all content in range"),
+                        .describe(
+                            "Complete technical summary replacing the range's eligible messages",
+                        ),
                 })
                 .describe("Compression details: ID boundaries and replacement summary"),
             preserve: tool.schema
                 .array(tool.schema.string())
                 .optional()
                 .describe(
-                    "Compound refs of tool outputs to preserve within the range — these survive alongside the summary",
+                    "Compound refs of tool outputs to preserve within the range — each keeps its whole containing message beside the summary",
                 ),
         },
         async execute(args, toolCtx) {
@@ -182,7 +184,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 ) {
                     protectedToolIds.add(toolCallId)
                 } else if (preserveCallIds.has(toolCallId)) {
-                    // Preserve parameter — these survive alongside the summary
+                    // Preserve parameter — each keeps its whole containing message beside the summary
                     protectedToolIds.add(toolCallId)
                 } else {
                     manageableToolIds.push(toolCallId)

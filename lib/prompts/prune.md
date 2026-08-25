@@ -1,4 +1,4 @@
-Removes tool outputs from context entirely. No preservation — pure deletion.
+Removes a tool output's content from context, leaving a short stub in its place. No preservation — pure deletion.
 
 ## When Prune Fits
 
