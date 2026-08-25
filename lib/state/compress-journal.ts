@@ -627,9 +627,10 @@ export function legacyOmitFloor(
     // no, for two independent reasons, either of which alone is decisive:
     //
     //   (1) `manage.messageIds` is not only a floor. It backs `isMessageCompacted`
-    //       (`shared-utils.ts`), consumed at ~25 sites across token counting, overflow
-    //       candidate scanning and reach, the five render mutators, the post-management
-    //       baseline, tool-cache sync, sweep, migration and compress selection. Stopping the
+    //       (`shared-utils.ts`), consumed at 22 call sites across 13 modules — token
+    //       counting, overflow candidate scanning and reach, the five render mutators, the
+    //       post-management baseline, tool-cache sync, sweep, migration, target
+    //       classification and compress selection. Stopping the
     //       writes would silently un-compact every exact-compressed message at all of them —
     //       the dominant case post-v4, and squarely inside transport accounting. Rehoming that
     //       predicate onto the derived view is renderer-adoption work, deferred (F-14).
