@@ -80,15 +80,20 @@ export interface PersistedContextAwareness {
      *  (presence-guarded, like accumulationAnchor). staleRefDebug is telemetry - not persisted. */
     postManagementBaseline?: PersistedPostManagementBaselineV3
     /**
-     * §9.4 F2-FIRST-PROJECTION — the one-shot full-projection latch.
+     * §9.4 F2-FIRST-PROJECTION — the identity of an INHERITED provider reading that must not
+     * anchor growth until the session observes one of its own.
      *
      * MUST persist: the only writer is the reduced-carry fork, which writes a sidecar the
-     * TARGET session later loads. A live-only latch would be dropped by that very write, so
+     * TARGET session later loads. A live-only value would be dropped by that very write, so
      * the property would hold in the writer's memory and nowhere the reader can see it.
-     * Presence-guarded and optional, so a file without it reads as "no latch" — true of every
-     * pre-existing file — and `PERSISTED_VERSION` stays 4.
+     *
+     * An IDENTITY rather than a boolean, because retirement is keyed on observing a DIFFERENT
+     * reading — a boolean can only record "some transform happened", which discards the
+     * correction while the stale reading is still current. Presence-guarded and optional, so a
+     * file without it reads as "no inherited reading" — true of every pre-existing file — and
+     * `PERSISTED_VERSION` stays 4.
      */
-    firstProjectionMustBeFull?: boolean
+    staleInheritedReading?: { messageId: string; timeCreated: number }
 }
 
 export interface PersistedSessionState {
@@ -292,10 +297,10 @@ export function snapshotPersistedSessionState(
             managementCycleCount: sessionState.contextAwareness.managementCycleCount,
             lastManagementTimestamp: sessionState.contextAwareness.lastManagementTimestamp,
             // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 1 of 2 carries the
-            // one-shot latch. Presence-guarded: written only when armed, so an ordinary
-            // session's bytes are unchanged and an absent key means "no latch".
-            ...(sessionState.contextAwareness.firstProjectionMustBeFull
-                ? { firstProjectionMustBeFull: true }
+            // inherited-reading identity. Presence-guarded: written only while armed, so an
+            // ordinary session's bytes are unchanged and an absent key means "none inherited".
+            ...(sessionState.contextAwareness.staleInheritedReading
+                ? { staleInheritedReading: { ...sessionState.contextAwareness.staleInheritedReading } }
                 : {}),
             ...(sessionState.contextAwareness.postManagementBaseline?.active
                 ? {

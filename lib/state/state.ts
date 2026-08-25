@@ -430,14 +430,21 @@ export async function restoreFromPersistence(
     if (persisted.contextAwareness?.criticalActive === true) {
         state.contextAwareness.criticalActive = true
     }
-    // §9.4 F2-FIRST-PROJECTION — restore the one-shot full-projection latch.
+    // §9.4 F2-FIRST-PROJECTION — restore the inherited-reading identity.
     //
     // This read-back is the point of persisting it at all: the only writer is the reduced-carry
-    // fork, which writes a sidecar that a DIFFERENT session later loads. Without this line the
-    // latch would be written and never observed — the failure mode the persisted-literal
-    // cascade note exists to prevent, arriving from the read side instead of the write side.
-    if (persisted.contextAwareness?.firstProjectionMustBeFull === true) {
-        state.contextAwareness.firstProjectionMustBeFull = true
+    // fork, which writes a sidecar that a DIFFERENT session later loads. Without this line it
+    // would be written and never observed — the failure mode the persisted-literal cascade note
+    // exists to prevent, arriving from the read side instead of the write side.
+    //
+    // Shape-validated rather than trusted: a hand-edited or truncated sidecar must not install
+    // a latch that can never match a real message and so could never retire.
+    const inherited = persisted.contextAwareness?.staleInheritedReading
+    if (inherited && typeof inherited.messageId === "string" && inherited.messageId.length > 0) {
+        state.contextAwareness.staleInheritedReading = {
+            messageId: inherited.messageId,
+            timeCreated: typeof inherited.timeCreated === "number" ? inherited.timeCreated : 0,
+        }
     }
     // managementPhaseActive intentionally NOT restored from persistence.
     // Its companion fields (stepsSinceManagement, cooldownPending, lastStepHadManagementTool)

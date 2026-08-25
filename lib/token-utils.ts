@@ -30,6 +30,64 @@ export function hasTokenizedAssistantUsage(
     return (tokens?.output ?? 0) > 0 || (tokens?.reasoning ?? 0) > 0
 }
 
+/** The newest assistant carrying a genuine tokenized reading — the message every accounting
+ *  path selects, factored out so the F2 latch tests the SAME selection they do. */
+export function findNewestTokenizedAssistant(messages: WithParts[]): WithParts | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i]
+        if (msg?.info?.role !== "assistant") continue
+        if (hasTokenizedAssistantUsage((msg.info as any).tokens)) return msg
+    }
+    return null
+}
+
+/**
+ * §9.4 F2-FIRST-PROJECTION — must this step project the FULL current view?
+ *
+ * True while the session's newest reading is still the one it INHERITED (or while there is no
+ * reading at all, which is no better evidence). The inherited reading remains a valid
+ * same-currency BASE; what it cannot do is anchor growth for a view it was never measured
+ * against, so growth must cover everything rather than only what follows it.
+ *
+ * HOMED HERE, and that placement is the fix rather than an incidental. The first version of
+ * this latch was read only inside `updateContextUsage`, below its `contextAwareness.enabled`
+ * guard — so the supported overflow-only configuration never applied it, and C-4 supplied a
+ * correctly-denominated unit to a projection that stayed anchored to the stale reading. A
+ * predicate both accounting paths import, evaluated at the projection seam they share, is what
+ * makes the property config-blind. This module is that home because `sync.ts`,
+ * `overflow-protection.ts` and `hooks.ts` all already depend on it, while `shared-utils.ts`
+ * cannot host it — `token-utils` imports THAT, so the arrow would close a cycle.
+ */
+export function requiresFullCurrentViewProjection(state: SessionState, messages: WithParts[]): boolean {
+    const inherited = state.contextAwareness.staleInheritedReading
+    if (!inherited) return false
+    const reading = findNewestTokenizedAssistant(messages)
+    // No reading at all is not evidence the inherited one was superseded.
+    if (!reading) return true
+    return reading.info.id === inherited.messageId
+}
+
+/**
+ * §9.4 F2-FIRST-PROJECTION — retire the latch, and ONLY on evidence.
+ *
+ * The evidence is a reading whose identity differs from the inherited one: that is the moment
+ * the session has measured its own view and no longer needs the correction. Anything weaker —
+ * notably "a transform happened" — discards the correction while the stale reading is still
+ * current, which is precisely the retry case where it matters most: a first attempt that
+ * correctly reports `prevention-failed` withholds nothing, so the next attempt sees the same
+ * inherited reading and would silently under-project.
+ *
+ * Returns whether it retired, so the caller can log the transition without re-deriving it.
+ */
+export function retireStaleInheritedReading(state: SessionState, messages: WithParts[]): boolean {
+    const inherited = state.contextAwareness.staleInheritedReading
+    if (!inherited) return false
+    const reading = findNewestTokenizedAssistant(messages)
+    if (!reading || reading.info.id === inherited.messageId) return false
+    delete state.contextAwareness.staleInheritedReading
+    return true
+}
+
 /**
  * Return the exact reasoning tokens (R) opencode reported for the assistant message with the given
  * id, or 0 if that id is absent / not an assistant / carries no reasoning

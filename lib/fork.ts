@@ -7,6 +7,7 @@ import {
     snapshotPersistedSessionState,
 } from "./state/persistence"
 import { sealLegacyRecord } from "./state/compress-journal"
+import { findNewestTokenizedAssistant } from "./token-utils"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./state/fingerprints"
 import type {
     AuthoredMutationKey,
@@ -103,7 +104,9 @@ export function createSessionForkedHandler(
         }
 
         const compressionCarried = verification.compressionCarry.length === 0
-        const toWrite = compressionCarried ? remapped : withoutCompressionHistory(remapped)
+        const toWrite = compressionCarried
+            ? remapped
+            : withoutCompressionHistory(remapped, targetMessages)
 
         const ok = await savePersistedSessionState(input.targetSessionID, toWrite, slog, {
             backupExisting: true,
@@ -247,11 +250,24 @@ export function remapForkedState(
                   lastManagementTimestamp: source.contextAwareness.lastManagementTimestamp,
                   ...(postManagementBaseline ? { postManagementBaseline } : {}),
                   // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 2 of 2 carries
-                  // the one-shot latch. An ordinary fork does not ARM it (the target inherits
-                  // its source's view unchanged, so the copied reading is still honest); it is
-                  // carried here only so an already-armed source cannot lose it in transit.
-                  ...(source.contextAwareness.firstProjectionMustBeFull
-                      ? { firstProjectionMustBeFull: true }
+                  // the inherited-reading identity. An ordinary fork does not ARM one (the
+                  // target inherits its source's view unchanged, so the copied reading is
+                  // still honest); this carries an already-armed source's so it cannot be
+                  // lost in transit. The message ID is remapped like every other host
+                  // identity here — an unmapped one would name a message the target does not
+                  // have, and the latch would never retire.
+                  ...(source.contextAwareness.staleInheritedReading &&
+                  input.messageIDMap[source.contextAwareness.staleInheritedReading.messageId]
+                      ? {
+                            staleInheritedReading: {
+                                messageId:
+                                    input.messageIDMap[
+                                        source.contextAwareness.staleInheritedReading.messageId
+                                    ],
+                                timeCreated:
+                                    source.contextAwareness.staleInheritedReading.timeCreated,
+                            },
+                        }
                       : {}),
               }
             : undefined,
@@ -473,35 +489,53 @@ function messageIdOfCommit(commit: CommitBoundary): string | null {
  * `postManagementBaseline` holds a count measured against the COMPRESSED source view. Dropping
  * compression makes strictly more content render, so reusing that count on the target's first
  * request would denominate a projection against a view that no longer exists — and stale-LOW is
- * the one direction transport safety cannot absorb. Dropping it returns the target to the
- * unmeasured state, where `lastTokenCount` is null and the first projection is a full one. The
- * source's own baseline is untouched.
+ * the one direction transport safety cannot absorb. The source's own baseline is untouched.
+ *
+ * **Dropping the baseline is necessary and NOT sufficient**, which is the whole of
+ * F2-FIRST-PROJECTION. The baseline only governs whether a CARRIED estimate is held; it has no
+ * say over a reading the backward scan finds for itself. So the target also records the
+ * identity of the reading it INHERITED, and projections cover the full current view until the
+ * session observes a reading of its own.
  */
-function withoutCompressionHistory(state: PersistedSessionState): PersistedSessionState {
-    // Dropping the baseline is necessary but NOT sufficient, and the difference is the whole
-    // of F2-FIRST-PROJECTION. The baseline only governs whether a CARRIED estimate is held; it
-    // has no say over a reading the backward scan finds for itself. The copied prefix still
-    // contains a tokenized assistant whose usage was measured against the COMPRESSED source
-    // view, so the target's first transform adopts it as a clean `measured` total, sets
-    // `fullProjectionRequired:false`, and then renders restored source that PRECEDES that
-    // reading — where post-reading growth cannot see it. Measured on a calibrated control:
-    // projection 4,040 against 48,001 tokens of restored source alone, overflow silent.
+function withoutCompressionHistory(
+    state: PersistedSessionState,
+    targetMessages: WithParts[],
+): PersistedSessionState {
+    // Record WHICH reading is stale rather than a bare "be conservative once".
     //
-    // So the target is armed into PA-3's conservative-unknown regime for exactly one
-    // transform. That regime already exists and already means the right thing — "no usable
-    // reading, full-project the current view" — which is precisely true here: a reading taken
-    // before the view changed is not usable for the view that will actually be sent.
-    const armed = { firstProjectionMustBeFull: true as const }
+    // The copied prefix contains a tokenized assistant whose usage was measured against the
+    // COMPRESSED source view. That reading stays a valid same-currency BASE — it is an honest
+    // measured total of what the provider last saw — but it must not ANCHOR growth for the
+    // wider view this target will send, because restored source PRECEDES it and an anchored
+    // projection cannot see anything earlier. Measured: projection 4,030 against 40,001 tokens
+    // of restored source alone, overflow silent.
+    //
+    // Storing the identity is what makes retirement honest. The correction is owed until the
+    // session has actually measured its own view, and only a DIFFERENT reading proves that; a
+    // transform count would discard it while the stale reading is still current, which is
+    // exactly the retry case — a first attempt reporting `prevention-failed` withholds nothing,
+    // so the second attempt would see the same reading and silently under-project.
+    //
+    // No tokenized assistant in the prefix means there is nothing stale to distrust: the target
+    // will take its first reading against its own view, so nothing is armed.
+    const inherited = findNewestTokenizedAssistant(targetMessages)
+    const armed = inherited
+        ? {
+              staleInheritedReading: {
+                  messageId: inherited.info.id,
+                  timeCreated: (inherited.info as any).time?.created ?? 0,
+              },
+          }
+        : {}
     const contextAwareness = state.contextAwareness
         ? (({ postManagementBaseline, ...rest }) => {
               void postManagementBaseline
               return { ...rest, ...armed }
           })(state.contextAwareness)
         : // A source with no context-awareness block still forks a message prefix carrying a
-          // stale-view reading, so the latch cannot be conditional on the block existing. The
+          // stale-view reading, so arming cannot be conditional on the block existing. The
           // remaining values are `createSessionState`'s own initial ones, and each is skipped
-          // by restore's presence guards — so this is a carrier for the latch and changes
-          // nothing else.
+          // by restore's presence guards — so this is a carrier and changes nothing else.
           {
               usableCapacity: null,
               activated: false,

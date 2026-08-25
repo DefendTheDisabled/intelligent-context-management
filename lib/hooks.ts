@@ -73,6 +73,7 @@ import {
     getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
     resolveOverflowTokenCounter,
+    retireStaleInheritedReading,
 } from "./token-utils"
 
 const COMPACTION_AUTO_ON_WARNING =
@@ -533,24 +534,13 @@ export function updateContextUsage(
           }
         : { ...outcome.overflow, reading: null, counter: overflowCounterIdentity }
 
-    // §9.4 F2-FIRST-PROJECTION — consume the one-shot latch.
+    // §9.4 F2-FIRST-PROJECTION is NOT retired here, deliberately.
     //
-    // Cleared HERE, on both branches and before the conservative-unknown early return below,
-    // because that return is the branch the latch itself forces: clearing after it would latch
-    // the session into permanent full projection, turning a one-transform correction into a
-    // standing cost. The producer read it a few lines above and is pure, so this applier is
-    // the only place it can be retired.
-    //
-    // One transform is the correct lifetime. The latch exists because the INHERITED reading
-    // was measured against a view this session no longer has; every reading taken from here on
-    // is measured against the session's own view and needs no correction.
-    if (state.contextAwareness.firstProjectionMustBeFull) {
-        state.contextAwareness.firstProjectionMustBeFull = false
-        markPersistPending(state, "first-projection-latch-consumed")
-        logger.debug("First-projection full-projection latch consumed", {
-            reason: "inherited a message view the carried reading was not measured against",
-        })
-    }
+    // A clear at this site was the first shape and it was wrong twice over. It sat below the
+    // `contextAwareness.enabled` guard, so the supported overflow-only configuration never
+    // reached it; and it fired on the transform rather than on evidence, discarding the
+    // correction while the stale reading was still current. Retirement now happens once per
+    // transform at the shared seam in the handler, keyed on observing a DIFFERENT reading.
 
     if (!outcome.readingUsable) {
         // PA-3 conservative-unknown: no genuine reading, so no accounting or phase write.
@@ -1578,6 +1568,25 @@ export function createChatMessageTransformHandler(
         )
         updateContextUsage(state, config, slog, output.messages, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
+
+        // §9.4 F2-FIRST-PROJECTION — retire the inherited-reading correction, ON EVIDENCE.
+        //
+        // Sited HERE rather than inside either accounting function, and that is the fix rather
+        // than a detail. The two above are complementary halves of one config switch — enrolled
+        // and overflow-only — so anything homed in one is invisible to the other. This line
+        // runs on every transform under every supported configuration, which is the only place
+        // a lifecycle rule about the session as a whole can honestly live.
+        //
+        // The evidence is a reading whose identity differs from the inherited one. Not "a
+        // transform happened": a provider rejection, a cancellation, or a `prevention-failed`
+        // overflow event that withholds nothing all leave the inherited reading current, and
+        // the retry is exactly when the correction still matters.
+        if (retireStaleInheritedReading(state, output.messages)) {
+            markPersistPending(state, "stale-inherited-reading-superseded")
+            slog.debug("Inherited-reading full-projection correction retired", {
+                reason: "a post-fork provider reading superseded the inherited one",
+            })
+        }
 
         // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry)
         // for the status-injection event predicate, regardless of entry path. Capacity entry

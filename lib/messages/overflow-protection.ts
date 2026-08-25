@@ -26,6 +26,7 @@ import {
 import {
     extractToolContent,
     hasTokenizedAssistantUsage,
+    requiresFullCurrentViewProjection,
     resolveOverflowTokenCounter,
     type OverflowTokenCounter,
 } from "../token-utils"
@@ -779,11 +780,21 @@ function reapplyWithheldNotices(state: SessionState, logger: Logger, messages: W
  * `applyOverflowProtection` (`:1518`), so a fresh backward scan here can select a different
  * message than the one `lastTokenCount` was measured from. Three cases, in order:
  *
- *   1. `fullProjectionRequired` — reconciliation had no usable reading at all (PA-3's
- *      conservative-unknown branch). §9.3: "if no usable reading, overflow full-projects the
- *      current provider view." `-1` is that instruction in this function's own vocabulary:
- *      `estimatePostReadingGrowthForOverflow` treats it as "include every part of every
- *      message."
+ *   1. `fullProjectionRequired` — the transition concluded that no reading may anchor growth
+ *      this step. TWO conditions produce it, and conflating them is a documented trap: PA-3's
+ *      conservative-unknown branch (no usable reading at ALL), and §9.4's inherited-reading
+ *      case (a perfectly usable reading that is nonetheless the wrong ANCHOR, because it was
+ *      measured against a narrower view than the one being sent). `-1` is the instruction in
+ *      this function's own vocabulary: `estimatePostReadingGrowthForOverflow` treats it as
+ *      "include every part of every message."
+ *   1b. THE SAME QUESTION, ASKED HERE, and that is the point rather than redundancy. Case 1
+ *      reads a flag the ENROLLED transition set — and in the supported overflow-only
+ *      configuration (`contextAwareness.enabled=false`) that transition never runs, so the
+ *      flag is never set and the stale inherited reading would anchor growth unchallenged.
+ *      That was a live under-projection: 4,030 projected against 40,001 tokens of restored
+ *      source. Consulting the shared predicate at this seam — which every projection reaches,
+ *      on every supported config — is what makes the correction config-blind. It is the same
+ *      discipline that placed C-4's currency binding "wherever a reading is installed".
  *   2. A bound reading exists — find THAT message in the array overflow actually holds.
  *      Identity, not position: management may have removed messages after it.
  *   3. The bound reading's message is gone, or nothing was bound (a caller that never ran
@@ -794,6 +805,7 @@ function reapplyWithheldNotices(state: SessionState, logger: Logger, messages: W
 function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]): number {
     const bound = state.overflowBoundEffects
     if (bound?.fullProjectionRequired) return -1
+    if (requiresFullCurrentViewProjection(state, messages)) return -1
     const reading = bound?.reading
     if (reading) {
         const index = messages.findIndex((msg) => msg?.info?.id === reading.messageId)

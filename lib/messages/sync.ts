@@ -11,7 +11,11 @@ import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import type { JournalReconciliationResult } from "./journal-reconciliation"
 import { getDisplayCeiling } from "../shared-utils"
-import { getAssistantReasoningTokens, hasTokenizedAssistantUsage } from "../token-utils"
+import {
+    getAssistantReasoningTokens,
+    hasTokenizedAssistantUsage,
+    requiresFullCurrentViewProjection,
+} from "../token-utils"
 import {
     estimatePostAnchorGrowth,
     maxRealMessageCreatedAt,
@@ -667,24 +671,26 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             effectiveCount: count,
         },
         overflow: {
-            // A usable reading exists, so overflow projects from it (§9.3) — UNLESS this
-            // session inherited a message view that reading was not measured against
+            // A usable reading exists, so overflow projects from it (§9.3) — UNLESS the
+            // reading it would anchor to is one this session INHERITED rather than earned
             // (§9.4 F2-FIRST-PROJECTION).
             //
-            // The latch widens the GROWTH term; it deliberately does NOT suppress the
-            // reading. Suppressing it was the first shape tried and it is wrong: the
+            // This widens the GROWTH term; it deliberately does NOT suppress the reading.
+            // Suppressing it was the first shape tried and it is wrong: the
             // conservative-unknown branch returns before the applier, so `lastTokenCount`
             // is never established, `getProjectionBase` returns null, and `projectOverflow`
             // declines to project AT ALL. That trades an under-projection for no projection
             // — strictly worse, and silently so.
             //
-            // Adopting the reading as the BASE while forcing full projection is what the
-            // required property actually asks for: "full-project the same-currency current
-            // view". The base is the honest measured total of what the provider last saw;
-            // the full-projection growth then counts the whole current view rather than only
-            // what follows the reading anchor — which is precisely where the restored
-            // pre-reading source sits, and precisely why anchoring hid it.
-            fullProjectionRequired: state.contextAwareness.firstProjectionMustBeFull === true,
+            // The governing distinction: the inherited reading is usable as a same-currency
+            // BASE (an honest measured total of what the provider last saw) and NOT usable as
+            // a GROWTH ANCHOR for this changed view — because restored source precedes it,
+            // and an anchored projection cannot see anything earlier.
+            //
+            // Evaluated through the SHARED predicate, not a local field read: the same
+            // question is asked at the overflow projection seam, so overflow-only mode — where
+            // this producer never runs at all — reaches the identical answer.
+            fullProjectionRequired: requiresFullCurrentViewProjection(state, messages),
             // §9.4 conservative growth charge, computed above. A base adjustment only —
             // never an eighth summed projection component (see `getProjectionBase`).
             growthCharge,

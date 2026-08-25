@@ -240,27 +240,36 @@ export interface ContextAwareness {
      *  management op is currently being tracked across the turn boundary. */
     postManagementBaseline: PostManagementBaseline | null
     /**
-     * §9.4 F2-FIRST-PROJECTION — a ONE-SHOT latch forcing PA-3's conservative-unknown regime
-     * on the next transform, regardless of what the backward reading scan finds.
+     * §9.4 F2-FIRST-PROJECTION — the identity of a provider reading this session INHERITED
+     * rather than earned, and which is therefore not a valid growth anchor for the view this
+     * session will actually send.
      *
-     * Set when a session inherits a message view its newest provider reading was NOT measured
-     * against. The reduced-carry fork is the case that forced it: dropping compression makes
-     * strictly MORE content render, while the copied prefix still carries a tokenized
-     * assistant whose usage was measured against the COMPRESSED source view. The scan adopts
-     * that reading as a clean `measured` total, `fullProjectionRequired` goes false, and the
-     * restored source — which precedes the reading, so post-reading growth cannot see it —
-     * renders uncounted. Measured on a calibrated control: projection 4,040 against 48,001
-     * tokens of restored source alone, with overflow silent.
+     * Armed by the reduced-carry fork: dropping compression makes strictly MORE content
+     * render, while the copied prefix still carries a tokenized assistant whose usage was
+     * measured against the COMPRESSED source view. The scan adopts that reading as a clean
+     * `measured` total and anchors growth AT it, so restored source — which precedes it —
+     * renders uncounted. Measured: projection 4,030 against 40,001 tokens of restored source
+     * alone, overflow silent.
      *
-     * Deleting the sticky baseline does NOT produce this. The baseline governs whether a
-     * CARRIED estimate is held; it has no say over a reading the scan finds for itself. This
-     * latch is the one that does, and it is why "returns the target to the unmeasured state"
-     * was false as built.
+     * THE GOVERNING DISTINCTION, because it is easy to get backwards: the inherited reading
+     * IS usable as a same-currency BASE — it is an honest measured total of what the provider
+     * last saw — and is NOT usable as a GROWTH ANCHOR for this changed view. So this does not
+     * select PA-3's conservative-unknown branch, which would suppress the reading entirely,
+     * leave `lastTokenCount` unset and produce no projection at all. It widens growth to the
+     * full current view while keeping the reading as the base.
      *
-     * ONE-SHOT by construction: consumed and cleared on the first transform, after which the
-     * target's own readings are measured against its own view and are honest.
+     * KEYED ON THE READING, NOT ON A TRANSFORM COUNT. The safety premise is not "one transform
+     * has occurred" — it is "the inherited reading is no longer the newest usable one". A
+     * provider rejection, a cancellation, or a `prevention-failed` overflow event with nothing
+     * recoverable all leave the inherited reading current, and a transform-counted latch
+     * forgets that evidence exactly when a retry needs it. Retired only on observing a reading
+     * whose identity differs from this one.
+     *
+     * SCOPED TO THE FORK ON PURPOSE — do not generalize this to restore. An ordinary restart's
+     * reading was denominated against its own view and needs no correction, so arming on every
+     * restore would tax every session for a defect only the reduced carry creates.
      */
-    firstProjectionMustBeFull?: boolean
+    staleInheritedReading?: { messageId: string; timeCreated: number }
 }
 
 export interface SessionState {
@@ -508,7 +517,8 @@ export interface SessionState {
          * record at render time and a predecessor it consumed reactivates, reconciliation has
          * already reported zero. The reactivated summary is also injected at its own anchor,
          * typically BEFORE the bound reading, so `estimatePostReadingGrowthForOverflow` does
-         * not count it either. A sealed graph-valid case measured 23,999 unprojected tokens
+         * not count it either. A sealed graph-valid case measured 25,601 unprojected tokens
+         * as the regression fixture landed (23,999 on the audit probe that first found it)
          * against the default 16,000-token safety-margin-plus-operational-room allowance, and
          * no code-enforced summary bound makes that allowance an invariant.
          *

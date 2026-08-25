@@ -24,8 +24,10 @@ let defaultConfig: any
 let deepCloneConfig: any
 let restoreFromPersistence: any
 let updateContextUsage: any
+let preflightOverflowAccounting: any
 let projectOverflow: any
 let resolveOverflowCounter: any
+let retireStaleInheritedReading: any
 
 const noopLogger: any = {
     info() {},
@@ -49,7 +51,8 @@ before(async () => {
     ;({ applyManagement } = await import("../lib/messages/apply-management.js"))
     ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
     ;({ restoreFromPersistence } = await import("../lib/state/state.js"))
-    ;({ updateContextUsage } = await import("../lib/hooks.js"))
+    ;({ updateContextUsage, preflightOverflowAccounting } = await import("../lib/hooks.js"))
+    ;({ retireStaleInheritedReading } = await import("../lib/token-utils.js"))
     ;({ projectOverflow, resolveOverflowCounter } = await import("../lib/messages/overflow-protection.js"))
 })
 
@@ -682,9 +685,18 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             return c
         }
 
-        /** The audit's production shape: a 48,001-token restored source body PRECEDING an
-         *  ordinary copied 1,010-token tokenized assistant reading. */
+        /**
+         * The audit's production shape: a restored source body PRECEDING an ordinary copied
+         * 1,010-token tokenized assistant reading.
+         *
+         * It BUILDS ON `targetMessages` — the array the fork handler's client returns — because
+         * arming and consumption must describe the SAME conversation. A first draft armed from
+         * the bare `targetMessages` (which carries no tokenized assistant, so nothing armed)
+         * while projecting over a separate array that did; the assertion then failed for a
+         * fixture reason rather than a code one.
+         */
         const targetView = (): any[] => [
+            ...targetMessages,
             {
                 info: { id: "msg-restored", role: "user", time: { created: 100 } },
                 parts: [{ id: "prt_restored", type: "text", text: RESTORED }],
@@ -712,7 +724,9 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         it("arms the latch, full-projects, and lets overflow SEE the restored source", async () => {
             await savePersistedSessionState("source-fp", v4Source(), noopLogger)
             const client = {
-                session: { messages: async () => ({ data: targetMessages }) },
+                // The SAME conversation the projection below reads, so arming and consumption
+                // describe one view rather than two.
+                session: { messages: async () => ({ data: targetView() }) },
                 tui: { showToast: async () => {} },
             }
             const handler = createSessionForkedHandler(client, new Map(), noopLogger)
@@ -723,7 +737,11 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             // persisted: the writer is the fork, the reader is a different session.
             const live: any = liveTarget(createSessionState())
             await restoreFromPersistence(live, "target-fp", noopLogger)
-            assert.equal(live.contextAwareness.firstProjectionMustBeFull, true, "armed and restored")
+            assert.equal(
+                live.contextAwareness.staleInheritedReading?.messageId,
+                "a-reading",
+                "armed with the IDENTITY of the inherited reading, and it survives the sidecar round trip",
+            )
 
             const cfg = transportCfg()
             const messages = targetView()
@@ -734,7 +752,9 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             assert.equal(live.overflowBoundEffects.fullProjectionRequired, true)
 
             // And the consequence that matters. Before this fix: base 1,010, projected ~4,040,
-            // trigger 36,000, overflow SILENT while the restored body alone is 48,001.
+            // trigger 36,000, overflow SILENT while the restored body alone exceeds the
+            // boundary (40,001 o200k tokens as this fixture landed; the figure is asserted
+            // against the live counter above rather than trusted from this comment).
             const projection = projectOverflow(live, cfg, messages)
             assert.ok(projection, "the fixture projects")
 
@@ -766,7 +786,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             // permanent projection cost on every fork — a fix worse than the defect.
             await savePersistedSessionState("source-ok", v4Source(), noopLogger)
             const client = {
-                session: { messages: async () => ({ data: targetMessages }) },
+                session: { messages: async () => ({ data: targetView() }) },
                 tui: { showToast: async () => {} },
             }
             const handler = createSessionForkedHandler(client, new Map(), noopLogger)
@@ -774,7 +794,11 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
 
             const live: any = liveTarget(createSessionState())
             await restoreFromPersistence(live, "target-ok", noopLogger)
-            assert.notEqual(live.contextAwareness.firstProjectionMustBeFull, true, "carried fork is honest")
+            assert.equal(
+                live.contextAwareness.staleInheritedReading,
+                undefined,
+                "an inherited-view fork has nothing stale to distrust",
+            )
 
             updateContextUsage(live, transportCfg(), noopLogger, targetView(), false)
             assert.equal(
@@ -784,22 +808,106 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             )
         })
 
-        it("is ONE-SHOT: the second transform is no longer latched", () => {
-            // A latch that never clears converts a one-transform correction into a standing
-            // cost, so its retirement is part of the contract.
+        /** Arm directly, at the identity the fork would have recorded. */
+        const armed = (): any => {
             const live: any = liveTarget(createSessionState())
-            live.contextAwareness.firstProjectionMustBeFull = true
+            live.contextAwareness.staleInheritedReading = { messageId: "a-reading", timeCreated: 200 }
+            return live
+        }
+
+        /** A genuinely NEW post-fork reading: a different assistant, later, with its own usage. */
+        const withNewReading = (): any[] => [
+            ...targetView(),
+            {
+                info: {
+                    id: "a-new-reading",
+                    role: "assistant",
+                    time: { created: 900 },
+                    tokens: { input: 5_000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+                parts: [],
+            },
+        ]
+
+        it("PERSISTS across a transform that withheld nothing — the retry case", () => {
+            // The defect this replaces: the correction was retired on the first TRANSFORM. The
+            // production-relevant shape is a first attempt that correctly reports
+            // `prevention-failed` and withholds nothing, because there is no recoverable output
+            // to withhold. Nothing about that transform supersedes the inherited reading, so a
+            // retry sees the same one — and a transform-counted latch has already forgotten,
+            // silently under-projecting exactly when the first attempt proved it must not.
+            const live = armed()
             const cfg = transportCfg()
 
             updateContextUsage(live, cfg, noopLogger, targetView(), false)
-            assert.equal(live.overflowBoundEffects.fullProjectionRequired, true, "first: forced")
-            assert.equal(live.contextAwareness.firstProjectionMustBeFull, false, "consumed")
+            assert.equal(live.overflowBoundEffects.fullProjectionRequired, true, "first: corrected")
 
+            // The retry: identical messages, because that is what a failed request leaves behind.
             updateContextUsage(live, cfg, noopLogger, targetView(), false)
+            assert.ok(
+                live.contextAwareness.staleInheritedReading,
+                "still armed — no new reading was observed, so no evidence retired it",
+            )
+            assert.equal(
+                live.overflowBoundEffects.fullProjectionRequired,
+                true,
+                "retry stays corrected rather than falling back to the stale anchor",
+            )
+        })
+
+        it("RETIRES on a genuinely new reading, and only then", () => {
+            // The valid unlatch the falsified fixture claimed to test. Its predecessor called a
+            // repeat of the IDENTICAL inherited message "the session's own reading"; it is not,
+            // and re-running it pinned the unsafe transition. A new reading means a DIFFERENT
+            // assistant message carrying its own usage.
+            const live = armed()
+            const cfg = transportCfg()
+            const messages = withNewReading()
+
+            // Retirement is keyed on evidence and lives at the transform seam, so drive it the
+            // way the handler does rather than reaching into the accounting functions.
+            assert.equal(retireStaleInheritedReading(live, targetView()), false, "same reading: no")
+            assert.equal(retireStaleInheritedReading(live, messages), true, "new reading: yes")
+            assert.equal(live.contextAwareness.staleInheritedReading, undefined, "retired")
+
+            updateContextUsage(live, cfg, noopLogger, messages, false)
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 false,
-                "second: the session's own reading is measured against its own view",
+                "the session has now measured its own view; ordinary anchoring resumes",
+            )
+        })
+
+        it("applies in OVERFLOW-ONLY mode, where updateContextUsage never runs", () => {
+            // F2 x OVERFLOW-ONLY. The first shape read the correction only inside
+            // updateContextUsage, below its `contextAwareness.enabled` guard — so the supported
+            // overflow-only configuration never applied it, and C-4 supplied a correctly
+            // denominated unit to a projection still anchored to the stale reading (4,030
+            // projected against 40,001 tokens of restored source). The predicate now lives at
+            // the projection seam both configs reach.
+            const live = armed()
+            const cfg = transportCfg()
+            cfg.contextAwareness.enabled = false
+            const messages = targetView()
+
+            updateContextUsage(live, cfg, noopLogger, messages, false)
+            preflightOverflowAccounting(live, cfg, noopLogger, messages)
+            assert.equal(
+                live.overflowBoundEffects.fullProjectionRequired,
+                false,
+                "precondition: the enrolled transition never ran, so nothing set the flag",
+            )
+
+            const projection = projectOverflow(live, cfg, messages)
+            assert.ok(projection, "overflow-only still projects")
+            const restoredTokens = resolveOverflowCounter(cfg, messages).count(RESTORED)
+            assert.ok(
+                restoredTokens > projection.triggerThreshold,
+                `precondition: restored source (${restoredTokens}) exceeds the trigger`,
+            )
+            assert.ok(
+                projection.projected > projection.triggerThreshold,
+                `overflow-only must see the restored source (projected ${projection.projected} vs trigger ${projection.triggerThreshold})`,
             )
         })
     })

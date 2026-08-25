@@ -257,7 +257,8 @@ function computeSuppressionCharge(
     let charge = 0
 
     // A predecessor the suppressed record had consumed renders again — the dominant term, and
-    // the one the sealed 23,999-token case is made of. Filtering reuses "the skip IS the undo",
+    // the one the sealed case is made of (25,601 o200k tokens as the fixture landed; the audit
+    // that found it measured 23,999 on its own probe). Filtering reuses "the skip IS the undo",
     // so consumption is undone along with the record.
     for (const [blockId, summary] of rendered.activeBlocks) {
         if (counterfactual.activeBlocks.has(blockId)) continue
