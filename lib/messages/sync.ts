@@ -606,10 +606,26 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // unmasks the larger half, so the discriminator is owed BEFORE that lands, not after.
     //
     // Not fixed here, and the direction is why: this over-projects, which §9.4 prefers, so it
-    // costs recoverable capacity rather than transport safety. The fix is a baseline/journal
-    // generation or cutoff discriminator, and it belongs with the gated accounting work that
-    // owns what this charge is denominated against — improvising a second scoping rule beside
-    // the first is how the two would drift.
+    // costs recoverable capacity rather than transport safety.
+    //
+    // THE DISCRIMINATOR, designed and approved but NOT LANDED — recorded so the pickup is
+    // mechanical rather than a re-derivation. Charge only the records whose undo the CURRENT
+    // baseline could not already reflect:
+    //
+    //   1. `armPostManagementBaseline` (`post-management-baseline.ts`) already receives
+    //      `messages`, so at arm time it can replay the journal and snapshot the set of block
+    //      IDs ALREADY skipped — those whose restoration `baselineCount` necessarily includes,
+    //      because the tool's post-op estimate was measured against a view that already had
+    //      them back.
+    //   2. This charge then values `skippedBlockIds \ snapshotAtArm` instead of every skip.
+    //   3. Absent snapshot ⇒ charge everything, i.e. exactly today's behaviour. That fallback
+    //      is what lets the field be LIVE-ONLY and keeps this off the persisted-literal
+    //      cascade (`snapshotPersistedSessionState` + `remapForkedState`): a restart or fork
+    //      degrades to over-projection, which is the safe direction, rather than to silence.
+    //
+    // Deliberately not improvised beside the existing rule while the lane that owns the
+    // charge's denomination was still open — two scoping rules written independently is how
+    // they drift. Owed BEFORE §15 step 9, which unmasks the larger (source-message) half.
     const growthCharge = Math.max(
         0,
         journal.postReadingOutputGrowth +
