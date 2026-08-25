@@ -312,6 +312,10 @@ function anchoredMessages(): any[] {
             },
             parts: [
                 toolPart("c1"),
+                // A SECOND pre-anchor prunable, so a reset can apply twice without the first
+                // apply's target being already-managed. The carry-transfer assertions (C-09/10/11)
+                // need exactly that: two successive applies on one live reset.
+                toolPart("c3"),
                 { type: "step-finish", id: "sf1", messageID: "a1", sessionID: "ses_ri" },
             ],
         },
@@ -656,6 +660,311 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
             true,
             "and THAT path re-opens the phase — which is why the geometry above is load-bearing",
         )
+    })
+})
+
+// ================================================================
+// C-03 / C-05 — completion site (a) on the EXPLICIT path, at the real boundary
+// ================================================================
+
+describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExecuteTool`", () => {
+    // The §13.5 fidelity audit recorded C-03 as PARTIAL: the boundary was tested only through
+    // the pure percentage helper, so nothing proved `createExecuteTool` reaches that helper with
+    // the right capture, the right `opCount`, or the right pre-apply count — nor that completion
+    // is pinned after every generic assignment (§6.6) rather than before them.
+    //
+    // The triple is genuinely adjacent. `usableCapacity` 400,000 with a 90% threshold puts the
+    // boundary at exactly 360,000, and `postApplyTokenEstimate` is `max(0, count − totalDelta)`,
+    // so from 362,000 the deltas 1,999 / 2,000 / 2,001 land the estimate at 360,001 / 360,000 /
+    // 359,999 — one token either side of the boundary and one token ON it. The rule is strict
+    // `<`, so only the third completes.
+
+    const runWithDelta = async (delta: number) => {
+        const state = u4State()
+        stagePreAnchorPrune(state, delta)
+        const result = await runExplicitApply(state)
+        return { state, result }
+    }
+
+    it("BELOW the threshold (estimate 359,999): the reset completes", async () => {
+        const { state, result } = await runWithDelta(2_001)
+
+        assert.equal(state.resetActive, false)
+        assert.equal(state.resetCount, 1)
+        assert.equal(state.contextAwareness.managementPhaseActive, false, "the phase closed")
+        assert.match(result, /reset/i, "and the agent is told, in the tool result it reads")
+    })
+
+    it("EXACTLY AT the threshold (estimate 360,000): it does NOT complete", async () => {
+        // The rule is `postApplyPct < threshold`, so landing ON the boundary leaves capacity
+        // binding. One token of movement separates this from the case above.
+        const { state } = await runWithDelta(2_000)
+
+        assert.equal(state.resetActive, true)
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+    })
+
+    it("ABOVE the threshold (estimate 360,001): it does NOT complete", async () => {
+        const { state } = await runWithDelta(1_999)
+
+        assert.equal(state.resetActive, true)
+        assert.equal(state.resetCount, 0)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+    })
+
+    it("CONTROL: all three genuinely APPLIED — the two refusals are not failed applies", async () => {
+        // Without this, "did not complete" would be satisfied by a queue that never applied, a
+        // tool that threw, or a `resetActive` that was never set.
+        //
+        // The witness must be one COMPLETION DOES NOT ERASE. `phaseHadManagementTool` is not:
+        // §6.6 pins it to `false` on a completed reset, so the completing case legitimately
+        // reads false and an earlier draft of this control failed here. Fixing it meant fixing
+        // the control, never the assertion — and the same fact is why the §6.6 tuple test needs
+        // this control at all, since its own `phaseHadManagementTool === false` would otherwise
+        // pass just as well on an apply that never ran.
+        for (const delta of [1_999, 2_000, 2_001]) {
+            const { state } = await runWithDelta(delta)
+            assert.equal(state.stagedOps.length, 0, `delta ${delta}: the queue applied`)
+            assert.equal(state.manage.toolIds.has("c1"), true, `delta ${delta}: the prune landed`)
+            assert.equal(state.stats.totalManageTokens > 0, true, `delta ${delta}: tokens folded`)
+        }
+    })
+
+    it("CONTROL: the non-completing applies DO carry the management flag", async () => {
+        // The other side of that asymmetry, pinned so it reads as designed behaviour rather
+        // than as an accident of which fields completion happens to clear.
+        for (const delta of [1_999, 2_000]) {
+            const { state } = await runWithDelta(delta)
+            assert.equal(state.phaseHadManagementTool, true, `delta ${delta}`)
+        }
+    })
+
+    it("§6.6: the completed tuple is pinned AFTER every generic assignment", async () => {
+        // C-05's explicit half. §14.1 makes "final tuple differs from §6.6 or is later
+        // overwritten" a merge blocker, and the ordering is the substance: the generic
+        // assignments in `install` (success flags, timestamp, baseline arming) all run before
+        // `completeAppliedReset`, so asserting the tuple on the REAL caller is what proves none
+        // of them wins.
+        const { state } = await runWithDelta(2_001)
+
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.ok(state.contextAwareness.lastManagementTimestamp > 0)
+        assert.equal(state.phaseHadManagementTool, false)
+        assert.equal(state.executeCompletedPendingExit, false)
+        assert.equal(state.turnBoundaryExit, false)
+        assert.equal(state.turnBoundaryGeneration, null)
+        assert.equal(state.turnBoundaryVoluntary, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+        assert.equal(state.managementActivityGeneration, 0)
+        assert.equal(state.resetActive, false)
+        assert.equal(state.allPromoted, false)
+    })
+
+    it("§6.3: `executeCompletedPendingExit` is set on a NON-completing apply, and only then", async () => {
+        // The discriminating control for the tuple member above. `exitManagementPhase` would
+        // clear the flag a moment later anyway, so asserting `false` after completion proves
+        // nothing on its own — the contract is that the gate refuses to SET it, which only shows
+        // against a case where the same code path does set it.
+        const { state } = await runWithDelta(2_000)
+
+        assert.equal(state.resetActive, true, "precondition: this apply did not complete")
+        assert.equal(state.executeCompletedPendingExit, true)
+    })
+
+    it("§4.2: a reset's own apply never establishes capacity evidence", async () => {
+        // R-15's converse at the real caller: reset work cannot manufacture the prerequisite for
+        // the NEXT reset. Settlement additionally clears it, so both the refusal and the clear
+        // are covered by the completing and non-completing cases together.
+        const completing = await runWithDelta(2_001)
+        assert.equal(completing.state.capacityManagementOccurred, false)
+
+        const persisting = await runWithDelta(2_000)
+        assert.equal(persisting.state.capacityManagementOccurred, false)
+    })
+})
+
+// ================================================================
+// C-09 / C-10 / C-11 — the baseline/validation/carry triple across two applies
+// ================================================================
+
+describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the reasoning through", () => {
+    /**
+     * DD-18 preserves the held pre-reset baseline, its validation flag and the paired
+     * `overflowReasoningCarry` through reset ENTRY. At the first successful apply the three
+     * diverge: the baseline and its flag are SUPERSEDED by fresh arming, while the carry is
+     * carried through UNTOUCHED.
+     *
+     * The asymmetry is load-bearing and one-directional. `armPostManagementBaseline` reads the
+     * LIVE carry into the new baseline (`post-management-baseline.ts:145`), and the carry is the
+     * sole provenance for R_prev (`state.ts:357`) while the overflow projection base is
+     * `lastTokenCount + overflowReasoningCarry`. Zeroing it before arming would UNDER-project the
+     * next request — the one error direction the transport floor cannot absorb. Supersession
+     * never nulls the baseline, so ICM's "every baseline-null path clears the paired carry"
+     * invariant is untouched.
+     *
+     * The §13.5 audit recorded all three as absent ("code trace only"), on both paths.
+     */
+    const HELD_COUNT = 111_111
+    const CARRY = 4_321
+
+    function heldTriple(): any {
+        const state = u4State()
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: HELD_COUNT,
+            baselineUsagePct: 28,
+            anchorMessageId: "held-anchor",
+            anchorCreatedAt: 1,
+            overflowReasoningCarry: CARRY,
+        }
+        state.postManagementBaselineNeedsValidation = true
+        state.contextAwareness.overflowReasoningCarry = CARRY
+        return state
+    }
+
+    /**
+     * Deltas chosen so NEITHER apply completes: from 362,000 the boundary is 360,000, and
+     * 1,000 per apply lands 361,000 then exactly 360,000 — at the boundary, and the rule is
+     * strict `<`. Two applies therefore run on one live reset, which is what C-10 needs.
+     */
+    const STEP = 1_000
+
+    it("EXPLICIT: the first apply supersedes the baseline and clears the flag, keeping the carry", async () => {
+        const state = heldTriple()
+        stagePreAnchorPrune(state, STEP)
+
+        await runExplicitApply(state)
+
+        assert.equal(state.resetActive, true, "precondition: this apply did not complete the reset")
+        assert.notEqual(
+            state.contextAwareness.postManagementBaseline?.baselineCount,
+            HELD_COUNT,
+            "the held pre-reset baseline is SUPERSEDED, not retained",
+        )
+        assert.notEqual(state.contextAwareness.postManagementBaseline, null, "and never NULLED")
+        assert.equal(state.postManagementBaselineNeedsValidation, false, "its validation flag goes with it")
+        assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY, "the carry is untouched")
+    })
+
+    it("OVERFLOW: the first apply does the same, on the path that never armed before", () => {
+        // This path previously took the `setContextCount` branch and never armed a baseline at
+        // all, so without CP-036's supersession the stale pre-reset `baselineCount` would keep
+        // being reported after reset work landed — the exact stale-high count DD-18 exists to
+        // avoid, reintroduced by this CP's own preservation rule.
+        const state = heldTriple()
+        stagePreAnchorPrune(state, STEP)
+
+        const applied = runOverflowApply(state)
+
+        assert.ok(applied)
+        assert.equal(state.resetActive, true, "precondition: no completion")
+        assert.notEqual(state.contextAwareness.postManagementBaseline?.baselineCount, HELD_COUNT)
+        assert.notEqual(state.contextAwareness.postManagementBaseline, null)
+        assert.equal(state.postManagementBaselineNeedsValidation, false)
+        assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY)
+    })
+
+    it("EXPLICIT: a SECOND apply's fresh baseline captures the live non-zero carry", async () => {
+        // C-10 proper. The second arming must read the carry from LIVE state, so a repeat
+        // management before RELEASE cannot drop reasoning out of the projection base.
+        const state = heldTriple()
+        stagePreAnchorPrune(state, STEP)
+        await runExplicitApply(state)
+
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["c3"],
+            plannedDelta: STEP,
+            origins: new Map(),
+        } as any)
+        await runExplicitApply(state)
+
+        assert.equal(state.resetActive, true, "two applies on ONE live reset")
+        assert.equal(
+            state.contextAwareness.postManagementBaseline?.overflowReasoningCarry,
+            CARRY,
+            "the fresh baseline carries R_prev forward (post-management-baseline.ts:145)",
+        )
+        assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY, "and live still holds it")
+    })
+
+    it("OVERFLOW: a SECOND apply's fresh baseline captures the live non-zero carry", () => {
+        const state = heldTriple()
+        stagePreAnchorPrune(state, STEP)
+        runOverflowApply(state)
+
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["c3"],
+            plannedDelta: STEP,
+            origins: new Map(),
+        } as any)
+        const second = runOverflowApply(state)
+
+        assert.ok(second, "the second overflow apply ran")
+        assert.equal(state.resetActive, true)
+        assert.equal(
+            state.contextAwareness.postManagementBaseline?.overflowReasoningCarry,
+            CARRY,
+        )
+        assert.equal(state.contextAwareness.overflowReasoningCarry, CARRY)
+    })
+
+    it("C-11: no reset apply path zeroes the carry — including one that COMPLETES", async () => {
+        // Completion is a reset path too, and it is the one most likely to zero things: it runs
+        // `settleAppliedReset` and `exitManagementPhase` over the whole phase. §13.1's rule is
+        // unqualified — no reset path sets the carry to `0`.
+        const explicit = heldTriple()
+        stagePreAnchorPrune(explicit, 8_000) // crosses the boundary ⇒ completes
+        await runExplicitApply(explicit)
+        assert.equal(explicit.resetActive, false, "precondition: this one completed")
+        assert.equal(explicit.contextAwareness.overflowReasoningCarry, CARRY)
+
+        const overflow = heldTriple()
+        stagePreAnchorPrune(overflow, 8_000)
+        runOverflowApply(overflow)
+        assert.equal(overflow.resetActive, false, "precondition: this one completed too")
+        assert.equal(overflow.contextAwareness.overflowReasoningCarry, CARRY)
+    })
+
+    it("CONTROL: the arming really READS live state — a changed carry is picked up", () => {
+        // Without this, every assertion above would pass on an arming that merely copied the
+        // held baseline's own `overflowReasoningCarry` field forward, or on one that never
+        // re-armed at all. Moving the LIVE carry between the two applies discriminates: only a
+        // live read can observe the new value.
+        const state = heldTriple()
+        stagePreAnchorPrune(state, STEP)
+        runOverflowApply(state)
+        assert.equal(state.contextAwareness.postManagementBaseline?.overflowReasoningCarry, CARRY)
+
+        state.contextAwareness.overflowReasoningCarry = CARRY + 999
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["c3"],
+            plannedDelta: STEP,
+            origins: new Map(),
+        } as any)
+        runOverflowApply(state)
+
+        assert.equal(
+            state.contextAwareness.postManagementBaseline?.overflowReasoningCarry,
+            CARRY + 999,
+            "the second arming read the LIVE carry, not the previous baseline's copy",
+        )
+    })
+
+    it("CONTROL: a zero carry stays zero — the assertions track the value, not a non-null check", () => {
+        // The negative pole. A test suite that only ever sees a non-zero carry cannot tell
+        // "carried through" from "assigned some truthy default".
+        const state = u4State()
+        state.contextAwareness.overflowReasoningCarry = 0
+        stagePreAnchorPrune(state, STEP)
+
+        runOverflowApply(state)
+
+        assert.equal(state.contextAwareness.postManagementBaseline?.overflowReasoningCarry, 0)
+        assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
     })
 })
 

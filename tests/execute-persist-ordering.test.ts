@@ -9,6 +9,7 @@ import {
 } from "../lib/state/staged-queue.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { runDurableMutation, runLocalMutation } from "../lib/state/mutation-lane.js"
+import { completeAppliedReset } from "../lib/state/phase-lifecycle.js"
 import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import type { SessionState } from "../lib/state/types.js"
 import type { PreApplyEvidenceCapture } from "../lib/state/reset-eligibility.js"
@@ -316,6 +317,205 @@ describe("saveSessionState's boolean carries two meanings", () => {
     it("POSITIVE CONTROL: the same predicate distinguishes a state that DOES carry an id", () => {
         assert.equal(seeded(null).sessionId, null)
         assert.equal(seeded("ses_real").sessionId, "ses_real")
+    })
+})
+
+// ================================================================
+// CP-036 C-06 — the reset capture through `projectPostInstallState`
+// ================================================================
+
+describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, before install", () => {
+    /**
+     * The §13.5 fidelity audit recorded C-06 as absent: every existing projection test passes
+     * `wasResetActive: false`, so the reset branch of `projectPostInstallState` — the one that
+     * calls `settleAppliedReset` — was never exercised, and nothing proved the candidate and the
+     * live completion agree.
+     *
+     * This is also design audit F-3's mechanical guard. The settle/complete split is
+     * ENUMERATION-COUPLED: `projectPostInstallState` deliberately avoids enumerating install's
+     * fields ("faithfulness is STRUCTURAL, not remembered"), but the split reintroduces exactly
+     * that coupling one layer up. If a future CP adds a PERSISTED field to `exitManagementPhase`,
+     * the live path writes it and the candidate silently does not — no error, no failing test,
+     * and a sidecar that disagrees with live state after every completion. The diff below fails
+     * immediately in that case, which converts the documented exception from a comment into the
+     * single declared difference.
+     */
+    const resetEvidence = (): PreApplyEvidenceCapture => ({
+        wasResetActive: true,
+        phaseReason: "in-session-reset",
+        preApplyThresholdPct: 25,
+        managementPhaseThreshold: 90,
+        applyPath: "explicit",
+    })
+
+    /** `seeded()` plus an active reset. 50,000 of 200,000 is 25%, so the apply completes. */
+    function seededReset(sessionId: string | null = "ses_reset_proj"): SessionState {
+        const state = seeded(sessionId)
+        state.resetActive = true
+        state.allPromoted = true
+        state.phaseReason = "in-session-reset"
+        state.promotedCallIds.add("toolu_granted")
+        state.manageableIdMap.set("msg0001-aaaaaa", "toolu_granted")
+        return state
+    }
+
+    /** Every persisted path whose value differs, so a NEW field reports itself by name. */
+    function persistedDiff(a: SessionState, b: SessionState): string[] {
+        const strip = (s: SessionState) => {
+            const { lastUpdated, ...rest } = snapshotPersistedSessionState(s, undefined) as any
+            void lastUpdated
+            return rest
+        }
+        const differing: string[] = []
+        const walk = (x: any, y: any, path: string): void => {
+            const plain = (v: any) =>
+                v !== null && typeof v === "object" && !Array.isArray(v) && v.constructor === Object
+            if (plain(x) && plain(y)) {
+                for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) {
+                    walk(x[key], y[key], path ? `${path}.${key}` : key)
+                }
+                return
+            }
+            if (JSON.stringify(x) !== JSON.stringify(y)) differing.push(path)
+        }
+        walk(strip(a), strip(b), "")
+        return differing.sort()
+    }
+
+    /** The live half: install, the generic assignments, then the full completion. */
+    function completeLive(live: SessionState, prepared: any, projected: SessionState, now: number) {
+        installStagedQueue(live, prepared)
+        live.lastManagementSucceeded = true
+        live.contextAwareness.lastManagementTimestamp = now
+        live.postManagementBaselineNeedsValidation = false
+        // `armCumulativeBaseline` is private; the projection ran it, so mirror its observable
+        // effect exactly as the neighbouring fixtures do. Equality of everything ELSE is the point.
+        live.contextAwareness.postManagementBaseline =
+            projected.contextAwareness.postManagementBaseline
+        completeAppliedReset(live, now)
+    }
+
+    it("the candidate and the live completion differ ONLY in the documented diagnostic", () => {
+        const live = seededReset()
+        const msgs = messages()
+        const now = 1_700_000_000_000
+
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const projected = projectPostInstallState(
+            live, prepared, null, now, resetEvidence(), makeConfig(), msgs,
+        )
+
+        assert.equal(live.resetActive, true, "building the candidate must not settle live state")
+        assert.equal(live.resetCount, 0)
+
+        completeLive(live, prepared, projected, now)
+
+        assert.deepEqual(
+            persistedDiff(projected, live),
+            ["contextAwareness.managementPhaseActive"],
+            "the ONE documented write-only diagnostic — any other divergence is a new coupling",
+        )
+    })
+
+    it("and that one difference is real: the candidate holds true, live holds false", () => {
+        // Names the exception rather than merely tolerating it, so a future reader can see which
+        // way it points. `snapshotPersistedSessionState` documents the field as written but never
+        // read back, which is what makes the divergence harmless.
+        const live = seededReset("ses_reset_diag")
+        const msgs = messages()
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const projected = projectPostInstallState(
+            live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
+        )
+        completeLive(live, prepared, projected, 1)
+
+        assert.equal(projected.contextAwareness.managementPhaseActive, true)
+        assert.equal(live.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("POSITIVE CONTROL: the differ detects a persisted field the candidate would miss", () => {
+        // Simulates precisely F-3's failure mode — a persisted field written by the live
+        // completion and not by the settlement — so a clean result above is discriminating
+        // rather than an artifact of comparing two objects that were never going to differ.
+        const live = seededReset("ses_reset_ctrl")
+        const msgs = messages()
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const projected = projectPostInstallState(
+            live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
+        )
+        completeLive(live, prepared, projected, 1)
+
+        live.contextAwareness.managementCycleCount = 99
+
+        assert.deepEqual(
+            persistedDiff(projected, live),
+            ["contextAwareness.managementCycleCount", "contextAwareness.managementPhaseActive"],
+            "a new divergence must report itself BY NAME, or the guard is decorative",
+        )
+    })
+
+    it("CONTROL: without a reset the candidate settles nothing — the branch is capture-driven", () => {
+        // Proves the settlement above came from `wasResetActive`, not from every projection.
+        const live = seededReset("ses_reset_neg")
+        const msgs = messages()
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const projected = projectPostInstallState(
+            live, prepared, null, 1, noEvidence(), makeConfig(), msgs,
+        )
+
+        assert.equal(projected.resetActive, true, "the candidate leaves the reset untouched")
+        assert.equal(projected.resetCount, 0)
+        assert.equal(projected.executeCompletedPendingExit, true, "and takes the ordinary branch")
+    })
+
+    it("the candidate never clears the three containers it does not clone", () => {
+        // The reason the split exists. `exitManagementPhase` clears `promotedCallIds`,
+        // `manageableIdMap` and `manageableListSurfacedRefs`; `projectPostInstallState`
+        // shallow-clones neither of them, so running the FULL completion over the candidate
+        // would clear them on the LIVE session before the persist that gates the mutation —
+        // erasing a grant the agent was already told succeeded.
+        const live = seededReset("ses_reset_containers")
+        const msgs = messages()
+        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+
+        projectPostInstallState(live, prepared, null, 1, resetEvidence(), makeConfig(), msgs)
+
+        assert.equal(live.promotedCallIds.has("toolu_granted"), true, "the grant survives")
+        assert.equal(live.manageableIdMap.size, 1, "and so does the frozen map")
+    })
+
+    it("a persist failure installs neither the completion nor the queue", () => {
+        // "Did not persist ⇒ did not apply", covering reset completion. Driven through the real
+        // `runDurableMutation` with a throwing persist, mirroring `execute.ts`'s own shape.
+        const live = seededReset("ses_reset_failpersist")
+        const msgs = messages()
+        const boom = new Error("persist failed")
+
+        return runDurableMutation("ses_reset_failpersist", {
+            prepare: () => {
+                const prepared = prepareStagedQueue(live, msgs, noopLogger)
+                return {
+                    prepared,
+                    projected: projectPostInstallState(
+                        live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
+                    ),
+                }
+            },
+            persist: async () => {
+                throw boom
+            },
+            install: ({ prepared }) => installStagedQueue(live, prepared),
+        }).then(
+            () => assert.fail("the persist failure must propagate"),
+            (error: unknown) => {
+                assert.equal(error, boom, "the exact original error")
+                assert.equal(live.resetActive, true, "the reset stays active and truthfully repairable")
+                assert.equal(live.resetCount, 0, "no completion was recorded")
+                assert.equal(live.allPromoted, true, "the elevation is intact")
+                assert.equal(live.manage.toolIds.size, 0, "and the queue installed nothing")
+                assert.equal(live.contextAwareness.managementPhaseActive, true)
+            },
+        )
     })
 })
 
