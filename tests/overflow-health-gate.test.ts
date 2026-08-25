@@ -238,6 +238,85 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
         // Returning null is precisely what lets `applyOverflowProtection` proceed to
         // withholding — overflow's native, always transport-safe recovery.
     })
+
+    // ------------------------------------------------------------------
+    // RULING 2 — a bind-stage throw must not escape into the transform.
+    // ------------------------------------------------------------------
+
+    /**
+     * The corruption is EX-3's, and it is the state the design audit named as reachable:
+     * `persistence.ts` assigns missing legacy block IDs from a running counter, so restored
+     * state can hold two summaries with the same `blockId`. `composeCompressionJournal`
+     * bridges both, `validateCompressionGraph` fails closed on the duplicate, and before
+     * this ruling that throw escaped `applyQueueOnOverflowPreflight` into a transform
+     * handler with no try/catch — where overflow re-triggers every step, so the request
+     * failed and kept failing. A hard session lock, not a failed operation.
+     */
+    function corruptedByDuplicateBlockId(state: SessionState): SessionState {
+        state.compressSummaries = [
+            { blockId: 1, anchorMessageId: "u1", summary: "[Compressed conversation b1] one" },
+            { blockId: 1, anchorMessageId: "a1", summary: "[Compressed conversation b1] two" },
+        ] as any
+        return state
+    }
+
+    it("a malformed inherited graph withholds instead of escaping into the transform", () => {
+        const state = corruptedByDuplicateBlockId(seededWithCompress())
+        const queuedBefore = state.stagedOps.length
+        const { logger } = capturingLogger()
+
+        // The assertion that matters is that this does NOT throw.
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messagesWithProvableTail(),
+        )
+
+        assert.equal(applied, null, "declined, so overflow falls back to withholding")
+        assert.equal(state.stagedOps.length, queuedBefore, "the queue is retained WHOLE")
+        assert.equal(state.compressJournal.length, 0, "and nothing was committed")
+    })
+
+    it("POSITIVE CONTROL: the same fixture without the corruption still auto-applies", () => {
+        // Without this, the test above could pass on a build where the preflight never
+        // reaches bind at all — declining for an unrelated reason and looking like a
+        // recovery.
+        const state = seededWithCompress()
+        const { logger } = capturingLogger()
+
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messagesWithProvableTail(),
+        )
+
+        assert.notEqual(applied, null, "bind IS reached and the queue IS applied")
+        assert.equal(state.compressJournal.length, 1)
+    })
+
+    it("the declined bind settles obligation 3 rather than a subset of it", () => {
+        const state = corruptedByDuplicateBlockId(seededWithCompress())
+        // Values the shared stay-open transition must clear; if a caller hand-codes a
+        // subset, whichever it forgets survives here and the phase can close on Tier 2 or
+        // Tier 3 over a still-staged queue.
+        state.cooldownPending = true
+        state.lastExitTier = 2 as any
+        state.stepsSinceManagement = 5
+        state.turnBoundaryExit = true
+        const { logger } = capturingLogger()
+
+        applyQueueOnOverflowPreflight(state, makeConfig(), logger, messagesWithProvableTail())
+
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true, "retry is marked")
+        assert.equal(state.cooldownPending, false, "stay-open: cooldown cleared")
+        assert.equal(state.lastExitTier, null, "stay-open: provisional exit unwound")
+        assert.equal(state.stepsSinceManagement, 0, "stay-open: sunset counter reset")
+        assert.equal(state.turnBoundaryExit, false, "stay-open: turn boundary cleared")
+        assert.equal(state.persistPending, true, "the failure is marked for persistence")
+    })
 })
 
 describe("the health flag is set and cleared by the coalesced flush", () => {

@@ -953,3 +953,116 @@ describe("CP-042 observable retry state", () => {
         assert.equal(state.stagedOps.length, 1)
     })
 })
+
+describe("RULING 2 — bind-stage failures settle obligation 3 on the execute path", () => {
+    /**
+     * A queue with no compress in it still validates the INHERITED graph at bind:
+     * `bindCommitCandidate` composes the journal from live `compressSummaries` and runs
+     * CJ-4 over it. So EX-3's duplicate legacy block ID — which `persistence.ts` can
+     * produce when it assigns missing IDs from a running counter — makes every
+     * `execute-management` throw, whatever the agent queued.
+     *
+     * The design audit's point was recoverability, not the throw: an unresolvable boundary
+     * degrades gracefully while a malformed inherited graph hard-failed, and on the execute
+     * path the failure skipped most of §4.7 obligation 3, leaving the phase able to close
+     * on Tier 2 or Tier 3 over a queue that was never applied — and a queue discarded at
+     * phase close is discarded whole.
+     *
+     * The throw itself is CORRECT as built and stays: an execute-path graph error is a
+     * failed tool call, which the agent can see and act on. What changes is only that the
+     * failure now settles completely.
+     */
+    function executeAuthoringMessages(): any[] {
+        return [
+            userMessage(),
+            assistantMessage([toolPart("call-read")], "a1", 200),
+            // `id` is set explicitly because `resolveAuthoredKey` requires BOTH a callID and
+            // a part id, and the shared `toolPart` helper sets no id. Without it the key
+            // fails to resolve, `bound` is null, and the whole fixture silently exercises
+            // the CB-3 degrade path instead of bind.
+            assistantMessage(
+                [{ ...toolPart("call-exec", "execute-management", ""), id: "p-exec" }],
+                "a3",
+                400,
+            ),
+        ]
+    }
+
+    function stagedPrune(state: any): void {
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-read"],
+            plannedDelta: 10,
+            origins: new Map(),
+            // Required, not decorative: `compileQueue` is INVALID when any staged op lacks
+            // its §2.14 authored key, and an invalid compile makes `bindPreparedQueue`
+            // return null before the validator ever runs. Omitting it routes the fixture
+            // through the compile-invalid degrade instead of through bind.
+            authoredKey: {
+                messageOrdinal: 1,
+                messageCreatedAt: 200,
+                messageId: "a1",
+                partIndex: 0,
+                partId: "p-read",
+                callId: "call-read",
+            },
+        } as any)
+    }
+
+    async function runExecuteFrom(state: any, messages: any[]) {
+        const client = makeClient(messages, { prompts: [] as string[] })
+        const execute = createExecuteTool(context(state, client, makeConfig())) as any
+        // A messageID that RESOLVES — `resolveAuthoredKey` must find a unique
+        // `execute-management` part or bind is skipped entirely and the degrade path runs
+        // instead, which would make this fixture prove nothing.
+        return execute.execute({}, { sessionID: null as any, messageID: "a3" })
+    }
+
+    it("POSITIVE CONTROL: with a resolvable authored key and a sound graph, execute BINDS", async () => {
+        const state = makeState()
+        stagedPrune(state)
+
+        await runExecuteFrom(state, executeAuthoringMessages())
+
+        assert.equal(state.stagedOps.length, 0, "the queue applied")
+        assert.equal(state.lastManagementSucceeded, true)
+        // The discriminating assertion. "The queue applied" is true on the CB-3 DEGRADE
+        // path too — it applies and commits nothing — so it cannot tell a bound commit from
+        // an unbound one. `manage.revisions` can: only `installBoundCommit` writes it, and
+        // only when `bound` is non-null. An earlier draft of this fixture asserted the
+        // queue alone and passed while the authored key never resolved and bind never ran.
+        assert.ok(
+            Object.keys(state.manage.revisions ?? {}).length > 0,
+            "bind produced output revisions, so the corrupted case below fails at bind",
+        )
+    })
+
+    it("a malformed inherited graph fails the tool call and settles the whole obligation", async () => {
+        const state = makeState()
+        stagedPrune(state)
+        state.compressSummaries = [
+            { blockId: 1, anchorMessageId: "a1", summary: "[Compressed conversation b1] one" },
+            { blockId: 1, anchorMessageId: "a3", summary: "[Compressed conversation b1] two" },
+        ]
+        // The provisional-exit values the shared transition must unwind. A hand-coded
+        // subset leaves whichever it forgets, and each one alone can close the phase.
+        state.cooldownPending = true
+        state.lastExitTier = 2
+        state.stepsSinceManagement = 5
+        state.turnBoundaryExit = true
+
+        await assert.rejects(
+            () => runExecuteFrom(state, executeAuthoringMessages()),
+            /duplicate block id/,
+            "an execute-path graph error remains a failed TOOL CALL, not a silent degrade",
+        )
+
+        assert.equal(state.stagedOps.length, 1, "nothing applied; the queue is retained whole")
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true, "retry is marked")
+        assert.equal(state.cooldownPending, false, "stay-open: cooldown cleared")
+        assert.equal(state.lastExitTier, null, "stay-open: provisional exit unwound")
+        assert.equal(state.stepsSinceManagement, 0, "stay-open: sunset counter reset")
+        assert.equal(state.turnBoundaryExit, false, "stay-open: turn boundary cleared")
+    })
+})

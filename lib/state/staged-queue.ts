@@ -651,22 +651,62 @@ export function prepareStagedQueue(
     try {
         return { ops, candidate: computeQueueApplication(state, ops, messages) }
     } catch (error) {
-        // Obligation 3. No partial effects exist to settle, so there is nothing to fold,
-        // drop, or retain — only the stay-open/retry state the phase machinery consumes.
-        state.lastManagementSucceeded = false
-        state.turnHasUnresolvedManagementRetry = true
-        stayOpenManagementPhase(state)
-        markPersistPending(state, "staged-queue-application-failed")
-
-        logger.error("Queue execution failed — nothing applied, queue retained whole", {
-            attempted: ops.map((entry) => entry.seq),
-            retained: state.stagedOps.map((entry) => entry.seq),
-            generation: state.managementActivityGeneration,
+        settleFailedManagementAttempt(state, logger, {
+            stage: "prepare",
             error,
+            attempted: ops.map((entry) => entry.seq),
         })
-
         throw error
     }
+}
+
+/**
+ * §4.7 obligation 3, single-homed — *"routes through the shared `stayOpenManagementPhase`
+ * transition rather than hand-coding a subset"*.
+ *
+ * The obligation names five acts, and the word that matters is SUBSET: it is not enough
+ * that each failure site does something reasonable, because a site that does four of the
+ * five leaves the phase machinery in a state no caller can reason about. That is what had
+ * happened — `prepareStagedQueue`'s catch performed all five while `execute.ts`'s outer
+ * catch performed two, so a throw from `resolveAuthoredKey`, `bindPreparedQueue`, the
+ * projection or (since G-02) `validateCompressionGraph` left `cooldownPending`,
+ * `lastExitTier`, `stepsSinceManagement` and the turn boundary unreset. The phase could
+ * then close on Tier 2 or Tier 3 with the queue still staged, and a queue discarded at
+ * phase close is discarded whole.
+ *
+ * Making it a function rather than a rule to follow is the fix: a subset is no longer
+ * expressible at a call site. The failing STAGE travels as a field, matching
+ * `COMMIT_BOUNDARY_UNRESOLVED`'s `path` idiom, so the log signature stays single-homed and
+ * greppable across every caller.
+ *
+ * Idempotent by construction — every act is an assignment to a fixed value — so a site
+ * that settles after `prepareStagedQueue` already settled costs nothing and needs no
+ * did-I-already guard.
+ */
+export function settleFailedManagementAttempt(
+    state: SessionState,
+    logger: Logger,
+    detail: {
+        stage: "prepare" | "commit" | "overflow-commit"
+        error: unknown
+        attempted?: readonly number[]
+    },
+): void {
+    // No partial effects exist to settle at any of these sites — the queue is applied by
+    // `installStagedQueue`, which is no-throw by construction — so there is nothing to
+    // fold, drop or retain, only the stay-open/retry state the phase machinery consumes.
+    state.lastManagementSucceeded = false
+    state.turnHasUnresolvedManagementRetry = true
+    stayOpenManagementPhase(state)
+    markPersistPending(state, "staged-queue-application-failed")
+
+    logger.error("Queue execution failed — nothing applied, queue retained whole", {
+        stage: detail.stage,
+        attempted: detail.attempted ?? state.stagedOps.map((entry) => entry.seq),
+        retained: state.stagedOps.map((entry) => entry.seq),
+        generation: state.managementActivityGeneration,
+        error: detail.error,
+    })
 }
 
 /**

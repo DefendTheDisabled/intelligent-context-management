@@ -37,6 +37,7 @@ import {
     installStagedQueue,
     logQueueExecuted,
     prepareStagedQueue,
+    settleFailedManagementAttempt,
     type ApplyStagedQueueResult,
 } from "./state/staged-queue"
 import { bindPreparedQueue, COMMIT_BOUNDARY_UNRESOLVED, resolveRequestTailBoundary } from "./state/bind"
@@ -320,17 +321,44 @@ export function applyQueueOnOverflowPreflight(
     // an `await` would open a mid-transform mutation window on every provider request's
     // critical path. Bind is pure and synchronous, so it takes §6.1 step (12)'s LOCAL-SWAP
     // branch; `candidateState` and persist-before-install remain the explicit path's alone.
-    const prepared = prepareStagedQueue(state, messages, logger)
-    const bound = bindPreparedQueue({
-        state,
-        messages,
-        prepared,
-        currency: resolveQueueCurrencyIdentity(state, config, messages),
-        commitBoundary,
-        countSummaryTokens: countTokens,
-        logger,
-    })
-    const applied = installStagedQueue(state, prepared, bound)
+    // RULING 2 — this whole region runs inside the message-transform hook, which has NO
+    // top-level try/catch (`createChatMessageTransformHandler`). An escaping throw is
+    // therefore not a failed operation but a failed PROVIDER REQUEST, and because overflow
+    // re-triggers on every step it fails again identically: a hard session lock rather than
+    // a recoverable error, on a state the agent has no way to act on.
+    //
+    // Overflow already owns a correct answer to "the queue cannot be applied" — withhold
+    // instead, which is its native, always transport-safe recovery and exactly what the
+    // CB-4-unresolvable and persistence-unhealthy branches above do. Returning null routes
+    // this failure into that same fallback with the queue retained whole, so a later
+    // explicit execute can still bind it with exact records.
+    //
+    // `installStagedQueue` is no-throw by construction, so reaching the catch means nothing
+    // was installed and "retained whole" is a fact rather than a hope.
+    let applied: ApplyStagedQueueResult
+    try {
+        const prepared = prepareStagedQueue(state, messages, logger)
+        const bound = bindPreparedQueue({
+            state,
+            messages,
+            prepared,
+            currency: resolveQueueCurrencyIdentity(state, config, messages),
+            commitBoundary,
+            countSummaryTokens: countTokens,
+            logger,
+        })
+        applied = installStagedQueue(state, prepared, bound)
+    } catch (error) {
+        // `prepareStagedQueue` settles its own throws before rethrowing; settling again is
+        // free (every act is an assignment to a fixed value) and is what keeps every other
+        // source — bind, the CJ-4 validator, currency resolution — from being a subset.
+        settleFailedManagementAttempt(state, logger, { stage: "overflow-commit", error })
+        logger.warn("Overflow queue auto-apply failed — withholding instead; queue retained", {
+            opCount: state.stagedOps.length,
+            error,
+        })
+        return null
+    }
     logQueueExecuted(logger, applied)
     const baseTokens = state.contextAwareness.lastTokenCount
     if (baseTokens !== null) {

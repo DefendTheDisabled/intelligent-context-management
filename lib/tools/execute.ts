@@ -7,6 +7,7 @@ import {
     logQueueExecuted,
     prepareStagedQueue,
     resolveAuthoredKey,
+    settleFailedManagementAttempt,
 } from "../state/staged-queue"
 import type { BoundCommit } from "../state/bind"
 import { bindPreparedQueue, COMMIT_BOUNDARY_UNRESOLVED, toolCallBoundaryFromKey } from "../state/bind"
@@ -82,60 +83,85 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     prepare: () => {
                         const now = Date.now()
                         const prepared = prepareStagedQueue(state, messages, logger)
-                        // CB-3 — the explicit execute-management commit boundary. The
-                        // authored key IS the resolved unique part: `resolveAuthoredKey`
-                        // scans within `toolCtx.messageID` and fails closed on 0/≥2
-                        // candidates, which is CB-3's rule verbatim. Deriving the boundary
-                        // from it keeps ONE resolver, so the commit and the authored
-                        // position can never disagree about which part authored this batch.
-                        const authoredKey = resolveAuthoredKey(
-                            messages,
-                            toolCtx.messageID,
-                            "execute-management",
-                        )
-                        if (!authoredKey) {
-                            // DEVIATION, deliberate and bounded. §14 reads the 0/≥2 case as
-                            // failing the whole execute; this degrades instead — apply the
-                            // queue, commit NO journal records. Rationale: the fail-closed
-                            // that matters is on the BOUNDARY, and fabricating one would be
-                            // the real defect (CB-2 makes it what every revision in a commit
-                            // shares, so an invented boundary yields revisions no survival
-                            // check could ever evaluate). Applying without records is a
-                            // graceful degradation — those blocks become legacy-grade
-                            // through `composeCompressionJournal`'s bridge and are simply
-                            // not exact-undoable — whereas refusing the agent's execute
-                            // outright is an agent-facing behavioural change this sub-wave
-                            // does not own. Recorded for a later increment to close with a
-                            // dedicated test.
-                            logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
-                                path: "execute-management",
-                                reason: "no unique execute-management part in the authoring message (CB-3)",
-                                messageId: toolCtx.messageID,
-                            })
-                        }
-                        const bound = authoredKey
-                            ? bindPreparedQueue({
-                                  state,
-                                  messages,
-                                  prepared,
-                                  currency: resolveQueueCurrencyIdentity(state, config, messages),
-                                  commitBoundary: toolCallBoundaryFromKey(authoredKey),
-                                  countSummaryTokens: countTokens,
-                                  logger,
-                              })
-                            : null
-                        return {
-                            now,
-                            prepared,
-                            bound,
-                            projected: projectPostInstallState(
-                                state,
+                        // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
+                        // it propagates. The sources are `resolveAuthoredKey`,
+                        // `bindPreparedQueue` (including `UnboundDraftError` and, since
+                        // G-02, a much wider set of `CompressionGraphError`s) and
+                        // `projectPostInstallState`. All three sit AFTER
+                        // `prepareStagedQueue`'s own try block, so they previously reached
+                        // only the outer catch — which settled two of the obligation's five
+                        // acts and left the phase able to close over a still-staged queue.
+                        //
+                        // Scoped to `prepare` rather than raised to the outer catch on
+                        // purpose: the outer catch also spans `sendExecuteNotification`,
+                        // which runs AFTER a successful install, and settling a failed
+                        // attempt there would contradict the install that just succeeded.
+                        try {
+                            // CB-3 — the explicit execute-management commit boundary. The
+                            // authored key IS the resolved unique part: `resolveAuthoredKey`
+                            // scans within `toolCtx.messageID` and fails closed on 0/≥2
+                            // candidates, which is CB-3's rule verbatim. Deriving the boundary
+                            // from it keeps ONE resolver, so the commit and the authored
+                            // position can never disagree about which part authored this batch.
+                            const authoredKey = resolveAuthoredKey(
+                                messages,
+                                toolCtx.messageID,
+                                "execute-management",
+                            )
+                            if (!authoredKey) {
+                                // DEVIATION, deliberate and bounded. §14 reads the 0/≥2 case as
+                                // failing the whole execute; this degrades instead — apply the
+                                // queue, commit NO journal records. Rationale: the fail-closed
+                                // that matters is on the BOUNDARY, and fabricating one would be
+                                // the real defect (CB-2 makes it what every revision in a commit
+                                // shares, so an invented boundary yields revisions no survival
+                                // check could ever evaluate). Applying without records is a
+                                // graceful degradation — those blocks become legacy-grade
+                                // through `composeCompressionJournal`'s bridge and are simply
+                                // not exact-undoable — whereas refusing the agent's execute
+                                // outright is an agent-facing behavioural change this sub-wave
+                                // does not own. Recorded for a later increment to close with a
+                                // dedicated test.
+                                logger.warn(COMMIT_BOUNDARY_UNRESOLVED, {
+                                    path: "execute-management",
+                                    reason: "no unique execute-management part in the authoring message (CB-3)",
+                                    messageId: toolCtx.messageID,
+                                })
+                            }
+                            const bound = authoredKey
+                                ? bindPreparedQueue({
+                                      state,
+                                      messages,
+                                      prepared,
+                                      currency: resolveQueueCurrencyIdentity(
+                                          state,
+                                          config,
+                                          messages,
+                                      ),
+                                      commitBoundary: toolCallBoundaryFromKey(authoredKey),
+                                      countSummaryTokens: countTokens,
+                                      logger,
+                                  })
+                                : null
+                            return {
+                                now,
                                 prepared,
                                 bound,
-                                now,
-                                config,
-                                messages,
-                            ),
+                                projected: projectPostInstallState(
+                                    state,
+                                    prepared,
+                                    bound,
+                                    now,
+                                    config,
+                                    messages,
+                                ),
+                            }
+                        } catch (error) {
+                            settleFailedManagementAttempt(state, logger, {
+                                stage: "commit",
+                                error,
+                            })
+                            throw error
                         }
                     },
                     persist: async ({ projected }) => {
