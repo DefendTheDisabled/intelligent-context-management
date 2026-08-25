@@ -17,6 +17,14 @@ import {
     formatQueuedCompressSubsumptionNotes,
     formatSupersessionNotes,
 } from "./queue-result"
+import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
+import {
+    authorityReject,
+    identityReject,
+    matrixReject,
+    protectedFileReject,
+    userMessageReject,
+} from "./manage-rejects"
 
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
@@ -76,8 +84,24 @@ export async function executePruneOperation(
     const manageableIdMap = state.manageableIdMap
 
     const validCallIds: string[] = []
-    const skippedIds: string[] = []
+    // §4.15.6: reasons "accumulated per target rather than one batch verdict". The former
+    // `skippedIds: string[]` could only ever produce a batch verdict, because by the time the
+    // list was read every cause had been discarded — the loop below knew exactly which guard
+    // fired and then threw that away. Carrying the reason with the ref is the whole change;
+    // the batch remains a batch of EXECUTION, never of verdicts.
+    const skipped: Array<{ ref: string; message: string }> = []
     const refsByCallID = new Map<string, string>()
+
+    // §2.11/§2.13 — one materialization for the whole call (AM-7). Prune consulted neither
+    // form nor status before this: it staged any ref that survived the authority guards, so a
+    // nonterminal part, an absent occurrence, or an already-minimal one all queued silently.
+    const activeView = buildManagementActiveView(
+        state,
+        messages,
+        validRefs
+            .map((ref) => manageableIdMap.get(ref))
+            .filter((callId): callId is string => typeof callId === "string"),
+    )
 
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of validRefs) {
@@ -87,7 +111,7 @@ export async function executePruneOperation(
             logger.debug(
                 `Rejecting ${toolName.toLowerCase()} request - compound ref not in map: ${ref}`,
             )
-            skippedIds.push(ref)
+            skipped.push({ ref, message: identityReject(ref) })
             continue
         }
 
@@ -100,7 +124,7 @@ export async function executePruneOperation(
                 ref,
                 callId,
             })
-            skippedIds.push(ref)
+            skipped.push({ ref, message: identityReject(ref) })
             continue
         }
 
@@ -117,7 +141,7 @@ export async function executePruneOperation(
                 callId,
                 tool: metadata.tool,
             })
-            skippedIds.push(ref)
+            skipped.push({ ref, message: authorityReject(ref) })
             continue
         }
 
@@ -129,7 +153,7 @@ export async function executePruneOperation(
                 tool: metadata.tool,
                 filePaths,
             })
-            skippedIds.push(ref)
+            skipped.push({ ref, message: protectedFileReject(ref) })
             continue
         }
 
@@ -146,9 +170,24 @@ export async function executePruneOperation(
                     callId,
                     tool: metadata.tool,
                 })
-                skippedIds.push(ref)
+                skipped.push({ ref, message: userMessageReject(ref) })
                 continue
             }
+        }
+
+        // §2.11 gate. `idempotent` is reported here rather than staged: queueing a prune of
+        // an occurrence already in its minimal form would spend the agent's execution on a
+        // no-op and report a planned reduction it cannot deliver.
+        const active = activeOutputFor(activeView, callId)
+        const rejection = matrixReject(ref, active, "prune")
+        if (rejection !== null) {
+            logger.debug("Rejecting request - matrix verdict", {
+                ref,
+                callId,
+                variant: active.kind,
+            })
+            skipped.push({ ref, message: rejection })
+            continue
         }
 
         validCallIds.push(callId)
@@ -158,9 +197,14 @@ export async function executePruneOperation(
     }
 
     if (validCallIds.length === 0) {
+        // Header borrowed from extract-distill's existing all-failed line with the tool name
+        // swapped — the same restore-the-sibling move §4.15.6 uses for `hard-guarded`, rather
+        // than a second shape for one situation. The per-ref reasons follow it verbatim.
         const errorMsg =
-            skippedIds.length > 0
-                ? `Invalid refs provided: [${skippedIds.join(", ")}]. Only use compound refs from the <manageable-outputs> list.`
+            skipped.length > 0
+                ? [`${toolName} failed for all targets:`, ...skipped.map((s) => `Failed: ${s.message}`)].join(
+                      "\n",
+                  )
                 : `No valid IDs provided to ${toolName.toLowerCase()}.`
         throw new Error(errorMsg)
     }
@@ -237,10 +281,12 @@ export async function executePruneOperation(
             "prune",
         ),
     ]
-    if (skippedIds.length > 0) {
-        resultLines.push(
-            `Note: ${skippedIds.length} IDs were skipped (invalid, protected, or missing metadata): ${skippedIds.join(", ")}`,
-        )
+    // The partial half of the same change. The former note named a count and then a bare ref
+    // list under a guessed disjunction — "(invalid, protected, or missing metadata)" — the
+    // exact hedge §4.15.6 rejects in `hard-guarded`: at the moment it was written the loop had
+    // already resolved which cause fired for each ref, and the note discarded that to guess.
+    for (const s of skipped) {
+        resultLines.push(`Skipped: ${s.message}`)
     }
 
     const result = resultLines.join("\n")

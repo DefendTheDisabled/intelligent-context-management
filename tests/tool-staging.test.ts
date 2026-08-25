@@ -320,8 +320,25 @@ describe("prune tool staging", () => {
         const config = makeConfig()
         const messages = [userMessage(), assistantMessage([toolPart("call-task", "task")])]
 
-        await assert.rejects(() => runPrune(state, messages, config, "missing-ref"), /Invalid refs/)
-        await assert.rejects(() => runPrune(state, messages, config, "msg0001-task01"), /Invalid refs/)
+        // Each ref now rejects for ITS OWN cause. The former matcher was `/Invalid refs/` on
+        // both calls — the batch verdict §4.15.6 removes — so it could not tell an
+        // unresolvable ref from a protected one and would have passed unchanged had the tool
+        // confused them. Asserting the two distinct causes is what makes this discriminating
+        // rather than a bare "did it refuse".
+        await assert.rejects(
+            () => runPrune(state, messages, config, "missing-ref"),
+            (e: Error) =>
+                e.message.includes(
+                    "missing-ref: no matching tool output — check the compound ref against <manageable-outputs>.",
+                ),
+        )
+        await assert.rejects(
+            () => runPrune(state, messages, config, "msg0001-task01"),
+            (e: Error) =>
+                e.message.includes(
+                    "msg0001-task01: protected — run `icm-cmd promote msg0001-task01` first.",
+                ),
+        )
         await assert.rejects(
             () =>
                 executePruneOperation(

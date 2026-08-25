@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 
 import { createSessionState } from "../lib/state/state.js"
 import { createDistillTool } from "../lib/tools/distill.js"
+import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import type { CommitBoundary, ToolRevision } from "../lib/state/types.js"
 
 /**
@@ -30,29 +31,38 @@ const noopLogger: any = {
     },
 }
 
+/**
+ * `tools` is merged AFTER the general spread deliberately. The shape this harness was
+ * modelled on ends with `...overrides`, which silently replaces the whole merged `tools`
+ * object whenever a caller overrides any part of it — so `config.tools.distill` becomes
+ * undefined and the prune notification throws. That never fired there because its
+ * `tools`-overriding cases all reject before reaching the notification; a case that
+ * overrides `tools` AND succeeds is what exposes it.
+ */
 function makeConfig(overrides: any = {}): any {
+    const { tools: toolOverrides, contextAwareness: ctxOverrides, ...rest } = overrides
     return {
         manageNotification: "none",
         manageNotificationType: "chat",
         protectedFilePatterns: [],
         protectedUserMessages: true,
         compactionAuto: false,
+        stepProtection: { enabled: false, steps: 4 },
+        commands: { enabled: true, protectedTools: [] },
+        ...rest,
         contextAwareness: {
             enabled: true,
             hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
-            ...overrides.contextAwareness,
+            ...ctxOverrides,
         },
         tools: {
             settings: { protectedTools: [] },
             distill: { permission: "allow", showDistillation: false },
             compress: { permission: "ask", showCompression: false, protectedTools: [] },
             prune: { permission: "allow" },
-            ...overrides.tools,
+            ...toolOverrides,
         },
-        stepProtection: { enabled: false, steps: 4 },
-        commands: { enabled: true, protectedTools: [] },
-        ...overrides,
     }
 }
 
@@ -136,6 +146,38 @@ async function distill(state: any, messages: any[], config = makeConfig()): Prom
         { targets: [{ id: REF, distillation: "short core" }] },
         { sessionID: null as any, messageID: "" },
     )) as string
+}
+
+/**
+ * Prune reports an all-target refusal by throwing, where extract-distill returns a failure
+ * string. Both channels are read the same way here so one table can cover either tool: the
+ * thrown message IS the per-ref report.
+ */
+async function prune(state: any, messages: any[], config = makeConfig()): Promise<string> {
+    const client: any = {
+        session: {
+            messages: async () => ({ data: messages }),
+            prompt: async () => {},
+        },
+        tui: { showToast: async () => {} },
+    }
+    try {
+        return await executePruneOperation(
+            {
+                client,
+                config,
+                workingDirectory: "",
+                logger: noopLogger,
+                getState: () => state,
+            } as any,
+            { sessionID: null as any, messageID: "" },
+            [REF],
+            "noise",
+            "Prune",
+        )
+    } catch (e) {
+        return (e as Error).message
+    }
 }
 
 describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
@@ -304,5 +346,210 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         const pending = await distill(makeState(), conversation(toolPart({ status: "pending" })))
         assert.ok(pending.includes("still pending"))
         assert.ok(!pending.includes("still running"))
+    })
+})
+
+describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
+    /**
+     * Prune is the structural half of item 34. It did not merely emit one string for many
+     * causes like distill — it emitted ONE VERDICT FOR THE WHOLE CALL,
+     * `Invalid refs provided: [a, b, c]`, plus a partial-skip note that guessed at the cause
+     * ("invalid, protected, or missing metadata") after the loop had already resolved it.
+     * And it consulted neither form nor status: a nonterminal part, an absent occurrence, or
+     * one already in its minimal form all queued silently as if prunable.
+     */
+    const cases: Array<{ cause: string; run: () => Promise<string>; expect: string }> = [
+        {
+            cause: "identity — ref resolves to no callID",
+            run: () => prune(makeState({ mapped: false }), conversation(toolPart({}))),
+            expect: `${REF}: no matching tool output — check the compound ref against <manageable-outputs>.`,
+        },
+        {
+            cause: "authority — protected tool, not promoted",
+            run: () =>
+                prune(
+                    makeState({ tool: "task" }),
+                    conversation(toolPart({ tool: "task" })),
+                    makeConfig({ tools: { settings: { protectedTools: ["task"] } } }),
+                ),
+            expect: `${REF}: protected — run \`icm-cmd promote ${REF}\` first.`,
+        },
+        {
+            cause: "hard guard — protected file path",
+            run: () =>
+                prune(
+                    makeState(),
+                    conversation(toolPart({})),
+                    makeConfig({ protectedFilePatterns: ["**/target.txt"] }),
+                ),
+            expect: `${REF}: protected file path — not manageable.`,
+        },
+        {
+            cause: "hard guard — user message",
+            run: () => prune(makeState(), conversation(toolPart({}), "user")),
+            expect: `${REF}: user message — not manageable.`,
+        },
+        {
+            cause: "nonterminal — running",
+            run: () => prune(makeState(), conversation(toolPart({ status: "running" }))),
+            expect: `${REF}: still running — manage it once it has completed.`,
+        },
+        {
+            cause: "nonterminal — pending",
+            run: () => prune(makeState(), conversation(toolPart({ status: "pending" }))),
+            expect: `${REF}: still pending — manage it once it has completed.`,
+        },
+        {
+            cause: "bodyless — overflow-withheld",
+            run: () => {
+                const state = makeState()
+                state.overflowWithheldCallIds.add(CALL)
+                return prune(state, conversation(toolPart({})))
+            },
+            expect: `${REF}: no live body to prune (its output is in storage only).`,
+        },
+        {
+            cause: "stub-idempotent — already an ordinary prune stub",
+            run: () => {
+                const state = makeState()
+                revise(state, { kind: "prune" })
+                return prune(state, conversation(toolPart({})))
+            },
+            expect: `${REF}: already a stub — nothing to prune.`,
+        },
+        {
+            cause: "active-prune-idempotent — question inputs already scrubbed",
+            run: () => {
+                const state = makeState({ tool: "question" })
+                revise(state, { kind: "prune" })
+                return prune(state, conversation(toolPart({ tool: "question" })))
+            },
+            expect: `${REF}: already reduced to its minimal form — nothing further to prune.`,
+        },
+        {
+            cause: "legacy-opaque — migrated question keeps its distillation",
+            run: () => {
+                const state = makeState({ tool: "question" })
+                revise(state, {
+                    kind: "legacy-opaque",
+                    form: "question",
+                    text: "migrated",
+                    questionInput: "scrubbed",
+                })
+                return prune(state, conversation(toolPart({ tool: "question" })))
+            },
+            expect: `${REF}: a distilled question keeps its distillation — nothing further to prune.`,
+        },
+        {
+            cause: "legacy-opaque — migrated edit replacement",
+            run: () => {
+                const state = makeState({ tool: "edit" })
+                revise(state, { kind: "legacy-opaque", form: "edit", text: "migrated" })
+                return prune(state, conversation(toolPart({ tool: "edit" })))
+            },
+            expect: `${REF}: a migrated edit replacement keeps its text — nothing further to prune.`,
+        },
+    ]
+
+    for (const c of cases) {
+        it(`${c.cause}`, async () => {
+            const result = await c.run()
+            assert.ok(result.includes(c.expect), `expected the ${c.cause} template.\n  got: ${result}`)
+        })
+    }
+
+    it("POSITIVE CONTROL: a raw ordinary completed output is SUPPORTED, not rejected", async () => {
+        const result = await prune(makeState(), conversation(toolPart({})))
+        assert.ok(result.startsWith("Queued prune for 1 tool output(s):"), result)
+    })
+
+    it("POSITIVE CONTROL: prune still succeeds on every raw form the matrix supports", async () => {
+        // §2.11 row 6 makes prune supported on error, question and edit/write forms where
+        // extract-distill is not. Without this the table above could pass while prune had
+        // quietly become unable to reach the special forms at all.
+        for (const [tool, status] of [
+            ["read", "error"],
+            ["question", "completed"],
+            ["edit", "completed"],
+        ] as const) {
+            const result = await prune(
+                makeState({ tool }),
+                conversation(toolPart({ tool, status })),
+            )
+            assert.ok(
+                result.startsWith("Queued prune for 1 tool output(s):"),
+                `${tool}/${status}: ${result}`,
+            )
+        }
+    })
+
+    it("DISCRIMINATION: the batch verdict is gone — each ref carries its own cause", async () => {
+        const results = await Promise.all(cases.map((c) => c.run()))
+        for (const r of results) {
+            assert.ok(!r.includes("Invalid refs provided:"), `batch verdict survived: ${r}`)
+            // The partial-skip note's guessed disjunction, which stood in for the cause the
+            // loop had already resolved.
+            assert.ok(!r.includes("invalid, protected, or missing metadata"), r)
+            assert.ok(!r.includes("hard-guarded"), r)
+        }
+        // Every cause in this table emits its own string — no two collapse. §4.15.6 does
+        // give ONE active-prune-idempotent template covering the non-stub minimal forms
+        // (question scrub, error scrub, part-removed), so a future fixture adding a second
+        // of those is expected to tie and must lower this count deliberately rather than by
+        // weakening it to `<=`.
+        assert.equal(new Set(results).size, cases.length)
+    })
+
+    it("a mixed call reports each skipped ref by cause while the valid one still queues", async () => {
+        // The partial path, which is where a batch verdict did the most damage: the agent saw
+        // a count and a ref list, and had to guess which of three causes applied to which ref.
+        const state = makeState()
+        const other = "call-protected"
+        const otherRef = "msg0001-bbbbbb"
+        state.manageableIdMap.set(otherRef, other)
+        const messages = [
+            {
+                info: { id: "u1", sessionID: "ses_rejects", role: "user", time: { created: 100 } },
+                parts: [{ type: "text", text: "go" }],
+            },
+            {
+                info: {
+                    id: "a1",
+                    sessionID: "ses_rejects",
+                    role: "assistant",
+                    time: { created: 200 },
+                },
+                parts: [
+                    toolPart({}),
+                    toolPart({ callID: other, tool: "task", input: { description: "d" } }),
+                ],
+            },
+        ]
+        const client: any = {
+            session: { messages: async () => ({ data: messages }), prompt: async () => {} },
+            tui: { showToast: async () => {} },
+        }
+        const result = (await executePruneOperation(
+            {
+                client,
+                config: makeConfig({ tools: { settings: { protectedTools: ["task"] } } }),
+                workingDirectory: "",
+                logger: noopLogger,
+                getState: () => state,
+            } as any,
+            { sessionID: null as any, messageID: "" },
+            [REF, otherRef],
+            "noise",
+            "Prune",
+        )) as string
+
+        assert.ok(result.startsWith("Queued prune for 1 tool output(s):"), result)
+        assert.ok(
+            result.includes(
+                `Skipped: ${otherRef}: protected — run \`icm-cmd promote ${otherRef}\` first.`,
+            ),
+            result,
+        )
+        assert.ok(!result.includes("were skipped (invalid, protected, or missing metadata)"))
     })
 })
