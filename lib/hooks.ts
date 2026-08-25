@@ -17,7 +17,12 @@ import {
 import { logEnrolledContextAwarenessPolicy, normalizeDisabledAgentNames } from "./enrollment"
 import { syncToolCache } from "./state/tool-cache"
 import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
-import { projectOverflow, resolveQueueCurrencyIdentity } from "./messages/overflow-protection"
+import {
+    projectOverflow,
+    resolveOverflowCounter,
+    resolveQueueCurrencyIdentity,
+} from "./messages/overflow-protection"
+import { computeJournalReconciliation } from "./messages/journal-reconciliation"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import {
     computeReconciliation,
@@ -463,12 +468,22 @@ export function updateContextUsage(
     if (!enrolledPolicy) return
 
     // --- producer (PURE) ---------------------------------------------------
+    // PA-1's journal half is bound in here rather than performed inside the accounting
+    // producer: it needs the semantic request cutoff, which only that producer's reading
+    // scan can supply, while `sync.ts` deliberately imports no journal machinery. Both
+    // halves stay pure — this closure reads state and messages and writes nothing.
+    //
+    // The counter is resolved ONCE per step, outside the closure, so the growth charge and
+    // the overflow projection it adjusts are provably denominated in the same units (C-4).
+    const overflowCounter = resolveOverflowCounter(config, messages)
     const outcome = computeReconciliation({
         state,
         config,
         policy: enrolledPolicy,
         messages,
         isNewTurn,
+        journalReconciliation: (cutoff) =>
+            computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff }),
     })
 
     // §9.3/§9.4 bound effects are carried on BOTH branches — the conservative-unknown

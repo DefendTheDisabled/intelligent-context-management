@@ -1,0 +1,321 @@
+import type {
+    CommitBoundary,
+    ContextUsageTransition,
+    DerivedCompressionView,
+    RawMessageIndex,
+    SessionState,
+    ToolRevision,
+    WithParts,
+} from "../state/types"
+import type { OverflowTokenCounter } from "../token-utils"
+import {
+    buildRawMessageIndex,
+    commitSurvives,
+    getCanonicalBody,
+    MalformedJournalError,
+    materializeActiveOutput,
+    resolveTargetIdentity,
+    selectSurvivingRevision,
+} from "./active-representation"
+import {
+    composeCompressionJournal,
+    deriveCompressedParentCallIds,
+    legacyOmitFloor,
+    replayCompressionJournal,
+} from "../state/compress-journal"
+import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
+import { collectMessageContents } from "../token-utils"
+import { isMessageCompacted } from "../shared-utils"
+import { isIgnoredUserMessage } from "./utils"
+
+/**
+ * CP-038 §2.8 PA-1 — the JOURNAL half of the pre-accounting reconciliation.
+ *
+ * PA-1 requires the pre-accounting transition to run "the output-journal reconciliation
+ * **and the compress-journal survival-filtered replay (CJ-1)** against post-cleanup raw, so
+ * undo-driven compression-source restoration (context **growth**) is projected by this same
+ * transition (§9)". §9.4 then requires a conservative growth charge added to the projection
+ * base before the first post-cleanup projection, preferring overestimation.
+ *
+ * ## Why this lives here and not in `sync.ts`
+ *
+ * `computeReconciliation` is a pure hoist of the accounting arithmetic and deliberately
+ * imports no journal machinery. This module is the journal-side producer: the caller binds
+ * it into `ReconciliationInput`, and `computeReconciliation` invokes it once it knows the
+ * semantic request cutoff (which only the reading scan can supply). Purity is preserved on
+ * both sides — nothing here writes state either.
+ *
+ * ## PA-1's compression half, as implemented (class-1 implementation reading)
+ *
+ * PA-1's letter says the replay runs inside reconciliation. Taken literally that would
+ * RELOCATE the authoritative render replay, which `applyManagement` owns and which F-17's
+ * per-block unrenderable suppression now wraps. Moving it would drag rendering, anchor
+ * enforcement and suppression state into the accounting path for no accounting benefit.
+ *
+ * So reconciliation incorporates the replay's OUTCOME instead of its site: a pure,
+ * read-only survival pass over the same journal against current raw — no rendering, no
+ * `assertRenderable`, no suppression interaction, no mutation. The precedent is CJ-7's own
+ * speculative-flag pattern (`enforceRenderability`), where one predicate serves a
+ * certifying render and a non-certifying valuation. This is valuation.
+ *
+ * ## Currency (C-4 ruling)
+ *
+ * Every token in the returned charges is denominated in OVERFLOW's provider-accurate
+ * counter (`resolveOverflowTokenCounter` — o200k / claude2×factor / bytelen), NEVER the
+ * display estimator (`countTokens`/`estimateTokensBatch`). The charge exists solely to
+ * adjust `getProjectionBase`, and a projection compared against the model input limit must
+ * be denominated in the same units as everything else in that sum (§9.1, "active model's
+ * overflow counter"). Mixing the display estimator in would silently corrupt the one
+ * arithmetic ICM's transport safety rests on.
+ */
+
+/** Element of `ContextUsageTransition.selectedRevisionChanges`. */
+type SelectedRevisionChange = ContextUsageTransition["selectedRevisionChanges"][number]
+
+export interface JournalReconciliationResult {
+    /** PA-2's `selectedRevisionChanges` — every target whose ACTIVE revision differs from
+     *  the one the provider reading was denominated against. */
+    changes: SelectedRevisionChange[]
+    /**
+     * Positive body growth from output revisions the reading does NOT reflect. Self-clearing:
+     * once a newer reading exists the same revision classifies `included-in-reading` and the
+     * term returns to zero without anyone clearing it.
+     */
+    postReadingOutputGrowth: number
+    /**
+     * Positive growth from compression records whose commit no longer survives — the skip IS
+     * the undo (CJ-1), so whatever the record suppressed is live again. Charged by the caller
+     * only while the effective count is a CARRIED estimate; see `computeReconciliation`.
+     */
+    compressionUndoGrowth: number
+}
+
+const EMPTY_RESULT: JournalReconciliationResult = {
+    changes: [],
+    postReadingOutputGrowth: 0,
+    compressionUndoGrowth: 0,
+}
+
+const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
+
+/**
+ * Where a commit sits relative to the request that produced the reading.
+ *
+ * PA-3 pins the hard case: *"An `execute-management` commit in the same assistant message
+ * BEFORE that message's physical step-finish is semantically post-reading; classify by
+ * `semanticRequestCutoff`, not raw part index."* The reading's usage records the request
+ * that PRODUCED that message, which was assembled before any of its own tool calls ran — so
+ * every commit inside the reading message is post-reading regardless of part order, and
+ * message ordinal alone is the correct discriminator.
+ *
+ * A commit that cannot be located in current raw is `post-reading`, and that is a
+ * derivation rather than a default. Cleanup removes a contiguous branch, and the reading
+ * message is by construction still present; anything cleanup removed therefore lay AFTER
+ * the reading. The consequence is worth stating because it bounds what this function can
+ * see: a revision the reading genuinely reflected always survives, so `from` below is
+ * exactly what the reading saw.
+ */
+function classifyRelation(
+    commit: CommitBoundary,
+    ordinalById: ReadonlyMap<string, number>,
+    readingOrdinal: number,
+): SelectedRevisionChange["relation"] {
+    if (commit.kind === "legacy-unanchored") {
+        // A migrated baseline carries no position and predates every post-v4 commit, so it
+        // is part of whatever the reading saw.
+        return "included-in-reading"
+    }
+    const ordinal = ordinalById.get(commit.messageId)
+    if (ordinal === undefined) return "post-reading"
+    if (ordinal < readingOrdinal) return "included-in-reading"
+    if (ordinal === readingOrdinal) return "same-assistant-post-reading"
+    return "post-reading"
+}
+
+/** Visible body size for one occurrence under a given slice of its revision list. */
+function bodySize(
+    callID: string,
+    revisions: readonly ToolRevision[],
+    raw: RawMessageIndex,
+    compressionView: DerivedCompressionView,
+    withheldCallIds: ReadonlySet<string>,
+    compactedCallIds: ReadonlySet<string>,
+    counter: OverflowTokenCounter,
+): number {
+    const active = materializeActiveOutput({
+        identity: resolveTargetIdentity(raw, callID),
+        journal: revisions,
+        snapshot: {
+            raw,
+            compressionView,
+            withholdingView: { withheldCallIds, storageOnlyCallIds: EMPTY_CALL_IDS },
+            nativeCompactionView: { compactedCallIds },
+        },
+        fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
+    })
+    const body = getCanonicalBody(active)
+    return body === null ? 0 : counter.count(body)
+}
+
+export function computeJournalReconciliation(input: {
+    state: SessionState
+    messages: WithParts[]
+    /** §9.1/§8.3 overflow counter for the active model — see the currency note above. */
+    counter: OverflowTokenCounter
+    /** PA-2's `providerReading.semanticRequestCutoff`. */
+    cutoff: { messageId: string; partId: string }
+}): JournalReconciliationResult {
+    const { state, messages, counter, cutoff } = input
+
+    const callIDs = Object.keys(state.manage.revisions ?? {})
+    const journal = composeCompressionJournal(state)
+    // Nothing has ever been managed in this session: no revision can have changed and no
+    // record can have been undone. Skipping the raw index here keeps the ordinary
+    // never-managed session exactly as cheap as it was before this producer existed.
+    if (callIDs.length === 0 && journal.length === 0) return EMPTY_RESULT
+
+    const raw = buildRawMessageIndex(messages)
+    const survives = (commit: CommitBoundary): boolean =>
+        commitSurvives(commit, raw, computeOrderedPartIdsFingerprint)
+
+    // --- compression half: replay's OUTCOME, read-only -----------------------
+    const actual = replayCompressionJournal({
+        journal,
+        legacyCompressedMessageIds: legacyOmitFloor(state),
+        commitSurvives: survives,
+    })
+
+    let compressionUndoGrowth = 0
+    if (actual.skippedBlockIds.length > 0) {
+        // The counterfactual is the world the carried count was measured in: every record
+        // still standing. Diffing the two replays values exactly what the undo restored,
+        // and it is the whole discriminator — with no skips the two replays are identical,
+        // which is why the guard above is a correctness statement and not an optimization.
+        const counterfactual = replayCompressionJournal({
+            journal,
+            legacyCompressedMessageIds: legacyOmitFloor(state),
+            commitSurvives: () => true,
+        })
+
+        // Messages a surviving record would have suppressed and that are live again.
+        for (const messageId of counterfactual.omittedMessageIds) {
+            if (actual.omittedMessageIds.has(messageId)) continue
+            const msg = raw.messagesById.get(messageId) as WithParts | undefined
+            if (!msg) continue // absent from raw contributes nothing to the next request
+            if (isMessageCompacted(state, msg)) continue
+            if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
+            compressionUndoGrowth += counter.countBatch(collectMessageContents(msg))
+        }
+
+        // A predecessor block the skipped record had consumed renders again.
+        for (const [blockId, summary] of actual.activeBlocks) {
+            if (counterfactual.activeBlocks.has(blockId)) continue
+            compressionUndoGrowth += counter.count(summary.summary)
+        }
+
+        // No credit for the skipped record's own summary ceasing to render. §9.5's
+        // same-currency lower bound is the governing rule — charge all introduced content,
+        // credit only proven removal — and a one-block summary is small against the source
+        // it stood for, so the asymmetry costs little and can only over-project.
+    }
+
+    if (callIDs.length === 0) {
+        return { changes: [], postReadingOutputGrowth: 0, compressionUndoGrowth }
+    }
+
+    // --- output half: what the reading saw vs what is active now -------------
+    const ordinalById = new Map<string, number>()
+    for (let i = 0; i < raw.orderedMessageIds.length; i++) {
+        ordinalById.set(raw.orderedMessageIds[i], i)
+    }
+    const readingOrdinal = ordinalById.get(cutoff.messageId)
+    if (readingOrdinal === undefined) {
+        // The reading's own message is not in the array reconciliation was handed. Nothing
+        // can be classified against it, and inventing a position would manufacture
+        // relations. Compression growth stands on its own — it never consults the reading.
+        return { changes: [], postReadingOutputGrowth: 0, compressionUndoGrowth }
+    }
+
+    const compressionView: DerivedCompressionView = {
+        omittedMessageIds: actual.omittedMessageIds,
+        compressedParentCallIds: deriveCompressedParentCallIds(raw, actual.omittedMessageIds),
+        activeBlocks: actual.activeBlocks,
+    }
+    // Restricted to the valued targets: `materializeActiveOutput` consults this view only
+    // for the occurrence it is resolving, so a whole-session scan would buy nothing.
+    const compactedCallIds = new Set<string>()
+    for (const callID of callIDs) {
+        const located = raw.toolsByCallId.get(callID)
+        if (!located) continue
+        const parent = raw.messagesById.get(located.parentMessageId)
+        if (parent && isMessageCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
+    }
+
+    const changes: SelectedRevisionChange[] = []
+    let postReadingOutputGrowth = 0
+
+    for (const callID of callIDs) {
+        const revisions = state.manage.revisions[callID]
+        if (!revisions?.length) continue
+
+        // RJ-2 selection over the whole list — what the NEXT request will render.
+        const to = selectSurvivingRevision(revisions, raw, computeOrderedPartIdsFingerprint)
+
+        // What the reading was denominated against: the newest revision whose commit the
+        // reading's request already carried.
+        let fromIndex = -1
+        for (let i = revisions.length - 1; i >= 0; i--) {
+            if (classifyRelation(revisions[i].commit, ordinalById, readingOrdinal) === "included-in-reading") {
+                fromIndex = i
+                break
+            }
+        }
+        const from = fromIndex >= 0 ? revisions[fromIndex] : null
+        if (from === to) continue // reading and next request agree — no change to report
+
+        const relation = to
+            ? classifyRelation(to.commit, ordinalById, readingOrdinal)
+            : "post-reading"
+        changes.push({
+            callID,
+            from: from ? from.representation : null,
+            to: to ? to.representation : null,
+            relation,
+        })
+
+        try {
+            const before = bodySize(
+                callID,
+                fromIndex >= 0 ? revisions.slice(0, fromIndex + 1) : [],
+                raw,
+                compressionView,
+                state.overflowWithheldCallIds,
+                compactedCallIds,
+                counter,
+            )
+            const after = bodySize(
+                callID,
+                revisions,
+                raw,
+                compressionView,
+                state.overflowWithheldCallIds,
+                compactedCallIds,
+                counter,
+            )
+            // §9.4 "prefer overestimation": charge growth, never credit shrinkage. A
+            // post-reading prune shrinks the view, and crediting it here would let an
+            // estimate lower the projection base on the strength of an operation the next
+            // request has not yet been measured with — §9.5's zero-credit rule.
+            postReadingOutputGrowth += Math.max(0, after - before)
+        } catch (error) {
+            // A `MalformedJournalError` means persisted state is corrupt, and §2.9's
+            // fail-closed belongs to the authoritative renderer a few lines later in the
+            // same transform — which throws with the diagnostic the operator needs. A
+            // valuation pass must not pre-empt it with an accounting-shaped failure, so
+            // this target contributes no charge and the change stays reported.
+            if (!(error instanceof MalformedJournalError)) throw error
+        }
+    }
+
+    return { changes, postReadingOutputGrowth, compressionUndoGrowth }
+}

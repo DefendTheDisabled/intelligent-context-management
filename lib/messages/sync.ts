@@ -9,6 +9,7 @@ import type {
 } from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
+import type { JournalReconciliationResult } from "./journal-reconciliation"
 import { getDisplayCeiling } from "../shared-utils"
 import { getAssistantReasoningTokens, hasTokenizedAssistantUsage } from "../token-utils"
 import {
@@ -86,6 +87,22 @@ export interface ReconciliationInput {
     policy: EnrolledContextAwarenessPolicy
     messages: WithParts[]
     isNewTurn: boolean
+    /**
+     * PA-1's journal half, supplied by the caller as a bound producer rather than performed
+     * here (`lib/messages/journal-reconciliation.ts`). Two constraints meet at this seam:
+     * the classification needs the semantic request cutoff, which only the reading scan
+     * below can supply, so it cannot be precomputed; and this module stays free of journal
+     * machinery, so it cannot compute it. A callback satisfies both — the only import it
+     * costs is the result TYPE, which erases at runtime.
+     *
+     * Optional because every accounting fixture that predates the journal builds a valid
+     * input without one; absent, the transition reports no revision change and no growth,
+     * which is the correct answer for a session with neither journal.
+     */
+    journalReconciliation?: (cutoff: {
+        messageId: string
+        partId: string
+    }) => JournalReconciliationResult
 }
 
 /**
@@ -199,7 +216,7 @@ function findLastPartId(msg: WithParts): string | null {
  * pure and are reused verbatim rather than re-derived.
  */
 export function computeReconciliation(input: ReconciliationInput): ReconciliationOutcome {
-    const { state, config, policy, messages, isNewTurn } = input
+    const { state, config, policy, messages, isNewTurn, journalReconciliation } = input
 
     // --- provider reading -------------------------------------------------
     // Backward scan for the last assistant with a genuine tokenized reading (§2.6):
@@ -538,6 +555,47 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
 
     // --- assemble ----------------------------------------------------------
     const stepFinishPartId = findStepFinishPartId(selected)
+    // PA-3 classifies a same-assistant `execute-management` commit that lands BEFORE the
+    // physical step-finish as semantically post-reading. The cutoff is that step-finish;
+    // with none present the message's last part bounds it.
+    const semanticRequestCutoff = {
+        messageId: assistantInfo.id,
+        partId: stepFinishPartId ?? findLastPartId(selected) ?? "",
+    }
+
+    // --- PA-1 journal half (§9.4 conservative growth charge) ----------------
+    const journal = journalReconciliation?.(semanticRequestCutoff) ?? {
+        changes: [],
+        postReadingOutputGrowth: 0,
+        compressionUndoGrowth: 0,
+    }
+    // The compression term is charged ONLY while the effective count is a CARRIED estimate,
+    // and the scoping is the whole reason the charge is safe to add unconditionally per
+    // step. Cleanup removes a contiguous branch, so whenever a compression record's commit
+    // is gone every surviving MEASURED reading necessarily predates that compression and is
+    // therefore already large enough — charging on top of it would over-project permanently,
+    // for the rest of the session, since a dead commit never revives.
+    //
+    // The genuinely dangerous case is the other one, and it is why §9.4 exists: the sticky
+    // post-management baseline HOLDs a count measured when the block was still standing, and
+    // after the undo `estimatePostAnchorGrowth` finds nothing post-anchor to add because the
+    // anchor itself is gone. That is the stale-low base an overflow projection must not
+    // reuse. `provenance === "derived"` is exactly that state, and it self-clears the moment
+    // a genuine strictly-post-anchor reading is adopted (R1 RELEASE).
+    //
+    // The output term needs no such scoping: `relation` already carries it, and a revision
+    // becomes `included-in-reading` as soon as a newer reading exists.
+    //
+    // ACCEPTED OVERLAP, stated rather than hidden: on the held path the report-only
+    // post-anchor growth term and this charge can both cover the same content. §9.4 says
+    // "prefer overestimation", so the overlap is resolved in favour of over-projecting. The
+    // field-test rider on this change measures it (projection vs actual after an undo).
+    const growthCharge = Math.max(
+        0,
+        journal.postReadingOutputGrowth +
+            (provenance === "derived" ? journal.compressionUndoGrowth : 0),
+    )
+
     const transition: ContextUsageTransition = {
         providerReading: {
             identity: {
@@ -558,20 +616,13 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             },
             provider: assistantInfo.providerID ?? "",
             model: assistantInfo.modelID ?? "",
-            // PA-3 classifies a same-assistant `execute-management` commit that lands
-            // BEFORE the physical step-finish as semantically post-reading. The cutoff is
-            // that step-finish; with none present the message's last part bounds it.
-            semanticRequestCutoff: {
-                messageId: assistantInfo.id,
-                partId: stepFinishPartId ?? findLastPartId(selected) ?? "",
-            },
+            semanticRequestCutoff,
         },
         readingUsable: true,
-        // No revision journal exists on SessionState yet — the output-revision journal and
-        // its bind-time writer are 1d's surface (§4.7 / §6.1). Until then no reconciled
-        // revision change can arise, so this is empty by construction rather than by
-        // omission, and §9.4's growthCharge below is 0 for the same reason.
-        selectedRevisionChanges: [],
+        // Every target whose ACTIVE revision differs from the one this reading was
+        // denominated against, classified by `relation` (PA-2). Produced journal-side and
+        // bound through `ReconciliationInput`.
+        selectedRevisionChanges: journal.changes,
         ordinary: {
             // Names the counting instrument the effective count is denominated in, so a
             // later `affectedViewDelta` cannot be summed across currencies (PA-3).
@@ -582,9 +633,9 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         overflow: {
             // A usable reading exists, so overflow projects from it (§9.3).
             fullProjectionRequired: false,
-            // §9.4 conservative growth charge — nonzero only for a larger-predecessor
-            // selection, which requires the revision journal 1d introduces.
-            growthCharge: 0,
+            // §9.4 conservative growth charge, computed above. A base adjustment only —
+            // never an eighth summed projection component (see `getProjectionBase`).
+            growthCharge,
         },
         resultingContextAwareness: {
             // One discriminated datum, not three loose fields (CP-046): the applier hands

@@ -232,6 +232,30 @@ export function extractToolContent(part: any): string[] {
     return contents
 }
 
+/**
+ * The countable text a message contributes to a request: text and reasoning part bodies,
+ * plus each tool part's input/output via `extractToolContent`.
+ *
+ * Extracted so the two callers that value whole messages cannot drift apart on WHAT counts
+ * while legitimately differing on HOW it is counted: `estimatePostAnchorGrowth` sums this
+ * with the display estimator, and CP-038 §9.4's conservative growth charge sums it with the
+ * provider-accurate overflow counter. Message-level filters (compacted, ICM-synthetic) stay
+ * at each call site, because which messages are in scope is the caller's question.
+ */
+export function collectMessageContents(msg: WithParts): string[] {
+    const contents: string[] = []
+    const parts = Array.isArray(msg.parts) ? msg.parts : []
+    for (const part of parts) {
+        const p = part as any
+        if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
+            contents.push(p.text)
+        } else if (p.type === "tool") {
+            contents.push(...extractToolContent(p))
+        }
+    }
+    return contents
+}
+
 export function countToolTokens(part: any): number {
     const contents = extractToolContent(part)
     return estimateTokensBatch(contents)

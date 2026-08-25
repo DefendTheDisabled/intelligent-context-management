@@ -134,9 +134,12 @@ const getOverflowConfig = (config: PluginConfig) =>
  * first projection" — a base adjustment, not a new term. Charge is clamped at >= 0 so the
  * rule can only ever overestimate, which is what §9.4 asks for.
  *
- * The charge is nonzero only for a larger-predecessor selection (a compression undo GROWS
- * context), which requires the output-revision journal that 1d introduces. Until then this
- * is arithmetically inert and the base is exactly `lastTokenCount`.
+ * The charge is nonzero only for a larger-predecessor selection — post-reading output-body
+ * growth, or a compression record whose commit no longer survives, since a compression undo
+ * GROWS context. It is produced by `computeJournalReconciliation` and denominated in this
+ * module's own overflow counter (C-4), so it is summable with the projection it adjusts.
+ * With neither journal carrying a change the term is zero and the base is exactly
+ * `lastTokenCount`.
  */
 function getProjectionBase(state: SessionState): number | null {
     const base = state.contextAwareness.lastTokenCount
@@ -151,8 +154,15 @@ function getProjectionBase(state: SessionState): number | null {
  * anthropicTokenFactor. Deterministic from (model, factor): the two overflow entries resolve the
  * identical counter, so threading it is for single-resolution/auditability (and the log `kind`),
  * not correctness.
+ *
+ * Exported for §9.4's growth charge (C-4): that charge adjusts `getProjectionBase`, so it must
+ * be denominated in THIS counter and not the display estimator. Determinism is what makes a
+ * third resolution site safe; a second definition would not be.
  */
-function resolveOverflowCounter(config: PluginConfig, messages: WithParts[]): OverflowTokenCounter {
+export function resolveOverflowCounter(
+    config: PluginConfig,
+    messages: WithParts[],
+): OverflowTokenCounter {
     const model = (getLastUserMessage(messages)?.info as any)?.model
     return resolveOverflowTokenCounter({
         providerId: model?.providerID,

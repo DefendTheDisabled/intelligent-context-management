@@ -851,14 +851,31 @@ export function deriveCompressionView(
     const { activeBlocks, omittedMessageIds } = replayCompressionJournal(input)
     if (input.enforceRenderability !== false) assertRenderable(activeBlocks, input.raw)
 
-    // A call whose parent message is omitted is bodyless-by-compression (AM-5's
-    // `compressed-parent`), derived rather than separately tracked.
+    return {
+        omittedMessageIds,
+        compressedParentCallIds: deriveCompressedParentCallIds(input.raw, omittedMessageIds),
+        activeBlocks,
+    }
+}
+
+/**
+ * A call whose parent message is omitted is bodyless-by-compression (AM-5's
+ * `compressed-parent`), derived rather than separately tracked.
+ *
+ * Exported because §9.4's growth valuation needs the same mapping over a replay it ran
+ * itself (it needs `skippedBlockIds`, which the derived view does not carry). One
+ * definition, so a valuation and a render can never disagree about which occurrences a
+ * compression has made bodyless.
+ */
+export function deriveCompressedParentCallIds(
+    raw: RawMessageIndex,
+    omittedMessageIds: ReadonlySet<string>,
+): Set<string> {
     const compressedParentCallIds = new Set<string>()
-    for (const [callID, located] of input.raw.toolsByCallId) {
+    for (const [callID, located] of raw.toolsByCallId) {
         if (omittedMessageIds.has(located.parentMessageId)) compressedParentCallIds.add(callID)
     }
-
-    return { omittedMessageIds, compressedParentCallIds, activeBlocks }
+    return compressedParentCallIds
 }
 
 // --- Whole-parent compress disposition (§2.11's parent column) ---------------

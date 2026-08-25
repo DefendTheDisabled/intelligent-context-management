@@ -2,7 +2,7 @@ import type { SessionState, WithParts, PostManagementBaseline } from "./types"
 import { markPersistPending } from "./persistence"
 import { isMessageCompacted } from "../shared-utils"
 import { isIgnoredUserMessage, findMessageIndex } from "../messages/utils"
-import { estimateTokensBatch, extractToolContent } from "../token-utils"
+import { collectMessageContents, estimateTokensBatch } from "../token-utils"
 import { setContextCount } from "./context-count"
 
 /**
@@ -177,15 +177,7 @@ export function estimatePostAnchorGrowth(
             continue
         }
         messageCount++
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        for (const part of parts) {
-            const p = part as any
-            if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
-                contents.push(p.text)
-            } else if (p.type === "tool") {
-                contents.push(...extractToolContent(p))
-            }
-        }
+        contents.push(...collectMessageContents(msg))
     }
     return estimateTokensBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD
 }
