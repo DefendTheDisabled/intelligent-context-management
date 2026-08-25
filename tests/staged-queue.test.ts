@@ -2,9 +2,11 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
+import { replayCompressionJournal } from "../lib/state/compress-journal.js"
 import {
     applyStagedQueue,
     clearStagedOps,
+    compareStagedOps,
     stageOperation,
     stagedTotals,
 } from "../lib/state/staged-queue.js"
@@ -282,6 +284,166 @@ describe("staged queue state reset paths", () => {
         assert.equal(state.turnBoundaryVoluntary, false)
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
         assert.equal(state.lastObservedTerminalAssistantId, null)
+    })
+
+    /**
+     * F-19 — §4.13/CJ-10: compaction retires the JOURNALS, not only the flat caches.
+     *
+     * The flat caches were already cleared here; the journals were the half that outlived the
+     * history they describe. A surviving exact record whose commit still survives is replayed
+     * against the REBUILT conversation and re-introduces its block and its omissions into a
+     * history that no longer contains their source.
+     *
+     * The assertion is on REPLAY rather than on the field, because the field being empty is
+     * only interesting for what it stops replay doing.
+     */
+    it("compaction retires the journals, so replay re-introduces nothing", () => {
+        const state = createSessionState()
+        state.compressJournal = [
+            {
+                kind: "exact-compress",
+                authoredKey: {
+                    messageOrdinal: 1,
+                    messageCreatedAt: 100,
+                    messageId: "m1",
+                    partIndex: 0,
+                    partId: "p1",
+                    callId: "c1",
+                },
+                selectedSourceMessageIds: ["m2"],
+                removableMessageIds: ["m2"],
+                omittedMessageIds: ["m2"],
+                retainedMessageIds: [],
+                marginallyNewlyOmittedMessageIds: ["m2"],
+                inducedOutputIds: [],
+                createdBlockId: 1,
+                anchorMessageId: "m1",
+                storedSummary: "[Compressed conversation b1]",
+                consumedBlocks: [],
+                preserveEvidence: [],
+                commit: { kind: "legacy-unanchored" },
+                originProof: { kind: "bound-candidate", originBoundFingerprint: "f" },
+                forkLineage: [],
+                recordIntegrityFingerprint: "r",
+            },
+        ] as any
+        state.manage.revisions = { c9: [{ representation: { kind: "prune" } }] } as any
+        state.legacyCompressedMessageIds = ["m5"]
+        state.nextCompressBlockId = 7
+
+        // PRECONDITION: before compaction this journal really does produce a live block and a
+        // live omission — otherwise the post-compaction assertions below prove nothing.
+        const before = replayCompressionJournal({
+            journal: state.compressJournal,
+            legacyCompressedMessageIds: state.legacyCompressedMessageIds,
+            commitSurvives: () => true,
+        })
+        assert.equal(before.activeBlocks.size, 1, "precondition: the record was live")
+        assert.equal(before.omittedMessageIds.has("m2"), true, "precondition: it omitted m2")
+
+        resetOnCompaction(state, noopLogger)
+
+        assert.deepEqual(state.compressJournal, [], "the compression journal is retired")
+        assert.deepEqual(state.manage.revisions, {}, "the output-revision journal is retired")
+        assert.deepEqual(state.legacyCompressedMessageIds, [], "the legacy floor is retired")
+
+        const after = replayCompressionJournal({
+            journal: state.compressJournal,
+            legacyCompressedMessageIds: state.legacyCompressedMessageIds,
+            commitSurvives: () => true,
+        })
+        assert.equal(after.activeBlocks.size, 0, "no block survives into the rebuilt history")
+        assert.equal(after.omittedMessageIds.size, 0, "and no message is still suppressed")
+
+        // CJ-2's counter is an ALLOCATION guarantee, not history: §4.13 preserves it across
+        // the same compaction that retires the records above. Resetting it would hand a
+        // retired block's ID back for reuse.
+        assert.equal(state.nextCompressBlockId, 7, "the high-water is preserved")
+    })
+})
+
+/**
+ * F-11 — `compareStagedOps` must TOTAL-ORDER the mixed keyed/keyless case.
+ *
+ * Its own doc-comment claims exactly that, and the fallback is real rather than defensive:
+ * `authoredKey` is OPTIONAL at the intent (Strain-1), so a keyless op can sit in a queue
+ * being prepared. It compared by authored key only when BOTH operands carried one, and
+ * otherwise fell through to `seq` — across the classes — which is intransitive.
+ *
+ * `Array.prototype.sort` with an inconsistent comparator is implementation-defined and may
+ * return an arbitrary permutation. The blast radius was bounded (a keyless op makes
+ * `compileQueue` invalid, so the commit degrades regardless) but the two things a degraded
+ * batch still does are flat-store application order and BLOCK-ID ALLOCATION — and allocation
+ * is persistent and required by CJ-2 to follow authored order.
+ */
+describe("compareStagedOps is a total order", () => {
+    const keyed = (seq: number, partIndex: number): any => ({
+        seq,
+        tool: "prune",
+        authoredKey: {
+            messageOrdinal: 1,
+            messageCreatedAt: 100,
+            messageId: "m1",
+            partIndex,
+            partId: `p${partIndex}`,
+            callId: `c${partIndex}`,
+        },
+    })
+    const keyless = (seq: number): any => ({ seq, tool: "prune" })
+
+    // The audit's constructed cycle, verbatim: A(key K1, seq 5), C(key K2, seq 1) with
+    // K1 < K2, and B(keyless, seq 3). Under the old comparator A < C by key, B < A by seq
+    // (3-5), and C < B by seq (1-3) — a three-cycle.
+    const A = keyed(5, 0)
+    const C = keyed(1, 1)
+    const B = keyless(3)
+
+    it("has no cycle in the case that used to have one", () => {
+        assert.ok(compareStagedOps(A, C) < 0, "A < C by authored key")
+        assert.ok(compareStagedOps(A, B) < 0, "A < B — keyed sorts ahead of keyless")
+        assert.ok(compareStagedOps(C, B) < 0, "C < B — and so does C, which closed the cycle")
+    })
+
+    it("is antisymmetric and transitive across every ordering of the mixed set", () => {
+        const ops = [A, B, C, keyed(9, 2), keyless(2), keyless(7)]
+        for (const x of ops) {
+            for (const y of ops) {
+                // Stated as a sum rather than an equality: for the reflexive pair both signs
+                // are 0, and `-Math.sign(0)` is `-0`, which strict equality distinguishes
+                // from `0`. The sum form says the same thing without the signed-zero trap.
+                assert.equal(
+                    Math.sign(compareStagedOps(x, y)) + Math.sign(compareStagedOps(y, x)),
+                    0,
+                    "antisymmetry",
+                )
+                for (const z of ops) {
+                    if (compareStagedOps(x, y) < 0 && compareStagedOps(y, z) < 0) {
+                        assert.ok(compareStagedOps(x, z) < 0, "transitivity")
+                    }
+                }
+            }
+        }
+    })
+
+    it("sorts every input permutation to the SAME order", () => {
+        // The property that actually matters: allocation order must not depend on the order
+        // the ops happened to arrive in.
+        const ops = [A, B, C]
+        const orderOf = (input: any[]): number[] =>
+            [...input].sort(compareStagedOps).map((op) => op.seq)
+        const expected = orderOf(ops)
+        for (const permutation of [
+            [A, B, C],
+            [A, C, B],
+            [B, A, C],
+            [B, C, A],
+            [C, A, B],
+            [C, B, A],
+        ]) {
+            assert.deepEqual(orderOf(permutation), expected)
+        }
+        // Keyed by authored order first (C's partIndex 1 follows A's 0), keyless last.
+        assert.deepEqual(expected, [5, 1, 3])
     })
 })
 

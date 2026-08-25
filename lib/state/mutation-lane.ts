@@ -15,12 +15,21 @@ import { AsyncLocalStorage } from "node:async_hooks"
  *      *because of* (1). Today the whole mutation is synchronous and therefore atomic
  *      against the event loop by construction. Persist-before-install converts it into a
  *      mutation spanning an `await` — `persistence.ts` has no synchronous write path — while
- *      installation is a whole-object reference swap and ICM has no mutual-exclusion
- *      primitive over `SessionState`. Granting (1) without (2) is **strictly worse than
- *      granting neither**: the discriminating interleaving is one assistant message carrying
- *      `execute-management` *and* `Bash("icm-cmd promote …")`, where promote is not
- *      queue-gated, runs to completion inside the persist window, and the install then
- *      erases it wholesale — after the agent was told it succeeded.
+ *      ICM has no mutual-exclusion primitive over `SessionState`. Granting (1) without (2)
+ *      is **strictly worse than granting neither**: the discriminating interleaving is one
+ *      assistant message carrying `execute-management` *and* `Bash("icm-cmd promote …")`,
+ *      where promote is not queue-gated and runs to completion inside the persist window.
+ *
+ *      G-07 — this paragraph used to say installation is "a whole-object reference swap",
+ *      and that the install would then erase a concurrent grant "wholesale". Neither
+ *      describes the real path: install mutates IN PLACE, pinned by an object-identity
+ *      assertion across install (`tests/execute-persist-ordering.test.ts`), so a grant
+ *      landing mid-window survives. A swap would also be unsound here — `index.ts` holds
+ *      `sessions: Map<string, SessionState>` and `getState` returns that reference, which
+ *      callers hold across awaits, so a swap would strand every holder. The swap is §14's
+ *      HAZARD MODEL, not the mechanism; leaving it in the prose as the mechanism is exactly
+ *      the misleading model the identity sharpening exists to prevent. What (2) buys against
+ *      in-place install is ORDERING and wholeness, not rescue from a reference swap.
  *
  * DELIBERATELY NOT BUILT (DD-61 `unresolved pending evidence`): ML-1 admission/reservation,
  * ML-5's earlier-authored settlement barrier, ML-6 generation revalidation, ML-8 fork lock
@@ -130,8 +139,13 @@ export interface DurableMutation<C, R> {
     /** Write the candidate durably. Must resolve before any live mutation happens. */
     persist: (candidate: C) => Promise<void>
     /**
-     * ML-3's single no-throw live-state reference swap. Anything that can fail belongs in
+     * ML-3's single no-throw live-state application. Anything that can fail belongs in
      * `prepare`; a throw here is F-79 and tombstones the lane.
+     *
+     * G-07 — "reference swap" removed: the real installer mutates the live `SessionState` IN
+     * PLACE, and an object-identity assertion across install pins that. ML-3's substance is
+     * ordering (persist precedes any live write) and a no-throw application; the swap is the
+     * hazard §14 models, not the mechanism ICM uses.
      */
     install: (candidate: C) => R
 }

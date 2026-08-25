@@ -33,6 +33,7 @@ import {
     composeCompressionJournal,
     legacyOmitFloor,
     replayCompressionJournal,
+    sealLegacyRecord,
     validateCompressionGraph,
 } from "./compress-journal"
 import {
@@ -418,15 +419,20 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // (see `BoundCommit.materializedLegacyRecords`): a block consumed by one of the exact
     // records below leaves `compressSummaries`, so if its legacy record were not persisted
     // the very next replay would fail CJ-4.4 on a consumed block it cannot find.
-    const existingBlockIds = new Set(state.compressJournal.map((record) => record.createdBlockId))
-    const materializedLegacyRecords = baseJournal.filter(
-        (record): record is LegacyCompressRecord =>
-            record.kind === "legacy-compress" && !existingBlockIds.has(record.createdBlockId),
-    )
     // F-20: ONE definition of the floor, shared with the renderer. Bind formerly read
     // `state.legacyCompressedMessageIds`, which is `[]` until the v3→v4 migration, so every
     // already-omitted message counted as newly omitted here while the renderer knew better.
     const legacyFloor = legacyOmitFloor(state)
+    const existingBlockIds = new Set(state.compressJournal.map((record) => record.createdBlockId))
+    // F-22 — SEALED on the way in. These bridged records are about to become persisted
+    // history, so they may not carry the in-memory bridge's empty fingerprints; sealing here
+    // fixes each value against the floor of the commit that adopts it.
+    const materializedLegacyRecords = baseJournal
+        .filter(
+            (record): record is LegacyCompressRecord =>
+                record.kind === "legacy-compress" && !existingBlockIds.has(record.createdBlockId),
+        )
+        .map((record) => sealLegacyRecord(record, legacyFloor))
     const preCommitOmitted = replayCompressionJournal({
         journal: baseJournal,
         legacyCompressedMessageIds: legacyFloor,

@@ -1,9 +1,10 @@
 import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
-import type { ApplyStagedQueueResult, SessionState, WithParts } from "../state"
+import type { ApplyStagedQueueResult, SessionState, StagedOperation, WithParts } from "../state"
 import type { PreparedQueueApplication } from "../state/staged-queue"
 import {
     installStagedQueue,
+    intentDispositions,
     logQueueExecuted,
     prepareStagedQueue,
     resolveAuthoredKey,
@@ -57,6 +58,13 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 state.pendingDegradeWarnings = degradeMark
             }
             try {
+                // F-10 — this raw snapshot is fetched BEFORE the lane is acquired, so bind's
+                // raw index and its CB-3 resolution are computed from a pre-exclusion fetch
+                // while `state` is read inside the section. Benign today (the host appends,
+                // and nothing ICM does between here and bind removes a message), but worth
+                // naming because §6.1 step (4) is "revalidate generation / RAW IDENTITY" and
+                // the raw half is therefore a snapshot taken before exclusion begins rather
+                // than a reading taken under it.
                 const messagesResponse = await client.session.messages({
                     path: { id: sessionId },
                 })
@@ -217,6 +225,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         const applied = withBoundEffects(
                             installStagedQueue(state, prepared, bound),
                             bound,
+                            prepared.ops,
                         )
                         logQueueExecuted(logger, applied)
                         // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
@@ -299,8 +308,27 @@ export class QueuePersistFailedError extends Error {
 export function withBoundEffects(
     applied: ApplyStagedQueueResult,
     bound: BoundCommit | null,
+    ops: readonly StagedOperation[],
 ): ApplyStagedQueueResult {
-    if (!bound) return applied
+    if (!bound) {
+        // F-25 — the degrade path reported `candidate.totalDelta`, which sums EVERY op, while
+        // the bound path reports `finalSignedDelta`, which excludes subsumed intents. So a
+        // degraded execute containing a prune swallowed by a compress over-reported its
+        // savings in the surface the agent reads — counting the same tokens once for the
+        // prune and again inside the compress that removed its parent.
+        //
+        // Only the TOTAL is corrected, deliberately: the bound path leaves a subsumed line
+        // item's own `plannedDelta` untouched too, so matching it exactly is what makes the
+        // two paths report alike rather than introducing a third convention.
+        const subsumed = intentDispositions(ops)
+        const subsumedDelta = ops.reduce(
+            (sum, op) => (subsumed.get(op.seq) === "subsumed" ? sum + op.plannedDelta : sum),
+            0,
+        )
+        return subsumedDelta === 0
+            ? applied
+            : { ...applied, totalDelta: applied.totalDelta - subsumedDelta }
+    }
     const perIntent = bound.ordinaryEffects.perIntent
     return {
         ...applied,
@@ -371,7 +399,11 @@ export function projectPostInstallState(
     // estimate while live state armed from the bound total would persist a sticky baseline
     // that disagrees with the session it models — the exact class of divergence
     // persist-before-install exists to prevent.
-    const applied = withBoundEffects(installStagedQueue(projected, prepared, bound), bound)
+    const applied = withBoundEffects(
+        installStagedQueue(projected, prepared, bound),
+        bound,
+        prepared.ops,
+    )
     projected.lastManagementSucceeded = true
     projected.contextAwareness.lastManagementTimestamp = now
     armCumulativeBaseline(projected, config, messages, applied.totalDelta)

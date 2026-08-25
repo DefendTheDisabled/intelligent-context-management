@@ -10,7 +10,12 @@ import type {
     RawMessageIndex,
     SessionState,
 } from "./types"
-import { computeStoredSummaryFingerprint } from "./fingerprints"
+import type { CompressionOriginProof } from "./types"
+import {
+    computeOriginMigrationFingerprint,
+    computeRecordIntegrityFingerprint,
+    computeStoredSummaryFingerprint,
+} from "./fingerprints"
 
 /**
  * CP-038 §2.15 — the compression journal: graph validation (CJ-4), survival-filtered
@@ -574,6 +579,60 @@ function validateExactRecordTopology(
  */
 export function legacyOmitFloor(state: Pick<SessionState, "manage">): string[] {
     return [...(state.manage?.messageIds ?? [])]
+}
+
+/**
+ * F-22 — give a legacy record real fingerprints at the moment it becomes HISTORY.
+ *
+ * `legacyRecordsFromV3` and `degradedCompressRecords` both emit `""` for
+ * `originMigrationFingerprint` and `recordIntegrityFingerprint`. That was justified in place
+ * while the bridge was purely in-memory and "never persists" — but bind now installs
+ * materialized legacy records into `state.compressJournal` (F-1 made the degrade path write
+ * them too), so once `PERSISTED_VERSION` becomes 4 they persist. §2.15 requires deterministic
+ * fingerprint values and §4.12 has v4 load validate origin and current integrity before
+ * rebuilding caches; a record carrying `""` would fail that, or worse, pass a check that
+ * treats empty as "nothing to verify". The bridge's justification stopped covering its use.
+ *
+ * Sealing happens HERE — at entry into the journal — rather than inside the two producers,
+ * and that placement is the point. `composeCompressionJournal` runs on every render, so
+ * sealing there would hash the floor per transform step for records that never persist. More
+ * importantly the floor ACCUMULATES, so a record sealed at render time would take a different
+ * value each step; sealed once, at the commit that adopts it, the value is fixed by the state
+ * that actually adopted it — which is exactly what §16 step 3's persisted migration does.
+ *
+ * The floor evidence is SORTED because it stands for a set: `manage.messageIds` is a Set whose
+ * iteration order is insertion order, so two sessions reaching the same floor by different
+ * routes must not fingerprint differently.
+ */
+export function sealLegacyRecord(
+    record: LegacyCompressRecord,
+    legacyFloorEvidence: readonly string[],
+): LegacyCompressRecord {
+    const { recordIntegrityFingerprint, originProof, forkLineage, commit, ...currentTopology } =
+        record
+    void recordIntegrityFingerprint
+    const sealedOrigin: CompressionOriginProof =
+        originProof.kind === "legacy-migration" && originProof.originMigrationFingerprint === ""
+            ? {
+                  kind: "legacy-migration",
+                  originMigrationFingerprint: computeOriginMigrationFingerprint({
+                      legacyBlockId: record.createdBlockId,
+                      anchorMessageId: record.anchorMessageId,
+                      storedSummary: record.storedSummary,
+                      legacyFloorEvidence: [...legacyFloorEvidence].sort(),
+                  }),
+              }
+            : originProof
+    return {
+        ...record,
+        originProof: sealedOrigin,
+        recordIntegrityFingerprint: computeRecordIntegrityFingerprint({
+            originProof: sealedOrigin,
+            currentTopology,
+            currentCommit: commit,
+            forkLineage,
+        }),
+    }
 }
 
 export function composeCompressionJournal(

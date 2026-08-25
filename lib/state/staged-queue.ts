@@ -34,7 +34,12 @@ import { stayOpenManagementPhase } from "./phase-lifecycle"
 // allocation with the session high-water. It remains exported for the v3 compatibility
 // surface, but the queue must never call it again.
 import { addCompressedBlockHeader, upsertCompressedSummary } from "../tools/compress-utils"
-import { composeCompressionJournal, degradedCompressRecords } from "./compress-journal"
+import {
+    composeCompressionJournal,
+    degradedCompressRecords,
+    legacyOmitFloor,
+    sealLegacyRecord,
+} from "./compress-journal"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
 
 export interface SupersededTarget {
@@ -216,7 +221,23 @@ export function compareStagedOps(a: StagedOperation, b: StagedOperation): number
     if (a.authoredKey && b.authoredKey) {
         const byAuthored = compareAuthoredKeys(a.authoredKey, b.authoredKey)
         if (byAuthored !== 0) return byAuthored
+        return a.seq - b.seq
     }
+    // F-11 — the mixed case gets a DEFINED position between the classes, rather than falling
+    // through to a `seq` comparison across them. Comparing across was intransitive, and the
+    // doc-comment above claims the opposite ("must total-order the mixed case"). Concretely:
+    // A(key K1, seq 5), C(key K2, seq 1) with K1 < K2 gives A < C by key; B(keyless, seq 3)
+    // gives B < A and C < B by seq — a cycle. `Array.prototype.sort` with an inconsistent
+    // comparator is implementation-defined and may return an arbitrary permutation.
+    //
+    // Keyless sorts LAST. The blast radius was bounded — a keyless op makes `compileQueue`
+    // invalid, so the whole commit degrades regardless — but the two things a degraded batch
+    // still does are flat-store application order and BLOCK-ID ALLOCATION, and allocation is
+    // persistent and required by CJ-2 to follow authored order. Sorting keyed ops ahead of
+    // keyless keeps every allocation in authored order even when an unorderable intent is
+    // sitting in the same queue.
+    if (a.authoredKey) return -1
+    if (b.authoredKey) return 1
     return a.seq - b.seq
 }
 
@@ -399,8 +420,17 @@ function computeQueueApplication(
             // "established inversion" names the latter as a defect — a consumed or undone
             // block's ID becomes allocatable again, so a later block can reuse an ID that
             // an existing journal record already refers to. The counter only ever moves
-            // forward, so an ID is never reused after undo, GC, restart, native compaction,
-            // full compaction, or ordinary reset.
+            // forward, so within a session an ID is never reused after undo, GC, native
+            // compaction, full compaction, or ordinary reset.
+            //
+            // G-10 — "restart" is deliberately NOT in that list, because it is not true yet.
+            // `PERSISTED_VERSION` is 3 and the sidecar carries no high-water, so restore
+            // rebuilds the counter as `max(persisted high-water, max(active) + 1)`. An ID
+            // whose block was undone before the restart is no longer active, so it IS
+            // allocatable again afterwards. The restore-side comments state this boundary
+            // accurately; this site used to claim the post-migration guarantee as though it
+            // had already landed. Durable high-water persistence is §15 step 8, and the word
+            // belongs here only once that ships.
             // Re-taken per allocation, because the threaded array grows as each compress in
             // this batch upserts: successive compresses must see their predecessors, exactly
             // as the pre-CJ-2 live path produced.
@@ -535,7 +565,13 @@ function buildDegradedRecords(
     }
     if (created.length === 0) return []
 
-    return degradedCompressRecords({ journal: composeCompressionJournal(state), created })
+    // F-22 — SEALED on the way in. A degraded record reaches `state.compressJournal` exactly
+    // as a bridged one does, so it may not carry the empty fingerprints its producer emits.
+    const floor = legacyOmitFloor(state)
+    return degradedCompressRecords({
+        journal: composeCompressionJournal(state),
+        created,
+    }).map((record) => sealLegacyRecord(record, floor))
 }
 
 function installBoundCommit(state: SessionState, bound: BoundCommit): void {
@@ -812,6 +848,18 @@ export function compileQueue(
     const displaySummaries: string[] = []
 
     try {
+        // F-12 — ONE batch, TWO orderings, recorded rather than aligned.
+        //
+        // `prepareStagedQueue` sorts by authored key (CJ-2 allocates block IDs in that order,
+        // and CJ-1 takes a record's replay position from it). This re-sorts the same intents
+        // by arrival `seq`. Correctness is unaffected: the per-intent maps are seq-keyed, the
+        // sums are order-independent, and bind re-sorts drafts by authored key before writing
+        // anything. What DOES differ is presentation — `displaySummaries` is emitted in this
+        // seq order, while the execute result's line items derive from `perOpSummaries` in
+        // authored order. The two agree in ordinary operation (a tool call staged earlier in
+        // the same message has the lower part index) and diverge only under the concurrency
+        // DD-61's unresolved half addresses. Documented, not aligned, because seq order is the
+        // right choice for a plan preview: it is the order the agent staged them in.
         const ops = [...stagedIntents].sort((a, b) => a.seq - b.seq)
         // §2.13 AM-1: `absent` exposes no address at all, and `external-bodyless` carries one
         // only when the target still resolves. An unresolvable target therefore yields no
@@ -825,14 +873,8 @@ export function compileQueue(
             return active.address?.parentMessageId
         }
 
-        // Which outputs each staged compress swallows, and which it explicitly retains.
-        const compresses = ops.filter((op): op is StagedCompressOperation => op.tool === "compress")
-        const subsumedBy = new Map<string, StagedCompressOperation>()
-        for (const compress of compresses) {
-            for (const callID of compress.manageableToolIds) {
-                subsumedBy.set(callID, compress)
-            }
-        }
+        // §6.2 dispositions, from the ONE definition the degrade path also reads (F-25).
+        const dispositions = intentDispositions(ops)
 
         const intents: IntentDisposition[] = []
         const outputRevisionDrafts: BoundaryFreeCommitDraft["outputRevisionDrafts"] = []
@@ -846,21 +888,8 @@ export function compileQueue(
 
         for (const op of ops) {
             const targets = targetsOf(op)
-            // §6.2: a target swallowed by a compress in the SAME queue is `preserved` when
-            // that compress explicitly preserves it (the parent survives, so the stub is
-            // visible in it) and `subsumed` otherwise — subsumed carries ZERO credit,
-            // because the output leaves with its parent and must not be counted twice.
-            const swallowing = op.tool === "compress" ? undefined : subsumedBy.get(targets[0])
-            const preserved =
-                swallowing !== undefined && swallowing.preserveCallIds.includes(targets[0])
             const disposition: IntentDisposition["disposition"] =
-                op.tool === "compress"
-                    ? "visible"
-                    : swallowing === undefined
-                      ? "visible"
-                      : preserved
-                        ? "preserved"
-                        : "subsumed"
+                dispositions.get(op.seq) ?? "visible"
 
             intents.push({ seq: op.seq, tool: op.tool, disposition, targets })
 
@@ -990,6 +1019,47 @@ function targetsOf(op: StagedOperation): string[] {
     if (op.tool === "prune") return op.callIDs
     if (op.tool === "extract-distill") return [op.callID]
     return op.manageableToolIds
+}
+
+/**
+ * §6.2's disposition rule for a whole batch — the ONE definition (F-25).
+ *
+ * A target swallowed by a compress in the SAME queue is `preserved` when that compress
+ * explicitly preserves it (the parent survives, so the stub is visible in it) and `subsumed`
+ * otherwise. **Subsumed carries ZERO credit**: the output leaves with its parent, so counting
+ * it as well would count the same tokens twice.
+ *
+ * Extracted because it had exactly one home — `compileQueue` — and the DEGRADE path has no
+ * compiled plan to read it from. That path therefore reported `candidate.totalDelta`, which
+ * sums every op unconditionally, while the bound path reported `finalSignedDelta`, which
+ * excludes subsumed intents. A degraded execute containing a prune swallowed by a compress
+ * over-reported its savings in the surface the agent reads. Two definitions of one rule would
+ * be the same defect one refactor later, so both callers now read this.
+ */
+export function intentDispositions(
+    ops: readonly StagedOperation[],
+): Map<number, IntentDisposition["disposition"]> {
+    const subsumedBy = new Map<string, StagedCompressOperation>()
+    for (const op of ops) {
+        if (op.tool !== "compress") continue
+        for (const callID of op.manageableToolIds) subsumedBy.set(callID, op)
+    }
+
+    const dispositions = new Map<number, IntentDisposition["disposition"]>()
+    for (const op of ops) {
+        // `targets[0]` matches the incumbent rule exactly, including for a multi-ID prune.
+        const target = op.tool === "compress" ? undefined : targetsOf(op)[0]
+        const swallowing = target === undefined ? undefined : subsumedBy.get(target)
+        dispositions.set(
+            op.seq,
+            swallowing === undefined
+                ? "visible"
+                : swallowing.preserveCallIds.includes(target as string)
+                  ? "preserved"
+                  : "subsumed",
+        )
+    }
+    return dispositions
 }
 
 function beforeTokensOf(op: StagedOperation): number {

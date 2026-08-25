@@ -278,17 +278,6 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
-    // The SECOND commit path (grounding §3.2): overflow may apply the whole queue
-    // autonomously, so irreversibility begins here just as it does at `execute-management`.
-    // It therefore binds too — CJ-3's "one commit boundary for the whole batch" must hold
-    // for an overflow-applied batch, or an autonomously committed compress would create a
-    // block with no exact record and silently lose exact undo.
-    //
-    // What it does NOT do is acquire the mutation lane or persist first. §9 rule 7 settles
-    // that: this runs inside the synchronous region of the transform hook, and introducing
-    // an `await` would open a mid-transform mutation window on every provider request's
-    // critical path. Bind is pure and synchronous, so it takes §6.1 step (12)'s LOCAL-SWAP
-    // branch; `candidateState` and persist-before-install remain the explicit path's alone.
     // CB-4 — the exact raw request-tail boundary, resolved BEFORE anything is prepared.
     //
     // `null` means the tail sequence cannot be proven, and CJ-5/§2.4/§4.2/§9 rule 2 all give

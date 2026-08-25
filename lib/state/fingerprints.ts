@@ -6,6 +6,7 @@ import type {
     CompressionOriginProof,
     ExactCompressCommitRecord,
     ForkLineageHop,
+    LegacyCompressRecord,
     ToolRevision,
 } from "./types"
 
@@ -185,15 +186,22 @@ export function computeBoundFingerprint(input: {
  * nobody remembered to add; this one makes the omission a compile error, and a field added
  * to the record joins the digest without anyone deciding to include it.
  *
- * `kind` rides along deliberately. It is constant across today's callers — only exact
- * records compute this — so it discriminates nothing yet; it costs one key and makes the
- * digest self-describing about its domain if a second record kind ever earns a real
- * fingerprint (see F-22, where legacy records currently carry `""`).
+ * `kind` is now LOAD-BEARING, and F-22 is what made it so. Legacy records used to carry `""`
+ * for both fingerprints; they now earn real ones, so this digest has two kinds in its domain
+ * and `kind` is what keeps their spaces from aliasing. It was carried speculatively for
+ * exactly this, one release early — the note that used to sit here said it "would
+ * discriminate the moment a second record kind earned a real fingerprint," and that moment
+ * is this change.
  */
-export type CurrentRecordTopology = Omit<
-    ExactCompressCommitRecord,
-    "recordIntegrityFingerprint" | "originProof" | "forkLineage" | "commit"
->
+export type CurrentRecordTopology =
+    | Omit<
+          ExactCompressCommitRecord,
+          "recordIntegrityFingerprint" | "originProof" | "forkLineage" | "commit"
+      >
+    | Omit<
+          LegacyCompressRecord,
+          "recordIntegrityFingerprint" | "originProof" | "forkLineage" | "commit"
+      >
 
 /**
  * Proves the CURRENT record, and excludes its own field so it is well-founded.

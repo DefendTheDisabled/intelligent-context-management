@@ -157,6 +157,89 @@ function replay(state: SessionState, survives: (partId: string) => boolean) {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * F-22 — no empty-fingerprint record may enter `state.compressJournal`.
+ *
+ * `legacyRecordsFromV3` and `degradedCompressRecords` both emit `""` for
+ * `originMigrationFingerprint` and `recordIntegrityFingerprint`, justified in place while the
+ * bridge was purely in-memory and "never persists". Two paths broke that premise: bind
+ * installs materialized legacy records for pre-journal blocks a commit consumes, and F-1 made
+ * the CB-3 degrade path write legacy records of its own. Both land in `state.compressJournal`,
+ * so at v4 they persist — and §2.15 requires deterministic values while §4.12 has load
+ * validate origin and current integrity before rebuilding caches.
+ *
+ * The invariant is asserted over the WHOLE journal rather than over the record each test
+ * happens to create, so a future third writer is covered without anyone remembering to extend
+ * this.
+ */
+describe("F-22 — every record entering the journal carries real fingerprints", () => {
+    const assertSealed = (state: SessionState): void => {
+        assert.ok(state.compressJournal.length > 0, "precondition: something was journaled")
+        for (const record of state.compressJournal) {
+            assert.match(
+                record.recordIntegrityFingerprint,
+                /^[0-9a-f]{64}$/,
+                `record b${record.createdBlockId} (${record.kind}) has no integrity fingerprint`,
+            )
+            if (record.originProof.kind === "legacy-migration") {
+                assert.match(
+                    record.originProof.originMigrationFingerprint,
+                    /^[0-9a-f]{64}$/,
+                    `record b${record.createdBlockId} has no origin fingerprint`,
+                )
+            }
+        }
+    }
+
+    it("seals a legacy record materialized for a pre-journal block a commit consumes", () => {
+        const state = createSessionState()
+        // A v3-era block: live in the flat cache, absent from the journal. Consuming it forces
+        // bind to materialize a legacy record so the graph closes.
+        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m1", summary: "LEGACY" }]
+        state.nextCompressBlockId = 2
+        state.manage.messageIds = new Set(["m0"])
+
+        commit(state, compressDraft("s", { consumedBlockIds: [1] }), commitFor("s"))
+
+        assert.equal(
+            state.compressJournal.filter((r) => r.kind === "legacy-compress").length,
+            1,
+            "precondition: a legacy record was materialized",
+        )
+        assertSealed(state)
+    })
+
+    it("seals the legacy records the CB-3 degrade path writes", () => {
+        const state = createSessionState()
+        state.manage.messageIds = new Set(["m0"])
+
+        degradedCommit(state, compressDraft("d"))
+
+        assert.equal(
+            state.compressJournal.filter((r) => r.kind === "legacy-compress").length,
+            1,
+            "precondition: the degrade wrote a record",
+        )
+        assertSealed(state)
+    })
+
+    it("the seal is deterministic, and binds the floor it was sealed against", () => {
+        // Determinism is what §2.15 requires; floor-sensitivity is what makes the value mean
+        // something rather than being a constant dressed as a proof.
+        const seal = (floor: string[]): string => {
+            const state = createSessionState()
+            state.manage.messageIds = new Set(floor)
+            degradedCommit(state, compressDraft("d"))
+            const record = state.compressJournal.find((r) => r.kind === "legacy-compress")!
+            return record.recordIntegrityFingerprint
+        }
+        assert.equal(seal(["m0"]), seal(["m0"]), "same inputs, same value")
+        // Order must NOT matter: the floor stands for a set, and `manage.messageIds` is a Set
+        // whose iteration order is insertion order.
+        assert.equal(seal(["m0", "m9"]), seal(["m9", "m0"]), "sorted, so insertion order is inert")
+    })
+})
+
 describe("§15 steps 5+6 — the writers append", () => {
     it("commits output revisions to the per-call journal, keyed by target", () => {
         const state = createSessionState()

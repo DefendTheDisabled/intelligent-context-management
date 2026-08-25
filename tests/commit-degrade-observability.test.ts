@@ -1,7 +1,8 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
-import { stageOperation } from "../lib/state/staged-queue.js"
+import { compileQueue, stageOperation } from "../lib/state/staged-queue.js"
+import { withBoundEffects } from "../lib/tools/execute.js"
 import { applyQueueOnOverflowPreflight, createChatMessageTransformHandler } from "../lib/hooks.js"
 import { COMMIT_BOUNDARY_UNRESOLVED, COMMIT_DEGRADED_USER_WARNING } from "../lib/state/bind.js"
 import type { SessionState } from "../lib/state/types.js"
@@ -299,6 +300,92 @@ describe("F-6: the transform drains pending degrades into the operator channel",
         const { prompts, run } = transformFixture(0)
         await run()
         assert.equal(degradeText(prompts).length, 0)
+    })
+})
+
+/**
+ * F-25 — a degraded execute must not over-report its savings.
+ *
+ * §6.2: a target swallowed by a compress in the SAME queue and not explicitly preserved is
+ * `subsumed`, and subsumed carries ZERO credit — the output leaves with its parent, so
+ * counting it as well counts the same tokens twice. The bound path honours that through
+ * `finalSignedDelta`. The degrade path returned `candidate.totalDelta`, which sums every op
+ * unconditionally, so a degraded execute containing a prune swallowed by a compress
+ * over-reported — in the surface the agent reads.
+ */
+describe("F-25: the degraded total excludes subsumed intents, as the bound total does", () => {
+    const CURRENCY: any = {
+        ordinaryCounterId: "c",
+        reading: { messageId: "a1", stepPartId: "sf1", createdAt: 200 },
+        overflowCounterId: "o",
+        provider: "p",
+        model: "m",
+        tokenizer: "t",
+    }
+
+    /** A prune whose target a compress in the same queue swallows. */
+    function swallowedPair(preserved: boolean): any[] {
+        return [
+            {
+                seq: 1,
+                tool: "prune",
+                callIDs: ["call_x"],
+                plannedDelta: 100,
+                origins: new Map(),
+                authoredKey: { ...AUTHORED_KEY, partIndex: 0, partId: "p0", callId: "call_x" },
+            },
+            {
+                seq: 2,
+                tool: "compress",
+                plannedDelta: 900,
+                origins: new Map(),
+                authoredKey: AUTHORED_KEY,
+                anchorMessageId: "u1",
+                expandedSummary: "S",
+                consumedBlockIds: [],
+                manageableToolIds: ["call_x"],
+                manageableMessageIds: ["u1"],
+                preserveCallIds: preserved ? ["call_x"] : [],
+                newSummaryTokens: 20,
+                liveRemoved: 920,
+            },
+        ]
+    }
+
+    const appliedWith = (total: number): any => ({
+        opCount: 2,
+        totalDelta: total,
+        preAnchorDelta: 0,
+        postAnchorDelta: total,
+        perOpSummaries: [],
+    })
+
+    it("drops the swallowed prune's delta, matching what the bound path would report", () => {
+        const ops = swallowedPair(false)
+        const degraded = withBoundEffects(appliedWith(1000), null, ops)
+
+        // The authoritative number is the compiler's, so the claim is parity rather than a
+        // second hand-computed constant that could drift from it.
+        const compiled: any = compileQueue([], new Map(), ops, CURRENCY)
+        assert.equal(compiled.valid, true, "precondition: the fixture compiles")
+        assert.equal(compiled.plan.ordinaryEffects.finalSignedDelta, 900)
+        assert.equal(degraded.totalDelta, 900, "the degrade path now agrees with the bound path")
+    })
+
+    it("POSITIVE CONTROL: an explicitly PRESERVED target still counts, on both paths", () => {
+        // Without this the test above could pass by subtracting unconditionally — which would
+        // under-report a preserved target instead of over-reporting a subsumed one.
+        const ops = swallowedPair(true)
+        const degraded = withBoundEffects(appliedWith(1000), null, ops)
+
+        const compiled: any = compileQueue([], new Map(), ops, CURRENCY)
+        assert.equal(compiled.plan.ordinaryEffects.finalSignedDelta, 1000)
+        assert.equal(degraded.totalDelta, 1000)
+    })
+
+    it("leaves a queue with nothing subsumed exactly as it was", () => {
+        const ops = swallowedPair(false).slice(1)
+        assert.equal(withBoundEffects(appliedWith(900), null, ops).totalDelta, 900)
     })
 })
 

@@ -58,6 +58,21 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.manage.messageIds = new Set<string>()
     state.manage.origins = new Map()
     state.compressSummaries = []
+    // F-19 — §4.13/CJ-10: compaction retires the JOURNALS too, not only the flat caches.
+    //
+    // Leaving them behind was not inert. A surviving exact record whose commit still survives
+    // is replayed against the REBUILT conversation, re-introducing its block and its omissions
+    // into a history that no longer contains their source — the block renders with nothing
+    // behind it, or `assertRenderable` fails the request closed on a missing anchor. The flat
+    // caches were already cleared here, so the journals were the half that outlived the
+    // history they describe.
+    //
+    // `compaction.auto = false` is permanent standing config for this project, so the trigger
+    // is a deliberate `/compact` or `/summarize` rather than the automatic path — agent- and
+    // user-reachable either way.
+    state.compressJournal = []
+    state.manage.revisions = {}
+    state.legacyCompressedMessageIds = []
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
@@ -97,6 +112,11 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // - lastTokenCount + lastTokenCountProvenance   (retained as one source-paired reading)
     // - state.modelContextLimit                     (still valid)
     // - state.sessionId                             (still valid)
+    // - state.nextCompressBlockId                   (F-19/CJ-2: the high-water is a MONOTONIC
+    //   counter, and §4.13 preserves it across the same compaction that retires the journals
+    //   above. Resetting it would hand a retired block's ID back for reuse, which is exactly
+    //   the inversion §2.15 records as a defect — the journals are history, the counter is an
+    //   allocation guarantee, and only the history is invalidated by a rebuilt conversation.)
 
     // Re-arm warnings (compaction drops usage, warnings should re-fire if usage rises)
     state.contextAwareness.advisoryShown = false

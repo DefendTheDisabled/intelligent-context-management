@@ -433,17 +433,80 @@ describe("fingerprints", () => {
             return { ...(value as Record<string, unknown>), partIndex: 99 }
         }
 
-        // `kind` is the one owned field deliberately not mutated: it is constant across
-        // this digest's domain, so no other valid value exists to move it to. It is IN the
-        // payload — see the projection's note — and would discriminate the moment a second
-        // record kind earned a real fingerprint.
-        const owned = Object.keys(pinnedTopology).filter((field) => field !== "kind")
-        assert.equal(owned.length, 12, "every owned field must be exercised")
+        // `kind` used to be excluded here, because only exact records computed this digest
+        // so no other valid value existed to move it to. F-22 ended that: legacy records now
+        // earn real fingerprints, the digest has two kinds in its domain, and `kind` is what
+        // keeps their spaces from aliasing. It is exercised with its REAL second value rather
+        // than a `-MUTANT` suffix — the aliasing that matters is between the two kinds ICM
+        // actually produces, not between a kind and a string that could never occur.
+        const owned = Object.keys(pinnedTopology)
+        assert.equal(owned.length, 13, "every owned field must be exercised")
 
         for (const field of owned) {
             const mutated = {
                 ...(pinnedTopology as unknown as Record<string, unknown>),
-                [field]: mutate((pinnedTopology as unknown as Record<string, unknown>)[field]),
+                [field]:
+                    field === "kind"
+                        ? "legacy-compress"
+                        : mutate((pinnedTopology as unknown as Record<string, unknown>)[field]),
+            } as unknown as CurrentRecordTopology
+            assert.notEqual(of(mutated), baseline, `${field} does not affect the fingerprint`)
+        }
+    })
+
+    /**
+     * F-22 — a legacy record's digest, now that it has one.
+     *
+     * Legacy records carried `""` for both fingerprints, justified while the in-memory bridge
+     * "never persists". Bind installs materialized legacy records into `state.compressJournal`
+     * and the CB-3 degrade path writes them too, so at v4 they persist — and §2.15 requires
+     * deterministic values while §4.12 has load validate them.
+     */
+    const pinnedLegacyTopology: CurrentRecordTopology = {
+        kind: "legacy-compress",
+        createdBlockId: 1,
+        anchorMessageId: "m1",
+        storedSummary: "[Compressed conversation b1]",
+    }
+
+    it("legacy and exact topologies cannot alias, even sharing every common field", () => {
+        const of = (topology: CurrentRecordTopology): string =>
+            computeRecordIntegrityFingerprint({
+                originProof: { kind: "legacy-migration", originMigrationFingerprint: "abc" },
+                currentTopology: topology,
+                currentCommit: { kind: "legacy-unanchored" },
+                forkLineage: [],
+            })
+        // Same block, same anchor, same bytes — only the kind differs. Before F-22 this pair
+        // could not arise, because one side of it had no digest at all.
+        assert.notEqual(
+            of(pinnedLegacyTopology),
+            of({ ...pinnedLegacyTopology, kind: "exact-compress" } as unknown as CurrentRecordTopology),
+        )
+    })
+
+    it("a legacy topology's every owned field moves its fingerprint", () => {
+        const of = (topology: CurrentRecordTopology): string =>
+            computeRecordIntegrityFingerprint({
+                originProof: { kind: "legacy-migration", originMigrationFingerprint: "abc" },
+                currentTopology: topology,
+                currentCommit: { kind: "legacy-unanchored" },
+                forkLineage: [],
+            })
+        const baseline = of(pinnedLegacyTopology)
+        const owned = Object.keys(pinnedLegacyTopology)
+        assert.equal(owned.length, 4, "every owned field must be exercised")
+
+        for (const field of owned) {
+            const current = (pinnedLegacyTopology as unknown as Record<string, unknown>)[field]
+            const mutated = {
+                ...(pinnedLegacyTopology as unknown as Record<string, unknown>),
+                [field]:
+                    field === "kind"
+                        ? "exact-compress"
+                        : typeof current === "number"
+                          ? current + 1
+                          : `${current}-MUTANT`,
             } as unknown as CurrentRecordTopology
             assert.notEqual(of(mutated), baseline, `${field} does not affect the fingerprint`)
         }
