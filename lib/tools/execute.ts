@@ -138,8 +138,9 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 // through `composeCompressionJournal`'s bridge and are simply
                                 // not exact-undoable — whereas refusing the agent's execute
                                 // outright is an agent-facing behavioural change this sub-wave
-                                // does not own. F-4 closes it end to end in
-                                // `tests/execute-degrade.test.ts`.
+                                // does not own. F-4 closes it end to end, for both the
+                                // 0-candidate and ≥2-candidate entrances, in
+                                // `tests/tool-staging.test.ts` (the execute-tool harness).
                                 noteCommitDegraded(state, logger, {
                                     path: "execute-management",
                                     reason: "no unique execute-management part in the authoring message (CB-3)",
