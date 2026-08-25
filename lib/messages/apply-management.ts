@@ -1,5 +1,9 @@
 import type { CompressSummary, DerivedCompressionView, SessionState, WithParts } from "../state"
-import { composeCompressionJournal, deriveCompressionView } from "../state/compress-journal"
+import {
+    composeCompressionJournal,
+    deriveCompressionView,
+    legacyOmitFloor,
+} from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
@@ -58,7 +62,7 @@ export const applyManagement = (
     const raw = buildRawMessageIndex(messages)
     const compressionView = deriveCompressionView({
         journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: [...(state.manage.messageIds ?? [])],
+        legacyCompressedMessageIds: legacyOmitFloor(state),
         raw,
         commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
         enforceRenderability: options.speculative !== true,

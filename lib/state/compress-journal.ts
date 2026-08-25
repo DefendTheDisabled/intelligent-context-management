@@ -54,7 +54,13 @@ export interface ReplayInput {
     journal: CompressJournal
     /** CJ-8: v3 omit set, seeded once, ALWAYS unioned into the derived omit set. */
     legacyCompressedMessageIds: readonly string[]
-    raw: RawMessageIndex
+    /**
+     * Optional because replay itself never reads it — the active set and the omit set are
+     * both derived from the journal alone. It is `deriveCompressionView` that needs raw, to
+     * enforce renderability and to map calls onto omitted parents, so that function requires
+     * it while a bare replay (validation's active-anchor pass) can honestly omit it.
+     */
+    raw?: RawMessageIndex
     commitSurvives: (commit: CommitBoundary) => boolean
 }
 
@@ -78,14 +84,59 @@ function toSummary(record: CompressJournalRecord): CompressSummary {
 }
 
 /**
+ * The context CJ-4 checks need but a record does not carry.
+ *
+ * Every field is optional and every check it unlocks is skipped without it, so the ONE
+ * validator stays one function rather than splitting into a binder copy and a loader copy.
+ * The record-local rules — partition, omission algebra, edges, IDs — need no context and
+ * always run.
+ */
+export interface CompressionGraphContext {
+    /** CJ-4.4's ceiling. Every created block must sit below the session high-water. */
+    nextCompressBlockId?: number
+    /**
+     * The derived omit set as it stood BEFORE the commit now being bound, with
+     * `bindingCommit` naming that commit. Together they make CJ-4.2's `marginal` an
+     * EQUALITY for the records this bind is adding.
+     *
+     * Why this is binder-only, and why the loader genuinely cannot re-derive it: the floor
+     * ACCUMULATES. `installQueueApplication` writes each commit's omissions into
+     * `manage.messageIds`, which is the floor (`legacyOmitFloor`), so by the time a second
+     * commit binds, the first commit's omissions are already inside the subtrahend. A
+     * historical record's `marginal` was therefore measured against a strictly smaller set
+     * than any later reader can reconstruct, and re-deriving it from today's floor would
+     * reject correct records. The record-local half — `marginal ⊆ omitted`, no duplicates —
+     * needs no context and always runs.
+     */
+    preCommitOmittedMessageIds?: ReadonlySet<string>
+    /** The commit whose records `preCommitOmittedMessageIds` is the subtrahend for. */
+    bindingCommit?: CommitBoundary
+    /**
+     * Post-cleanup raw. Supplying it enables CJ-4.3's induced-output ownership check, which
+     * needs the call→parent map a record deliberately does not duplicate.
+     */
+    raw?: RawMessageIndex
+    /**
+     * CJ-4.4's duplicate-active-anchor rule. "Active" is survival-filtered, so the caller
+     * passes the same predicate its own replay uses rather than the validator assuming one.
+     */
+    commitSurvives?: (commit: CommitBoundary) => boolean
+}
+
+/**
  * CJ-4 — the ONE graph validator, run by both the binder (before persisting a candidate)
  * and the loader (before trusting persisted state). Running the same function on both
  * sides is the point: a graph that could be written but not read is the failure mode this
  * prevents.
+ *
+ * That symmetry is also why the checks below are written against the RECORD rather than
+ * against the producing code path: the binder's inputs were computed correctly by
+ * construction, so every rule here earns its place on the loader's side, where the graph
+ * arrives from a sidecar no earlier check has seen.
  */
 export function validateCompressionGraph(
     journal: CompressJournal,
-    options: { nextCompressBlockId?: number } = {},
+    options: CompressionGraphContext = {},
 ): void {
     const byBlockId = new Map<number, CompressJournalRecord>()
 
@@ -108,11 +159,19 @@ export function validateCompressionGraph(
         byBlockId.set(id, record)
     }
 
+    // Edges are validated for the WHOLE journal before any record's derived sets, and the
+    // ordering is load-bearing rather than stylistic: CJ-4.2's omission algebra INHERITS
+    // from consumed producers, so asking whether a record's `omittedMessageIds` is the right
+    // union is only meaningful once the edges naming those producers are known to be sane.
+    // Interleaved, a forward or mis-typed edge would surface as a confusing omission
+    // mismatch instead of as the edge defect it is.
     for (const record of journal) {
-        if (!isExact(record)) continue
-        validateExactRecordTopology(record)
-
-        for (const edge of record.consumedBlocks) {
+        // CJ-4.4's edge rules bind EVERY record that carries edges, not only exact ones.
+        // A CB-3 degraded successor is a `legacy-compress` record with real consumed edges
+        // (F-1's fix), and replay honours those edges exactly as it honours an exact
+        // record's — so leaving them unvalidated would leave a live consumption path
+        // outside the one validator both sides run.
+        for (const edge of record.consumedBlocks ?? []) {
             if (edge.blockId === record.createdBlockId) {
                 throw new CompressionGraphError(`record consumes itself`, record.createdBlockId)
             }
@@ -150,9 +209,174 @@ export function validateCompressionGraph(
             }
         }
     }
+
+    for (const record of journal) {
+        if (isExact(record)) validateExactRecordTopology(record, byBlockId, options.raw)
+    }
+
+    validateCommitGroups(journal, options.preCommitOmittedMessageIds, options.bindingCommit)
+
+    if (options.commitSurvives) assertUniqueActiveAnchors(journal, options.commitSurvives)
 }
 
-function validateExactRecordTopology(record: ExactCompressCommitRecord): void {
+/**
+ * A stable identity for ONE application's commit, so CJ-3 siblings group together.
+ *
+ * `legacy-unanchored` returns null deliberately: every migrated and every degraded record
+ * carries that same bare boundary, so it identifies no single application. Grouping on it
+ * would make unrelated records look like siblings and CQ-4 would reject valid history.
+ */
+function commitIdentityKey(commit: CommitBoundary): string | null {
+    switch (commit.kind) {
+        case "legacy-unanchored":
+            return null
+        case "legacy-message":
+            return `legacy-message\u0000${commit.messageId}`
+        case "tool-call":
+            return `tool-call\u0000${commit.messageId}\u0000${commit.partId}\u0000${commit.callId}`
+        case "after-part":
+            return `after-part\u0000${commit.messageId}\u0000${commit.partId}`
+        case "request-tail":
+            return (
+                `request-tail\u0000${commit.messageId}\u0000${commit.tailPartId}` +
+                `\u0000${commit.tailPartIndex}\u0000${commit.orderedPartIdsFingerprint}`
+            )
+    }
+}
+
+/**
+ * The two rules that are properties of a COMMIT rather than of a record.
+ *
+ * **CQ-4 (§6.1 step 10's "overlap").** CJ-4.5 scopes disjointness to *"concurrently staged
+ * selected raw intervals against one pre-commit view"* — and CJ-3 makes "concurrently
+ * staged" observable in the graph as "carrying the same commit boundary". Historical
+ * overlap across commits stays legal, which is what stacked compression is.
+ *
+ * `compress.ts` already rejects the same overlap at STAGE time
+ * (`validateNoStagedCompressOverlap`), and that remains CQ-4's home for the agent-facing
+ * error. This is not a second definition of the agent's rule: the loader never runs
+ * staging, so a persisted graph carrying two overlapping siblings would otherwise reach
+ * replay unchallenged — where their summaries transclude the same source twice and undoing
+ * one leaves the other still omitting it.
+ *
+ * **CJ-4.2's `marginal` equality.** `marginallyNewlyOmittedMessageIds = omittedMessageIds −
+ * preCommitDerivedOmitSet`. That subtrahend is uniform across one commit's records — bind
+ * computes it once and applies it to every draft — so it is checkable exactly for the
+ * commit being bound, and only there.
+ *
+ * It is NOT reconstructible for a historical record, and the reason is worth stating
+ * because the arithmetic looks re-derivable and is not. The floor accumulates:
+ * `installQueueApplication` writes each commit's omissions into `manage.messageIds`, which
+ * IS the floor, so the subtrahend a later reader can build already contains the very
+ * omissions an earlier record measured itself against. Re-deriving `marginal` from it would
+ * compute the empty set and reject correct records — which is precisely what a first draft
+ * of this function did, and what two stacked-commit fixtures caught.
+ */
+function validateCommitGroups(
+    journal: CompressJournal,
+    preCommitOmittedMessageIds: ReadonlySet<string> | undefined,
+    bindingCommit: CommitBoundary | undefined,
+): void {
+    const groups = new Map<string, ExactCompressCommitRecord[]>()
+    for (const record of journal) {
+        if (!isExact(record)) continue
+        const key = commitIdentityKey(record.commit)
+        if (key === null) continue
+        const existing = groups.get(key)
+        if (existing) existing.push(record)
+        else groups.set(key, [record])
+    }
+
+    for (const siblings of groups.values()) {
+        if (siblings.length < 2) continue
+        const selectedOwner = new Map<string, number>()
+        const consumedOwner = new Map<number, number>()
+        for (const record of siblings) {
+            for (const messageId of record.selectedSourceMessageIds) {
+                const owner = selectedOwner.get(messageId)
+                if (owner !== undefined) {
+                    throw new CompressionGraphError(
+                        `selects ${messageId}, which sibling block b${owner} in the same commit also selects (CQ-4)`,
+                        record.createdBlockId,
+                    )
+                }
+                selectedOwner.set(messageId, record.createdBlockId)
+            }
+            for (const edge of record.consumedBlocks) {
+                const owner = consumedOwner.get(edge.blockId)
+                if (owner !== undefined) {
+                    throw new CompressionGraphError(
+                        `consumes block b${edge.blockId}, which sibling block b${owner} in the same commit also consumes`,
+                        record.createdBlockId,
+                    )
+                }
+                consumedOwner.set(edge.blockId, record.createdBlockId)
+            }
+        }
+    }
+
+    if (preCommitOmittedMessageIds === undefined || bindingCommit === undefined) return
+    const bindingKey = commitIdentityKey(bindingCommit)
+    if (bindingKey === null) return
+
+    for (const record of groups.get(bindingKey) ?? []) {
+        const expected = record.omittedMessageIds.filter(
+            (messageId) => !preCommitOmittedMessageIds.has(messageId),
+        )
+        const actual = new Set(record.marginallyNewlyOmittedMessageIds)
+        if (actual.size !== expected.length || expected.some((id) => !actual.has(id))) {
+            throw new CompressionGraphError(
+                `marginallyNewlyOmittedMessageIds is not omittedMessageIds minus the ` +
+                    `pre-commit derived omit set (CJ-4.2)`,
+                record.createdBlockId,
+            )
+        }
+    }
+}
+
+/**
+ * CJ-4.4's duplicate-active-anchor rule, at validation time rather than at render.
+ *
+ * `assertRenderable` already fails closed on this, but it fires inside the message
+ * transform, where there is no try/catch and the provider request simply fails — and keeps
+ * failing. Catching the same condition here converts an unrecoverable session into a
+ * refused commit the caller can settle (Ruling 2's disposition), and gives the loader a
+ * check it otherwise reaches only by rendering.
+ *
+ * The survival predicate is the caller's own, so this decides "active" exactly as that
+ * caller's replay will. Anchor PRESENCE in raw is deliberately not checked here: a consumed
+ * or undone record whose anchor has since been cleaned up is ordinary, and only an ACTIVE
+ * block's missing anchor breaks rendering — which is `assertRenderable`'s charge under CJ-7.
+ */
+function assertUniqueActiveAnchors(
+    journal: CompressJournal,
+    commitSurvives: (commit: CommitBoundary) => boolean,
+): void {
+    // The floor is irrelevant here: it seeds only the omit set, and this reads the ACTIVE
+    // block map. Passing an empty one keeps the call honest about what it consumes.
+    const { activeBlocks } = replayCompressionJournal({
+        journal,
+        legacyCompressedMessageIds: [],
+        commitSurvives,
+    })
+    const anchors = new Map<string, number>()
+    for (const [blockId, summary] of activeBlocks) {
+        const existing = anchors.get(summary.anchorMessageId)
+        if (existing !== undefined) {
+            throw new CompressionGraphError(
+                `anchor ${summary.anchorMessageId} is shared with active block b${existing}`,
+                blockId,
+            )
+        }
+        anchors.set(summary.anchorMessageId, blockId)
+    }
+}
+
+function validateExactRecordTopology(
+    record: ExactCompressCommitRecord,
+    byBlockId: ReadonlyMap<number, CompressJournalRecord>,
+    raw: RawMessageIndex | undefined,
+): void {
     const id = record.createdBlockId
     const selected = record.selectedSourceMessageIds
     const selectedSet = new Set(selected)
@@ -206,7 +430,57 @@ function validateExactRecordTopology(record: ExactCompressCommitRecord): void {
         }
     }
 
-    // CJ-4.3: preserve evidence names retained parents; the anchor is a real selected member.
+    // CJ-4.2 states `omittedMessageIds` as an EQUALITY — "the stable unique union of direct
+    // removals plus omissions inherited from `consumedBlocks`" — so the containment above is
+    // only half of it. The other half is what makes the set trustworthy for RESTORE: it is
+    // "exactly what re-appears when the commit does not survive", and an omission that is
+    // neither a direct removal nor inherited would resurrect a message this record never
+    // suppressed. Only an exact producer contributes: a legacy producer's omissions ride in
+    // the flat floor, which is exactly what its grade means.
+    const inheritable = new Set(removable)
+    for (const edge of record.consumedBlocks) {
+        const producer = byBlockId.get(edge.blockId)
+        if (producer && isExact(producer)) {
+            for (const messageId of producer.omittedMessageIds) inheritable.add(messageId)
+        }
+    }
+    for (const messageId of omitted) {
+        if (!inheritable.has(messageId)) {
+            throw new CompressionGraphError(
+                `omits ${messageId}, which is neither a direct removal nor inherited from a consumed block`,
+                id,
+            )
+        }
+    }
+    for (const messageId of inheritable) {
+        if (!omitted.has(messageId)) {
+            throw new CompressionGraphError(
+                `is missing inherited omission ${messageId} from a consumed block`,
+                id,
+            )
+        }
+    }
+
+    // CJ-4.2's `marginal` is `omitted − preCommitDerivedOmitSet`. The subtrahend is not a
+    // record-local fact, so the equality lives in `validateCommitGroups`; what IS decidable
+    // here is that the difference is drawn from the minuend and carries no duplicates.
+    const marginal = new Set(record.marginallyNewlyOmittedMessageIds)
+    if (marginal.size !== record.marginallyNewlyOmittedMessageIds.length) {
+        throw new CompressionGraphError(
+            `marginallyNewlyOmittedMessageIds contains duplicates`,
+            id,
+        )
+    }
+    for (const messageId of marginal) {
+        if (!omitted.has(messageId)) {
+            throw new CompressionGraphError(
+                `marginally omits ${messageId}, which this record does not omit`,
+                id,
+            )
+        }
+    }
+
+    // CJ-4.3: preserve evidence names retained parents; every induced output belongs to one.
     for (const evidence of record.preserveEvidence) {
         if (!retained.has(evidence.parentMessageId)) {
             throw new CompressionGraphError(
@@ -215,6 +489,39 @@ function validateExactRecordTopology(record: ExactCompressCommitRecord): void {
             )
         }
     }
+
+    const induced = new Set(record.inducedOutputIds)
+    if (induced.size !== record.inducedOutputIds.length) {
+        throw new CompressionGraphError(`inducedOutputIds contains duplicates`, id)
+    }
+    if (raw) {
+        for (const callID of induced) {
+            const located = raw.toolsByCallId.get(callID)
+            // A call absent from post-cleanup raw is ordinary attrition, not corruption
+            // (CJ-7's own asymmetry). Only a call that RESOLVES and lands outside the
+            // retained set contradicts CI-1 — an output in a removed parent leaves with its
+            // parent, so a revision claiming a visible transition would describe one nothing
+            // can see.
+            if (!located) continue
+            if (!retained.has(located.parentMessageId)) {
+                throw new CompressionGraphError(
+                    `induced output ${callID} belongs to ${located.parentMessageId}, which is not a retained parent`,
+                    id,
+                )
+            }
+        }
+    }
+
+    // CJ-4.3's anchor clause. Non-emptiness is the record-local half; the anchor's
+    // UNIQUENESS among active blocks is `assertUniqueActiveAnchors`, and its PRESENCE in raw
+    // is `assertRenderable`'s under CJ-7.
+    //
+    // Membership in `selectedSourceMessageIds` is deliberately NOT required, and that is a
+    // production fact rather than a relaxation: the anchor is the range's start reference
+    // (`compress.ts` → `resolveAnchorMessageId`), while the selected set is the MANAGEABLE
+    // subset of the range — a start message holding a protected part, or a user message
+    // under `protectedUserMessages`, is a legal anchor that is filtered out of selection
+    // (`compress.ts:207-217`). Requiring membership would reject an ordinary compress.
     if (!record.anchorMessageId) {
         throw new CompressionGraphError(`record has no anchor`, id)
     }
@@ -246,6 +553,29 @@ function validateExactRecordTopology(record: ExactCompressCommitRecord): void {
  * "ensure blocks journaled" pass is needed before consuming one: any consumable predecessor
  * is either already journaled or bridged here.
  */
+/**
+ * F-20 — the ONE definition of CJ-8's legacy omit floor.
+ *
+ * Two call sites consume it and they disagreed: the renderer passed `state.manage.messageIds`
+ * while bind passed `state.legacyCompressedMessageIds`, which is `[]` until the v3→v4
+ * migration lands. CJ-4.2 defines `marginallyNewlyOmittedMessageIds` by subtraction from
+ * exactly this set, so two floors meant two answers to "already omitted" — and bind's,
+ * being empty, over-reported every already-omitted message as newly omitted.
+ *
+ * Homed beside `composeCompressionJournal` for the same reason that one is: it is a derived
+ * set both the renderer and the commit paths need, and a second inline copy is the defect.
+ *
+ * **§15 step 8 switches the source, not the site.** Once `PERSISTED_VERSION` is 4, CJ-8's
+ * `legacyCompressedMessageIds` is seeded once from v3 `manage.messageIds` and becomes
+ * authoritative — *"a valid v4 field (including empty) is authoritative: never remigrate it
+ * from stale flat fields"* — at which point this function returns that field and
+ * `manage.messageIds` finishes its demotion to a process-local cache. Until then the flat
+ * field is the only place the floor exists, so it is what both sides read.
+ */
+export function legacyOmitFloor(state: Pick<SessionState, "manage">): string[] {
+    return [...(state.manage?.messageIds ?? [])]
+}
+
 export function composeCompressionJournal(
     state: Pick<SessionState, "compressJournal" | "compressSummaries">,
 ): CompressJournal {
@@ -405,7 +735,7 @@ export function assertRenderable(
  * corruption would make every range estimate throw.
  */
 export function deriveCompressionView(
-    input: ReplayInput & { enforceRenderability?: boolean },
+    input: ReplayInput & { raw: RawMessageIndex; enforceRenderability?: boolean },
 ): DerivedCompressionView {
     const { activeBlocks, omittedMessageIds } = replayCompressionJournal(input)
     if (input.enforceRenderability !== false) assertRenderable(activeBlocks, input.raw)

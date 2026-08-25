@@ -23,10 +23,15 @@ import type {
 } from "./types"
 import type { PreparedQueueApplication, QueueCurrencyIdentity } from "./staged-queue"
 import { authoredKeyId, compareAuthoredKeys, compileQueue } from "./staged-queue"
-import { buildRawMessageIndex, resolveTargetIdentity } from "../messages/active-representation"
+import {
+    buildRawMessageIndex,
+    commitSurvives,
+    resolveTargetIdentity,
+} from "../messages/active-representation"
 import type { Logger } from "../logger"
 import {
     composeCompressionJournal,
+    legacyOmitFloor,
     replayCompressionJournal,
     validateCompressionGraph,
 } from "./compress-journal"
@@ -332,9 +337,13 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         (record): record is LegacyCompressRecord =>
             record.kind === "legacy-compress" && !existingBlockIds.has(record.createdBlockId),
     )
+    // F-20: ONE definition of the floor, shared with the renderer. Bind formerly read
+    // `state.legacyCompressedMessageIds`, which is `[]` until the v3→v4 migration, so every
+    // already-omitted message counted as newly omitted here while the renderer knew better.
+    const legacyFloor = legacyOmitFloor(state)
     const preCommitOmitted = replayCompressionJournal({
         journal: baseJournal,
-        legacyCompressedMessageIds: state.legacyCompressedMessageIds ?? [],
+        legacyCompressedMessageIds: legacyFloor,
         raw,
         // Pre-commit, the omit floor is what the CURRENT view suppresses; survival filtering
         // is the renderer's job and re-running it here would make `marginal` depend on
@@ -560,9 +569,20 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // --- (10) validate topology, binder side ------------------------------
     // The SAME validator the loader runs. A graph that could be written but not read is the
     // failure mode running one function on both sides prevents.
+    // Every optional context this validator can use, bind can supply — so the binder side
+    // runs the WHOLE CJ-4 contract rather than the record-local subset. `commitSurvives` is
+    // the renderer's own predicate: the candidate has to be renderable at the next
+    // transform, and deciding "active" any other way here would answer a different question
+    // than the one that will actually fail.
     const candidateJournal: CompressJournal = [...baseJournal, ...compressRecords]
     validateCompressionGraph(candidateJournal, {
         nextCompressBlockId: prepared.candidate.nextCompressBlockId,
+        // The subtrahend this bind actually used, with the commit it belongs to — the only
+        // place CJ-4.2's `marginal` is an equality rather than a containment.
+        preCommitOmittedMessageIds: preCommitOmitted,
+        bindingCommit: commitBoundary,
+        raw,
+        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
     })
 
     // --- (11) fingerprints + the shared commit ----------------------------

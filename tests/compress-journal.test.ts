@@ -206,8 +206,18 @@ describe("CJ-1 survival-filtered replay", () => {
 describe("CJ-4 graph validation", () => {
     it("accepts a well-formed stacked graph", () => {
         const b1 = exact(1)
+        // `omittedMessageIds` carries b1's `r1` because a stacked record INHERITS its
+        // producer's omissions — `bind.ts` unions them for every exact consumed block. The
+        // fixture said `["r2"]` while production says `["r2","r1"]`, which the CJ-4.2
+        // equality now catches; the assertion is unchanged, the fixture is corrected.
         assert.doesNotThrow(() =>
-            validateCompressionGraph([b1, exact(2, { consumedBlocks: [edgeTo(b1)] })]),
+            validateCompressionGraph([
+                b1,
+                exact(2, {
+                    consumedBlocks: [edgeTo(b1)],
+                    omittedMessageIds: ["r2", "r1"],
+                }),
+            ]),
         )
     })
 
@@ -322,6 +332,267 @@ describe("CJ-4 graph validation", () => {
                     }),
                 ]),
             /missing from omittedMessageIds/,
+        )
+    })
+
+    // ------------------------------------------------------------------
+    // G-02 — the checks the shared validator was missing.
+    //
+    // Every negative below is the executable form of a case the fidelity audit's probe
+    // passed through the production validator and got `PASS` from, and every one carries a
+    // positive control so a rejection cannot be an artefact of a malformed fixture.
+    // ------------------------------------------------------------------
+
+    const COMMIT_A: CommitBoundary = {
+        kind: "tool-call",
+        messageId: "auth1",
+        partId: "authp1",
+        callId: "authc1",
+    }
+    const COMMIT_B: CommitBoundary = {
+        kind: "tool-call",
+        messageId: "auth2",
+        partId: "authp2",
+        callId: "authc2",
+    }
+
+    it("rejects an omission that is neither a direct removal nor inherited", () => {
+        const b1 = exact(1)
+        const extra = exact(2, {
+            consumedBlocks: [edgeTo(b1)],
+            omittedMessageIds: ["r2", "r1", "never-selected"],
+        })
+        assert.throws(
+            () => validateCompressionGraph([b1, extra]),
+            /neither a direct removal nor inherited/,
+        )
+        // Positive control: the same record without the smuggled ID is accepted, so the
+        // rejection is about that ID and not about the stacked shape.
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([
+                b1,
+                exact(2, { consumedBlocks: [edgeTo(b1)], omittedMessageIds: ["r2", "r1"] }),
+            ]),
+        )
+    })
+
+    it("rejects a record that drops an inherited omission", () => {
+        const b1 = exact(1)
+        assert.throws(
+            () =>
+                validateCompressionGraph([
+                    b1,
+                    exact(2, { consumedBlocks: [edgeTo(b1)], omittedMessageIds: ["r2"] }),
+                ]),
+            /missing inherited omission r1/,
+        )
+    })
+
+    it("does not inherit omissions from a LEGACY producer", () => {
+        // A legacy block's omissions ride in the flat floor, so a successor that consumes
+        // one inherits nothing — which is exactly what its grade means.
+        const base = legacy(1)
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([base, exact(2, { consumedBlocks: [edgeTo(base)] })]),
+        )
+    })
+
+    it("rejects a marginal set that is not omitted minus the pre-commit omit set", () => {
+        const record = exact(1, {
+            commit: COMMIT_A,
+            removableMessageIds: ["a", "b"],
+            selectedSourceMessageIds: ["a", "b"],
+            omittedMessageIds: ["a", "b"],
+            marginallyNewlyOmittedMessageIds: ["a", "b"],
+        })
+        assert.throws(
+            () =>
+                validateCompressionGraph([record], {
+                    preCommitOmittedMessageIds: new Set(["a"]),
+                    bindingCommit: COMMIT_A,
+                }),
+            /is not omittedMessageIds minus the pre-commit derived omit set/,
+        )
+        // Positive control: `b` alone is the correct difference, and the same instrument
+        // accepts it.
+        assert.doesNotThrow(() =>
+            validateCompressionGraph(
+                [{ ...record, marginallyNewlyOmittedMessageIds: ["b"] }],
+                { preCommitOmittedMessageIds: new Set(["a"]), bindingCommit: COMMIT_A },
+            ),
+        )
+    })
+
+    it("checks marginal equality only for the commit being bound", () => {
+        // A historical record's subtrahend is not reconstructible — the floor has since
+        // absorbed its omissions — so a record from another commit is not held to the
+        // equality even when the context is supplied.
+        const historical = exact(1, {
+            commit: COMMIT_B,
+            removableMessageIds: ["a"],
+            selectedSourceMessageIds: ["a"],
+            omittedMessageIds: ["a"],
+            marginallyNewlyOmittedMessageIds: ["a"],
+        })
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([historical], {
+                preCommitOmittedMessageIds: new Set(["a"]),
+                bindingCommit: COMMIT_A,
+            }),
+        )
+    })
+
+    it("rejects a marginal entry the record does not omit, with no context at all", () => {
+        assert.throws(
+            () =>
+                validateCompressionGraph([
+                    exact(1, { marginallyNewlyOmittedMessageIds: ["not-omitted"] }),
+                ]),
+            /marginally omits not-omitted/,
+        )
+    })
+
+    it("rejects an induced output whose parent is not retained", () => {
+        const raw = buildRawMessageIndex([
+            message("gone", [toolPart("p-gone", "c-gone")]),
+            message("keep", [toolPart("p-keep", "c-keep")]),
+        ])
+        const base = {
+            selectedSourceMessageIds: ["gone", "keep"],
+            removableMessageIds: ["gone"],
+            retainedMessageIds: ["keep"],
+            omittedMessageIds: ["gone"],
+        }
+        assert.throws(
+            () =>
+                validateCompressionGraph([exact(1, { ...base, inducedOutputIds: ["c-gone"] })], {
+                    raw,
+                }),
+            /is not a retained parent/,
+        )
+        // Positive control: the retained parent's own output is a legitimate induced
+        // revision (CI-1), so the check discriminates rather than rejecting all induction.
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([exact(1, { ...base, inducedOutputIds: ["c-keep"] })], {
+                raw,
+            }),
+        )
+        // A call absent from post-cleanup raw is ordinary attrition, not corruption.
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([exact(1, { ...base, inducedOutputIds: ["c-vanished"] })], {
+                raw,
+            }),
+        )
+    })
+
+    it("rejects two records in ONE commit that select the same message (CQ-4)", () => {
+        const first = exact(1, {
+            commit: COMMIT_A,
+            removableMessageIds: ["shared"],
+            selectedSourceMessageIds: ["shared"],
+            omittedMessageIds: ["shared"],
+        })
+        const second = exact(2, {
+            commit: COMMIT_A,
+            removableMessageIds: ["shared"],
+            selectedSourceMessageIds: ["shared"],
+            omittedMessageIds: ["shared"],
+            anchor: "anchor2",
+        })
+        assert.throws(
+            () => validateCompressionGraph([first, second]),
+            /which sibling block b1 in the same commit also selects/,
+        )
+        // Positive control, and it is CJ-4.5's own rule: the SAME overlap across two
+        // different commits is legal history — stacked compression is made of it.
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([first, { ...second, commit: COMMIT_B }]),
+        )
+    })
+
+    it("rejects two records in ONE commit that consume the same block", () => {
+        const b1 = exact(1)
+        const second = exact(2, {
+            commit: COMMIT_A,
+            consumedBlocks: [edgeTo(b1)],
+            omittedMessageIds: ["r2", "r1"],
+        })
+        const third = exact(3, {
+            commit: COMMIT_A,
+            consumedBlocks: [edgeTo(b1)],
+            omittedMessageIds: ["r3", "r1"],
+        })
+        assert.throws(
+            () => validateCompressionGraph([b1, second, third]),
+            /which sibling block b2 in the same commit also consumes/,
+        )
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([b1, second, { ...third, consumedBlocks: [] , omittedMessageIds: ["r3"] }]),
+        )
+    })
+
+    it("rejects duplicate anchors among ACTIVE blocks at validation time", () => {
+        const b1 = exact(1, { anchor: "shared-anchor" })
+        const b2 = exact(2, { anchor: "shared-anchor" })
+        assert.throws(
+            () => validateCompressionGraph([b1, b2], { commitSurvives: alwaysSurvives }),
+            /is shared with active block b1/,
+        )
+        // Positive control, and it is the ORDINARY stacked shape: a successor that consumes
+        // its predecessor inherits that predecessor's anchor, and the predecessor leaves the
+        // active set — so reusing the anchor is correct rather than a collision.
+        assert.doesNotThrow(() =>
+            validateCompressionGraph(
+                [
+                    b1,
+                    exact(2, {
+                        anchor: "shared-anchor",
+                        consumedBlocks: [edgeTo(b1)],
+                        omittedMessageIds: ["r2", "r1"],
+                    }),
+                ],
+                { commitSurvives: alwaysSurvives },
+            ),
+        )
+    })
+
+    it("validates the consumed edges a DEGRADED legacy record carries", () => {
+        // F-1's fix gives a CB-3 degraded successor real `consumedBlocks`, and replay
+        // honours them. Before G-02 the per-edge loop skipped every non-exact record, so
+        // those edges were the one live consumption path outside the validator.
+        const b1 = exact(1)
+        const degraded: LegacyCompressRecord = {
+            ...legacy(2, "anchor2"),
+            consumedBlocks: [{ ...edgeTo(b1), storedSummaryFingerprint: "tampered" }],
+        }
+        assert.throws(
+            () => validateCompressionGraph([b1, degraded]),
+            /summary fingerprint mismatch/,
+        )
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([
+                b1,
+                { ...legacy(2, "anchor2"), consumedBlocks: [edgeTo(b1)] },
+            ]),
+        )
+    })
+
+    it("accepts an anchor that is not a selected member", () => {
+        // NOT a relaxation — a production shape. The anchor is the range's START reference
+        // (`resolveAnchorMessageId`), while `selectedSourceMessageIds` is the MANAGEABLE
+        // subset of that range: a start message holding a protected part, or a user message
+        // under `protectedUserMessages`, is filtered out of selection (`compress.ts:207-217`)
+        // while remaining the anchor. Requiring membership would reject an ordinary compress,
+        // so this pins the permission rather than leaving it to inference.
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([
+                exact(1, {
+                    anchor: "protected-start",
+                    selectedSourceMessageIds: ["a"],
+                    removableMessageIds: ["a"],
+                    omittedMessageIds: ["a"],
+                }),
+            ]),
         )
     })
 
