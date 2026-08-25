@@ -3,10 +3,12 @@ import type {
     CompressJournal,
     CompressJournalRecord,
     CompressSummary,
+    ConsumedBlockEvidence,
     DerivedCompressionView,
     ExactCompressCommitRecord,
     LegacyCompressRecord,
     RawMessageIndex,
+    SessionState,
 } from "./types"
 import { computeStoredSummaryFingerprint } from "./fingerprints"
 
@@ -226,34 +228,128 @@ function validateExactRecordTopology(record: ExactCompressCommitRecord): void {
  * records are then walked in authored order, which for block-creating records is realized
  * by ascending `createdBlockId` (CJ-2 allocates in authored order and never reuses).
  */
-export function replayCompressionJournal(input: ReplayInput): ReplayResult {
-    const legacy: LegacyCompressRecord[] = []
-    const exact: ExactCompressCommitRecord[] = []
-    for (const record of input.journal) {
-        if (isExact(record)) exact.push(record)
-        else legacy.push(record)
-    }
+/**
+ * The journal replay input for the LIVE path (CJ-1 + CJ-8).
+ *
+ * `state.compressJournal` is authority, but a session can still hold blocks that predate any
+ * record: v3 state restored from the sidecar (`PERSISTED_VERSION` is 3, so `compressJournal`
+ * restores empty by construction) and anything created before the first bind. Those reach
+ * replay through the `legacyRecordsFromV3` bridge, and are EXCLUDED from it once a real
+ * record covers the same block, or the graph would carry a duplicate `createdBlockId` and
+ * CJ-4 would fail closed on it.
+ *
+ * This is the ONE definition of that composition. Homed here rather than in `bind.ts` because
+ * both the renderer and the commit paths need it, and a second inline copy is exactly the
+ * two-call-sites-disagreeing-about-a-derived-set defect this file already guards against.
+ *
+ * Note it bridges every active block absent from the journal, which is why no separate
+ * "ensure blocks journaled" pass is needed before consuming one: any consumable predecessor
+ * is either already journaled or bridged here.
+ */
+export function composeCompressionJournal(
+    state: Pick<SessionState, "compressJournal" | "compressSummaries">,
+): CompressJournal {
+    const journaled = new Set(state.compressJournal.map((record) => record.createdBlockId))
+    const bridged = legacyRecordsFromV3(
+        (state.compressSummaries ?? []).filter((summary) => !journaled.has(summary.blockId)),
+    )
+    return [...bridged, ...state.compressJournal]
+}
 
-    legacy.sort((a, b) => a.createdBlockId - b.createdBlockId)
-    exact.sort((a, b) => a.createdBlockId - b.createdBlockId)
+/**
+ * F-1 — the records the CB-3 DEGRADE path must still write.
+ *
+ * A degraded commit applies to the flat stores, where `upsertCompressedSummary` DROPS each
+ * consumed predecessor, while the journal writers are skipped. If nothing recorded that
+ * consumption, the predecessor's own exact record would survive in `compressJournal` with
+ * its commit intact and replay would re-add it — the block then rendering alongside its own
+ * transclusion, or colliding on a shared anchor and failing the whole request closed.
+ *
+ * So the degrade writes a `legacy-compress` record for each block it created, carrying that
+ * block's consumed edges. The record makes no exactness claim — `legacy-unanchored`, always
+ * surviving, never exact-undoable, and carrying no omission set of its own (those ride in the
+ * flat floor) — but the consumption it records is real, and replay honours it.
+ *
+ * Producer evidence is resolved from the composed journal so the edges validate under the
+ * same CJ-4.4 rules an exact record's edges do; a block with no resolvable producer yields no
+ * edge rather than a fabricated one.
+ */
+export function degradedCompressRecords(input: {
+    journal: CompressJournal
+    created: ReadonlyArray<{
+        blockId: number
+        anchorMessageId: string
+        storedSummary: string
+        consumedBlockIds: readonly number[]
+    }>
+}): LegacyCompressRecord[] {
+    const byBlockId = new Map(input.journal.map((record) => [record.createdBlockId, record]))
+    return input.created.map((created) => {
+        const consumedBlocks: ConsumedBlockEvidence[] = []
+        for (const blockId of created.consumedBlockIds) {
+            const producer = byBlockId.get(blockId)
+            if (!producer) continue
+            consumedBlocks.push({
+                blockId,
+                producerKind: producer.kind,
+                anchorMessageId: producer.anchorMessageId,
+                storedSummaryFingerprint: computeStoredSummaryFingerprint(producer.storedSummary),
+            })
+        }
+        return {
+            kind: "legacy-compress",
+            createdBlockId: created.blockId,
+            anchorMessageId: created.anchorMessageId,
+            storedSummary: created.storedSummary,
+            commit: { kind: "legacy-unanchored" },
+            originProof: { kind: "legacy-migration", originMigrationFingerprint: "" },
+            forkLineage: [],
+            recordIntegrityFingerprint: "",
+            ...(consumedBlocks.length > 0 ? { consumedBlocks } : {}),
+        }
+    })
+}
+
+export function replayCompressionJournal(input: ReplayInput): ReplayResult {
+    // ONE ascending-`createdBlockId` pass over every record, legacy and exact alike.
+    //
+    // Deliberately not two passes. CJ-2 makes block IDs monotonic for a session's lifetime
+    // and CJ-1 states that ascending `createdBlockId` IS the realization of authored order,
+    // so a single ascending walk is the causal order.
+    //
+    // Splitting legacy-then-exact was sound only while every legacy record was a v3 migration
+    // block: those are all allocated below any post-v4 ID, so "legacy first" and "ascending"
+    // agreed and the split was invisible. The CB-3 degrade path breaks that agreement — it
+    // materializes a legacy record MID-SESSION, above existing exact IDs — and under the old
+    // split that record's consumption of an exact predecessor ran BEFORE the predecessor was
+    // added, so the predecessor was re-added afterwards and survived its own consumption
+    // (F-1: it then rendered alongside its own transclusion, or collided on a shared anchor
+    // and failed the whole request closed).
+    const ordered = [...input.journal].sort((a, b) => a.createdBlockId - b.createdBlockId)
 
     const activeBlocks = new Map<number, CompressSummary>()
-    for (const record of legacy) activeBlocks.set(record.createdBlockId, toSummary(record))
-
     const omittedMessageIds = new Set<string>(input.legacyCompressedMessageIds)
     const skippedBlockIds: number[] = []
 
-    for (const record of exact) {
-        if (!input.commitSurvives(record.commit)) {
-            // THE UNDO. No inverse operation exists or is needed: the record's effects were
-            // never materialized in this pass, so whatever it consumed simply stays active.
+    for (const record of ordered) {
+        // A legacy record carries no commit proof to test (D-D), so it always survives. An
+        // exact record is survival-filtered, and THE SKIP IS THE UNDO: no inverse operation
+        // exists or is needed, because the record's effects were never materialized in this
+        // pass, so whatever it consumed simply stays active.
+        if (isExact(record) && !input.commitSurvives(record.commit)) {
             skippedBlockIds.push(record.createdBlockId)
             continue
         }
 
-        for (const edge of record.consumedBlocks) activeBlocks.delete(edge.blockId)
+        for (const edge of record.consumedBlocks ?? []) activeBlocks.delete(edge.blockId)
         activeBlocks.set(record.createdBlockId, toSummary(record))
-        for (const messageId of record.omittedMessageIds) omittedMessageIds.add(messageId)
+        // Only an exact record carries its own omission set. A degraded record's omissions
+        // ride in the flat floor instead — `installQueueApplication` writes them to
+        // `manage.messageIds`, which the renderer passes as `legacyCompressedMessageIds` —
+        // which is exactly what "degraded to legacy grade" means for the omit set.
+        if (isExact(record)) {
+            for (const messageId of record.omittedMessageIds) omittedMessageIds.add(messageId)
+        }
     }
 
     return { activeBlocks, omittedMessageIds, skippedBlockIds }

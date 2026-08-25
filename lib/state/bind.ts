@@ -25,7 +25,11 @@ import type { PreparedQueueApplication, QueueCurrencyIdentity } from "./staged-q
 import { authoredKeyId, compareAuthoredKeys, compileQueue } from "./staged-queue"
 import { buildRawMessageIndex, resolveTargetIdentity } from "../messages/active-representation"
 import type { Logger } from "../logger"
-import { legacyRecordsFromV3, replayCompressionJournal, validateCompressionGraph } from "./compress-journal"
+import {
+    composeCompressionJournal,
+    replayCompressionJournal,
+    validateCompressionGraph,
+} from "./compress-journal"
 import {
     computeBoundFingerprint,
     computeOrderedPartIdsFingerprint,
@@ -231,50 +235,14 @@ export function resolveRequestTailBoundary(
     }
 }
 
-/**
- * The journal replay input for the LIVE path (CJ-1 + CJ-8).
- *
- * Once bind writes exact records, `state.compressJournal` is the authority — but a session
- * can still hold blocks that predate any record: v3 state restored from the sidecar
- * (`PERSISTED_VERSION` is still 3, so `compressJournal` restores empty by construction) and
- * blocks created before the first bind. Those reach replay through 1c's `legacyRecordsFromV3`
- * bridge, and are EXCLUDED from it once a real record exists for the same block, or the
- * graph would carry a duplicate `createdBlockId` and CJ-4 would fail closed on it.
- *
- * `compressSummaries` is the derived cache (§2.3) and holds only the ACTIVE set, so a block
- * consumed by a later compress leaves it. That is exactly why bind materializes a legacy
- * record for every active block before consuming any of them (see `ensureBlocksJournaled`):
- * without it, the consumed predecessor would vanish from both the cache and the journal and
- * a stacked record would consume a block the graph cannot find.
- */
-export function composeCompressionJournal(
-    state: Pick<SessionState, "compressJournal" | "compressSummaries">,
-): CompressJournal {
-    const journaled = new Set(state.compressJournal.map((record) => record.createdBlockId))
-    const bridged = legacyRecordsFromV3(
-        (state.compressSummaries ?? []).filter((summary) => !journaled.has(summary.blockId)),
-    )
-    return [...bridged, ...state.compressJournal]
-}
-
-/**
- * Materialize `legacy-compress` records for every active block that has none yet, so the
- * candidate journal is closed under the consumed-edge relation (CJ-4.4: "every consumed
- * block exists").
- *
- * This is CJ-8's rule applied incrementally rather than only at migration: a v3 block has
- * no per-block commit or source proof, so it becomes `legacy-unanchored` — always
- * surviving, never exact-undoable. Exact undo still begins with post-v4 records; what this
- * buys is that a post-v4 record may stack ON a pre-v4 block without the graph losing it.
- */
-function ensureBlocksJournaled(journal: CompressJournal, state: SessionState): CompressJournal {
-    const journaled = new Set(journal.map((record) => record.createdBlockId))
-    const missing = (state.compressSummaries ?? []).filter(
-        (summary) => !journaled.has(summary.blockId),
-    )
-    if (missing.length === 0) return journal
-    return [...journal, ...legacyRecordsFromV3([...missing].sort((a, b) => a.blockId - b.blockId))]
-}
+// `composeCompressionJournal` now lives in `compress-journal.ts` (imported above). It is
+// journal composition, both the renderer and the commit paths need it, and
+// `staged-queue.ts` cannot import it from here without closing a runtime cycle.
+//
+// `ensureBlocksJournaled` is RETIRED (audit F-21). It re-bridged every active block absent
+// from the journal — which `composeCompressionJournal` has already done by the time it ran,
+// so its `missing` set was always empty. It read as a second safety net that never fired,
+// while describing a protection its caller was actually providing.
 
 export interface BindInput {
     state: SessionState
@@ -353,7 +321,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     }
 
     // --- pre-commit derived omit set (step 9's `marginal` subtrahend) -----
-    const baseJournal = ensureBlocksJournaled(composeCompressionJournal(state), state)
+    const baseJournal = composeCompressionJournal(state)
     // Records this bind had to invent so the graph closes — bridged v3 blocks and any
     // active block still lacking a record. They must reach the journal WITH this commit
     // (see `BoundCommit.materializedLegacyRecords`): a block consumed by one of the exact

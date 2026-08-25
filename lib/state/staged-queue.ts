@@ -4,6 +4,7 @@ import type {
     BoundaryFreeCommitDraft,
     BoundaryFreeCompressDraft,
     IntentDisposition,
+    LegacyCompressRecord,
     ManageOrigin,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
@@ -33,6 +34,7 @@ import { stayOpenManagementPhase } from "./phase-lifecycle"
 // allocation with the session high-water. It remains exported for the v3 compatibility
 // surface, but the queue must never call it again.
 import { addCompressedBlockHeader, upsertCompressedSummary } from "../tools/compress-utils"
+import { composeCompressionJournal, degradedCompressRecords } from "./compress-journal"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
 
 export interface SupersededTarget {
@@ -486,6 +488,56 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
  * legacy record were dropped the next replay would fail CJ-4.4 on a consumed block it
  * cannot find (see `ensureBlocksJournaled`).
  */
+/**
+ * F-1 — the records the CB-3 degrade path owes the graph.
+ *
+ * A degraded commit has no bound candidate, so no exact records are written. That is right
+ * for the batch itself: with no commit boundary, an exact record would carry a `commit` no
+ * survival check could ever evaluate. But the batch still MUTATES the flat stores, and
+ * `upsertCompressedSummary` drops every consumed predecessor from `compressSummaries`. A
+ * predecessor holding its own exact record would then survive in `compressJournal` with
+ * nothing recording that it was consumed, and the next replay would re-add it — rendering it
+ * alongside its own transclusion, or colliding on a shared anchor and failing the request
+ * closed. The recorded CB-3 asymmetry reasons about the batch it declines to journal; this is
+ * the batch it ALREADY journaled.
+ *
+ * So the degrade writes one `legacy-compress` record per block it created, carrying that
+ * block's consumed edges. Legacy grade is honest here — no commit proof, always surviving,
+ * never exact-undoable, no omission set of its own — while the consumption it records is real.
+ */
+function buildDegradedRecords(
+    state: SessionState,
+    prepared: PreparedQueueApplication,
+): LegacyCompressRecord[] {
+    const { ops, candidate } = prepared
+    const opBySeq = new Map(ops.map((op) => [op.seq, op]))
+    const summaryByBlockId = new Map(
+        candidate.compressSummaries.map((summary) => [summary.blockId, summary.summary]),
+    )
+
+    const created: Array<{
+        blockId: number
+        anchorMessageId: string
+        storedSummary: string
+        consumedBlockIds: readonly number[]
+    }> = []
+    for (const summary of candidate.perOpSummaries) {
+        if (summary.tool !== "compress" || summary.blockId === undefined) continue
+        const op = opBySeq.get(summary.seq)
+        const storedSummary = summaryByBlockId.get(summary.blockId)
+        if (op?.tool !== "compress" || storedSummary === undefined) continue
+        created.push({
+            blockId: summary.blockId,
+            anchorMessageId: op.anchorMessageId,
+            storedSummary,
+            consumedBlockIds: op.consumedBlockIds,
+        })
+    }
+    if (created.length === 0) return []
+
+    return degradedCompressRecords({ journal: composeCompressionJournal(state), created })
+}
+
 function installBoundCommit(state: SessionState, bound: BoundCommit): void {
     for (const { callID, revision } of bound.outputRevisions) {
         const existing = state.manage.revisions[callID]
@@ -641,8 +693,18 @@ export function installStagedQueue(
     bound?: BoundCommit | null,
 ): ApplyStagedQueueResult {
     const { ops, candidate } = prepared
+    // F-1 — the degrade path still has to close the graph, and its records must be resolved
+    // BEFORE `installQueueApplication` runs: that call replaces `compressSummaries` with an
+    // array `upsertCompressedSummary` has already stripped consumed predecessors from, so a
+    // producer lookup afterwards would miss exactly the blocks whose consumption must be
+    // recorded.
+    const degraded = bound ? null : buildDegradedRecords(state, prepared)
+
     installQueueApplication(state, candidate)
     if (bound) installBoundCommit(state, bound)
+    else if (degraded && degraded.length > 0) {
+        state.compressJournal = [...state.compressJournal, ...degraded]
+    }
 
     if (ops.length > 0) {
         // Obligation 2.

@@ -1,6 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { bindCommitCandidate, composeCompressionJournal } from "../lib/state/bind.js"
+import { bindCommitCandidate } from "../lib/state/bind.js"
+import { composeCompressionJournal } from "../lib/state/compress-journal.js"
 import {
     compileQueue,
     installStagedQueue,
@@ -8,7 +9,7 @@ import {
     stageOperation,
 } from "../lib/state/staged-queue.js"
 import { createSessionState } from "../lib/state/state.js"
-import { replayCompressionJournal } from "../lib/state/compress-journal.js"
+import { deriveCompressionView, replayCompressionJournal } from "../lib/state/compress-journal.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import type {
     AuthoredMutationKey,
@@ -120,6 +121,28 @@ function compressDraft(
         liveRemoved: 950,
         ...over,
     } as unknown as StagedOperationDraft
+}
+
+/**
+ * The CB-3 degrade path: a commit applied with NO bound candidate, because no unique
+ * `execute-management` part could be resolved. Flat stores are written; journal writers are
+ * skipped (`installStagedQueue` → `if (bound) installBoundCommit`).
+ */
+function degradedCommit(state: SessionState, draft: StagedOperationDraft): void {
+    stageOperation(state, draft)
+    const msgs = messages()
+    const prepared = prepareStagedQueue(state, msgs, noopLogger)
+    installStagedQueue(state, prepared, null)
+}
+
+/** Replay through the renderer's own path, so CJ-7 renderability is enforced as it is live. */
+function renderView(state: SessionState) {
+    return deriveCompressionView({
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: state.legacyCompressedMessageIds ?? [],
+        raw: buildRawMessageIndex(messages()),
+        commitSurvives: () => true,
+    })
 }
 
 /** Replay the session's composed journal, choosing which commits survive by part id. */
@@ -346,5 +369,71 @@ describe("§2.15 compression undo — the behaviour the journal exists for", () 
             [1, 2],
             "the counter only ever moves forward",
         )
+    })
+})
+
+describe("F-1 — a degraded commit must not resurrect a consumed exact-journaled predecessor", () => {
+    // The blocker: a degraded commit writes the flat stores — where `upsertCompressedSummary`
+    // DROPS the consumed predecessor — while skipping the journal writers entirely. The
+    // predecessor's exact record therefore stays in `compressJournal` with nothing recording
+    // its consumption, and the next replay re-adds it.
+    //
+    // The recorded CB-3 asymmetry reasons about the batch it declines to journal; the failure
+    // is in the batch it ALREADY journaled. CJ-8's legacy bridge represents a world where NO
+    // record has a commit proof; a degraded post-v4 commit creates one where some do and the
+    // consumption between them is unrecorded. Those are not the same grade.
+    //
+    // Two shapes, and the successor's anchor decides which failure surfaces.
+
+    it("successor anchored ELSEWHERE: the predecessor must not survive its own consumption", () => {
+        const state = createSessionState()
+        commit(
+            state,
+            compressDraft("c1", { manageableMessageIds: ["m0"], anchorMessageId: "m0" }),
+            commitFor("c1"),
+        )
+        assert.deepEqual(
+            [...replay(state, () => true).activeBlocks.keys()],
+            [1],
+            "precondition: b1 is active and exact-journaled",
+        )
+
+        degradedCommit(
+            state,
+            compressDraft("c2", {
+                manageableMessageIds: ["m1"],
+                anchorMessageId: "m1",
+                consumedBlockIds: [1],
+            }),
+        )
+
+        assert.deepEqual(
+            [...replay(state, () => true).activeBlocks.keys()],
+            [2],
+            "b1 was consumed by b2 — it must not render alongside its own transclusion",
+        )
+    })
+
+    it("successor REUSING the predecessor's anchor: the view must still render", () => {
+        // The ordinary shape when a compress range begins at the block it folds in. If b1
+        // resurrects, two active blocks share anchor m0 and `assertRenderable` fails closed —
+        // which on the live path is a provider request that fails and keeps failing, since
+        // the transform handler has no try/catch.
+        const state = createSessionState()
+        commit(
+            state,
+            compressDraft("c1", { manageableMessageIds: ["m0"], anchorMessageId: "m0" }),
+            commitFor("c1"),
+        )
+        degradedCommit(
+            state,
+            compressDraft("c2", {
+                manageableMessageIds: ["m1"],
+                anchorMessageId: "m0",
+                consumedBlockIds: [1],
+            }),
+        )
+
+        assert.deepEqual([...renderView(state).activeBlocks.keys()], [2])
     })
 })

@@ -1,6 +1,5 @@
 import type { CompressSummary, DerivedCompressionView, SessionState, WithParts } from "../state"
-import { deriveCompressionView } from "../state/compress-journal"
-import { composeCompressionJournal } from "../state/bind"
+import { composeCompressionJournal, deriveCompressionView } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"

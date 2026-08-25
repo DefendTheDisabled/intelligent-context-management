@@ -684,6 +684,18 @@ export interface LegacyCompressRecord extends CompressionRecordIntegrity {
     anchorMessageId: string
     storedSummary: string
     commit: { kind: "legacy-unanchored" }
+    /**
+     * Consumed-block edges, present only on a record materialized by the CB-3 DEGRADE path.
+     *
+     * A v3-migrated block has none — v3 recorded no consumption. A degraded successor does,
+     * and must: it is applied to the flat stores (where `upsertCompressedSummary` drops the
+     * predecessor) while the journal writers are skipped, so without this edge the
+     * predecessor's own exact record would survive with nothing recording its consumption
+     * and replay would resurrect it (F-1). The record makes no exactness claim — its commit
+     * is `legacy-unanchored`, so it always survives and is never exact-undoable — but the
+     * consumption it records is real and replay honours it.
+     */
+    consumedBlocks?: ConsumedBlockEvidence[]
 }
 
 export type CompressJournalRecord = ExactCompressCommitRecord | LegacyCompressRecord

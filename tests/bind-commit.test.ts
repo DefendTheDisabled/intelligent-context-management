@@ -2,10 +2,10 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
     bindCommitCandidate,
-    composeCompressionJournal,
     resolveRequestTailBoundary,
     UnboundDraftError,
 } from "../lib/state/bind.js"
+import { composeCompressionJournal } from "../lib/state/compress-journal.js"
 import {
     authoredKeyId,
     compareAuthoredKeys,
