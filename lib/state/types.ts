@@ -454,6 +454,27 @@ export interface SessionState {
         fullProjectionRequired: boolean
         growthCharge: number
         reading?: ProviderReadingIdentity | null
+        /**
+         * §9.1 C-4 — the counter IDENTITY this step's charges are denominated in, carried for
+         * exactly the reason `reading` is: overflow does not scan the array reconciliation
+         * scanned, and `resolveOverflowCounter` reads provider/model off the LAST REAL USER
+         * MESSAGE. Under a valid `protectedUserMessages:false`, compress does not exclude user
+         * messages, so `applyManagement` can omit the newest model-bearing one between the two
+         * resolution sites — a measured `o200k` → `claude2×1.35` swing inside one transform,
+         * which would add a charge denominated in one currency to a base denominated in
+         * another. Determinism from (model, factor) does not close it: the deterministic
+         * function's INPUT changes.
+         *
+         * An IDENTITY rather than the resolved counter, because a counter holds closures and
+         * this record must stay a plain serializable value. `resolveOverflowTokenCounter`
+         * reconstructs it exactly.
+         *
+         * `null` means "not resolved this step" and is a real state, not a defensive one:
+         * `updateContextUsage` has three guards that return before resolving, so the field is
+         * cleared at entry and written only on resolution. A consumer seeing `null` falls back
+         * to its own scan, which is precisely the pre-C-4 behaviour.
+         */
+        counter?: OverflowCounterIdentity | null
     }
     /** Queue-first overflow preflight applied staged management on this transform step. Transient;
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
@@ -1036,6 +1057,25 @@ export interface ProviderReadingIdentity {
     messageId: string
     stepFinishPartId: string
     timeCreated: number
+}
+
+/**
+ * §9.1 C-4 — the resolved INPUT to `resolveOverflowTokenCounter`, carried so one transform
+ * denominates every charge and the projection those charges adjust in a single currency.
+ *
+ * Homed beside `ProviderReadingIdentity` because they answer the same question — *what was
+ * this count measured against* — and travel on the same record for the same structural
+ * reason: `applyManagement` rebuilds the message array between the step's two accounting
+ * sites, so neither the reading nor the model can be re-derived reliably downstream of it.
+ *
+ * Deliberately structural rather than a re-export of the resolver's inline parameter type:
+ * `token-utils` must not import the state barrel (that closes a runtime cycle), so the two
+ * agree by shape, and `resolveOverflowTokenCounter` accepts this directly.
+ */
+export interface OverflowCounterIdentity {
+    providerId?: string
+    modelId?: string
+    anthropicTokenFactor?: number
 }
 
 /**

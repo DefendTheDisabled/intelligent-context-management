@@ -4,6 +4,7 @@ import {
     type PluginConfig,
 } from "../config"
 import type {
+    OverflowCounterIdentity,
     OverflowOutcome,
     OverflowRecoveryTier,
     OverflowWarning,
@@ -163,12 +164,52 @@ export function resolveOverflowCounter(
     config: PluginConfig,
     messages: WithParts[],
 ): OverflowTokenCounter {
+    return resolveOverflowTokenCounter(resolveOverflowCounterIdentity(config, messages))
+}
+
+/**
+ * §9.1 C-4 — the same resolution, stopped one step short at the IDENTITY.
+ *
+ * `resolveOverflowCounter` is now a thin wrapper over this, which is the point: one
+ * derivation of (provider, model, factor) means a bound identity and a locally-resolved
+ * counter can never disagree about which model the step is denominated in. Two parallel
+ * derivations would be the drift seam this exists to close.
+ *
+ * The identity is what `updateContextUsage` binds to the step, because a counter carries
+ * closures and the bound-effects record must stay a plain value.
+ */
+export function resolveOverflowCounterIdentity(
+    config: PluginConfig,
+    messages: WithParts[],
+): OverflowCounterIdentity {
     const model = (getLastUserMessage(messages)?.info as any)?.model
-    return resolveOverflowTokenCounter({
+    return {
         providerId: model?.providerID,
         modelId: model?.modelID,
         anthropicTokenFactor: getOverflowConfig(config).anthropicTokenFactor,
-    })
+    }
+}
+
+/**
+ * §9.1 C-4 — the ONE rule for which counter a downstream consumer uses.
+ *
+ * Prefer the identity `updateContextUsage` bound for THIS step; fall back to a fresh scan
+ * when none was bound. Single-homed because the preference must not be restated per call
+ * site: `applyOverflowProtection` and `projectOverflow`'s standalone entry both consume it,
+ * and a second copy is how one of them would keep re-deriving.
+ *
+ * The fallback is a real path, not defensive padding. `updateContextUsage` returns before
+ * resolving on three guards (disabled, no model limits, unenrolled), and clears the field at
+ * entry so a stale identity can never be mistaken for this step's. A fresh scan is then
+ * exactly the pre-C-4 behaviour — no worse, and honest about what it is.
+ */
+export function resolveStepOverflowCounter(
+    state: SessionState,
+    config: PluginConfig,
+    messages: WithParts[],
+): OverflowTokenCounter {
+    const bound = state.overflowBoundEffects?.counter
+    return bound ? resolveOverflowTokenCounter(bound) : resolveOverflowCounter(config, messages)
 }
 
 /**
@@ -320,10 +361,15 @@ export function applyOverflowProtection(
     reapplyWithheldNotices(state, logger, messages)
 
     const cfg = getOverflowConfig(config)
-    // §8: resolve the provider-accurate overflow counter ONCE and thread it through the projection
-    // (side a), the recovery estimate (side b), and the reach floor (scan depth) — all in the same
-    // tokenizer currency so `projectedAfter = projectedBefore − netSaved` stays unit-consistent.
-    const counter = resolveOverflowCounter(config, messages)
+    // §8: thread ONE provider-accurate counter through the projection (side a), the recovery
+    // estimate (side b), and the reach floor (scan depth) — all in the same tokenizer currency
+    // so `projectedAfter = projectedBefore − netSaved` stays unit-consistent.
+    //
+    // C-4: taken from the identity the step BOUND, not re-scanned here. This function runs
+    // after `applyManagement` has rebuilt `messages` in place, so a local scan reads a
+    // different array than the one the growth charge in `getProjectionBase` was denominated
+    // against — the defect that made "resolved once per step" false.
+    const counter = resolveStepOverflowCounter(state, config, messages)
     const baseTokens = getProjectionBase(state)
     const projection = projectOverflow(state, config, messages, counter)
     if (projection === null) {
@@ -600,7 +646,10 @@ export function projectOverflow(
     }
     // §8: the standalone caller (hooks.ts applyQueueOnOverflowPreflight — display/preflight) passes
     // no counter → resolve internally. Deterministic, so identical to applyOverflowProtection's.
-    const overflowCounter = counter ?? resolveOverflowCounter(config, messages)
+    // C-4: prefer the identity the step BOUND here too, so a preflight projection and the later
+    // authoritative one are denominated identically rather than merely "deterministically" --
+    // determinism was never the weak link, the scanned array was.
+    const overflowCounter = counter ?? resolveStepOverflowCounter(state, config, messages)
     const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
     const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
     const components = estimateCurrentProjection(state, messages, baseTokens, overflowCounter)

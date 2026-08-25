@@ -19,7 +19,7 @@ import { syncToolCache } from "./state/tool-cache"
 import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
 import {
     projectOverflow,
-    resolveOverflowCounter,
+    resolveOverflowCounterIdentity,
     resolveQueueCurrencyIdentity,
 } from "./messages/overflow-protection"
 import { computeJournalReconciliation } from "./messages/journal-reconciliation"
@@ -72,6 +72,7 @@ import {
     getCurrentParams,
     getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
+    resolveOverflowTokenCounter,
 } from "./token-utils"
 
 const COMPACTION_AUTO_ON_WARNING =
@@ -450,6 +451,16 @@ export function updateContextUsage(
     messages: WithParts[],
     isNewTurn: boolean,
 ): void {
+    // C-4 — retire LAST step's counter identity before any guard can return.
+    //
+    // Cleared at entry rather than on each early-return path, and the difference is not
+    // stylistic: there are THREE returns above the resolution below (disabled, no model
+    // limits, unenrolled), so a per-path clear is three obligations a later fourth guard
+    // would silently omit. Clearing once here makes the field's meaning structural — it holds
+    // THIS step's identity or nothing — and a stale identity from a step whose accounting
+    // never ran is exactly the value that would silently misdenominate the projection.
+    state.overflowBoundEffects.counter = null
+
     // --- guards / preconditions (CP-038 §2.8 PA-1: these STAY here) --------
     // `ensureEnrolledContextAwarenessPolicy` has an ensure side-effect, so it cannot move
     // into the pure producer.
@@ -474,25 +485,23 @@ export function updateContextUsage(
     // scan can supply, while `sync.ts` deliberately imports no journal machinery. Both
     // halves stay pure — this closure reads state and messages and writes nothing.
     //
-    // Resolved once HERE, outside the closure, so every charge this transition produces shares
-    // one currency (C-4).
+    // The counter is resolved ONCE per step, HERE, and its identity is bound to this step's
+    // effects so every later consumer reconstructs the same one rather than re-deriving it
+    // (C-4). That makes the growth charge and the overflow projection it adjusts provably
+    // denominated in the same units.
     //
-    // ⚠ THAT IS NOT YET THE SAME AS "once per step", which this comment previously claimed and
-    // the delta re-audit falsified. `applyOverflowProtection` resolves the counter a SECOND
-    // time, later in this same transform, and it resolves it from a DIFFERENT array:
-    // `resolveOverflowCounter` reads provider/model off the last real user message, and
-    // `applyManagement` runs in between and rebuilds the array in place. Under a valid
-    // `protectedUserMessages:false`, compress does not exclude user messages, so the newest
-    // model-bearing user message can be omitted between the two resolutions — a demonstrated
-    // o200k → claude2×1.35 swing inside one transform. Determinism from (model, factor) does
-    // not close this: the deterministic function's INPUT changes. The consequence is that a
-    // charge denominated here can be added to a projection base denominated there, which can
-    // undercharge transport risk rather than merely over-project.
-    //
-    // Threading one resolution across the whole transform is designed but GATED, not landed;
-    // the claim is withdrawn here rather than restated so the next reader does not reason from
-    // a coherent false model of the currency guarantee.
-    const overflowCounter = resolveOverflowCounter(config, messages)
+    // Binding the identity is what earns the word "provably", and re-deriving is what lost it:
+    // `resolveOverflowCounter` reads provider/model off the LAST REAL USER MESSAGE, and
+    // `applyManagement` rebuilds the message array in place between this site and
+    // `applyOverflowProtection`. Under a valid `protectedUserMessages:false` compress does not
+    // exclude user messages, so the newest model-bearing one can be omitted in between — a
+    // measured `o200k` → `claude2×1.35` swing inside a single transform, which added a charge
+    // in one currency to a base in another. Determinism from (model, factor) never closed
+    // that: the deterministic function's INPUT was changing. This is the same structural fact
+    // that makes `reading` an identity rather than a re-scan, which is why both travel on the
+    // same record.
+    const overflowCounterIdentity = resolveOverflowCounterIdentity(config, messages)
+    const overflowCounter = resolveOverflowTokenCounter(overflowCounterIdentity)
     const outcome = computeReconciliation({
         state,
         config,
@@ -512,9 +521,17 @@ export function updateContextUsage(
     // — it would be scanning a different array than the one this count was denominated
     // against. `null` on the conservative-unknown branch is the honest value: there was no
     // usable reading to bind, which is exactly why `fullProjectionRequired` is set.
+    // The counter identity is carried on BOTH branches and is NOT conditioned on
+    // `readingUsable`: a step with no usable reading still produces charges and still projects,
+    // so it still has a currency. Tying the identity to the reading would have re-opened the
+    // same defect on precisely the branch that full-projects (C-4).
     state.overflowBoundEffects = outcome.readingUsable
-        ? { ...outcome.transition.overflow, reading: outcome.transition.providerReading?.identity ?? null }
-        : { ...outcome.overflow, reading: null }
+        ? {
+              ...outcome.transition.overflow,
+              reading: outcome.transition.providerReading?.identity ?? null,
+              counter: overflowCounterIdentity,
+          }
+        : { ...outcome.overflow, reading: null, counter: overflowCounterIdentity }
 
     if (!outcome.readingUsable) {
         // PA-3 conservative-unknown: no genuine reading, so no accounting or phase write.

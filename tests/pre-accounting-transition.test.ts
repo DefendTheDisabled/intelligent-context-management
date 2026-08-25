@@ -4,7 +4,12 @@ import { createSessionState as createRawSessionState } from "../lib/state/state.
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { computeReconciliation } from "../lib/messages/sync.js"
 import { applyContextUsageTransition, updateContextUsage } from "../lib/hooks.js"
-import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import {
+    projectOverflow,
+    resolveOverflowCounter,
+    resolveStepOverflowCounter,
+} from "../lib/messages/overflow-protection.js"
+import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import type { ContextUsageTransition } from "../lib/state/types.js"
 
 /**
@@ -799,6 +804,7 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
             fullProjectionRequired: true,
             growthCharge: 999,
             reading: { messageId: "stale", stepFinishPartId: "stale", timeCreated: 1 },
+            counter: { providerId: "stale", modelId: "stale", anthropicTokenFactor: 9 },
         }
 
         updateContextUsage(state, overflowCfg(), noopLogger, msgs(600_000), false)
@@ -812,8 +818,104 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
                 // fixtures carry no step-finish part and no `time`, so the identity's other
                 // two fields are the documented absent-values, not placeholders.
                 reading: { messageId: "a1", stepFinishPartId: "", timeCreated: 0 },
+                // C-4's counter identity, replaced from THIS step like every field beside it.
+                // All three values are `undefined` because this fixture is assistant-only —
+                // no user message means no provider/model to read — and `overflowCfg()` sets
+                // no `anthropicTokenFactor`. Asserted as present-and-undefined rather than
+                // omitted, because that is exactly what the resolver produces and the whole
+                // point of this assertion is that no field escapes the self-reset.
+                counter: { providerId: undefined, modelId: undefined, anthropicTokenFactor: undefined },
             },
             "the transient must self-reset from the transition, never accumulate",
         )
+    })
+})
+
+// ================================================================
+// C-4 — ONE counter identity per transform
+//
+// THE DEFECT THIS PINS. `resolveOverflowCounter` reads provider/model off the LAST REAL
+// USER MESSAGE. It used to run twice per transform against two different arrays:
+// `updateContextUsage` scanned raw, `applyManagement` then rebuilt the array in place, and
+// `applyOverflowProtection` scanned the result. Under a valid `protectedUserMessages:false`
+// compress does not exclude user messages, so the newest model-bearing one can be omitted in
+// between — and the growth charge denominated in the first currency was added to a projection
+// base denominated in the second. Determinism from (model, factor) never closed it: the
+// deterministic function's INPUT was changing.
+// ================================================================
+
+describe("CP-038 §9.1 C-4 — the step binds its counter identity", () => {
+    /** A REAL user message: `isIgnoredUserMessage` treats a partless one as ignored, and
+     *  `getLastUserMessage` would skip it — so the part is what makes the fixture reachable. */
+    const userMsg = (id: string, providerID: string, modelID: string, created: number): any => ({
+        info: { id, role: "user", time: { created }, model: { providerID, modelID } },
+        parts: [{ id: `prt_${id}`, type: "text", text: `body of ${id}` }],
+    })
+
+    /** Two model FAMILIES, newest GPT: o200k while u2 is present, claude2x once it is gone.
+     *  Different families is what makes the two resolutions provably differ instead of
+     *  colliding on one tokenizer — the same precondition discipline the §9.4 currency
+     *  fixture needed after its first version passed on a collision. */
+    const raw = (): any[] => [
+        userMsg("u1", "anthropic", "opus-5-thinking", 500),
+        userMsg("u2", "openai", "gpt-5.6", 700),
+        ...msgs(500_000, { created: 900 }),
+    ]
+    /** What `applyManagement` leaves behind when compress omits the newest user message. */
+    const managed = (all: any[]): any[] => all.filter((m) => m.info.id !== "u2")
+
+    it("uses the BOUND identity after management removes the message it was read from", () => {
+        const state = makeState()
+        const all = raw()
+        updateContextUsage(state, cfg(), noopLogger, all, false)
+
+        const bound = state.overflowBoundEffects.counter
+        assert.ok(bound, "the step binds an identity")
+        assert.equal(bound.modelId, "gpt-5.6", "read from the newest real user message")
+        const boundKind = resolveOverflowTokenCounter(bound).kind
+
+        // POSITIVE CONTROL. Without this the assertion below passes even if both currencies
+        // are the same, which is precisely how the original defect stayed invisible.
+        assert.notEqual(
+            resolveOverflowCounter(cfg(), managed(all)).kind,
+            boundKind,
+            "fixture precondition: a fresh re-scan after management WOULD change currency",
+        )
+
+        // The contract: the consumer resolves the step's currency, not the array's.
+        assert.equal(
+            resolveStepOverflowCounter(state, cfg(), managed(all)).kind,
+            boundKind,
+            "the charge and the base it adjusts stay in one currency across the transform",
+        )
+    })
+
+    it("falls back to a fresh scan when no identity was bound", () => {
+        // The fallback is a real path, not defensive padding, and it must genuinely scan —
+        // a fallback that returned some fixed default would be a second silent currency.
+        const state = makeState()
+        const all = raw()
+        state.overflowBoundEffects.counter = null
+
+        assert.equal(
+            resolveStepOverflowCounter(state, cfg(), managed(all)).kind,
+            resolveOverflowCounter(cfg(), managed(all)).kind,
+            "unbound falls through to the pre-C-4 behaviour on the array it is given",
+        )
+    })
+
+    it("clears a stale identity before ANY guard can return", () => {
+        // Cleared at entry rather than per early-return path: this exercises the FIRST guard,
+        // so a clear placed after any of the three would leave last step's identity standing
+        // — the value that would silently misdenominate a projection on a step whose
+        // accounting never ran.
+        const state = makeState()
+        state.overflowBoundEffects.counter = { providerId: "stale", modelId: "stale" }
+        const disabled = cfg()
+        disabled.contextAwareness.enabled = false
+
+        updateContextUsage(state, disabled, noopLogger, raw(), false)
+
+        assert.equal(state.overflowBoundEffects.counter, null, "no identity outlives its step")
     })
 })
