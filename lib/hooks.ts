@@ -760,6 +760,27 @@ export function preflightOverflowAccounting(
     if (!config.contextAwareness.overflowProtection.enabled) return
     if (state.modelContextLimit === undefined || state.modelContextLimit === 0) return
 
+    // C-4 on the OVERFLOW-ONLY path — bind this step's counter identity here, because this
+    // function is `updateContextUsage`'s stand-in when context awareness is disabled and the
+    // single-resolution discipline has to reach every supported configuration, not just the
+    // enrolled one.
+    //
+    // The gap this closes: `updateContextUsage` clears the identity at entry and then returns
+    // on its `enabled` guard, so an overflow-only step reached `applyManagement` with NO bound
+    // identity. F-17's `suppressionCharge` then fell back to a fresh scan of the RAW array
+    // while the final projection fell back to a fresh scan of the MANAGED one — and management
+    // can remove the newest model-bearing user message between them. Measured: a charge of
+    // 10,801 o200k against a projection denominated in claude2×1.35, where the same text is
+    // 11,342. Same defect C-4 exists to forbid, on the branch the enabled-path fixture could
+    // not see.
+    //
+    // Bound HERE, after the guards and BEFORE the reading scan, rather than beside
+    // `setContextCount` below: the scan may find no tokenized assistant and return without
+    // installing a reading, but `applyManagement` still runs and can still compute a charge.
+    // Tying the identity to a found reading would leave exactly that step identity-less. The
+    // rule is per-STEP, not per-reading.
+    state.overflowBoundEffects.counter = resolveOverflowCounterIdentity(config, messages)
+
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
         if (msg.info.role !== "assistant") continue
