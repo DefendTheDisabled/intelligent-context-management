@@ -259,11 +259,17 @@ export function remapForkedState(
                   // unchanged therefore compares like with like, and the stateless predicate
                   // resolves all three prefixes without a mapping question anywhere:
                   //
-                  //   - prefix RETAINS a reading created after the cutoff → that reading
-                  //     measured the same rendered bytes this target will send (an ordinary
-                  //     fork carries compression remapped, and `verifyRemappedState` fails the
-                  //     whole fork CLOSED on an exact record that cannot map, so a
-                  //     half-remapped view never ships) → honest anchor, correction stands down;
+                  //   - prefix RETAINS a reading created after the cutoff → honest anchor, and
+                  //     the correction stands down. NOT because the target will send the same
+                  //     BYTES: a fork mints new message and part IDs, so it will not, and
+                  //     request-local presentation may regenerate identifiers of its own. The
+                  //     warranted claim is narrower and sufficient — the inherited content that
+                  //     reading measured carries over TOKEN-EQUIVALENTLY, because an ordinary
+                  //     fork carries compression remapped and `verifyRemappedState` fails the
+                  //     whole fork CLOSED on an exact record that cannot map, so a half-remapped
+                  //     view never ships. The identity and overhead deltas that do remain are
+                  //     request-local, and the projection's growth and message-ID-tag components
+                  //     already cover them conservatively;
                   //   - prefix retains only readings at or before it → still inherited, still
                   //     corrected;
                   //   - prefix retains NO reading → there is no base to anchor on either way,
