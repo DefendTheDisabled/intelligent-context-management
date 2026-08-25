@@ -581,8 +581,21 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
             step: 0,
             tokenCount: 100,
         })
+        // §19 item 11 — promotion takes identity from RAW PARTS. This fixture used to be
+        // state-only, which asserted an identity model the CP supersedes: §4.15.5's defect-1
+        // string reports "no matching tool part in the conversation", a claim promote can only
+        // make by looking there.
+        const rawId5 = "raw_msg5"
+        state.messageRefs.byRef.set("msg0005", rawId5)
+        state.messageRefs.byRawId.set(rawId5, "msg0005")
+        const messages5 = [
+            makeUserMessage("raw_u5"),
+            makeAssistantMessage(rawId5, [
+                { type: "tool", callID, tool: "read", state: { status: "completed", output: "x" } },
+            ]),
+        ]
 
-        const result = await handlePromote(cmdCtx(state, makeConfig(), [], [ref]))
+        const result = await handlePromote(cmdCtx(state, makeConfig(), messages5, [ref]))
 
         assert.equal(result.success, true)
         assert.match(result.message, /re-eligible/)
@@ -602,23 +615,41 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         assert.equal(state.managementActivityGeneration, 1)
     })
 
-    it("A1: purely-pruned item rejected — 'content was already removed — nothing to re-manage'", async () => {
+    it("A1 (defect-2): a purely-pruned item now PROMOTES, carrying compress as what remains", async () => {
+        // REVERSED by §4.15.5. This asserted the reject `content was already removed —
+        // nothing to re-manage`, which the CP lists under Removed as a false blocker: a pruned
+        // stub still sits in a message compress can fold, so refusing the grant withheld the
+        // one operation that remained. The old proposition is superseded design, not a
+        // regression — the grant is what changed, and the stub itself must survive it.
         const state = createSessionState()
         state.contextAwareness.managementPhaseActive = true
         const callID = "toolu_pruned1"
         const ref = "msg0006-" + extractFragment(callID, 6)
         state.manageableIdMap.set(ref, callID)
         state.manage.toolIds.add(callID)
-        // NOT in extractDistillReplacements → purely pruned
+        // NOT in extractDistillReplacements → purely pruned (the v3 flat-store shape)
         state.toolParameters.set(callID, { tool: "bash", parameters: {}, step: 0, tokenCount: 50 })
+        const rawId6 = "raw_msg6"
+        state.messageRefs.byRef.set("msg0006", rawId6)
+        state.messageRefs.byRawId.set(rawId6, "msg0006")
+        const messages6 = [
+            makeUserMessage("raw_u6"),
+            makeAssistantMessage(rawId6, [
+                { type: "tool", callID, tool: "bash", state: { status: "completed", output: "x" } },
+            ]),
+        ]
 
-        const result = await handlePromote(cmdCtx(state, makeConfig(), [], [ref]))
+        const result = await handlePromote(cmdCtx(state, makeConfig(), messages6, [ref]))
 
-        assert.equal(result.success, false)
-        assert.match(result.message, /content was already removed — nothing to re-manage/)
-        assert.equal(state.cliManagementOccurredLastStep, false, "no success → no sunset flag")
-        assert.equal(state.managementActivityGeneration, 0)
-        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(result.success, true)
+        assert.match(result.message, /\(pruned stub\) — compress can fold its containing message/)
+        // The grant must not silently undo the prune: dropping the callID from manage.toolIds
+        // would re-inflate the original body as a side effect of granting authority.
+        assert.equal(state.manage.toolIds.has(callID), true, "stub retained — prune not undone")
+        assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
+        assert.equal(state.cliManagementOccurredLastStep, true, "C1: success sets sunset flag")
+        assert.equal(state.managementActivityGeneration, 1)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
     })
 
     it("A2: message-ref promotes a compress-only protected tool (union of protection lists)", async () => {
@@ -657,7 +688,13 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, config, messages, ["msg0007"]))
 
         assert.equal(result.success, true)
-        assert.match(result.message, /promoted \(compress eligibility\)/)
+        // `promoted (compress eligibility)` is listed under Removed in §4.15.5 as
+        // split-authority vocabulary — structurally impossible once promotion is ONE binary
+        // authority. The union behaviour this test exists to pin is unchanged and is asserted
+        // below; only the vocabulary describing the grant is superseded. A raw ordinary
+        // completed output takes the kept-verbatim line, so the tool description is what shows.
+        assert.match(result.message, /msg0007-\w+: special/)
+        assert.ok(!result.message.includes("compress eligibility"))
         assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
     })
 
@@ -679,9 +716,20 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         state.manageableIdMap.set(ref, callID)
         state.toolParameters.set(callID, { tool: "task", parameters: {}, step: 0, tokenCount: 50 })
         state.turnHasUnresolvedManagementRetry = true
+        // Identity from raw parts (§19 item 11) — the valid half of this mixed call needs a
+        // real occurrence, or BOTH refs fail and the test stops being mixed at all.
+        const rawId8 = "raw_msg8"
+        state.messageRefs.byRef.set("msg0008", rawId8)
+        state.messageRefs.byRawId.set(rawId8, "msg0008")
+        const messages8 = [
+            makeUserMessage("raw_u8"),
+            makeAssistantMessage(rawId8, [
+                { type: "tool", callID, tool: "task", state: { status: "completed", output: "x" } },
+            ]),
+        ]
 
         const result = await handlePromote(
-            cmdCtx(state, makeConfig(), [], [ref, "msg9999-zzzzzz"]),
+            cmdCtx(state, makeConfig(), messages8, [ref, "msg9999-zzzzzz"]),
         )
 
         assert.equal(result.success, false)

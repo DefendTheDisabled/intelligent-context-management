@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { createSessionState } from "../lib/state/state.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { handlePromote } from "../lib/commands/promote.js"
 import type { CommitBoundary, ToolRevision } from "../lib/state/types.js"
 
 /**
@@ -54,6 +55,9 @@ function makeConfig(overrides: any = {}): any {
             enabled: true,
             hardFloor: { enabled: false, retentionPct: 0.5 },
             stepProtection: 0,
+            // `handlePromote` gates on this before anything else; omitting it makes every
+            // promote fixture throw at entry rather than exercise a branch.
+            promotion: { enabled: true },
             ...ctxOverrides,
         },
         tools: {
@@ -346,6 +350,345 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         const pending = await distill(makeState(), conversation(toolPart({ status: "pending" })))
         assert.ok(pending.includes("still pending"))
         assert.ok(!pending.includes("still running"))
+    })
+})
+
+describe("CP-038 §4.15.5 — promote result branches", () => {
+    /**
+     * §4.15.5 requires "one full-string assertion for every success/reject branch with
+     * concrete interpolation values, including active/inactive containing-message bodyless
+     * cases", because the contract is that promotion changes ONE BINARY AUTHORITY and never
+     * promises a body operation the active form cannot support. A branch that quietly emitted
+     * the plain success line for a stub would be making exactly that false promise.
+     *
+     * "Is the containing message still active?" is asserted through BOTH of its outcomes: an
+     * overflow-withheld occurrence keeps a live parent and promotes; one whose parent is in
+     * the omit floor does not and rejects.
+     */
+    const PROMOTE_CALL = "toolu_promo01"
+    const PROMOTE_REF = "msg0001-promo0"
+
+    function promoteState(opts: { tool?: string; mapped?: boolean } = {}): any {
+        const state: any = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        state.messageRefs.byRef.set("msg0001", "a1")
+        state.messageRefs.byRawId.set("a1", "msg0001")
+        if (opts.mapped !== false) state.manageableIdMap.set(PROMOTE_REF, PROMOTE_CALL)
+        state.toolParameters.set(PROMOTE_CALL, {
+            tool: opts.tool ?? "read",
+            parameters: { filePath: "target.txt" },
+            status: "completed",
+            step: 0,
+            tokenCount: 200,
+        })
+        return state
+    }
+
+    function promoteMessages(part: any, role: "assistant" | "user" = "assistant"): any[] {
+        return [
+            {
+                info: { id: "u1", sessionID: "ses_rejects", role: "user", time: { created: 100 } },
+                parts: [{ type: "text", text: "go" }],
+            },
+            {
+                info: { id: "a1", sessionID: "ses_rejects", role, time: { created: 200 } },
+                parts: [part],
+            },
+        ]
+    }
+
+    const promotePart = (o: { tool?: string; status?: string } = {}) =>
+        toolPart({ ...o, callID: PROMOTE_CALL })
+
+    function reviseP(state: any, representation: ToolRevision["representation"]): void {
+        const commit: CommitBoundary = { kind: "legacy-message", messageId: "a1" }
+        state.manage.revisions[PROMOTE_CALL] = [{ representation, commit }]
+    }
+
+    async function promote(
+        state: any,
+        messages: any[],
+        args: string[],
+        config = makeConfig(),
+    ): Promise<string> {
+        const client: any = {
+            session: { messages: async () => ({ data: messages }), prompt: async () => {} },
+            tui: { showToast: async () => {} },
+        }
+        const result = await handlePromote({
+            client,
+            state,
+            config,
+            logger: noopLogger,
+            sessionId: "ses_rejects",
+            messages,
+            args,
+        } as any)
+        return result.message
+    }
+
+    const SUCCESS = "Promoted for management:\n"
+    const FAIL = "Not promoted:\n"
+
+    const successes: Array<{ branch: string; run: () => Promise<string>; expect: string }> = [
+        {
+            branch: "raw ordinary completed (kept verbatim — the only line carrying tokenStr)",
+            run: () => promote(promoteState(), promoteMessages(promotePart()), [PROMOTE_REF]),
+            expect: `${PROMOTE_REF}: read, target.txt (~200 tokens)`,
+        },
+        {
+            branch: "active extract-distill body",
+            run: () => {
+                const state = promoteState()
+                reviseP(state, { kind: "extract-distill", text: "refined" })
+                return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
+            },
+            expect: `${PROMOTE_REF}: read, target.txt — managed content re-eligible`,
+        },
+        {
+            branch: "raw question",
+            run: () =>
+                promote(
+                    promoteState({ tool: "question" }),
+                    promoteMessages(promotePart({ tool: "question" })),
+                    [PROMOTE_REF],
+                ),
+            // `question, question` is not a typo: `${description}` is the EXISTING tool
+            // description, which §4.15.5 keeps untouched, and `extractParameterKey` resolves
+            // the question tool's key to its own name. Asserted as it truly renders rather
+            // than reshaped by a tidier fixture — the clause is what this CP changes.
+            expect: `${PROMOTE_REF}: question, question (question) — prune scrubs its inputs; extract-distill is unavailable for this form`,
+        },
+        {
+            branch: "raw ordinary error",
+            run: () =>
+                promote(promoteState(), promoteMessages(promotePart({ status: "error" })), [
+                    PROMOTE_REF,
+                ]),
+            expect: `${PROMOTE_REF}: read, target.txt (error) — prune scrubs its inputs; extract-distill is unavailable for this form`,
+        },
+        {
+            branch: "raw question error",
+            run: () =>
+                promote(
+                    promoteState({ tool: "question" }),
+                    promoteMessages(promotePart({ tool: "question", status: "error" })),
+                    [PROMOTE_REF],
+                ),
+            expect: `${PROMOTE_REF}: question, question (question error) — prune scrubs its inputs; extract-distill is unavailable for this form`,
+        },
+        {
+            branch: "raw edit",
+            run: () =>
+                promote(
+                    promoteState({ tool: "edit" }),
+                    promoteMessages(promotePart({ tool: "edit" })),
+                    [PROMOTE_REF],
+                ),
+            expect: `${PROMOTE_REF}: edit, target.txt (edit) — prune removes the whole part; extract-distill is unavailable for this form`,
+        },
+        {
+            branch: "raw write",
+            run: () =>
+                promote(
+                    promoteState({ tool: "write" }),
+                    promoteMessages(promotePart({ tool: "write" })),
+                    [PROMOTE_REF],
+                ),
+            expect: `${PROMOTE_REF}: write, target.txt (write) — prune removes the whole part; extract-distill is unavailable for this form`,
+        },
+        {
+            branch: "ordinary prune stub (defect-2 fix — was a reject)",
+            run: () => {
+                const state = promoteState()
+                reviseP(state, { kind: "prune" })
+                return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
+            },
+            expect: `${PROMOTE_REF}: read, target.txt (pruned stub) — compress can fold its containing message`,
+        },
+        {
+            branch: "question prune overlay",
+            run: () => {
+                const state = promoteState({ tool: "question" })
+                reviseP(state, { kind: "prune" })
+                return promote(state, promoteMessages(promotePart({ tool: "question" })), [
+                    PROMOTE_REF,
+                ])
+            },
+            expect: `${PROMOTE_REF}: question, question (question, already reduced) — compress can fold its containing message`,
+        },
+        {
+            branch: "error prune overlay",
+            run: () => {
+                const state = promoteState()
+                reviseP(state, { kind: "prune" })
+                return promote(state, promoteMessages(promotePart({ status: "error" })), [
+                    PROMOTE_REF,
+                ])
+            },
+            expect: `${PROMOTE_REF}: read, target.txt (error, already reduced) — compress can fold its containing message`,
+        },
+        {
+            branch: "edit removed-part journal address",
+            run: () => {
+                const state = promoteState({ tool: "edit" })
+                reviseP(state, { kind: "prune" })
+                return promote(state, promoteMessages(promotePart({ tool: "edit" })), [PROMOTE_REF])
+            },
+            expect: `${PROMOTE_REF}: edit, target.txt (edit part removed) — compress can fold its containing message`,
+        },
+        {
+            branch: "write removed-part journal address",
+            run: () => {
+                const state = promoteState({ tool: "write" })
+                reviseP(state, { kind: "prune" })
+                return promote(state, promoteMessages(promotePart({ tool: "write" })), [
+                    PROMOTE_REF,
+                ])
+            },
+            expect: `${PROMOTE_REF}: write, target.txt (write part removed) — compress can fold its containing message`,
+        },
+        {
+            branch: "external bodyless WITH an active containing message",
+            run: () => {
+                const state = promoteState()
+                state.overflowWithheldCallIds.add(PROMOTE_CALL)
+                return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
+            },
+            expect: `${PROMOTE_REF}: read, target.txt (no live body) — compress can fold its containing message`,
+        },
+        {
+            branch: "legacy opaque WITH an active containing message",
+            run: () => {
+                const state = promoteState({ tool: "edit" })
+                reviseP(state, { kind: "legacy-opaque", form: "edit", text: "migrated" })
+                return promote(state, promoteMessages(promotePart({ tool: "edit" })), [PROMOTE_REF])
+            },
+            expect: `${PROMOTE_REF}: edit, target.txt (migrated form, not further refinable) — compress can fold its containing message`,
+        },
+    ]
+
+    for (const c of successes) {
+        it(`success — ${c.branch}`, async () => {
+            assert.equal(await c.run(), SUCCESS + c.expect)
+        })
+    }
+
+    const rejects: Array<{ branch: string; run: () => Promise<string>; expect: string }> = [
+        {
+            branch: "bodyless with NO active containing message",
+            run: () => {
+                const state = promoteState()
+                state.overflowWithheldCallIds.add(PROMOTE_CALL)
+                // Parent in the omit floor → folded into a block → no longer active.
+                state.manage.messageIds.add("a1")
+                return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
+            },
+            expect: `${PROMOTE_REF}: nothing to promote — no live body, and its containing message is no longer active.`,
+        },
+        {
+            branch: "nonterminal",
+            run: () =>
+                promote(promoteState(), promoteMessages(promotePart({ status: "running" })), [
+                    PROMOTE_REF,
+                ]),
+            expect: `${PROMOTE_REF}: still running — promote it once it has completed.`,
+        },
+        {
+            branch: "absent / unresolved (defect-1 fix — replaces bare `ref not found`)",
+            run: () => promote(promoteState({ mapped: false }), promoteMessages(promotePart()), ["msg0001-zzzzzz"]),
+            expect: `msg0001-zzzzzz: no matching tool part in the conversation — check the <icm-id> tag and compound ref (protected targets are not listed in <manageable-outputs>).`,
+        },
+        {
+            branch: "invalid syntax (kept verbatim)",
+            run: () => promote(promoteState(), promoteMessages(promotePart()), ["not-a-ref"]),
+            expect: `not-a-ref: invalid ref format`,
+        },
+        {
+            branch: "hard guard — protected file path",
+            run: () =>
+                promote(
+                    promoteState(),
+                    promoteMessages(promotePart()),
+                    [PROMOTE_REF],
+                    makeConfig({ protectedFilePatterns: ["**/target.txt"] }),
+                ),
+            expect: `${PROMOTE_REF}: protected file path — not promotable.`,
+        },
+        {
+            branch: "hard guard — user message",
+            run: () =>
+                promote(promoteState(), promoteMessages(promotePart(), "user"), [PROMOTE_REF]),
+            expect: `${PROMOTE_REF}: user message — not promotable.`,
+        },
+        {
+            branch: "already eligible (kept verbatim)",
+            run: () => {
+                const state = promoteState()
+                state.promotedCallIds.add(PROMOTE_CALL)
+                return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
+            },
+            expect: `${PROMOTE_REF}: already eligible`,
+        },
+        {
+            branch: "message-ref with no promotable tool parts",
+            run: () => promote(promoteState(), promoteMessages(promotePart()), ["msg0001"]),
+            expect: `msg0001: no promotable tool parts in this message.`,
+        },
+        {
+            branch: "message-ref naming no message",
+            run: () => promote(promoteState(), promoteMessages(promotePart()), ["msg4242"]),
+            expect: `msg4242: no message with that <icm-id> — check the tag.`,
+        },
+    ]
+
+    for (const c of rejects) {
+        it(`reject — ${c.branch}`, async () => {
+            assert.equal(await c.run(), FAIL + c.expect)
+        })
+    }
+
+    it("NEG: §4.15.5's removed vocabulary never reaches the agent", async () => {
+        const all = [
+            ...(await Promise.all(successes.map((c) => c.run()))),
+            ...(await Promise.all(rejects.map((c) => c.run()))),
+        ]
+        // The positive control is the whole table above: every branch asserted a real string,
+        // so these negatives cannot pass on empty output.
+        for (const r of all) {
+            assert.ok(!r.includes("nothing to re-manage"), r)
+            assert.ok(!r.includes("(compress eligibility)"), r)
+            assert.ok(!r.includes("re-distill to concentrate further"), r)
+            assert.ok(!r.includes("ref not found"), r)
+            assert.ok(!r.includes("message not found"), r)
+            assert.ok(!r.includes("no promotable tool parts found in message"), r)
+        }
+        // "any success string offering body refinement for a stub/overlay/removed/bodyless/
+        // legacy form" — the false-promise class the branch table exists to prevent.
+        const bodyless = successes.filter((c) => c.expect.includes("compress can fold"))
+        assert.equal(bodyless.length, 7)
+        for (const c of bodyless) {
+            assert.ok(!c.expect.includes("re-distill"), c.branch)
+            assert.ok(!c.expect.includes("extract-distill is"), c.branch)
+        }
+    })
+
+    it("promotion changes AUTHORITY only — a promoted stub is not re-inflated", async () => {
+        // §4.15.5's state assertion. The defect-2 fix must not undo the prune it makes
+        // promotable: dropping the callID from the managed set would restore the original body
+        // as a side effect of granting authority.
+        const state = promoteState()
+        state.manage.toolIds.add(PROMOTE_CALL)
+        reviseP(state, { kind: "prune" })
+        const before = JSON.stringify(promoteMessages(promotePart()))
+        const messages = promoteMessages(promotePart())
+
+        const result = await promote(state, messages, [PROMOTE_REF])
+
+        assert.ok(result.includes("(pruned stub) — compress can fold its containing message"))
+        assert.equal(state.promotedCallIds.has(PROMOTE_CALL), true, "authority granted")
+        assert.equal(state.manage.toolIds.has(PROMOTE_CALL), true, "stub retained")
+        assert.equal(JSON.stringify(messages), before, "canonical bytes unchanged")
     })
 })
 
