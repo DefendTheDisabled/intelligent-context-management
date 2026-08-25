@@ -574,6 +574,90 @@ describe("reset criteria gate + entry cleanup (B3/A3/D1)", () => {
         assert.equal(state.cliManagementOccurredLastStep, false)
     })
 
+    // ============================================================
+    // CP-036 §5.1 item 1 / change 5 — R-02 and R-03
+    // ============================================================
+    describe("CP-036 §5.1 — retarget settles exactly one earned cycle credit", () => {
+        // The §13.5 fidelity audit recorded R-02 and R-03 as absent: the existing D1 fixture
+        // seeds `phaseHadManagementTool` but never sets `managementPhaseActive`, so the
+        // settlement branch (which requires BOTH) was never entered, and neither the count nor
+        // its durability was asserted. Retargeting skips the normal cooldown that would
+        // otherwise award the credit, so an unasserted branch here silently destroys a phase's
+        // earned accounting.
+
+        function activePhase(hadTool: boolean) {
+            const state = eligibleResetState()
+            state.contextAwareness.managementPhaseActive = true
+            state.phaseReason = "capacity-threshold"
+            state.contextAwareness.managementCycleCount = 3
+            state.phaseHadManagementTool = hadTool
+            return state
+        }
+
+        it("R-03: an active phase with a real prior apply settles exactly one, durably", async () => {
+            const state = activePhase(true)
+
+            const result = await handleReset(cmdCtx(state, makeConfig()))
+
+            assert.equal(result.success, true)
+            assert.equal(
+                state.contextAwareness.managementCycleCount,
+                4,
+                "exactly one credit — the retargeted phase's earned cycle, not two and not zero",
+            )
+            assert.equal(state.persistPending, true, "the settled credit must survive a restart")
+            assert.equal(
+                state.persistPendingReason,
+                "reset-entry-cycle-settlement",
+                "and it is THIS site that marked it — `handleReset` has no other persist mark",
+            )
+        })
+
+        it("R-02: an active phase with no prior apply settles nothing", async () => {
+            // The discriminating half. Without it, R-03 could pass on a rule that credits every
+            // retarget regardless of whether the phase earned anything.
+            const state = activePhase(false)
+
+            const result = await handleReset(cmdCtx(state, makeConfig()))
+
+            assert.equal(result.success, true)
+            assert.equal(state.contextAwareness.managementCycleCount, 3, "no unearned credit")
+            assert.equal(state.persistPending, false, "and nothing to persist")
+        })
+
+        it("R-01: a fresh WORK entry settles nothing even with a stale apply flag", async () => {
+            // The other half of the conjunction: `phaseHadManagementTool` can be left true by a
+            // phase that has already closed, and a WORK-phase entry must not bank it.
+            const state = eligibleResetState()
+            state.contextAwareness.managementPhaseActive = false
+            state.contextAwareness.managementCycleCount = 3
+            state.phaseHadManagementTool = true
+
+            const result = await handleReset(cmdCtx(state, makeConfig()))
+
+            assert.equal(result.success, true)
+            assert.equal(state.contextAwareness.managementCycleCount, 3)
+            assert.equal(state.persistPending, false)
+        })
+
+        it("settlement runs BEFORE the transition clears the flag it reads", async () => {
+            // Ordering, pinned. §5.1 item 3 sets `phaseHadManagementTool = false` a few lines
+            // later; if the settlement were moved below it the branch would be dead and every
+            // retarget would silently lose its credit — with no error and no other failing
+            // assertion, because the post-state is identical to the R-02 case.
+            const state = activePhase(true)
+
+            await handleReset(cmdCtx(state, makeConfig()))
+
+            assert.equal(state.phaseHadManagementTool, false, "the transition did clear it")
+            assert.equal(
+                state.contextAwareness.managementCycleCount,
+                4,
+                "yet the credit was still read and banked",
+            )
+        })
+    })
+
     it("DD-5 (R-2 REVERSED): a nonempty queue refuses entry and nothing is destroyed", async () => {
         // This test previously asserted the DEFECT: entry cleared the agent's staged queue and
         // reported the loss only after the destructive transition had already happened. Reset

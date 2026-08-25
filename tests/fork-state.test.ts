@@ -326,6 +326,62 @@ describe("ICM fork state remapping", () => {
         assert.equal(remapped.initManagementUsedThisEpoch, true)
     })
 
+    // ============================================================
+    // CP-036 §8.3 / change 10 — P-04
+    // ============================================================
+    describe("CP-036 §8.3 — a fork target inherits no reset authority", () => {
+        // The §13.5 fidelity audit recorded P-04 as "A direct": `lib/fork.ts` writes both
+        // fields false, but no test asserted either, so the behaviour rested on a source read.
+        // §14.1 makes "fork target inherits evidence/latch" a merge blocker.
+
+        it("forces reset evidence and the notice latch false on the target", () => {
+            const remapped: any = remapForkedState(sourceState(), payload, targetMessages)
+
+            assert.equal(
+                remapped.capacityManagementOccurred,
+                false,
+                "§8.3: a forked session has performed no capacity-conditioned management of its own",
+            )
+            assert.equal(
+                remapped.resetNoticeShown,
+                false,
+                "§8.3: the target has been shown nothing, so its presentation latch starts clear",
+            )
+        })
+
+        it("CONTROL: the source genuinely held both true, so `false` is a forced value", () => {
+            // Without this the assertions above would pass just as well against a source that
+            // never set them — proving the fields exist rather than that the fork forces them.
+            const source = sourceState()
+            assert.equal(source.capacityManagementOccurred, true)
+            assert.equal(source.resetNoticeShown, true)
+
+            remapForkedState(source, payload, targetMessages)
+
+            assert.equal(source.capacityManagementOccurred, true, "the source is not mutated")
+            assert.equal(source.resetNoticeShown, true, "the source is not mutated")
+        })
+
+        it("CONTROL: `resetCount` still copies — the two false fields are a selection, not a sweep", () => {
+            // §8.5 — `resetCount` is a MIXED, NON-AUTHORIZING diagnostic, so it carries across
+            // a fork. This discriminates the forced-false rule from a blanket "clear everything
+            // reset-shaped", which would satisfy the assertions above for the wrong reason.
+            const remapped: any = remapForkedState(sourceState(), payload, targetMessages)
+            assert.equal(remapped.resetCount, 6, "the diagnostic count copies verbatim")
+        })
+
+        it("a fork never carries reset-in-progress state at all", () => {
+            // `resetActive`/`allPromoted` are absent from the fork literal by construction —
+            // a fork is a new session, never one mid-reset. Asserted as absence rather than
+            // `=== false` because the contract is that the fields are not written.
+            const source: any = { ...sourceState(), resetActive: true, allPromoted: true }
+            const remapped: any = remapForkedState(source, payload, targetMessages)
+
+            assert.equal(remapped.resetActive, undefined, "no reset is in progress in a fork")
+            assert.equal(remapped.allPromoted, undefined, "and no grant carries into one")
+        })
+    })
+
     it("remaps message IDs, filters copied call IDs, and resets fork-shape fields", () => {
         const source = sourceState()
         const remapped = remapForkedState(source, payload, targetMessages)
