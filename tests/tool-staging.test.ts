@@ -8,6 +8,7 @@ import { createCompressTool } from "../lib/tools/compress.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
+import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
 
@@ -1117,6 +1118,125 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
             null,
             "no baseline armed — arming one would anchor accounting to an application that never happened",
         )
+    })
+
+    /**
+     * F-4 — the CB-3 degrade, end to end at the EXECUTE-TOOL level, which §14 specifies and
+     * `execute.ts` had recorded as deferred: *"0/≥2 applies the queue but commits none,
+     * emitting one `COMMIT_BOUNDARY_UNRESOLVED` WARN."* Nothing else observed it — a
+     * repository-wide grep for the constant found only the definition, two emit sites, and
+     * overflow's own tests — so the ordinary execute case had no protection at all.
+     *
+     * Both entrances are exercised, because they are reached by different means and one of
+     * them is an ORDINARY model behaviour rather than an exotic one: two `execute-management`
+     * parts in a single assistant message is a plain parallel-tool-call shape, and it makes
+     * BOTH calls fail to resolve.
+     *
+     * The discriminating assertion is `manage.revisions`. "The queue applied" is equally true
+     * on the degrade path — that is exactly what degrading means — so it cannot tell a bound
+     * commit from an unbound one, and a control asserting only that would pass while bind
+     * never ran.
+     */
+    function capturingLogger() {
+        const warnings: Array<{ message: string; fields: any }> = []
+        const l: any = {
+            info() {},
+            debug() {},
+            error() {},
+            warn(message: string, fields: any) {
+                warnings.push({ message, fields })
+            },
+            forSession() {
+                return l
+            },
+        }
+        return { logger: l, warnings }
+    }
+
+    async function runExecuteObserved(state: any, messages: any[]) {
+        const { logger, warnings } = capturingLogger()
+        const client = makeClient(messages, { prompts: [] as string[] })
+        const execute = createExecuteTool({
+            client,
+            config: makeConfig(),
+            workingDirectory: "",
+            logger,
+            getState: () => state,
+        } as any) as any
+        await execute.execute({}, { sessionID: null as any, messageID: "a3" })
+        return warnings
+    }
+
+    /** The execute part carries NO `id`, so `resolveAuthoredKey` matches 0 candidates. */
+    function unidentifiableExecutePart(): any[] {
+        return [
+            userMessage(),
+            assistantMessage([toolPart("call-read")], "a1", 200),
+            assistantMessage([toolPart("call-exec", "execute-management", "")], "a3", 400),
+        ]
+    }
+
+    /** TWO `execute-management` parts in one message, so the scan matches ≥2 and fails closed. */
+    function twoExecuteParts(): any[] {
+        return [
+            userMessage(),
+            assistantMessage([toolPart("call-read")], "a1", 200),
+            assistantMessage(
+                [
+                    { ...toolPart("call-exec-1", "execute-management", ""), id: "p-exec-1" },
+                    { ...toolPart("call-exec-2", "execute-management", ""), id: "p-exec-2" },
+                ],
+                "a3",
+                400,
+            ),
+        ]
+    }
+
+    for (const [label, fixture] of [
+        ["0 candidates (no resolvable part id)", unidentifiableExecutePart],
+        ["≥2 candidates (parallel execute-management calls)", twoExecuteParts],
+    ] as const) {
+        it(`CB-3 degrade — ${label} — applies the queue and commits no records`, async () => {
+            const state = makeState()
+            stagedPrune(state)
+
+            const warnings = await runExecuteObserved(state, fixture())
+
+            // It APPLIED — degrading is not refusing.
+            assert.equal(state.stagedOps.length, 0, "the queue applied")
+            assert.equal(state.manage.toolIds.has("call-read"), true, "and reached live state")
+            // …and committed NOTHING. This is the half that distinguishes degrade from bind.
+            assert.deepEqual(state.manage.revisions, {}, "no output revisions were committed")
+            assert.deepEqual(state.compressJournal, [], "and no compression records")
+
+            const signature = warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED)
+            assert.equal(signature.length, 1, "exactly one WARN, as §14 specifies")
+            assert.equal(signature[0].fields.path, "execute-management")
+            assert.equal(signature[0].fields.disposition, "applied-without-records")
+            assert.equal(state.pendingDegradeWarnings, 1, "and the operator is told once")
+        })
+    }
+
+    it("POSITIVE CONTROL: a resolvable authoring part binds and emits no degrade signature", async () => {
+        // The same execute, differing only in whether the authoring part is uniquely
+        // identifiable. Without this the two cases above could pass on a build where execute
+        // failed earlier for an unrelated reason and never reached the boundary at all.
+        const state = makeState()
+        stagedPrune(state)
+
+        const warnings = await runExecuteObserved(state, executeAuthoringMessages())
+
+        assert.equal(state.stagedOps.length, 0, "the queue applied")
+        assert.ok(
+            Object.keys(state.manage.revisions).length > 0,
+            "and BOUND — revisions exist, which only `installBoundCommit` writes",
+        )
+        assert.equal(
+            warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED).length,
+            0,
+            "no degrade signature on the bound path",
+        )
+        assert.equal(state.pendingDegradeWarnings, 0, "and no operator warning")
     })
 
     it("POSITIVE CONTROL: the same fixture persists and applies when the write succeeds", async () => {
