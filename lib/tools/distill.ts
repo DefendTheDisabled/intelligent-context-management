@@ -19,6 +19,15 @@ import {
     formatQueuedCompressSubsumptionNotes,
     formatSupersessionNotes,
 } from "./queue-result"
+import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
+import { getManageableBody } from "../messages/active-representation"
+import {
+    authorityReject,
+    identityReject,
+    matrixReject,
+    protectedFileReject,
+    userMessageReject,
+} from "./manage-rejects"
 
 const EXTRACT_DISTILL_DESCRIPTION = loadPrompt("extract-distill-tool-spec")
 
@@ -143,28 +152,13 @@ export function buildReplacementText(
     return text
 }
 
-// --- Tool Output Content Lookup ---
-
-/**
- * Find a tool part's output content by callID in the messages array.
- * Returns the output text or null if not found or not completed.
- */
-function findToolOutputContent(messages: WithParts[], callID: string): string | null {
-    for (const msg of messages) {
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        for (const part of parts) {
-            if (part.type === "tool" && part.callID === callID) {
-                if (part.state?.status === "completed" && typeof part.state.output === "string") {
-                    return part.state.output
-                }
-                return null
-            }
-        }
-    }
-    return null
-}
-
 // --- Result Tracking ---
+//
+// `findToolOutputContent` is retired here. It walked host raw for the target's output and
+// returned `null` for three unrelated conditions — part absent, part nonterminal, output not
+// a string — which is precisely why six causes collapsed into one reject string. §2.13's
+// `getManageableBody`, gated on the §2.11 verdict, answers the same question truthfully and
+// reads the ACTIVE body rather than the raw underneath it (defect 3).
 
 interface TargetSuccess {
     ref: string
@@ -256,6 +250,17 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             await ensureSessionInitialized(state, sessionId, logger, messages)
             syncToolCache(state, config, logger, messages)
 
+            // §2.11/§2.13 — one materialization for the whole call (AM-7), consulted per
+            // target below. Refs that resolve to no callID are simply absent from the view;
+            // they fail identity before the matrix is ever asked.
+            const activeView = buildManagementActiveView(
+                state,
+                messages,
+                args.targets
+                    .map((t) => state.manageableIdMap.get(t.id))
+                    .filter((callID): callID is string => typeof callID === "string"),
+            )
+
             const successes: TargetSuccess[] = []
             const failures: TargetFailure[] = []
             let totalTokensSaved = 0
@@ -287,10 +292,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // Resolve compound ref via manageableIdMap
                 const callID = state.manageableIdMap.get(ref)
                 if (!callID) {
-                    failures.push({
-                        ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
-                    })
+                    failures.push({ ref, message: identityReject(ref) })
                     continue
                 }
 
@@ -301,10 +303,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         "Extract-distill: callID not in tool cache (stale manageableIdMap entry)",
                         { ref, callID },
                     )
-                    failures.push({
-                        ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
-                    })
+                    failures.push({ ref, message: identityReject(ref) })
                     continue
                 }
 
@@ -320,10 +319,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         callID,
                         tool: metadata.tool,
                     })
-                    failures.push({
-                        ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
-                    })
+                    failures.push({ ref, message: authorityReject(ref) })
                     continue
                 }
 
@@ -335,10 +331,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         tool: metadata.tool,
                         filePaths,
                     })
-                    failures.push({
-                        ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
-                    })
+                    failures.push({ ref, message: protectedFileReject(ref) })
                     continue
                 }
 
@@ -354,25 +347,39 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             ref,
                             callID,
                         })
-                        failures.push({
-                            ref,
-                            message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
-                        })
+                        failures.push({ ref, message: userMessageReject(ref) })
                         continue
                     }
                 }
 
-                // Find tool output content
-                const originalContent = findToolOutputContent(messages, callID)
-                if (originalContent === null) {
-                    logger.debug("Extract-distill: tool output not found or not completed", {
+                // §2.11 gate. Every remaining cause — absent, nonterminal, bodyless,
+                // legacy-opaque, already-a-stub, part-removed, and each unsupported raw form
+                // — is one matrix verdict with its own truthful per-ref string, replacing the
+                // single `Invalid ref:` that stood for all of them.
+                const active = activeOutputFor(activeView, callID)
+                const rejection = matrixReject(ref, active, "extract-distill")
+                if (rejection !== null) {
+                    logger.debug("Extract-distill: matrix rejected target", {
                         ref,
                         callID,
+                        variant: active.kind,
                     })
-                    failures.push({
+                    failures.push({ ref, message: rejection })
+                    continue
+                }
+
+                // Defect 3 (§2.13): boundaries match what the model currently SEES. For an
+                // already-distilled target that is the active distillation, never the raw
+                // output hidden underneath it — `getManageableBody` is gated on the same
+                // matrix verdict just taken, so it cannot hand back a stub or an overlay.
+                const originalContent = getManageableBody(active, "extract-distill")
+                if (typeof originalContent !== "string") {
+                    logger.debug("Extract-distill: supported target exposes no string body", {
                         ref,
-                        message: `Invalid ref: ${ref}. Check the <manageable-outputs> list for valid compound refs.`,
+                        callID,
+                        variant: active.kind,
                     })
+                    failures.push({ ref, message: identityReject(ref) })
                     continue
                 }
 
