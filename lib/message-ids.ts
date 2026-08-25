@@ -1,5 +1,6 @@
-import type { SessionState, WithParts } from "./state"
-import { createSyntheticTextPart, isIgnoredUserMessage } from "./messages/utils"
+import type { RequestPresentationOperation, SessionState, WithParts } from "./state"
+import { generateStableId, isIgnoredUserMessage } from "./messages/utils"
+import { applyRequestPresentation } from "./messages/request-presentation"
 import type { PluginConfig } from "./config"
 import type { Logger } from "./logger"
 
@@ -146,18 +147,6 @@ function findLastToolPart(message: WithParts): any | null {
     return null
 }
 
-// Helper: append message ID tag to existing tool output (idempotent)
-function appendMessageIdTagToToolOutput(part: any, tag: string): boolean {
-    if (part.state?.status !== "completed" || typeof part.state.output !== "string") {
-        return false
-    }
-    if (part.state.output.includes(tag)) {
-        return true
-    }
-    part.state.output = `${part.state.output}${tag}`
-    return true
-}
-
 export const insertMessageIdContext = (
     state: SessionState,
     config: PluginConfig,
@@ -168,6 +157,11 @@ export const insertMessageIdContext = (
     if (config.tools.compress.permission === "deny") {
         return
     }
+
+    // CP-038 §4.16: this function SELECTS which part carries each tag; writing the bytes is
+    // `request-presentation.ts`'s alone. Every gate below is the one that governed the direct
+    // write before the reroute, kept here so the set of tagged parts is unchanged.
+    const operations: RequestPresentationOperation[] = []
 
     for (const message of messages) {
         if (message.info.role === "user" && isIgnoredUserMessage(message)) {
@@ -181,9 +175,17 @@ export const insertMessageIdContext = (
 
         const tag = formatMessageIdTag(messageRef)
         const messageIdSeed = `${message.info.id}:message-id:${messageRef}`
+        const textPartId = generateStableId("prt_icm_text", messageIdSeed)
 
         if (message.info.role === "user") {
-            message.parts.push(createSyntheticTextPart(message, tag, messageIdSeed))
+            operations.push({
+                kind: "append-part-text",
+                messageId: message.info.id,
+                partId: textPartId,
+                text: tag,
+                reason: "message-id",
+                carrier: "text-part",
+            })
             continue
         }
 
@@ -197,11 +199,41 @@ export const insertMessageIdContext = (
             // Message has tool parts — append tag to last tool output, or skip.
             // Do NOT fall through to text-part injection: adding text parts alongside
             // tool_use blocks risks Session 30-style pairing issues.
-            appendMessageIdTagToToolOutput(lastToolPart, tag)
+            if (
+                lastToolPart.state?.status === "completed" &&
+                typeof lastToolPart.state.output === "string"
+            ) {
+                if (typeof lastToolPart.id === "string" && lastToolPart.id.length > 0) {
+                    operations.push({
+                        kind: "append-part-text",
+                        messageId: message.info.id,
+                        partId: lastToolPart.id,
+                        text: tag,
+                        reason: "message-id",
+                        carrier: "tool-output",
+                    })
+                } else {
+                    // Addressing a tool part by `part.id` is what the presentation boundary
+                    // costs; an unidentified part would otherwise be silently untagged.
+                    logger.debug("Skipped <icm-id> tag: tool part carries no id", {
+                        messageId: message.info.id,
+                        messageRef,
+                    })
+                }
+            }
             continue
         }
 
         // Text-only assistant message — no tool_use blocks, text part is safe.
-        message.parts.push(createSyntheticTextPart(message, tag, messageIdSeed))
+        operations.push({
+            kind: "append-part-text",
+            messageId: message.info.id,
+            partId: textPartId,
+            text: tag,
+            reason: "message-id",
+            carrier: "text-part",
+        })
     }
+
+    applyRequestPresentation(messages, { operations }, logger)
 }

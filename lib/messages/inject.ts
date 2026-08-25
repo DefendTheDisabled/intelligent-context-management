@@ -1,4 +1,10 @@
-import type { SessionState, WithParts, PhaseReason, ManagementMode } from "../state"
+import type {
+    SessionState,
+    WithParts,
+    PhaseReason,
+    ManagementMode,
+    RequestPresentationOperation,
+} from "../state"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
@@ -21,6 +27,7 @@ import {
 import { markPersistPending } from "../state/persistence"
 import { stagedTotals } from "../state/staged-queue"
 import { buildOverflowDirectiveText } from "./overflow-protection"
+import { applyRequestPresentation } from "./request-presentation"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -1361,6 +1368,16 @@ export const insertManagementContext = (
     // content yields identical IDs (byte-stable U1 ⇒ stable IDs), and the distinct
     // "icm-u1:"/"icm-u2:" namespaces guarantee U1 and U2 never collide on message/part IDs (nor
     // with the compress-summary anchorMessageId seed used elsewhere).
+    //
+    // CP-038 §4.16: the two appends are staged as one presentation plan and handed to
+    // `request-presentation.ts`, which is the only module that may add a message to the
+    // request. Ordering is carried by the plan's operation order, so U1 still lands innermost
+    // and U2 after it. Nothing above this point changed: which steps produce a U1, a U2, or
+    // neither is still decided entirely by the event predicate and the byte-stable bucket —
+    // and it must stay that way, because U2's absence on ordinary steps is what keeps a cache
+    // breakpoint on the rolling persistent tail.
+    const operations: RequestPresentationOperation[] = []
+
     if (u1Parts.length > 0) {
         const u1Content = "\n" + u1Parts.join("\n")
         const phaseKey = state.contextAwareness.managementPhaseActive
@@ -1369,12 +1386,22 @@ export const insertManagementContext = (
               ? "assessment"
               : "work"
         const u1Seed = `icm-u1:${phaseKey}:${state.contextAwareness.managementCycleCount}:${u1Content}`
-        messages.push(createSyntheticUserMessage(base, u1Content, undefined, u1Seed))
+        operations.push({
+            kind: "append-message",
+            message: createSyntheticUserMessage(base, u1Content, undefined, u1Seed),
+            reason: "phase",
+        })
     }
 
     if (u2Parts.length > 0) {
         const u2Content = "\n" + u2Parts.join("\n")
         const u2Seed = `icm-u2:${u2Content}`
-        messages.push(createSyntheticUserMessage(base, u2Content, undefined, u2Seed))
+        operations.push({
+            kind: "append-message",
+            message: createSyntheticUserMessage(base, u2Content, undefined, u2Seed),
+            reason: "status",
+        })
     }
+
+    applyRequestPresentation(messages, { operations }, logger)
 }

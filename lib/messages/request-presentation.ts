@@ -1,0 +1,168 @@
+import type { Logger } from "../logger"
+import type { RequestPresentationOperation, RequestPresentationPlan, WithParts } from "../state"
+
+/**
+ * CP-038 §4.16 / AM-4 / AM-6 — the request-presentation boundary.
+ *
+ * `materializeActiveTable` + `renderActiveOutput`/`apply-management` are the sole mutators of
+ * the CANONICAL managed representation. Everything ICM adds to the request AFTER that point is
+ * presentation: bytes the model sees for exactly one request, which never enter journal
+ * payloads, boundary matching, retained fingerprints, re-distillation input, or a later
+ * materialization source. This module is the only place those bytes are written.
+ *
+ * Three operations, matching §2.13's closed union:
+ *
+ *   append-message      trailing synthetic user messages (U1 byte-stable, U2 event-gated)
+ *   append-part-text    the `<icm-id>` tag, on a tool output or its own text part
+ *   replace-tool-output overflow withholding/recovery notices over a request-local output
+ *
+ * WHAT THIS MODULE DOES NOT CHANGE, and the reason it matters more than the refactor.
+ * Rerouting moves WHO writes presentation bytes. It must not move WHEN or HOW OFTEN anything
+ * is injected. Event-gating is currently ICM's ONLY cache protection on this build — CP-B
+ * breakpoint relocation is NOT reachable in `opencode_main` (`icm-reference-drift.md`,
+ * *Injection cache rationale*) — so the protective property is U2's ABSENCE on ordinary steps,
+ * which leaves a conversation breakpoint on the rolling persistent tail. Every gating decision
+ * therefore stays with its producer: this module applies a plan, it never decides to build one.
+ *
+ * WHY IT MUTATES IN PLACE. §2.13 sketches `applyRequestPresentation(readonly
+ * DeepReadonly<WithParts>[], plan): WithParts[]`. Implemented literally that would either deep
+ * copy the request — which AM-7 forbids outright ("no full-context deep clone") — or shallow
+ * copy, in which case the returned array shares every part object with the input and the
+ * `readonly` typing buys nothing it does not already claim falsely. It would also strand
+ * `applyOverflowProtection`, which holds candidate part references for its own netSaved
+ * accounting. The array reaching this module is ALREADY the throwaway per-request clone
+ * OpenCode rebuilds from SQLite each step, so the canonical/presentation split is enforced by
+ * WHO writes and WHEN, not by copying. The array is returned for call-site readability; it is
+ * the same object.
+ *
+ * REACH TODAY. `append-message` fires with reason `phase` (U1) and `status` (U2);
+ * `replace-tool-output` fires with `overflow-withheld`. `directive` rides inside U2 rather than
+ * a message of its own, and `overflow-recovery` has no producer — recovery is agent-directed
+ * re-acquisition, never automatic restoration. Both are §2.13 vocabulary carried here unused,
+ * not capabilities this module claims to exercise.
+ */
+
+interface PartIndex {
+    byMessageId: Map<string, WithParts>
+    toolPartsByCallId: Map<string, any[]>
+}
+
+function indexRequest(messages: WithParts[]): PartIndex {
+    const byMessageId = new Map<string, WithParts>()
+    const toolPartsByCallId = new Map<string, any[]>()
+    for (const message of messages) {
+        const id = message?.info?.id
+        if (typeof id === "string" && id.length > 0 && !byMessageId.has(id)) {
+            byMessageId.set(id, message)
+        }
+        for (const part of message?.parts ?? []) {
+            const p = part as any
+            if (p?.type !== "tool" || typeof p.callID !== "string" || !p.callID) continue
+            const bucket = toolPartsByCallId.get(p.callID)
+            if (bucket) bucket.push(p)
+            else toolPartsByCallId.set(p.callID, [p])
+        }
+    }
+    return { byMessageId, toolPartsByCallId }
+}
+
+function describe(operation: RequestPresentationOperation): string {
+    switch (operation.kind) {
+        case "append-message":
+            return `append-message(${operation.reason})`
+        case "append-part-text":
+            return `append-part-text(${operation.messageId}#${operation.partId}, ${operation.carrier})`
+        case "replace-tool-output":
+            return `replace-tool-output(${operation.callID}, ${operation.reason})`
+    }
+}
+
+/**
+ * Apply a plan to the request-local message array.
+ *
+ * Unmatched operations are SKIPPED and reported, never thrown. Before this module the
+ * producers held the part reference they were about to write, so a miss was unconstructable;
+ * addressing by id makes one possible, and a miss is a defect in the producer's plan rather
+ * than a condition the transform should die on. Throwing inside the transform hook would take
+ * the session down for a presentation byte. The debug log is where a miss becomes visible.
+ */
+export function applyRequestPresentation(
+    messages: WithParts[],
+    plan: RequestPresentationPlan,
+    logger?: Logger,
+): WithParts[] {
+    if (plan.operations.length === 0) return messages
+
+    const index = indexRequest(messages)
+    const unmatched: string[] = []
+
+    for (const operation of plan.operations) {
+        switch (operation.kind) {
+            case "append-message": {
+                // Appended verbatim. The producer owns construction (§2.13 carries the whole
+                // message on the operation), so U1/U2 seeds and part ids stay byte-stable.
+                messages.push(operation.message as WithParts)
+                break
+            }
+            case "append-part-text": {
+                if (!appendPartText(index, operation)) unmatched.push(describe(operation))
+                break
+            }
+            case "replace-tool-output": {
+                const parts = index.toolPartsByCallId.get(operation.callID) ?? []
+                let applied = 0
+                for (const p of parts) {
+                    // Deliberately NOT gated on `typeof output === "string"`. The withheld-notice
+                    // reapplication path never checked it, and a call whose stored output is not
+                    // a string is exactly the one that must still be replaced by the notice.
+                    if (p.state?.status !== "completed") continue
+                    p.state.output = operation.text
+                    applied++
+                }
+                if (applied === 0) unmatched.push(describe(operation))
+                break
+            }
+        }
+    }
+
+    if (unmatched.length > 0) {
+        logger?.warn("Request-presentation operation matched no target", {
+            count: unmatched.length,
+            operations: unmatched,
+        })
+    }
+
+    return messages
+}
+
+function appendPartText(
+    index: PartIndex,
+    operation: Extract<RequestPresentationOperation, { kind: "append-part-text" }>,
+): boolean {
+    const message = index.byMessageId.get(operation.messageId)
+    if (!message) return false
+
+    if (operation.carrier === "tool-output") {
+        const part = (message.parts ?? []).find((p) => (p as any)?.id === operation.partId) as any
+        if (!part || part.type !== "tool") return false
+        if (part.state?.status !== "completed" || typeof part.state.output !== "string") return false
+        // Idempotent: the tag is re-stamped byte-for-byte every step, and a part that already
+        // carries it must not accumulate a second copy.
+        if (part.state.output.includes(operation.text)) return true
+        part.state.output = `${part.state.output}${operation.text}`
+        return true
+    }
+
+    // carrier === "text-part". Constructed here rather than by a shared util so that no module
+    // outside this boundary retains the ability to mint a presentation part. `id` is the
+    // producer's deterministic identity, which is what keeps the part byte-stable across steps.
+    if ((message.parts ?? []).some((p) => (p as any)?.id === operation.partId)) return true
+    message.parts.push({
+        id: operation.partId,
+        sessionID: (message.info as any).sessionID,
+        messageID: message.info.id,
+        type: "text" as const,
+        text: operation.text,
+    } as any)
+    return true
+}

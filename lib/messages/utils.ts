@@ -59,23 +59,11 @@ export const createSyntheticUserMessage = (
     }
 }
 
-export const createSyntheticTextPart = (
-    baseMessage: WithParts,
-    content: string,
-    stableSeed?: string,
-) => {
-    const userInfo = baseMessage.info as UserMessage
-    const seed = stableSeed?.trim() || userInfo.id
-    const partId = generateStableId("prt_icm_text", seed)
-
-    return {
-        id: partId,
-        sessionID: userInfo.sessionID,
-        messageID: userInfo.id,
-        type: "text" as const,
-        text: content,
-    }
-}
+// `createSyntheticTextPart` was retired by CP-038 §15 step 9. It was the shared ability to mint
+// a presentation part from anywhere; that construction now lives inside
+// `request-presentation.ts`, which is the only module permitted to add presentation bytes to a
+// request. `generateStableId("prt_icm_text", seed)` above still supplies the deterministic part
+// identity its callers computed, so tagged parts remain byte-stable across steps.
 
 /**
  * Extracts a human-readable key from tool metadata for display purposes.

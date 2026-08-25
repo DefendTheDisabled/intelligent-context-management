@@ -9,10 +9,12 @@ import type {
     OverflowWarning,
     OverflowWithheldEntry,
     QueueCurrencyIdentity,
+    RequestPresentationOperation,
     SessionState,
     WithParts,
 } from "../state"
 import { setContextCount } from "../state"
+import { applyRequestPresentation } from "./request-presentation"
 import type { Logger } from "../logger"
 import {
     getDisplayCeiling,
@@ -61,7 +63,9 @@ const STORAGE_ONLY_TOOLS = new Set([
 ])
 
 interface OverflowCandidate {
-    part: any
+    // NO `part` reference. CP-038 §15 step 9 retired it with the direct write it existed for:
+    // an `any`-typed handle on a live part is a presentation path no static gate can see
+    // through, so the candidate now carries only the address and the accounting.
     callID: string
     tool: string
     tier: OverflowRecoveryTier
@@ -303,7 +307,7 @@ export function applyOverflowProtection(
     messages: WithParts[],
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
-    reapplyWithheldNotices(state, messages)
+    reapplyWithheldNotices(state, logger, messages)
 
     const cfg = getOverflowConfig(config)
     // §8: resolve the provider-accurate overflow counter ONCE and thread it through the projection
@@ -474,13 +478,21 @@ export function applyOverflowProtection(
 
     let netSaved = 0
     let withheldTokens = 0
+    // CP-038 §4.16: selection, accounting and the withholding record stay here; the notice
+    // bytes are written by `request-presentation.ts` once the whole selection is staged.
+    const withholdingOperations: RequestPresentationOperation[] = []
     for (const c of selected) {
         const entry: OverflowWithheldEntry = {
             tool: c.tool,
             tier: c.tier,
             estimatedTokens: c.outputTokens,
         }
-        c.part.state.output = buildOverflowReplacementNotice(c.callID, entry)
+        withholdingOperations.push({
+            kind: "replace-tool-output",
+            callID: c.callID,
+            text: buildOverflowReplacementNotice(c.callID, entry),
+            reason: "overflow-withheld",
+        })
         state.overflowWithheldCallIds.add(c.callID)
         state.overflowWithheldOutputs.set(c.callID, entry)
         netSaved += c.netSaved
@@ -493,6 +505,7 @@ export function applyOverflowProtection(
             netSaved: c.netSaved,
         })
     }
+    applyRequestPresentation(messages, { operations: withholdingOperations }, logger)
 
     const projectedAfter = Math.max(0, projectedBefore - netSaved)
     const withholdingCapped =
@@ -625,9 +638,15 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     })
 }
 
-function reapplyWithheldNotices(state: SessionState, messages: WithParts[]): void {
+function reapplyWithheldNotices(state: SessionState, logger: Logger, messages: WithParts[]): void {
     if (state.overflowWithheldOutputs.size === 0) return
     const seen = new Set<string>()
+    // CP-038 §4.16: the walk decides WHICH withheld outputs still hold and clears the state of
+    // those that no longer do; the notice bytes themselves are written by
+    // `request-presentation.ts`. §6.2 classes these as an in-place model-view overlay — durable
+    // because they are re-derived byte-identically every transform, not because anything stored
+    // them — so the staging must not disturb the per-step reapplication.
+    const operations: RequestPresentationOperation[] = []
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) continue
         for (const part of msg.parts ?? []) {
@@ -653,9 +672,15 @@ function reapplyWithheldNotices(state: SessionState, messages: WithParts[]): voi
             }
             const entry = state.overflowWithheldOutputs.get(p.callID)
             if (!entry) continue
-            p.state.output = buildOverflowReplacementNotice(p.callID, entry)
+            operations.push({
+                kind: "replace-tool-output",
+                callID: p.callID,
+                text: buildOverflowReplacementNotice(p.callID, entry),
+                reason: "overflow-withheld",
+            })
         }
     }
+    applyRequestPresentation(messages, { operations }, logger)
     for (const callID of state.overflowWithheldCallIds) {
         if (seen.has(callID)) continue
         state.overflowWithheldCallIds.delete(callID)
@@ -870,7 +895,6 @@ function collectCandidates(
             const netSaved = Math.max(0, outputTokens - noticeTokens)
             if (netSaved <= 0) continue
             out.push({
-                part: p,
                 callID: p.callID,
                 tool: p.tool,
                 tier,

@@ -927,7 +927,28 @@ export type RequestPresentationOperation =
           message: DeepReadonly<WithParts>
           reason: "status" | "phase" | "directive" | "recovery"
       }
-    | { kind: "append-part-text"; messageId: string; partId: string; text: string; reason: "message-id" }
+    | {
+          kind: "append-part-text"
+          messageId: string
+          /**
+           * Identity of the part that carries the text: an existing tool part when
+           * `carrier` is `tool-output`, or the deterministic id the new text part is
+           * minted with when it is `text-part`.
+           */
+          partId: string
+          text: string
+          reason: "message-id"
+          /**
+           * ADDED beyond §2.13's three fields. `<icm-id>` reaches an assistant message
+           * through its last tool output and a user or text-only assistant message through
+           * a text part of its own; the two differ in whether the carrier already exists.
+           * §2.13 gives `append-part-text` an address but no way to say which, and inferring
+           * it from `partId`'s presence in the request would make a typo'd address silently
+           * mint a part instead of failing. Naming it keeps the applier total and
+           * fail-closed on both branches.
+           */
+          carrier: "tool-output" | "text-part"
+      }
     | {
           kind: "replace-tool-output"
           callID: string
