@@ -63,7 +63,11 @@ export interface PromotionConfig {
 
 export interface ResetConfig {
     enabled: boolean
-    cyclicTriggerCount: number // mode-cyclic: reset available after N cycles
+    // mode-cyclic PRESENTATION CADENCE only (DD-13): how many completed management cycles
+    // before the E.12 availability notice is offered. It never grants reset. Eligibility is
+    // decided first, by the shared predicate in `state/reset-eligibility.ts` — a count that
+    // became authority is the R-1 defect class CP-036 closes.
+    cyclicTriggerCount: number
 }
 
 export interface OverflowProtectionConfig {

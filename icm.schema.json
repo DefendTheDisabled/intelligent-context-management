@@ -318,7 +318,7 @@
                             "type": "number",
                             "default": 4,
                             "minimum": 2,
-                            "description": "Number of management cycles before reset becomes available in mode-cyclic"
+                            "description": "mode-cyclic only: how many completed management cycles before the reset-availability notice is offered. Presentation cadence, not authority — it never makes reset available or unavailable. Availability is decided separately, and requires among other things that capacity-conditioned management has already applied in this session."
                         }
                     }
                 },
