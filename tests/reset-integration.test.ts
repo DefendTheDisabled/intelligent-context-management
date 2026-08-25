@@ -1310,6 +1310,88 @@ describe("CP-036 §7.3 — the E.13 rejection messages are byte-exact", () => {
 // T-03 — §7.6 forbidden-claim sweep, as a STANDING test
 // ================================================================
 
+describe("CP-036 Appendix H — the SPEC reproduces the shipped reset prompt", () => {
+    // STANDING protection for a property that had been verified three times by scratch script
+    // and never once by a committed test. A scratch instrument is not a guard, and this one
+    // failed in exactly the way an unguarded instrument does: the most recent resync silently
+    // spliced a trailing-empty artifact INSIDE the fence, and its own check reported success
+    // because it was TAUTOLOGICAL — it compared the spliced body against the very array it had
+    // spliced from. The controls below make that class of failure impossible to reintroduce
+    // unnoticed, rather than re-earned by hand at each resync.
+
+    const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+    /** The SPEC sits beside the ICM repo; for a linked worktree the root is behind a `.git` FILE. */
+    const specPath = (): string | null => {
+        let main = REPO
+        try {
+            const dotGit = path.join(REPO, ".git")
+            if (statSync(dotGit).isFile()) {
+                const m = readFileSync(dotGit, "utf8").match(/gitdir:\s*(.+)/)
+                if (m) main = path.resolve(m[1].trim(), "..", "..", "..")
+            }
+        } catch {
+            /* not a git checkout — the reachability assertion below reports it */
+        }
+        const p = path.resolve(main, "..", "Artifacts_Agents", "SPEC-icm-v2-mode-optimize.md")
+        try {
+            return statSync(p).isFile() ? p : null
+        } catch {
+            return null
+        }
+    }
+
+    /**
+     * The shipped prompt, with the trailing-newline artifact stripped. `split(/\r?\n/)` yields a
+     * final empty element for a newline-terminated file, and splicing that in is what put a
+     * blank line inside the fence.
+     */
+    const shipped = (): string[] => {
+        const lines = readFileSync(path.join(REPO, "lib", "prompts", "reset.md"), "utf8").split(
+            /\r?\n/,
+        )
+        while (lines.length && lines[lines.length - 1] === "") lines.pop()
+        return lines
+    }
+
+    /** Both sides re-read FROM DISK every call — never compared against an in-memory ancestor. */
+    const located = () => {
+        const p = specPath()
+        assert.ok(p, "Appendix H's SPEC must be reachable for this guard to mean anything")
+        const spec = readFileSync(p as string, "utf8").split(/\r?\n/)
+        const body = shipped()
+        const open = spec.findIndex((l, i) => l === "```markdown" && spec[i + 1] === body[0])
+        assert.ok(open >= 0, "Appendix H's fenced block must be locatable")
+        return { spec, body, open }
+    }
+
+    it("is content-identical to `lib/prompts/reset.md` after newline normalization", () => {
+        const { spec, body, open } = located()
+        assert.deepEqual(spec.slice(open + 1, open + 1 + body.length), body)
+    })
+
+    it("closes immediately after the body — no stray line inside the fence", () => {
+        const { spec, body, open } = located()
+        assert.equal(spec[open + 1 + body.length], "```")
+    })
+
+    it("CONTROL: a one-character mutation is detected", () => {
+        // Without this, "identical" could hold because the comparison cannot fail.
+        const { spec, body, open } = located()
+        assert.notDeepEqual(
+            spec.slice(open + 1, open + 1 + body.length),
+            body.map((l, i) => (i === 0 ? l + "X" : l)),
+        )
+    })
+
+    it("CONTROL: an extra blank line inside the fence is detected", () => {
+        // The EXACT artifact a prior resync introduced, pinned by name so the regression has a
+        // dedicated witness rather than relying on the fence-position check alone.
+        const { spec, body, open } = located()
+        assert.notDeepEqual(spec.slice(open + 1, open + 2 + body.length), [...body, ""])
+    })
+})
+
 describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => {
     // CP-036 Rev 3.5 (change 16) now requires this as a standing test rather than a one-time
     // grep. A grep establishes only that the corpus was clean at one moment; it cannot prevent

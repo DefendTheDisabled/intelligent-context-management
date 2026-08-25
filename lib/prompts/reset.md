@@ -10,8 +10,8 @@ instructions are not management targets; they withdraw on their own when the pha
 
 Reset transforms nothing by itself. Your staged queue applies at `execute-management` as
 one transformation — or overflow may auto-apply an already-staged queue. Under capacity
-pressure the phase persists until your management brings capacity below the management
-threshold — each apply that leaves pressure standing keeps full eligibility in force for
+pressure the phase persists until your management brings capacity below the
+capacity-threshold — each apply that leaves pressure standing keeps full eligibility in force for
 the next. Without capacity pressure, staging nothing is a valid outcome: the phase closes
 as an ordinary no-management close.
 
