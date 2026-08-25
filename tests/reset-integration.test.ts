@@ -23,6 +23,7 @@ let buildOverflowDirectiveText: any
 let wrapManageableItems: any
 let createExecuteTool: any
 let createSystemPromptHandler: any
+let computeUsableCapacity: any
 
 before(async () => {
     ;({ createSessionState } = await import("../lib/state/state.js"))
@@ -37,6 +38,7 @@ before(async () => {
         "../lib/messages/inject.js"
     ))
     ;({ createExecuteTool } = await import("../lib/tools/execute.js"))
+    ;({ computeUsableCapacity } = await import("../lib/hooks.js"))
 })
 
 const noopLogger: any = {
@@ -77,8 +79,15 @@ function makeConfig(): any {
             // reaching the state it exists to test.
             overflowProtection: {
                 enabled: true,
-                safetyMargin: 2_000,
-                operationalRoom: 4_000,
+                // D-01: the trigger is `effectiveBoundary - safetyMargin`
+                // (`overflow-protection.ts:700`). With a 250,000 boundary these put the trigger
+                // at 190,000, BELOW the 90%-of-usable management threshold (196,200) — which is
+                // what lets one reachable state sit above the overflow trigger and above the
+                // management threshold at once. Both values are ordinary config: the degradation
+                // guard (`:434-435`) trips only when safetyMargin, or safetyMargin +
+                // operationalRoom, reaches the boundary, and 72,000 < 250,000.
+                safetyMargin: 60_000,
+                operationalRoom: 12_000,
                 deprioritizeBelowTokens: 100,
                 maxWithheldOutputs: 16,
                 reRunSafeTools: ["read", "grep", "glob", "list"],
@@ -111,7 +120,17 @@ function messages(): any[] {
                 time: { created: 200 },
                 tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
             },
-            parts: [{ type: "step-finish", id: "sf1", messageID: "a1", sessionID: "ses_ri" }],
+            // The prunable `c1` MUST exist here. `seededWithQueue` stages a prune over it, and an
+            // op whose targets resolve to no message index is classified POST-anchor — so without
+            // this part `preAnchorDelta` is 0 and the overflow apply recovers nothing. Under the
+            // superseded geometry that went unnoticed, because 246,000 of 400,000 was already far
+            // below the management threshold and the reset completed without needing recovery at
+            // all. On reachable geometry the fixture has to actually cross the boundary, which is
+            // the behaviour it exists to demonstrate. Same defect class as the predecessor probe.
+            parts: [
+                toolPart("c1"),
+                { type: "step-finish", id: "sf1", messageID: "a1", sessionID: "ses_ri" },
+            ],
         },
     ]
 }
@@ -127,20 +146,135 @@ function collectInjectedText(msgs: any[]): string {
     return out
 }
 
+// ================================================================
+// D-01 — REACHABLE capacity geometry, derived from the shipping helper
+// ================================================================
+//
+// The superseded fixtures set `modelContextLimit = 250,000` with `usableCapacity = 400,000`.
+// That tuple is not producible by the runtime: `computeUsableCapacity` (`hooks.ts:985`) is the
+// single derivation point, returning `context - output` for a non-input model and
+// `input - reserve` for an input-limited one — so usable capacity is always BELOW the
+// applicable ceiling, never 150,000 above it. The tests invoked the real callers and would have
+// failed on opposite assertions, but they established the partition arithmetic only in a state
+// the runtime cannot reach, which is not production-path evidence.
+//
+// Everything below is derived rather than asserted, so the numbers cannot drift from the
+// helper: change the model shape and the capacity follows.
+
+/** A non-input (Anthropic-shaped) model. `modelInputLimit` stays unset. */
+const MODEL_LIMIT = { limit: { context: 250_000, output: 32_000 } }
+
+const SAFETY_MARGIN = 60_000 // must match `makeConfig().contextAwareness.overflowProtection`
+
+/** With `compactionAuto: false`, `getEffectiveInputBoundary` returns `getDisplayCeiling`. */
+const BOUNDARY = MODEL_LIMIT.limit.context // 250,000 — no input limit set
+const TRIGGER = BOUNDARY - SAFETY_MARGIN // 190,000 (`overflow-protection.ts:700`)
+
 /**
- * A session whose projection sits ABOVE the overflow trigger — which is the only condition
- * under which `applyQueueOnOverflowPreflight` auto-applies at all (`hooks.ts:296` returns null
- * on `projected <= triggerThreshold`) — while sitting well BELOW the *management* threshold in
- * the usable-capacity denominator, so a successful nonempty apply completes an active reset
- * (§6.1). The two denominators are different, which is what makes this state constructible.
+ * DERIVED FROM THE SHIPPING HELPER — deliberately NOT a local re-implementation of
+ * `context - output`. Re-implementing the formula here would reproduce exactly the defect that
+ * let U-4's false arithmetic survive review: a fixture that computes what it means to verify
+ * cannot detect the runtime computing something else. `computeUsableCapacity` is imported in
+ * `before()`, so this is a function rather than a const — every caller runs inside a test.
+ */
+function usableCapacity(): number {
+    return computeUsableCapacity(MODEL_LIMIT)
+}
+
+/** 90% of usable — the management threshold `makeConfig()` configures. 196,200. */
+function mgmtThreshold(): number {
+    return usableCapacity() * 0.9
+}
+
+/**
+ * The runtime invariant every constructed capacity state must satisfy: usable capacity sits at
+ * or below the applicable ceiling. This is the guard D-01 asks for — a fixture that asserts an
+ * unreachable tuple now fails loudly instead of silently proving nothing.
+ */
+function assertReachableCapacity(state: any, label: string): void {
+    const ceiling = state.modelInputLimit || state.modelContextLimit
+    const usable = state.contextAwareness.usableCapacity
+    assert.ok(
+        usable > 0 && ceiling > 0,
+        `${label}: capacity state must be populated (usable=${usable}, ceiling=${ceiling})`,
+    )
+    assert.ok(
+        usable <= ceiling,
+        `${label}: usableCapacity ${usable} exceeds the ceiling ${ceiling} — the runtime cannot produce this state`,
+    )
+}
+
+describe("CP-036 D-01 — fixture validity: constructed capacity states must be reachable", () => {
+    // The class-closing guard. Three unfaithful fixtures were caught by probe in the previous
+    // lane and a fourth shipped anyway — one asserting `modelContextLimit = 250,000` with
+    // `usableCapacity = 400,000`, which the runtime cannot produce. Catching these by inspection
+    // does not scale; this makes the invariant mechanical.
+
+    it("usable capacity is DERIVED from the shipping helper, not hand-written", () => {
+        // If a future change alters `computeUsableCapacity`, this fixture follows it rather than
+        // silently disagreeing. Also pins the concrete value so the geometry comments stay true.
+        assert.equal(usableCapacity(), computeUsableCapacity(MODEL_LIMIT))
+        assert.equal(usableCapacity(), 218_000, "250,000 context − 32,000 output")
+        assert.equal(mgmtThreshold(), 196_200, "90% of usable")
+    })
+
+    it("the trigger sits BELOW the management threshold, which is what makes the state reachable", () => {
+        // The whole opposite-verdict demonstration depends on this ordering. If a future config
+        // change inverted it, the C-16/F-1 fixtures would stop exercising what they claim.
+        assert.ok(
+            TRIGGER < mgmtThreshold(),
+            `trigger ${TRIGGER} must sit below the management threshold ${mgmtThreshold()}`,
+        )
+        assert.equal(TRIGGER, 190_000)
+    })
+
+    it("every fixture factory produces a state the runtime could actually reach", () => {
+        assertReachableCapacity(seededWithQueue(true), "seededWithQueue(reset)")
+        assertReachableCapacity(seededWithQueue(false), "seededWithQueue(capacity)")
+        assertReachableCapacity(u4State(), "u4State")
+    })
+
+    it("POSITIVE CONTROL: the superseded tuple is REJECTED by the guard", () => {
+        // Without this, "every fixture is reachable" could hold because the guard never fails.
+        // This is the exact tuple the closing delta audit flagged.
+        const impossible = u4State()
+        impossible.modelContextLimit = 250_000
+        impossible.contextAwareness.usableCapacity = 400_000
+
+        assert.throws(
+            () => assertReachableCapacity(impossible, "superseded"),
+            /exceeds the ceiling/,
+            "a usable capacity above the model ceiling must fail loudly",
+        )
+    })
+
+    it("POSITIVE CONTROL: an unpopulated capacity state is rejected too", () => {
+        // The other way a fixture can prove nothing — asserting against zeros.
+        const empty = u4State()
+        empty.contextAwareness.usableCapacity = 0
+
+        assert.throws(() => assertReachableCapacity(empty, "empty"), /must be populated/)
+    })
+})
+
+/**
+ * A session whose projection sits ABOVE the overflow trigger — the only condition under which
+ * `applyQueueOnOverflowPreflight` auto-applies at all (`hooks.ts:296` returns null on
+ * `projected <= triggerThreshold`) — while ALSO sitting at or above the management threshold, so
+ * a successful nonempty apply can carry it below and complete an active reset (§6.1).
+ *
+ * Reachable because the trigger and the management threshold use different bases: the trigger is
+ * `boundary - safetyMargin` (250,000 - 60,000 = 190,000) while the threshold is 90% of *usable*
+ * (196,200). No impossible tuple is required — only a configured safety margin wide enough to
+ * put the trigger under the threshold.
  */
 function seededWithQueue(reset: boolean): any {
     const state = createSessionState()
     state.sessionId = "ses_ri"
     state.agentName = "test-agent"
-    state.modelContextLimit = 250_000 // effective boundary ⇒ trigger ≈ 244,000
-    state.contextAwareness.usableCapacity = 400_000
-    state.contextAwareness.lastTokenCount = 246_000 // over trigger; 61.5% of usable — under 90
+    state.modelContextLimit = MODEL_LIMIT.limit.context
+    state.contextAwareness.usableCapacity = usableCapacity()
+    state.contextAwareness.lastTokenCount = 196_500 // 90.1% of usable; above trigger 190,000
     state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true
     state.resolvedMode = "optimize"
@@ -340,20 +474,20 @@ function anchoredMessages(): any[] {
 }
 
 /**
- * `usableCapacity` 400,000 with a 90% management threshold puts the boundary at 360,000, and
- * `lastTokenCount` 362,000 starts the session 2,000 tokens ABOVE it — i.e. capacity binds.
- * `modelContextLimit` 250,000 keeps the overflow trigger near 244,000 so the preflight
- * auto-applies. The two denominators are different, which is what makes this state
- * constructible at all.
+ * REACHABLE geometry (D-01). Usable capacity is derived — 218,000 — so the 90% management
+ * threshold sits at 196,200 and the overflow trigger at 190,000. `U4_COUNT` 200,000 is therefore
+ * simultaneously ABOVE the management threshold (91.7% — capacity binds, so completion has a
+ * boundary to cross) and ABOVE the overflow trigger (so the preflight auto-applies). Both
+ * conditions hold in a state the runtime can actually produce.
  */
-const U4_COUNT = 362_000
+const U4_COUNT = 200_000
 
 function u4State(): any {
     const state = createSessionState()
     state.sessionId = "ses_ri"
     state.agentName = "test-agent"
-    state.modelContextLimit = 250_000
-    state.contextAwareness.usableCapacity = 400_000
+    state.modelContextLimit = MODEL_LIMIT.limit.context
+    state.contextAwareness.usableCapacity = usableCapacity()
     state.contextAwareness.lastTokenCount = U4_COUNT
     state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true
@@ -477,7 +611,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         assert.equal(
             state.contextAwareness.lastTokenCount,
             U4_COUNT + 1_000,
-            "the estimate rose by the net growth — 362,000 − (−1,000)",
+            "the estimate rose by the net growth — 200,000 − (−1,000) = 201,000",
         )
         assert.equal(state.resetActive, true, "capacity still binds, so nothing is earned")
         assert.equal(state.resetCount, 0)
@@ -587,14 +721,20 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
  * What the fixture genuinely needs is only the threshold geometry: the preflight auto-applies
  * ONLY while `projected > triggerThreshold` (`hooks.ts:296`), and the under-trigger branch that
  * records an event WITHOUT re-opening a phase (`overflow-protection.ts:470-498`) requires the
- * RE-projection to have fallen under that same threshold — so the apply must cross it downward
- * by more than `safetyMargin + operationalRoom`.
+ * RE-projection to have fallen under that same threshold — so the apply must carry the
+ * projection below `boundary - safetyMargin`.
  */
 describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the transform", () => {
     // Production call order, verified in source: `applyQueueOnOverflowPreflight` (`hooks.ts:1704`)
     // → `applyOverflowProtection` (`:1751`) → `insertManagementContext` (`:1758`).
-    const RELIEVED_COUNT = 246_000 // just over the ≈244,000 trigger from a 250,000 boundary
-    const PRUNE = 30_000 // ≫ safetyMargin (2,000) + operationalRoom (4,000)
+    //
+    // Reachable geometry (D-01): from 200,000, both prunes COMPLETE the reset — 170,000 and
+    // 194,000 are each below the 196,200 management threshold — but only the larger carries the
+    // re-projection below the 190,000 trigger. That is what isolates the linkage: completion is
+    // held constant and only the projection side varies.
+    const RELIEVED_COUNT = U4_COUNT // 200,000 — above trigger, above management threshold
+    const PRUNE = 30_000 // ⇒ 170,000, comfortably under the 190,000 trigger
+    const INSUFFICIENT_PRUNE = 6_000 // ⇒ 194,000: completes, yet still OVER the trigger
 
     function relievedState(): any {
         const state = u4State()
@@ -649,7 +789,7 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
         // re-opening branch that made the earlier, mis-shaped probe unable to see the linkage.
         const state = u4State()
         state.contextAwareness.lastTokenCount = RELIEVED_COUNT
-        stagePreAnchorPrune(state, 1_000) // 245,000 — still over the trigger
+        stagePreAnchorPrune(state, INSUFFICIENT_PRUNE) // ⇒ 194,000 — still over the trigger
         const messages = anchoredMessages()
 
         applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
@@ -676,11 +816,11 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
     // the right capture, the right `opCount`, or the right pre-apply count — nor that completion
     // is pinned after every generic assignment (§6.6) rather than before them.
     //
-    // The triple is genuinely adjacent. `usableCapacity` 400,000 with a 90% threshold puts the
-    // boundary at exactly 360,000, and `postApplyTokenEstimate` is `max(0, count − totalDelta)`,
-    // so from 362,000 the deltas 1,999 / 2,000 / 2,001 land the estimate at 360,001 / 360,000 /
-    // 359,999 — one token either side of the boundary and one token ON it. The rule is strict
-    // `<`, so only the third completes.
+    // The triple is genuinely adjacent. Derived usable capacity of 218,000 at a 90% threshold
+    // puts the boundary at exactly 196,200, and `postApplyTokenEstimate` is
+    // `max(0, count − totalDelta)`, so from 200,000 the deltas 3,799 / 3,800 / 3,801 land the
+    // estimate at 196,201 / 196,200 / 196,199 — one token either side of the boundary and one
+    // token ON it. The rule is strict `<`, so only the third completes.
 
     const runWithDelta = async (delta: number) => {
         const state = u4State()
@@ -689,8 +829,8 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
         return { state, result }
     }
 
-    it("BELOW the threshold (estimate 359,999): the reset completes", async () => {
-        const { state, result } = await runWithDelta(2_001)
+    it("BELOW the threshold (estimate 196,199): the reset completes", async () => {
+        const { state, result } = await runWithDelta(3_801)
 
         assert.equal(state.resetActive, false)
         assert.equal(state.resetCount, 1)
@@ -698,18 +838,18 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
         assert.match(result, /reset/i, "and the agent is told, in the tool result it reads")
     })
 
-    it("EXACTLY AT the threshold (estimate 360,000): it does NOT complete", async () => {
+    it("EXACTLY AT the threshold (estimate 196,200): it does NOT complete", async () => {
         // The rule is `postApplyPct < threshold`, so landing ON the boundary leaves capacity
         // binding. One token of movement separates this from the case above.
-        const { state } = await runWithDelta(2_000)
+        const { state } = await runWithDelta(3_800)
 
         assert.equal(state.resetActive, true)
         assert.equal(state.resetCount, 0)
         assert.equal(state.contextAwareness.managementPhaseActive, true)
     })
 
-    it("ABOVE the threshold (estimate 360,001): it does NOT complete", async () => {
-        const { state } = await runWithDelta(1_999)
+    it("ABOVE the threshold (estimate 196,201): it does NOT complete", async () => {
+        const { state } = await runWithDelta(3_799)
 
         assert.equal(state.resetActive, true)
         assert.equal(state.resetCount, 0)
@@ -726,7 +866,7 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
         // the control, never the assertion — and the same fact is why the §6.6 tuple test needs
         // this control at all, since its own `phaseHadManagementTool === false` would otherwise
         // pass just as well on an apply that never ran.
-        for (const delta of [1_999, 2_000, 2_001]) {
+        for (const delta of [3_799, 3_800, 3_801]) {
             const { state } = await runWithDelta(delta)
             assert.equal(state.stagedOps.length, 0, `delta ${delta}: the queue applied`)
             assert.equal(state.manage.toolIds.has("c1"), true, `delta ${delta}: the prune landed`)
@@ -737,7 +877,7 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
     it("CONTROL: the non-completing applies DO carry the management flag", async () => {
         // The other side of that asymmetry, pinned so it reads as designed behaviour rather
         // than as an accident of which fields completion happens to clear.
-        for (const delta of [1_999, 2_000]) {
+        for (const delta of [3_799, 3_800]) {
             const { state } = await runWithDelta(delta)
             assert.equal(state.phaseHadManagementTool, true, `delta ${delta}`)
         }
@@ -749,7 +889,7 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
         // assignments in `install` (success flags, timestamp, baseline arming) all run before
         // `completeAppliedReset`, so asserting the tuple on the REAL caller is what proves none
         // of them wins.
-        const { state } = await runWithDelta(2_001)
+        const { state } = await runWithDelta(3_801)
 
         assert.equal(state.lastManagementSucceeded, true)
         assert.ok(state.contextAwareness.lastManagementTimestamp > 0)
@@ -769,7 +909,7 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
         // clear the flag a moment later anyway, so asserting `false` after completion proves
         // nothing on its own — the contract is that the gate refuses to SET it, which only shows
         // against a case where the same code path does set it.
-        const { state } = await runWithDelta(2_000)
+        const { state } = await runWithDelta(3_800)
 
         assert.equal(state.resetActive, true, "precondition: this apply did not complete")
         assert.equal(state.executeCompletedPendingExit, true)
@@ -779,10 +919,10 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
         // R-15's converse at the real caller: reset work cannot manufacture the prerequisite for
         // the NEXT reset. Settlement additionally clears it, so both the refusal and the clear
         // are covered by the completing and non-completing cases together.
-        const completing = await runWithDelta(2_001)
+        const completing = await runWithDelta(3_801)
         assert.equal(completing.state.capacityManagementOccurred, false)
 
-        const persisting = await runWithDelta(2_000)
+        const persisting = await runWithDelta(3_800)
         assert.equal(persisting.state.capacityManagementOccurred, false)
     })
 })
@@ -827,9 +967,9 @@ describe("CP-036 §5.1 item 4 (C-09/10/11) — supersede the baseline, carry the
     }
 
     /**
-     * Deltas chosen so NEITHER apply completes: from 362,000 the boundary is 360,000, and
-     * 1,000 per apply lands 361,000 then exactly 360,000 — at the boundary, and the rule is
-     * strict `<`. Two applies therefore run on one live reset, which is what C-10 needs.
+     * Deltas chosen so NEITHER apply completes: from 200,000 the boundary is 196,200, and
+     * 1,000 per apply lands 199,000 then 198,000 — both still above it, so capacity keeps
+     * binding. Two applies therefore run on one live reset, which is what C-10 needs.
      */
     const STEP = 1_000
 
