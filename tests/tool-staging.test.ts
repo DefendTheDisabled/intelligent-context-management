@@ -7,6 +7,7 @@ import { createDistillTool } from "../lib/tools/distill.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
+import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
 
@@ -1064,5 +1065,72 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         assert.equal(state.lastExitTier, null, "stay-open: provisional exit unwound")
         assert.equal(state.stepsSinceManagement, 0, "stay-open: sunset counter reset")
         assert.equal(state.turnBoundaryExit, false, "stay-open: turn boundary cleared")
+    })
+
+    /**
+     * RULING 4 — a PERSIST failure settles the obligation in full, exactly as a bind-stage
+     * failure does.
+     *
+     * It is a failed attempt like any other: ML-3 puts the sidecar write strictly BEFORE the
+     * install, so `QueuePersistFailedError` proves nothing was applied. On the two-field
+     * subset it previously had, `cooldownPending`, `lastExitTier`, `stepsSinceManagement` and
+     * the turn boundary stayed unreset — and the phase could then close on Tier 2 or Tier 3
+     * over a still-staged queue, which is discarded whole at phase close.
+     *
+     * The settlement is discriminated by the TYPED error rather than applied to everything the
+     * outer catch sees, because that block also spans `sendExecuteNotification`, which runs
+     * AFTER a successful install. The control below is what proves the discrimination is real
+     * rather than a settlement that happens to fire everywhere.
+     */
+    it("a persist failure settles the whole obligation and applies nothing", async () => {
+        const state = makeState()
+        state.sessionId = "ses_persist_fail"
+        stagedPrune(state)
+        state.cooldownPending = true
+        state.lastExitTier = 2
+        state.stepsSinceManagement = 5
+        state.turnBoundaryExit = true
+
+        __setPhysicalWriteForTests(async () => {
+            throw new Error("disk is full")
+        })
+        try {
+            await assert.rejects(
+                () => runExecuteFrom(state, executeAuthoringMessages()),
+                /Failed to persist the management queue candidate/,
+                "the persist failure surfaces as its own typed error",
+            )
+        } finally {
+            __setPhysicalWriteForTests(null)
+        }
+
+        assert.equal(state.stagedOps.length, 1, "nothing applied; the queue is retained whole")
+        assert.equal(state.manage.toolIds.size, 0, "and live state was never touched")
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true, "retry is marked")
+        assert.equal(state.cooldownPending, false, "stay-open: cooldown cleared")
+        assert.equal(state.lastExitTier, null, "stay-open: provisional exit unwound")
+        assert.equal(state.stepsSinceManagement, 0, "stay-open: sunset counter reset")
+        assert.equal(state.turnBoundaryExit, false, "stay-open: turn boundary cleared")
+        assert.equal(
+            state.contextAwareness.postManagementBaseline,
+            null,
+            "no baseline armed — arming one would anchor accounting to an application that never happened",
+        )
+    })
+
+    it("POSITIVE CONTROL: the same fixture persists and applies when the write succeeds", async () => {
+        // Health is the ONLY difference. Without this, the test above could pass on a build
+        // where execute failed earlier for an unrelated reason and never reached persist —
+        // settlement would look correct while proving nothing about the persist route.
+        const state = makeState()
+        state.sessionId = "ses_persist_ok"
+        stagedPrune(state)
+
+        await runExecuteFrom(state, executeAuthoringMessages())
+
+        assert.equal(state.stagedOps.length, 0, "the queue applied")
+        assert.equal(state.lastManagementSucceeded, true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
     })
 })

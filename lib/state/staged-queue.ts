@@ -723,7 +723,7 @@ export function settleFailedManagementAttempt(
     state: SessionState,
     logger: Logger,
     detail: {
-        stage: "prepare" | "commit" | "overflow-commit"
+        stage: "prepare" | "commit" | "persist" | "overflow-commit"
         error: unknown
         attempted?: readonly number[]
     },

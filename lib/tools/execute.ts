@@ -260,8 +260,30 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
 
                 return buildExecuteResult(applied, beforePct, approx, state.stats.totalManageTokens)
             } catch (error) {
-                state.lastManagementSucceeded = false
-                state.turnHasUnresolvedManagementRetry = true
+                // RULING 4 — a persist failure settles §4.7 obligation 3 in FULL, through the
+                // same single-homed transition every other failure site uses. It is a failed
+                // attempt like any other: ML-3 puts the sidecar write strictly BEFORE the
+                // install, so `QueuePersistFailedError` proves nothing was applied and the
+                // queue is retained whole. Left on the two-field subset it previously had,
+                // `cooldownPending`, `lastExitTier`, `stepsSinceManagement` and the turn
+                // boundary stayed unreset — and the phase could then close on Tier 2 or Tier 3
+                // over a still-staged queue, which is discarded whole at phase close.
+                //
+                // Discriminated by the TYPED error rather than settled for everything this
+                // catch sees, and that narrowness is the point: this block also spans
+                // `sendExecuteNotification`, which runs AFTER a successful install. Settling a
+                // failed attempt there would contradict the install that just succeeded —
+                // marking retry and forcing the phase open over work that actually landed. So
+                // only the error whose type proves pre-install failure takes the full path;
+                // everything else keeps the prior behaviour until its own disposition is
+                // established.
+                if (error instanceof QueuePersistFailedError) {
+                    withdrawUnlandedDegrade()
+                    settleFailedManagementAttempt(state, logger, { stage: "persist", error })
+                } else {
+                    state.lastManagementSucceeded = false
+                    state.turnHasUnresolvedManagementRetry = true
+                }
                 throw error
             }
         },
