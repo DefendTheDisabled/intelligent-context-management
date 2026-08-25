@@ -28,7 +28,7 @@ let preflightOverflowAccounting: any
 let projectOverflow: any
 let applyOverflowProtection: any
 let resolveOverflowCounter: any
-let retireStaleInheritedReading: any
+let requiresFullCurrentViewProjection: any
 
 const noopLogger: any = {
     info() {},
@@ -53,7 +53,7 @@ before(async () => {
     ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
     ;({ restoreFromPersistence } = await import("../lib/state/state.js"))
     ;({ updateContextUsage, preflightOverflowAccounting } = await import("../lib/hooks.js"))
-    ;({ retireStaleInheritedReading } = await import("../lib/token-utils.js"))
+    ;({ requiresFullCurrentViewProjection } = await import("../lib/token-utils.js"))
     ;({ projectOverflow, applyOverflowProtection, resolveOverflowCounter } = await import(
         "../lib/messages/overflow-protection.js"
     ))
@@ -900,11 +900,10 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             const messages = revertExposedOlder()
 
             assert.equal(
-                retireStaleInheritedReading(live, messages),
-                false,
+                requiresFullCurrentViewProjection(live, messages),
+                true,
                 "an older reading is not evidence of forward progress",
             )
-            assert.equal(live.contextAwareness.inheritedReadingCutoff, 200, "still armed")
 
             updateContextUsage(live, cfg, noopLogger, messages, false)
             assert.equal(
@@ -914,33 +913,76 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             )
         })
 
-        it("RETIRES on a genuinely new reading, and only then", () => {
-            // The valid unlatch the falsified fixture claimed to test. Its predecessor called a
-            // repeat of the IDENTICAL inherited message "the session's own reading"; it is not,
-            // and re-running it pinned the unsafe transition. A new reading means a DIFFERENT
-            // assistant message carrying its own usage.
+        it("STANDS DOWN while a genuinely later reading is in view — without discarding the cutoff", () => {
             const live = armed()
             const cfg = transportCfg()
             const messages = withNewReading()
 
-            // Retirement is keyed on evidence and lives at the transform seam, so drive it the
-            // way the handler does rather than reaching into the accounting functions. Three
-            // contrasts, because only the third proves an ORDERING relation rather than mere
-            // inequality: same reading, a DIFFERENT-BUT-OLDER one, then a genuinely later one.
-            assert.equal(retireStaleInheritedReading(live, targetView()), false, "same reading: no")
+            // Three contrasts, because only the middle one proves an ORDERING relation rather
+            // than mere inequality: the same reading, a DIFFERENT-BUT-OLDER one, then a
+            // genuinely later one. The middle contrast is what message identity could not make.
+            assert.equal(requiresFullCurrentViewProjection(live, targetView()), true, "same reading")
             assert.equal(
-                retireStaleInheritedReading(live, revertExposedOlder()),
-                false,
-                "different but OLDER: still no — this is the contrast identity could not make",
+                requiresFullCurrentViewProjection(live, revertExposedOlder()),
+                true,
+                "different but OLDER: still corrected",
             )
-            assert.equal(retireStaleInheritedReading(live, messages), true, "genuinely later: yes")
-            assert.equal(live.contextAwareness.inheritedReadingCutoff, undefined, "retired")
+            assert.equal(requiresFullCurrentViewProjection(live, messages), false, "genuinely later")
+
+            // THE PERMANENCE PROPERTY. Standing down is a fact about the current view, not a
+            // state transition: the cutoff is provenance and is never cleared. An earlier shape
+            // deleted it here, which is exactly what the composition test below falsifies.
+            assert.equal(live.contextAwareness.inheritedReadingCutoff, 200, "evidence is retained")
 
             updateContextUsage(live, cfg, noopLogger, messages, false)
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 false,
-                "the session has now measured its own view; ordinary anchoring resumes",
+                "the session has measured its own view; ordinary anchoring resumes",
+            )
+        })
+
+        it("COMPOSITION: earn, then revert away the earned readings — the correction returns", () => {
+            // Blocker F2-POST-RETIREMENT-REVERT, and the transition no earlier fixture composed.
+            // Each half was already covered in isolation; the defect lived only in their ORDER.
+            //
+            // Deleting the cutoff on first evidence made it irreversible while host history is
+            // reversible. A user can revert past every earned assistant while retaining the
+            // restored source and the inherited reading — and with the evidence destroyed,
+            // nothing could recognize the inherited reading again: 4,030 projected against
+            // 40,001 tokens of restored source, where retaining the cutoff gives 44,035.
+            const live = armed()
+            const cfg = transportCfg()
+
+            // 1. Earn a reading: the correction correctly stands down.
+            const earned = withNewReading()
+            updateContextUsage(live, cfg, noopLogger, earned, false)
+            assert.equal(live.overflowBoundEffects.fullProjectionRequired, false, "earned: anchored")
+
+            // 2. Revert deletes the earned assistants, re-exposing the inherited reading.
+            const reverted = targetView()
+            assert.equal(
+                requiresFullCurrentViewProjection(live, reverted),
+                true,
+                "the correction RETURNS — evidence was never destroyed to begin with",
+            )
+
+            updateContextUsage(live, cfg, noopLogger, reverted, false)
+            assert.equal(live.overflowBoundEffects.fullProjectionRequired, true, "reverted: corrected")
+
+            const projection = projectOverflow(live, cfg, reverted)
+            assert.ok(projection, "the reverted view projects")
+            assert.ok(
+                projection.projected > projection.triggerThreshold,
+                `restored source is counted again (projected ${projection.projected} vs trigger ${projection.triggerThreshold})`,
+            )
+
+            // 3. And it self-heals in the other direction too, with no re-arm path.
+            updateContextUsage(live, cfg, noopLogger, withNewReading(), false)
+            assert.equal(
+                live.overflowBoundEffects.fullProjectionRequired,
+                false,
+                "readings reappear; ordinary anchoring resumes with no lifecycle transition",
             )
         })
 

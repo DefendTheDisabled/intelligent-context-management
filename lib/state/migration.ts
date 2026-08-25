@@ -277,6 +277,25 @@ export function validatePersistedV4(
             validateInitControlRecordShape(state.initControlRecord)
         }
 
+        // §9.4 F2 - the inherited-reading cutoff. Validated because PRESENCE IS EVIDENCE: this
+        // key exists only when a reduced-carry fork determined the correction was owed, so a
+        // malformed present value must not degrade to absence. Absence in an old file
+        // truthfully means no marker existed; malformed presence means one existed and its
+        // boundary cannot be trusted, and silently converting the second into the first picks
+        // the under-projecting branch (measured: 4,030 against 40,001 tokens of restored
+        // source).
+        //
+        // Non-negative because it is a host creation timestamp and `Date.now()` has no
+        // negative values; a negative would compare as older than every real reading and so
+        // silently disable the correction it was written to carry. Bounded above by the same
+        // safe-integer rule every other numeric field here uses.
+        const cutoff = state.contextAwareness?.inheritedReadingCutoff
+        if (cutoff !== undefined) {
+            if (typeof cutoff !== "number" || !Number.isSafeInteger(cutoff) || cutoff < 0) {
+                throw new Error("inheritedReadingCutoff is not a non-negative timestamp")
+            }
+        }
+
         // Topology last: the shape checks above are what make a topology failure legible.
         // `nextCompressBlockId` is passed so CJ-4.4's high-water ceiling is enforced on the
         // way in — a record at or above the counter means the counter was rewound.

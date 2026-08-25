@@ -64,21 +64,42 @@ export function requiresFullCurrentViewProjection(state: SessionState, messages:
     return !hasEarnedReadingAfter(messages, cutoff)
 }
 
-/**
- * Is there a tokenized assistant created STRICTLY AFTER `cutoff`?
+/*
+ * WHY THERE IS NO RETIREMENT FUNCTION HERE — the arc's final simplification, recorded so the
+ * machinery is not helpfully reinstated.
  *
- * The single ordering test both consumers share, so the predicate and the retirement can never
- * disagree about what counts as earned. Three deliberate conservatisms, each keeping the
- * correction armed when proof is absent:
+ * The cutoff is PERMANENT PROVENANCE, not clearable state. It records a fact about how this
+ * session began, and that fact never stops being true. Earlier shapes treated observing an
+ * earned reading as grounds to delete it, which made the evidence IRREVERSIBLE while OpenCode
+ * history is REVERSIBLE: a later revert can delete every earned assistant, re-expose the
+ * inherited reading, and leave nothing able to recognize it — measured at 4,030 projected
+ * against 40,001 tokens of restored source, where retaining the cutoff gives 44,035.
+ *
+ * So the question is asked FRESH each step against the view as it stands, and the answer is
+ * allowed to change in both directions. Revert then self-heals with no revert hook, no re-arm
+ * path, and no lifecycle to get wrong: earned readings vanish and full projection resumes;
+ * they reappear and ordinary anchoring resumes. Retirement, one-shot semantics, and the whole
+ * question of *when* to clear leave the codebase with the function that used to answer them.
+ *
+ * The residual cost is bounded and deliberate: a reduced-carry session carries one number for
+ * its lifetime. That is the price of the property, and it buys the elimination of an entire
+ * class of lifecycle defect — three of which this arc found by exhausting the alternatives.
+ */
+
+/**
+ * Is there a tokenized assistant created STRICTLY AFTER `cutoff` in the view as it stands NOW?
+ *
+ * Asked fresh on every step, never cached and never latched. Three deliberate conservatisms,
+ * each keeping the correction in force when proof is absent:
  *
  *   - no reading at all is not evidence of supersession;
  *   - a non-finite or missing timestamp is not proof of recency;
  *   - a TIE is not proof either (`>`, never `>=`), since same-millisecond creation cannot
  *     establish which came first.
  *
- * Scanning for ANY newer reading rather than testing only the newest is what makes this
- * revert-safe: deleting the newest message must not be able to turn a genuinely-earned
- * reading back into an inherited one.
+ * Scanning for ANY newer reading rather than only the newest is what makes a single deletion
+ * harmless: removing one earned reading while another survives must not reactivate the
+ * correction.
  */
 function hasEarnedReadingAfter(messages: WithParts[], cutoff: number): boolean {
     for (const msg of messages) {
@@ -88,26 +109,6 @@ function hasEarnedReadingAfter(messages: WithParts[], cutoff: number): boolean {
         if (typeof created === "number" && Number.isFinite(created) && created > cutoff) return true
     }
     return false
-}
-
-/**
- * §9.4 F2-FIRST-PROJECTION — retire the latch, and ONLY on evidence.
- *
- * The evidence is a reading whose identity differs from the inherited one: that is the moment
- * the session has measured its own view and no longer needs the correction. Anything weaker —
- * notably "a transform happened" — discards the correction while the stale reading is still
- * current, which is precisely the retry case where it matters most: a first attempt that
- * correctly reports `prevention-failed` withholds nothing, so the next attempt sees the same
- * inherited reading and would silently under-project.
- *
- * Returns whether it retired, so the caller can log the transition without re-deriving it.
- */
-export function retireStaleInheritedReading(state: SessionState, messages: WithParts[]): boolean {
-    const cutoff = state.contextAwareness.inheritedReadingCutoff
-    if (cutoff === undefined) return false
-    if (!hasEarnedReadingAfter(messages, cutoff)) return false
-    delete state.contextAwareness.inheritedReadingCutoff
-    return true
 }
 
 /**

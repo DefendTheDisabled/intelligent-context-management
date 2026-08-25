@@ -255,6 +255,42 @@ describe("CP-038 §4.12 — a refused sidecar fails closed", () => {
         )
     })
 
+    it("POSITIVE CONTROL: a well-formed inherited-reading cutoff round-trips", async () => {
+        // Without this, the rejections below could pass because the key is never read at all.
+        await writeSidecar("cutoff-ok", {
+            persistedVersion: 4,
+            contextAwareness: { usableCapacity: null, activated: false, criticalActive: false, managementPhaseActive: false, inheritedReadingCutoff: 200 },
+        })
+        const loaded = await loadSessionState("cutoff-ok", noopLogger)
+        assert.equal(loaded?.contextAwareness?.inheritedReadingCutoff, 200)
+    })
+
+    for (const [label, value] of [
+        ["null", null],
+        ["a string", "200"],
+        ["negative", -1],
+        ["non-finite", Number.POSITIVE_INFINITY],
+    ] as Array<[string, unknown]>) {
+        it(`a malformed inherited-reading cutoff (${label}) is REFUSED, not treated as absent`, async () => {
+            // §9.4 F2 — PRESENCE IS EVIDENCE. This key exists only when a reduced-carry fork
+            // determined the correction was owed, so degrading malformed presence to ordinary
+            // absence silently selects the under-projecting branch: measured 4,030 against
+            // 40,001 tokens of restored source, where a valid cutoff gives 44,035.
+            //
+            // `negative` is part of the defect rather than an extra: a host creation timestamp
+            // is never negative, and a negative compares as older than every real reading —
+            // disabling the very correction it was written to carry. It was ACCEPTED before.
+            await writeSidecar(`cutoff-bad-${label.replace(/\s/g, "-")}`, {
+                persistedVersion: 4,
+                contextAwareness: { usableCapacity: null, activated: false, criticalActive: false, managementPhaseActive: false, inheritedReadingCutoff: value },
+            })
+            await assert.rejects(
+                () => loadSessionState(`cutoff-bad-${label.replace(/\s/g, "-")}`, noopLogger),
+                (error: any) => error instanceof PersistedStateError,
+            )
+        })
+    }
+
     it("an UNSEALED legacy record is refused (empty proof is not 'nothing to verify')", async () => {
         await writeSidecar("failclosed-unsealed", {
             persistedVersion: 4,

@@ -514,11 +514,14 @@ function withoutCompressionHistory(
     // projection cannot see anything earlier. Measured: projection 4,030 against 40,001 tokens
     // of restored source alone, overflow silent.
     //
-    // A CUTOFF is what makes retirement honest. The correction is owed until this session has
-    // measured its own view, and only a reading created strictly after everything it inherited
-    // proves that. Weaker keys have both failed in production-reachable ways: a transform count
-    // discards the correction on a retry that measured nothing, and a message IDENTITY is
-    // satisfied by host revert cleanup exposing an OLDER inherited reading.
+    // A CUTOFF is what makes the correction answerable. It is written once and never cleared:
+    // each step asks freshly whether any reading created strictly after everything this session
+    // inherited currently survives in view. Weaker keys all failed in production-reachable
+    // ways — a transform count discards the correction on a retry that measured nothing; a
+    // message IDENTITY is satisfied by host revert cleanup exposing an OLDER inherited reading;
+    // and DELETING the cutoff on first evidence makes it irreversible while host history is
+    // reversible, so a later revert re-exposes the inherited reading with nothing left to
+    // recognize it.
     //
     // No tokenized assistant in the prefix means there is nothing stale to distrust: the target
     // will take its first reading against its own view, so nothing is armed.

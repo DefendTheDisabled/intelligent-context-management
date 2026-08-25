@@ -73,7 +73,6 @@ import {
     getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
     resolveOverflowTokenCounter,
-    retireStaleInheritedReading,
 } from "./token-utils"
 
 const COMPACTION_AUTO_ON_WARNING =
@@ -1569,24 +1568,18 @@ export function createChatMessageTransformHandler(
         updateContextUsage(state, config, slog, output.messages, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
-        // §9.4 F2-FIRST-PROJECTION — retire the inherited-reading correction, ON EVIDENCE.
+        // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
         //
-        // Sited HERE rather than inside either accounting function, and that is the fix rather
-        // than a detail. The two above are complementary halves of one config switch — enrolled
-        // and overflow-only — so anything homed in one is invisible to the other. This line
-        // runs on every transform under every supported configuration, which is the only place
-        // a lifecycle rule about the session as a whole can honestly live.
+        // A retirement call stood at this line through three revisions, keyed successively on
+        // a transform count, then on message identity, then on strict ordering. Each key was
+        // falsified in turn, and the last one failed not on its key but on its PERMANENCE:
+        // deleting the cutoff made the evidence irreversible while host history is reversible,
+        // so a post-retirement revert could re-expose the inherited reading with nothing left
+        // able to recognize it.
         //
-        // The evidence is a reading whose identity differs from the inherited one. Not "a
-        // transform happened": a provider rejection, a cancellation, or a `prevention-failed`
-        // overflow event that withholds nothing all leave the inherited reading current, and
-        // the retry is exactly when the correction still matters.
-        if (retireStaleInheritedReading(state, output.messages)) {
-            markPersistPending(state, "stale-inherited-reading-superseded")
-            slog.debug("Inherited-reading full-projection correction retired", {
-                reason: "a post-fork provider reading superseded the inherited one",
-            })
-        }
+        // The cutoff is now permanent provenance, evaluated fresh at the projection seam
+        // (`requiresFullCurrentViewProjection`). There is no lifecycle transition to site, so
+        // there is no line here to get wrong.
 
         // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry)
         // for the status-injection event predicate, regardless of entry path. Capacity entry

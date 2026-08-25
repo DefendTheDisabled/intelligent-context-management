@@ -437,13 +437,16 @@ export async function restoreFromPersistence(
     // would be written and never observed — the failure mode the persisted-literal cascade note
     // exists to prevent, arriving from the read side instead of the write side.
     //
-    // Validated rather than trusted, and the validation now MATTERS because the value is
-    // load-bearing for an ordering comparison: a hand-edited or truncated sidecar carrying a
-    // non-finite cutoff would make every reading compare as "not newer" and pin the session in
-    // permanent full projection. Rejecting it falls back to no correction, which is the same
-    // state every pre-existing file is already in.
+    // Second line of defence, not the first. `validatePersistedV4` REFUSES a malformed present
+    // cutoff outright, because presence is evidence the correction was owed and degrading it to
+    // absence picks the under-projecting branch. This guard exists for the paths that validator
+    // does not cover — a pre-v4 file, or any future caller reaching restore directly — and it
+    // matches the validator's rule exactly so the two can never disagree about what is
+    // acceptable. Negative is rejected as well as non-finite: a host creation timestamp is
+    // never negative, and a negative would compare as older than every real reading and
+    // silently disable the correction it was written to carry.
     const cutoff = persisted.contextAwareness?.inheritedReadingCutoff
-    if (typeof cutoff === "number" && Number.isFinite(cutoff)) {
+    if (typeof cutoff === "number" && Number.isSafeInteger(cutoff) && cutoff >= 0) {
         state.contextAwareness.inheritedReadingCutoff = cutoff
     }
     // managementPhaseActive intentionally NOT restored from persistence.
