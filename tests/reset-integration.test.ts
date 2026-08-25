@@ -629,7 +629,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         //
         // The outcome is CORRECT, on §6.1's ground rather than on the arithmetic one: completion
         // tracks CAPACITY, not merit. This path corrects its own count by the pre-anchor half and
-        // reports 354,000 — a genuine reading, since post-anchor growth is accounted separately
+        // reports 192,000 — a genuine reading, since post-anchor growth is accounted separately
         // by `estimatePostAnchorGrowth` — and that reading is below the boundary.
         const state = u4State()
         stagePreAnchorPrune(state, 8_000)
@@ -645,7 +645,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
             U4_COUNT - 8_000,
             "so this path's count FALLS where the explicit path's rose",
         )
-        assert.equal(state.resetActive, false, "354,000 of 400,000 is 88.5% — below the boundary")
+        assert.equal(state.resetActive, false, "192,000 of 218,000 is 88.07% — below the boundary")
         assert.equal(state.resetCount, 1)
         assert.equal(state.contextAwareness.managementPhaseActive, false)
     })
@@ -654,7 +654,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         // The discriminating control for the case above. Without it, "the overflow path
         // completes on a net-additive queue" would read as a property of net-additiveness rather
         // than of where the corrected reading lands. Same queue shape, `preAnchorDelta` shrunk
-        // from 8,000 to 1,000: 361,000 of 400,000 is 90.25%, still at or above the boundary.
+        // from 8,000 to 1,000: 199,000 of 218,000 is 91.28%, still at or above the boundary.
         const state = u4State()
         stagePreAnchorPrune(state, 1_000)
         stagePostAnchorAdditiveCompress(state, -2_000)
@@ -676,7 +676,7 @@ describe("CP-036 U-4 (C-16) — non-positive-delta applies, driven through the r
         const explicit = u4State()
         stagePreAnchorPrune(explicit, 8_000)
         await runExplicitApply(explicit)
-        assert.equal(explicit.resetActive, false, "explicit: 354,000 ⇒ 88.5% ⇒ completes")
+        assert.equal(explicit.resetActive, false, "explicit: 192,000 ⇒ 88.07% ⇒ completes")
         assert.equal(explicit.resetCount, 1)
 
         const overflow = u4State()
@@ -1339,12 +1339,72 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
         "indexed in SAMS",
         "remains indexed",
         "SAMS for retrieval",
+        "SAMS indexes",
         "20-40%",
         "empty summary",
         "majority of context",
         "multiple optimization cycles",
+        // §7.6 forbids claiming MANAGEABILITY of reset/U1/U2/system instructions. Swept as a
+        // broad phrase on purpose: legitimate uses (ordinary CONTENT becoming manageable) are
+        // exempted individually at their site, which is what keeps the rule honest.
+        "becomes manageable",
         "hard floor suspended",
     ]
+
+    // ================================================================
+    // P2-B1 / P2-B2 — corpus reach and exemption shape
+    // ================================================================
+    //
+    // TWO CHANGES, ONE ROOT. The pair-level allowance still licensed UNBOUNDED occurrences of an
+    // allowed claim in an allowed file, and the guard pointed only at `lib/` — while §7.6's own
+    // scope line names "SPEC passage, philosophy passage" explicitly. So the rule always reached
+    // the design corpus; only the guard did not. Two consecutive hand-sweeps missed live defects
+    // there, which is what turned widening from a hypothetical improvement into the demonstrated
+    // remedy.
+    //
+    // EXEMPTION SHAPE: in-source markers, chosen over occurrence-counted `(file, claim, n)` pairs.
+    //   - Occurrence-blindness dissolves BY CONSTRUCTION: the unit is a line, and every line
+    //     carrying a claim must be individually marked. A second occurrence is a new unmarked
+    //     line, so it is caught with no counting.
+    //   - The exemption sits where a reviewer meets the claim, not in a distant test file, and
+    //     every new exemption is a visible diff at the site.
+    //   - Counts would be opaque ("why is this 3 now?") and, across ~5,000 lines of living design
+    //     prose, would churn on every edit.
+    // RESIDUAL, stated honestly: one marker exempts its whole line, so two occurrences of the
+    // same claim on ONE line share it. Narrow, and visible at the site — unlike the file-wide
+    // and pair-wide shapes it replaces.
+    const MARKER = "icm-sweep-allow"
+
+    /**
+     * The design corpus §7.6 already governs. Resolved from the ICM repo root — which for a
+     * linked worktree lives behind a `.git` FILE, not a directory — so this works from both the
+     * canonical checkout and an agent worktree.
+     */
+    const designCorpus = (): string[] => {
+        const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+        let main = repo
+        const dotGit = path.join(repo, ".git")
+        try {
+            if (statSync(dotGit).isFile()) {
+                const m = readFileSync(dotGit, "utf8").match(/gitdir:\s*(.+)/)
+                if (m) main = path.resolve(m[1].trim(), "..", "..", "..")
+            }
+        } catch {
+            /* not a git checkout — fall through to the reachability assertion below */
+        }
+        const docs = path.resolve(main, "..", "Artifacts_Agents")
+        return [
+            path.join(docs, "SPEC-icm-v2-mode-optimize.md"),
+            path.join(docs, "research", "icm-consolidated-grounding.md"),
+            path.join(docs, "research", "icm-design-philosophy.md"),
+        ].filter((p) => {
+            try {
+                return statSync(p).isFile()
+            } catch {
+                return false
+            }
+        })
+    }
 
     // SELF-CORRECTING RECORDS: prose that quotes a forbidden claim in order to retire it. This
     // CP deliberately creates that class, so the sweep must tolerate it.
@@ -1355,94 +1415,117 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
     // audit demonstrated it: injecting `all context eligible` into that file produced no
     // violation, while the identical mutation elsewhere was caught. That defeats the whole
     // purpose of a standing regression. Each entry below names the ONE occurrence it excuses.
-    const ALLOWED_CLAIMS: Array<[string, string]> = [
-        // `allPromoted`'s doc: "This said ... bypasses all protection ... That was false (R-7)."
-        ["state/types.ts", "bypasses all protection"],
-        // The E.12 replacement note, quoting the superseded notice's plateau framing.
-        ["messages/inject.ts", "multiple optimization cycles"],
-        // The comment listing what the E.13 success message must NOT say.
-        ["commands/reset.ts", "all content eligible"],
-    ]
-    const rel = (p: string) => path.relative(LIB, p).split(path.sep).join("/")
-    const isAllowed = (file: string, claim: string) =>
-        ALLOWED_CLAIMS.some(([f, c]) => f === file && c === claim)
+    const rel = (p: string) =>
+        (p.startsWith(LIB) ? path.relative(LIB, p) : `design/${path.basename(p)}`)
+            .split(path.sep)
+            .join("/")
 
     /**
-     * `overrides` lets a test push mutated content through the SAME rule without touching disk —
-     * which is how the regression below proves the allowance is occurrence-level.
+     * Line-scoped. `overrides` lets a test push mutated content through the SAME rule without
+     * touching disk — which is how the regression proves occurrence discrimination.
      */
     const sweep = (overrides: Record<string, string> = {}) => {
         const violations: string[] = []
-        const allowedHits: string[] = []
-        for (const file of walk(LIB)) {
+        const allowed: string[] = []
+        const marked: string[] = []
+        const files = [...walk(LIB), ...designCorpus()]
+        for (const file of files) {
             const r = rel(file)
             const text = overrides[r] ?? readFileSync(file, "utf8")
-            for (const claim of FORBIDDEN) {
-                if (!text.includes(claim)) continue
-                if (isAllowed(r, claim)) allowedHits.push(`${r}: ${claim}`)
-                else violations.push(`${r}: ${claim}`)
+            const lines = text.split(/\r?\n/)
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i]
+                const isMarked = line.includes(MARKER)
+                if (isMarked) marked.push(`${r}:${i + 1}`)
+                for (const claim of FORBIDDEN) {
+                    if (!line.includes(claim)) continue
+                    const at = `${r}:${i + 1}: ${claim}`
+                    if (isMarked) allowed.push(at)
+                    else violations.push(at)
+                }
             }
         }
-        return { violations, allowedHits }
+        return { violations, allowed, marked, fileCount: files.length }
     }
 
-    const readLib = (r: string) => readFileSync(path.join(LIB, ...r.split("/")), "utf8")
+    const readCorpus = (r: string) =>
+        readFileSync(
+            r.startsWith("design/")
+                ? designCorpus().find((p) => path.basename(p) === r.slice(7))!
+                : path.join(LIB, ...r.split("/")),
+            "utf8",
+        )
 
-    it("no unallowlisted forbidden claim exists in lib/", () => {
+    it("no unmarked forbidden claim exists anywhere in the swept corpus", () => {
         const { violations } = sweep()
         assert.deepEqual(violations, [], "forbidden claims must not reappear")
     })
 
-    it("CONTROL: the scanner actually reads and matches — it finds the retained records", () => {
-        // A clean result is meaningless if the walk found nothing or the reader failed. This
-        // proves the instrument discriminates: it DOES find the claims that legitimately remain.
-        const { allowedHits } = sweep()
-        assert.ok(allowedHits.length > 0, "the sweep must find the self-correcting records")
+    it("CONTROL: the sweep reaches the DESIGN corpus, not just lib/", () => {
+        // The reach is the point of this change, and a clean result proves nothing if the design
+        // documents were never opened. Assert reachability directly rather than inferring it.
+        const docs = designCorpus()
+        assert.equal(docs.length, 3, `expected SPEC + grounding + philosophy; got ${docs.length}`)
+        const { fileCount } = sweep()
+        assert.ok(fileCount > docs.length, "lib/ must be swept alongside the design corpus")
     })
 
-    it("the allowlist has no stale entries — every allowed PAIR still exists", () => {
-        // Prevents the allowance widening silently: if a self-correcting record is removed or
-        // reworded, its entry must leave the allowlist rather than sit there covering a future
-        // violation. Pair-level, so rewording one record cannot license a different claim.
-        const { allowedHits } = sweep()
+    it("CONTROL: the sweep actually reads and matches — it finds the marked records", () => {
+        // A clean result is also meaningless if the reader failed. This proves the instrument
+        // discriminates: it DOES find the claims that legitimately remain, quoted to retire them.
+        const { allowed } = sweep()
+        assert.ok(allowed.length > 0, "the sweep must find the marked self-correcting records")
+    })
+
+    it("no STALE markers — every marked line still carries a claim", () => {
+        // The exhaustiveness half. A marker left behind after its record is reworded would sit
+        // there licensing whatever later lands on that line.
+        const { marked, allowed } = sweep()
+        const claimBearing = new Set(allowed.map((a) => a.slice(0, a.lastIndexOf(": "))))
         assert.deepEqual(
-            [...allowedHits].sort(),
-            ALLOWED_CLAIMS.map(([f, c]) => `${f}: ${c}`).sort(),
-            "every allowlisted (file, claim) pair must still be present",
+            marked.filter((m) => !claimBearing.has(m)),
+            [],
+            "a marker whose line carries no forbidden claim is stale and must be removed",
         )
     })
 
-    it("REGRESSION (D-02): an allowlisted file gaining a NEW forbidden claim FAILS", () => {
-        // The exact mutation the closing delta audit passed through the old rule, which it
-        // silently accepted. `commands/reset.ts` is allowlisted for `all content eligible`;
-        // adding `all context eligible` — a confusable near-miss differing by one word — must
-        // now be caught, because the allowance names an occurrence rather than a file.
-        const mutated = readLib("commands/reset.ts") + "\n// all context eligible\n"
+    it("REGRESSION (P2-B1): a SECOND occurrence of an ALLOWED claim in the SAME file FAILS", () => {
+        // The blocker pass 2 demonstrated. Under the pair-level rule, `commands/reset.ts` was
+        // allowed for `all content eligible`, so a live second occurrence of that same phrase in
+        // that same file passed silently — precisely where the reset success/refusal text lives.
+        // Line-scoped marking makes the second occurrence a new unmarked line, caught with no
+        // counting.
+        const mutated = readCorpus("commands/reset.ts") + "\n// all content eligible\n"
         const { violations } = sweep({ "commands/reset.ts": mutated })
 
         assert.ok(
-            violations.includes("commands/reset.ts: all context eligible"),
-            `the new claim must be reported; got ${JSON.stringify(violations)}`,
+            violations.some((v) => v.endsWith("all content eligible")),
+            `the second occurrence must be reported; got ${JSON.stringify(violations)}`,
         )
     })
 
-    it("CONTROL: that same mutation is still caught in a NON-allowlisted file", () => {
-        // Confirms the regression above is testing occurrence-level allowance rather than some
-        // property peculiar to `commands/reset.ts`.
-        const target = "messages/overflow-protection.ts"
-        const mutated = readLib(target) + "\n// all context eligible\n"
-        const { violations } = sweep({ [target]: mutated })
+    it("REGRESSION: a second occurrence in a DESIGN document fails too", () => {
+        // The same property over the newly-reached corpus, so widening cannot be clean merely
+        // because the design documents are exempt in practice.
+        const mutated = readCorpus("design/icm-design-philosophy.md") + "\nSAMS indexes all of it.\n"
+        const { violations } = sweep({ "design/icm-design-philosophy.md": mutated })
 
-        assert.ok(violations.includes(`${target}: all context eligible`))
+        assert.ok(violations.some((v) => v.endsWith("SAMS indexes")))
     })
 
-    it("CONTROL: the legitimate record in that same file still passes under the new rule", () => {
-        // The negative pole. If the per-claim rule were too strict it would flag the retired
-        // record itself, and the suite would fail for the wrong reason. Same file, same sweep,
-        // opposite verdict — which is what makes the regression above discriminating.
-        const { violations, allowedHits } = sweep()
+    it("CONTROL: a different-claim mutation is still caught", () => {
+        const mutated = readCorpus("commands/reset.ts") + "\n// all context eligible\n"
+        const { violations } = sweep({ "commands/reset.ts": mutated })
 
-        assert.ok(allowedHits.includes("commands/reset.ts: all content eligible"))
+        assert.ok(violations.some((v) => v.endsWith("all context eligible")))
+    })
+
+    it("CONTROL: the legitimate MARKED record still passes under the same rule", () => {
+        // The negative pole. If the rule were too strict it would flag the retired records
+        // themselves and the suite would fail for the wrong reason. Same sweep, opposite verdict.
+        const { violations, allowed } = sweep()
+
+        assert.ok(allowed.some((a) => a.startsWith("commands/reset.ts")))
         assert.ok(!violations.some((v) => v.startsWith("commands/reset.ts")))
     })
 

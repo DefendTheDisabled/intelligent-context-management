@@ -1055,7 +1055,7 @@ export const insertManagementContext = (
         // the note that once stood here saying it was "unchanged (per scope)" was true only of
         // the injection-redesign CP that wrote it.
         //
-        // What went, and why: the plateau attribution and the "multiple optimization cycles"
+        // What went, and why: the plateau attribution and the "multiple optimization cycles" // icm-sweep-allow
         // claim were both false — false under the repaired evidence rule too, where ONE
         // qualifying apply suffices (DD-4: evidence is a weak anti-first-action prerequisite,
         // not a plateau signal). The batch instructions went because they are execution
@@ -1202,7 +1202,7 @@ export const insertManagementContext = (
                 // and carried three defects at once. R-15: the first disjunct never tested
                 // `hadManagementTool`, so a capacity phase that timed out having managed
                 // NOTHING still recorded evidence — and E.12 then told the agent its context
-                // "has undergone multiple optimization cycles", which was simply false. R-3:
+                // "has undergone multiple optimization cycles", which was simply false. R-3: // icm-sweep-allow
                 // recording at exit is the wrong boundary. R-4: it is also unreachable exactly
                 // when reset matters most — a session pinned above the threshold stays in one
                 // long phase that never exits (PATH A), so real management applied INSIDE it

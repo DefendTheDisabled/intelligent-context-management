@@ -449,7 +449,7 @@ export interface SessionState {
      * promoted, so each class enters its reach when its own CP makes that class promotable.
      * Reset's other two lifts are `resetActive`'s (§5.2).
      *
-     * This said "bypasses all protection checks" until CP-036. That was false (R-7) and is
+     * This said "bypasses all protection checks" until CP-036. That was false (R-7) and is // icm-sweep-allow
      * the exact overclaim §7.6 forbids: output-level file-path guards, system/SAMS/synthetic
      * exclusions and managed-output removal marks are all untouched, and reset resurrects
      * nothing.
