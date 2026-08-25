@@ -524,8 +524,29 @@ export function upsertCompressedSummary(
     return next
 }
 
+/**
+ * EX-4 — recognize ALL FOUR historical stored-block wrapper forms, `block` included.
+ *
+ * The pattern formerly read `(?: section)?(?: b\d+)?`, which matched `[Compressed
+ * conversation]`, `[Compressed conversation section]` and the current `[Compressed
+ * conversation bN]` — but NOT `[Compressed conversation block]`, which is still the exported
+ * `COMPRESS_SUMMARY_PREFIX` (`messages/utils.ts:8`) and is the historical stored form.
+ *
+ * Nothing was lost when it missed: re-compressing such a block transcluded its old wrapper
+ * into the new summary as ordinary body text, which is scaffolding accretion rather than
+ * corruption — and is why the defect survived unnoticed. It stops being cosmetic under this
+ * CP because replay reads stored summary bytes on EVERY derivation, so an unstripped wrapper
+ * would accrete once per restacking and become part of the exact bytes replay reads
+ * thereafter.
+ *
+ * `block bN` is admitted by the same alternation, because the two qualifiers are
+ * independent and that combination is a real stored form.
+ */
+const STORED_BLOCK_WRAPPER =
+    /^\s*\[Compressed conversation(?: section| block)?(?: b\d+)?\]/i
+
 function restoreStoredCompressedSummary(summary: string): string {
-    const headerMatch = summary.match(/^\s*\[Compressed conversation(?: section)?(?: b\d+)?\]/i)
+    const headerMatch = summary.match(STORED_BLOCK_WRAPPER)
     if (!headerMatch) {
         return summary
     }

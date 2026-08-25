@@ -551,8 +551,30 @@ function validateExactRecordTopology(
  * `manage.messageIds` finishes its demotion to a process-local cache. Until then the flat
  * field is the only place the floor exists, so it is what both sides read.
  */
-export function legacyOmitFloor(state: Pick<SessionState, "manage">): string[] {
-    return [...(state.manage?.messageIds ?? [])]
+export function legacyOmitFloor(
+    state: Pick<SessionState, "manage"> & Partial<Pick<SessionState, "legacyCompressedMessageIds">>,
+): string[] {
+    // §15 step 8 switched the SOURCE, and switched it to a UNION rather than a replacement.
+    //
+    // `legacyCompressedMessageIds` is authority for the v3-era floor: seeded once by the
+    // migration from v3 `manage.messageIds`, never re-seeded from stale flat fields, and
+    // persisted. That is the half §16 step 2 owns, and reading it here is what makes it
+    // authoritative rather than write-only.
+    //
+    // The flat set is still read, and dropping it would be a live defect, not a cleanup:
+    // `installQueueApplication` writes each commit's omissions there, and a CB-3 DEGRADED
+    // record carries NO omission set of its own precisely because "its omissions ride in the
+    // flat floor" (see `replayCompressionJournal`). Returning only the seeded field would
+    // therefore stop rendering every degraded commit's omissions. `manage.messageIds`
+    // finishes its demotion to a process-local cache in §15 step 9, when the commit paths
+    // stop writing it; until then it is a live channel, and reading it is not remigration —
+    // nothing here ever writes back into the persisted field.
+    //
+    // Both sets are retired together by `resetOnCompaction`, so the union cannot outlive
+    // either half.
+    const floor = new Set<string>(state.legacyCompressedMessageIds ?? [])
+    for (const messageId of state.manage?.messageIds ?? []) floor.add(messageId)
+    return [...floor]
 }
 
 /**
@@ -860,6 +882,52 @@ export function getParentDisposition(input: ParentDispositionInput): ParentDispo
 }
 
 // --- v3 bridge ---------------------------------------------------------------
+
+/**
+ * §16 step 6 (EX-3) — assign missing legacy block IDs in TWO PASSES: reserve every
+ * explicitly present ID, then fill each gap from the unused ones. NEVER a running maximum.
+ *
+ * The running maximum this replaces MANUFACTURED collisions. For `[{no blockId}, {blockId:
+ * 1}]` it assigned `1` to the first record, advanced to `2`, then left the second — already
+ * `1` — alone: two records holding `b1`. Nothing downstream caught it, and under this CP
+ * CJ-4.4 fails closed on a duplicate active block ID, so a colliding assignment would abort
+ * the session at load rather than degrade quietly.
+ *
+ * ONE definition for both sides §16 step 6 names: the RESTORE path (`loadSessionState`,
+ * which keeps running for as long as v3 sidecars are loaded) and the MIGRATION path. Two
+ * copies of an assignment rule that must agree is the defect this file already guards
+ * against for the omit floor.
+ *
+ * Duplicates ALREADY on disk are reported, not repaired: renumbering a record whose ID other
+ * persisted state may reference would trade a visible collision for a silent mis-binding.
+ */
+export function assignLegacyBlockIds(summaries: readonly CompressSummary[]): {
+    duplicateBlockIds: number[]
+} {
+    // 0, negatives, non-integers and non-numbers cannot address a block, so each is treated
+    // as ABSENT and filled rather than trusted.
+    const isUsableBlockId = (value: unknown): value is number =>
+        typeof value === "number" && Number.isInteger(value) && value > 0
+
+    const reserved = new Set<number>()
+    const duplicates = new Set<number>()
+    for (const summary of summaries) {
+        const blockId = (summary as { blockId?: unknown }).blockId
+        if (!isUsableBlockId(blockId)) continue
+        if (reserved.has(blockId)) duplicates.add(blockId)
+        reserved.add(blockId)
+    }
+
+    let nextFree = 1
+    for (const summary of summaries) {
+        if (isUsableBlockId((summary as { blockId?: unknown }).blockId)) continue
+        while (reserved.has(nextFree)) nextFree++
+        ;(summary as { blockId: number }).blockId = nextFree
+        reserved.add(nextFree)
+    }
+
+    return { duplicateBlockIds: [...duplicates] }
+}
 
 /**
  * CJ-8's bridge: today's blocks carry no per-block commit or source proof, so they become

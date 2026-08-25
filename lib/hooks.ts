@@ -42,6 +42,7 @@ import {
     type ApplyStagedQueueResult,
 } from "./state/staged-queue"
 import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
+import { migratePersistedStateToV4 } from "./state/migration"
 import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
@@ -1266,6 +1267,44 @@ export function createChatMessageTransformHandler(
         // session's per-session daily file.
         const slog = logger.forSession(sessionID)
 
+        // CP-038 §4.12 row 4 — the persisted sidecar was REFUSED (malformed, or written by a
+        // newer ICM), so this session has no state ICM can trust.
+        //
+        // Sited at the very top of the transform because that is what "abort before model
+        // conversion" means here: nothing downstream may run, and in particular
+        // `applyManagement` must not render. The alternative — carrying on from the empty
+        // restore — is the "silently initialize empty/raw" the row forbids, and it is not a
+        // quiet degradation: every compressed-away message and every managed tool output
+        // would reappear in one step, on exactly the sessions whose state is already
+        // suspect.
+        //
+        // The refusal is deliberately sticky. Recovery is a human act (restore the verified
+        // pre-v4 sidecar backup, or move the file aside — §17), so retrying the same file
+        // each step would only repeat the same failure less legibly.
+        if (state.persistedStateUnreadable) {
+            slog.error("Aborting transform — persisted session state was refused", { sessionID })
+            if (!state.persistedStateUnreadableShown) {
+                state.persistedStateUnreadableShown = true
+                // User-visible, and best-effort: a failure to deliver the notice must not
+                // replace the actionable error below with a notification error.
+                try {
+                    await sendIgnoredMessage(
+                        client,
+                        sessionID,
+                        state.persistedStateUnreadable,
+                        getCurrentParams(state, output.messages, slog),
+                        slog,
+                    )
+                } catch (error: any) {
+                    slog.error("Failed to surface the persisted-state recovery notice", {
+                        sessionID,
+                        error: error?.message,
+                    })
+                }
+            }
+            throw new Error(state.persistedStateUnreadable)
+        }
+
         // Backfill agentName from message data if not yet cached (H1 defense-in-depth)
         if (!state.agentName && lastUser?.info) {
             const msgAgent = (lastUser.info as any).agent
@@ -1334,6 +1373,39 @@ export function createChatMessageTransformHandler(
                         anchorMessageId: anchorId,
                     },
                 )
+            }
+        }
+
+        // CP-038 §16 — the v3→v4 conversion, at FIRST RECONCILIATION.
+        //
+        // It runs here rather than in the loader because its form-aware output table reads
+        // each raw tool part's form and status to reproduce what the v3 renderer actually
+        // showed, and `restoreFromPersistence` has no message array. Same shape as the MED-2
+        // check above, and for the same reason.
+        //
+        // Placed AFTER `checkSession`, which is load-bearing: a session that compacted this
+        // step has already had its journals, floor and overlays retired, and
+        // `resetOnCompaction` clears this flag — so there is no stale v3 appearance left to
+        // convert and the migration correctly does not run.
+        //
+        // Placed BEFORE `applyManagement` (and before every accounting and injection
+        // consumer) because from this step on the journal, the floor and the revision store
+        // are what those consumers read.
+        //
+        // Failure is FAIL-CLOSED, not best-effort. A migration that half-applied would leave
+        // the session in exactly the state §4.12 refuses to load, and the throw keeps the
+        // pre-v4 stamp on disk so a fixed build converts the untouched file on the next
+        // start.
+        if (state.legacyPersistedMigrationPending) {
+            const summary = migratePersistedStateToV4(state, output.messages, slog)
+            // Only now may the sidecar claim v4 — `snapshotPersistedSessionState` gates the
+            // version stamp on the flag the migration just cleared.
+            markPersistPending(state, "v3-to-v4-migration")
+            if (summary.duplicateBlockIds.length > 0) {
+                slog.warn("Migrated a session carrying duplicate legacy block IDs", {
+                    sessionID,
+                    duplicateBlockIds: summary.duplicateBlockIds,
+                })
             }
         }
 

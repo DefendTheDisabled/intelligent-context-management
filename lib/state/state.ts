@@ -1,7 +1,13 @@
 import type { SessionState, ToolParameterEntry, WithParts, ManageOrigin } from "./types"
 import type { Logger } from "../logger"
-import { loadSessionState, markPersistPending, saveSessionState } from "./persistence"
+import {
+    PERSISTED_VERSION,
+    loadSessionState,
+    markPersistPending,
+    saveSessionState,
+} from "./persistence"
 import type { PersistedSessionState } from "./persistence"
+import { PersistedStateError } from "./migration"
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
@@ -156,6 +162,9 @@ export function createSessionState(): SessionState {
         accumulationNeedsDerive: false,
         accumulationAnchorNeedsReset: false,
         postManagementBaselineNeedsValidation: false,
+        legacyPersistedMigrationPending: false,
+        persistedStateUnreadable: null,
+        persistedStateUnreadableShown: false,
         // CP-ICM-cache-injection-gating transients (NOT persisted)
         isNewTurnThisStep: false,
         managementPhaseEntryThisStep: false,
@@ -282,6 +291,9 @@ export function resetSessionState(state: SessionState): void {
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = false
     state.postManagementBaselineNeedsValidation = false
+    state.legacyPersistedMigrationPending = false
+    state.persistedStateUnreadable = null
+    state.persistedStateUnreadableShown = false
     // CP-ICM-cache-injection-gating transients (NOT persisted)
     state.isNewTurnThisStep = false
     state.managementPhaseEntryThisStep = false
@@ -302,6 +314,10 @@ export async function ensureSessionInitialized(
     messages?: WithParts[],
 ): Promise<void> {
     if (state.sessionId === sessionId) {
+        // §4.12 row 4: a session whose saved state was REFUSED must not be operated on from
+        // an empty restore. Tools reach this as their safety net, so refusing here is what
+        // makes them fail closed rather than manage a conversation ICM cannot account for.
+        if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
         return
     }
 
@@ -317,6 +333,7 @@ export async function ensureSessionInitialized(
     }
 
     await restoreFromPersistence(state, sessionId, logger)
+    if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
 }
 
 /**
@@ -328,10 +345,32 @@ export async function restoreFromPersistence(
     sessionId: string,
     logger: Logger,
 ): Promise<PersistedSessionState | null> {
-    const persisted = await loadSessionState(sessionId, logger)
+    let persisted: PersistedSessionState | null
+    try {
+        persisted = await loadSessionState(sessionId, logger)
+    } catch (error) {
+        if (!(error instanceof PersistedStateError)) throw error
+        // §4.12 row 4. The refusal happened before any field below was assigned, so live
+        // state is untouched rather than half-built — and it must STAY that way: continuing
+        // from an empty restore is the "silently initialize empty/raw" the row forbids.
+        // The transform and `ensureSessionInitialized` refuse while this is set.
+        state.persistedStateUnreadable = error.message
+        logger.error("Refusing to load persisted session state", {
+            sessionId,
+            detail: error.detail,
+        })
+        return null
+    }
     if (persisted === null) {
         return null
     }
+
+    // §16: a pre-v4 file must be CONVERTED, not merely read. The conversion needs the raw
+    // messages (its output table reads each part's form and status), which this function
+    // does not have, so it is armed here and run once at the first reconciliation. Until
+    // then no snapshot may claim v4 — see `snapshotPersistedSessionState`.
+    const persistedVersion = persisted.persistedVersion ?? 0
+    state.legacyPersistedMigrationPending = persistedVersion < PERSISTED_VERSION
 
     state.manage = {
         toolIds: new Set(persisted.manage.toolIds || []),
@@ -340,26 +379,27 @@ export async function restoreFromPersistence(
             string,
             ManageOrigin
         >,
-        // PRE-MIGRATION BOUNDARY. `PERSISTED_VERSION` is still 3, so the sidecar carries no
-        // v4 journal to restore and this is empty by construction, not by loss. Until the
-        // v3→v4 migration (§15 step 8) lands, compression replay continues to reach v3 state
-        // through 1c's `legacyRecordsFromV3(state.compressSummaries)` bridge (CJ-8), and
-        // `manage.toolIds`/`extractDistillReplacements` remain the restored authority rather
-        // than caches derived from `revisions`.
-        revisions: {},
+        // v4 authority. A pre-v4 file has none and gets `{}` here, then the §16 migration
+        // seeds it form-aware from `manage.toolIds` + `extractDistillReplacements` at first
+        // reconciliation. A valid v4 file's store is restored as it stands — including an
+        // empty one, which §4.12 makes authoritative rather than a prompt to remigrate.
+        revisions: { ...(persisted.manage?.revisions ?? {}) },
     }
     state.compressSummaries = persisted.compressSummaries || []
-    // CJ-2 RESTART BRIDGE, required while the high-water is not yet persisted
-    // (PERSISTED_VERSION is still 3; the field ships with the v3→v4 migration, §15 step 8).
+    state.compressJournal = [...(persisted.compressJournal ?? [])]
+    state.legacyCompressedMessageIds = [...(persisted.legacyCompressedMessageIds ?? [])]
+    // CJ-2 RESTART BRIDGE, completed: the persisted high-water is now a FLOOR, not the
+    // source, and BOTH terms are load-bearing.
     //
-    // `compressSummaries` IS persisted, so leaving the counter at its constructed 1 would
-    // make the next compress allocate an ID an existing block already holds — a COLLISION,
-    // strictly worse than the `max(active)+1` this replaced. Seeding from the restored
-    // blocks degrades the guarantee across a restart to exactly the old behaviour while
-    // preserving "never reuse" within a session. Once the field persists, this becomes a
-    // floor rather than the source.
+    // The persisted counter alone is not enough: a pre-v4 file carries none, and a v4 file
+    // written by a build that failed mid-session could lag. The active blocks alone are not
+    // enough either, and that is the CJ-2 trap — `max(active)+1` is precisely the inversion
+    // §2.15 records as a defect, because a CONSUMED or UNDONE block leaves the active set
+    // while its ID must never be reused. Taking the maximum keeps the stronger guarantee
+    // from whichever side holds it.
     state.nextCompressBlockId = Math.max(
         state.nextCompressBlockId,
+        persisted.nextCompressBlockId ?? 0,
         ...state.compressSummaries.map((summary) => summary.blockId + 1),
     )
     // DD-2/B1: rebuild extract-distill replacements (presence-guarded; absent → empty Map,

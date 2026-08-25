@@ -10,8 +10,17 @@ import { existsSync } from "fs"
 import { randomUUID } from "crypto"
 import { homedir } from "os"
 import { dirname, join } from "path"
-import type { SessionState, SessionStats, CompressSummary, OverflowWithheldEntry } from "./types"
+import type {
+    SessionState,
+    SessionStats,
+    CompressSummary,
+    CompressJournal,
+    OverflowWithheldEntry,
+    ToolRevisionJournal,
+} from "./types"
 import type { Logger } from "../logger"
+import { assignLegacyBlockIds } from "./compress-journal"
+import { PersistedStateError, validatePersistedV4 } from "./migration"
 
 /**
  * Manage state as stored on disk (arrays for JSON compatibility).
@@ -31,6 +40,10 @@ export interface PersistedManage {
     toolIds: string[]
     messageIds: string[]
     origins?: Record<string, { source: string; originMessageId: string }>
+    /** v4 (§4.12): the append-only per-callID output revision journal. Absent in v0–v3;
+     *  seeded form-aware by the §16 migration. A valid v4 file's store is authority even
+     *  when empty — it is never re-derived from `toolIds`/`extractDistillReplacements`. */
+    revisions?: ToolRevisionJournal
 }
 
 /**
@@ -71,6 +84,16 @@ export interface PersistedSessionState {
     sessionName?: string
     manage: PersistedManage
     compressSummaries: CompressSummary[]
+    /** v4 (§2.15 CJ-1): the append-only compression journal — authority for the active block
+     *  set and for what each record omits. Absent in v0–v3, where `compressSummaries` was the
+     *  only record and replay reached it through the in-memory `legacyRecordsFromV3` bridge. */
+    compressJournal?: CompressJournal
+    /** v4 (CJ-2): block-ID high-water for the session lineage. Restored as a FLOOR, never as
+     *  the sole source — see the restart bridge in `restoreFromPersistence`. */
+    nextCompressBlockId?: number
+    /** v4 (CJ-8): the legacy omit floor, seeded ONCE from v3 `manage.messageIds` by the §16
+     *  migration and never re-seeded from stale flat fields. */
+    legacyCompressedMessageIds?: string[]
     /** Extract-distill replacement text (callID -> distillation). Homologous to
      *  compressSummaries (DD-2/B1) — persisted so a restart re-applies the distillation
      *  instead of downgrading the item to the bare removal stub (the §1.2 data loss).
@@ -116,8 +139,14 @@ export interface PersistedSessionState {
  *  in a way that needs migration logic beyond per-field presence guards.
  *  v3 (CP-ICM-reasoning-token-overflow-accounting): adds
  *  postManagementBaseline.overflowReasoningCarry; its ABSENCE in a v2 file drives the §2.3
- *  fail-safe baseline discard on restore. */
-export const PERSISTED_VERSION = 3
+ *  fail-safe baseline discard on restore.
+ *  v4 (CP-038 §15 step 8): adds the compression journal, the per-callID output revision
+ *  journal, the CJ-2 block-ID high-water and the CJ-8 legacy omit floor. Unlike every
+ *  earlier bump this one is NOT presence-guard-only: §4.12 makes a valid v4 field
+ *  authoritative even when empty, so a v0–v3 file must be CONVERTED (§16) — never merely
+ *  stamped. `snapshotPersistedSessionState` refuses to write this number while a
+ *  conversion is still pending. */
+export const PERSISTED_VERSION = 4
 
 const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
@@ -194,6 +223,19 @@ export function snapshotPersistedSessionState(
     sessionState: SessionState,
     sessionName?: string,
 ): PersistedSessionState {
+    // §16's ONE-UNIT gate, enforced here rather than argued in prose.
+    //
+    // While a v0–v3 file is restored but not yet converted, this snapshot must not claim v4
+    // and must not carry the v4-only fields. A file stamped v4 with an empty journal, floor
+    // or revision store is read under §4.12's *"valid v4, empty → load as empty; never
+    // remigrate/re-create from stale flat fields"* rule, so stamping before converting
+    // permanently discards the legacy omit floor, every legacy block, and the whole output
+    // baseline — silently, on the very next start.
+    //
+    // The conversion needs raw messages, so it cannot run in the loader; a save firing
+    // between the restore and the first reconciliation is therefore an ordinary event, not a
+    // corner case. The snapshot is either fully v4 or v3-shaped, never a mixture.
+    const migrationPending = sessionState.legacyPersistedMigrationPending
     return {
         sessionName: sessionName,
         isSubAgent: sessionState.isSubAgent,
@@ -202,8 +244,16 @@ export function snapshotPersistedSessionState(
             toolIds: [...sessionState.manage.toolIds],
             messageIds: [...sessionState.manage.messageIds],
             origins: Object.fromEntries(sessionState.manage.origins),
+            ...(migrationPending ? {} : { revisions: sessionState.manage.revisions }),
         },
         compressSummaries: sessionState.compressSummaries,
+        ...(migrationPending
+            ? {}
+            : {
+                  compressJournal: sessionState.compressJournal,
+                  nextCompressBlockId: sessionState.nextCompressBlockId,
+                  legacyCompressedMessageIds: sessionState.legacyCompressedMessageIds,
+              }),
         // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
         // as manage.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
         extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
@@ -255,8 +305,10 @@ export function snapshotPersistedSessionState(
         initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
         resetNoticeShown: sessionState.resetNoticeShown,
         // Stamp the current shape. Loading an older file then re-saving rewrites it in the
-        // current schema (legacy keys dropped, overflow metadata normalized).
-        persistedVersion: PERSISTED_VERSION,
+        // current schema (legacy keys dropped, overflow metadata normalized) — EXCEPT while
+        // the §16 conversion is pending, when the file keeps its pre-v4 stamp so the next
+        // start converts it instead of reading unconverted emptiness as authority.
+        persistedVersion: migrationPending ? PERSISTED_VERSION - 1 : PERSISTED_VERSION,
         lastUpdated: new Date().toISOString(),
     }
 }
@@ -491,7 +543,13 @@ export async function loadSessionState(
 
         const content = await fs.readFile(filePath, "utf-8")
         // CP-ICM-schema-coherence: forward-migrate a legacy `prune`-keyed file before the typed read.
-        const state = normalizeLegacyPersisted(JSON.parse(content)) as PersistedSessionState
+        const parsed = normalizeLegacyPersisted(JSON.parse(content))
+        // §4.12 row 4 — BEFORE any typed access or repair. A malformed or future v4 file is
+        // refused outright: this throws past the catch below (which would otherwise return
+        // null and hand the caller a silent empty initialization) and past the block-ID
+        // assignment (which would otherwise renumber a graph it must not touch).
+        validatePersistedV4(parsed, PERSISTED_VERSION, sessionId, filePath)
+        const state = parsed as PersistedSessionState
 
         if (!state || !state.manage || !Array.isArray(state.manage.toolIds) || !state.stats) {
             logger.warn("Invalid session state file, ignoring", {
@@ -521,60 +579,32 @@ export async function loadSessionState(
         }
 
         // Backward-compat: assign block IDs to legacy summaries — EX-3, TWO PASSES
-        // (reserve every explicit ID, then fill the gaps), never a running maximum.
+        // (reserve every explicit ID, then fill the gaps), never a running maximum. The one
+        // definition lives in `compress-journal.ts` and is shared with §16's migration-side
+        // half, because two copies of an assignment rule that must agree is the defect.
         //
-        // The running maximum this replaces MANUFACTURED collisions. For
-        // `[{no blockId}, {blockId: 1}]` it assigned `1` to the first record, advanced to
-        // `2`, then left the second record — already `1` — alone: two records holding `b1`.
-        // Nothing downstream caught it. Load validation checks only that `anchorMessageId`
-        // and `summary` are strings, `buildSearchContext` keys summaries in a
-        // `Map<number, CompressSummary>` so one silently overwrote the other, and
-        // `upsertCompressedSummary` filters by ID so consuming one `b1` dropped both.
-        //
-        // It stops being merely silent under CP-038: CJ-4.4 fails closed on a duplicate
-        // active block ID, so a colliding restore would abort the session at load rather
-        // than degrade quietly — turning a latent v3 data defect into a hard startup
-        // failure on exactly the legacy sessions this path exists to carry forward.
-        const isUsableBlockId = (value: unknown): value is number =>
-            typeof value === "number" && Number.isInteger(value) && value > 0
-
-        const reservedBlockIds = new Set<number>()
-        const duplicateBlockIds = new Set<number>()
-        for (const summary of state.compressSummaries) {
-            const blockId = (summary as any).blockId
-            if (!isUsableBlockId(blockId)) continue
-            if (reservedBlockIds.has(blockId)) {
-                duplicateBlockIds.add(blockId)
-            }
-            reservedBlockIds.add(blockId)
-        }
-
-        let nextFreeBlockId = 1
-        for (const summary of state.compressSummaries) {
-            if (isUsableBlockId((summary as any).blockId)) continue
-            while (reservedBlockIds.has(nextFreeBlockId)) nextFreeBlockId++
-            ;(summary as any).blockId = nextFreeBlockId
-            reservedBlockIds.add(nextFreeBlockId)
-        }
-
-        // Explicit duplicates already on disk are a DIFFERENT defect from the one above and
-        // are deliberately not repaired here: renumbering a record whose ID other persisted
-        // state may reference would trade a visible collision for a silent mis-binding. They
-        // are surfaced instead, so the condition is diagnosable rather than inferred from a
-        // later fail-closed abort.
-        if (duplicateBlockIds.size > 0) {
+        // Explicit duplicates already on disk are surfaced, not repaired: renumbering a
+        // record whose ID other persisted state may reference would trade a visible
+        // collision for a silent mis-binding.
+        const { duplicateBlockIds } = assignLegacyBlockIds(state.compressSummaries)
+        if (duplicateBlockIds.length > 0) {
             logger.warn("Restored compressSummaries carry duplicate block IDs", {
                 sessionId: sessionId,
-                duplicateBlockIds: [...duplicateBlockIds],
+                duplicateBlockIds,
             })
         }
 
         logger.info("Loaded session state from disk", {
             sessionId: sessionId,
+            persistedVersion: state.persistedVersion ?? 0,
         })
 
         return state
     } catch (error: any) {
+        // §4.12 row 4 must not be swallowed by the tolerant path below. Returning null here
+        // is "no state on disk", which the caller answers by initializing empty — the exact
+        // silent outcome a refused file forbids.
+        if (error instanceof PersistedStateError) throw error
         logger.warn("Failed to load session state", {
             sessionId: sessionId,
             error: error?.message,

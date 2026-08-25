@@ -28,6 +28,7 @@ let insertManagementContext: any
 let handleInitManagement: any
 let stageOperation: any
 let setPhysicalWriteForTests: any
+let PERSISTED_VERSION: number
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
@@ -77,6 +78,7 @@ before(async () => {
         saveSessionState,
         markPersistPending,
         flushPendingPersistence,
+        PERSISTED_VERSION,
         __setPhysicalWriteForTests: setPhysicalWriteForTests,
     } = await import("../lib/state/persistence.js"))
     const stateModule = await import("../lib/state/state.js")
@@ -581,7 +583,11 @@ describe("overflow withholding persistence (CP-ICM-overflow-protection M-3)", ()
         assert.equal(await saveSessionState(s, noopLogger), true)
 
         const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "overflow-roundtrip.json"), "utf-8"))
-        assert.equal(raw.persistedVersion, 3)
+        // Incidental to this test's subject: it pins that a save stamps the CURRENT schema,
+        // not which schema that is. Constant-relative so the scheduled v4→v5 (CP-036) and
+        // v5→v6 (CP-040) bumps do not surface here as unrelated breakage; the literal value
+        // is pinned deliberately in the migration suite, where the version IS the subject.
+        assert.equal(raw.persistedVersion, PERSISTED_VERSION)
         assert.deepEqual(raw.overflowWithheldCallIds, ["call-read", "call-bash"])
         assert.equal(raw.overflowWithheldOutputs["call-read"].tool, "read")
         assert.equal(

@@ -514,6 +514,33 @@ export interface SessionState {
      *  anchor). Consumed ONCE in the transform head where output.messages exists — if the anchor
      *  is absent, the stale baseline is cleared. Per-resume transient — NOT persisted. */
     postManagementBaselineNeedsValidation: boolean
+    /**
+     * CP-038 §16: a pre-v4 sidecar was restored and the migration has not run yet.
+     *
+     * Set by `restoreFromPersistence`, consumed ONCE in the transform head where
+     * `output.messages` exists — the form-aware output table reads the raw parts' form and
+     * status, which the loader cannot see. Per-resume transient, NOT persisted.
+     *
+     * It also GATES the version stamp: `snapshotPersistedSessionState` writes v3 while this
+     * is set, because a file stamped v4 with an unmigrated journal, floor or revision store
+     * is read under §4.12's *"valid v4, empty → never remigrate"* rule and loses all three
+     * permanently. The version bump and the conversion are one unit, and this is where that
+     * is enforced rather than argued.
+     */
+    legacyPersistedMigrationPending: boolean
+    /**
+     * CP-038 §4.12 row 4: the persisted sidecar was malformed or written by a newer ICM, so
+     * it was REFUSED rather than loaded. Holds the user-visible recovery message.
+     *
+     * Non-null means ICM must not build a model request from this session: loading a refused
+     * file as empty would resurrect every compressed message and every managed tool output,
+     * which is exactly the "silently initialize empty/raw" §4.12 forbids. The transform
+     * aborts on it, and `ensureSessionInitialized` refuses, so tools fail closed too.
+     * Process-local — a fixed or restored file clears it on the next start.
+     */
+    persistedStateUnreadable: string | null
+    /** One-shot: the `persistedStateUnreadable` recovery message has been sent to the user. */
+    persistedStateUnreadableShown: boolean
     // === CP-ICM-cache-injection-gating transients (NOT persisted) ===
     /** True on the step a new user message appears (turn start). Set unconditionally each
      *  transform step from the isNewTurn computation (hooks.ts); consumed by the status-injection

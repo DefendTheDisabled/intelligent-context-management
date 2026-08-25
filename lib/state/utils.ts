@@ -157,5 +157,9 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.persistPending = false
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = true
+    // §4.13 retires the journals, floor and overlays above, so there is no longer a v3
+    // appearance to convert — a pending §16 migration is moot and must not run against a
+    // rebuilt conversation. Clearing it also releases the v4 version stamp.
+    state.legacyPersistedMigrationPending = false
     // DO NOT RESET: checkpointEpoch, resetCount (session-lifetime diagnostic counters)
 }

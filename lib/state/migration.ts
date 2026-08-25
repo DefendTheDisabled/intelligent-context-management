@@ -1,0 +1,474 @@
+import type {
+    CommitBoundary,
+    CompressJournal,
+    CompressJournalRecord,
+    CompressSummary,
+    SessionState,
+    ToolRepresentation,
+    ToolRevision,
+    ToolRevisionJournal,
+    WithParts,
+} from "./types"
+import type { Logger } from "../logger"
+import {
+    CompressionGraphError,
+    assignLegacyBlockIds,
+    legacyRecordsFromV3,
+    sealLegacyRecord,
+    validateCompressionGraph,
+} from "./compress-journal"
+import { computeRecordIntegrityFingerprint } from "./fingerprints"
+import { isMessageCompacted } from "../shared-utils"
+
+/**
+ * CP-038 §16 — the v3→v4 persisted-state migration, and §4.12's strict v4 load.
+ *
+ * The two halves ship as ONE unit, and the reason is §4.12's own decision table. A file
+ * stamped v4 is read under *"valid v4, empty journal + empty legacy floor → load as empty;
+ * **never** remigrate/re-create from stale flat fields"*. So a build that bumps
+ * `PERSISTED_VERSION` without converting would stamp v4 over a v3 session, and the NEXT load
+ * would read its empty journal and empty floor as authoritative — silently discarding the
+ * legacy omit floor and every legacy block. A half-landed migration is worse than none.
+ *
+ * That same rule is why the whole migration runs at FIRST RECONCILIATION rather than at
+ * load: the form-aware output table (below) needs the raw messages, which the loader does
+ * not have. Splitting it — compression at load, outputs later — would let any save in
+ * between stamp v4 with empty `manage.revisions` and spring exactly the trap above on the
+ * output half. `snapshotPersistedSessionState` therefore refuses to claim v4 while
+ * `legacyPersistedMigrationPending` is set, so the invariant is enforced in code rather
+ * than by argument.
+ */
+
+/**
+ * §4.12's fail-closed: a malformed or future v4 sidecar. Raised BEFORE any state is
+ * mutated, so the caller can refuse rather than continue from a half-restored session.
+ *
+ * Carries a recovery instruction because §17's answer to this condition is a human one —
+ * restore the verified pre-v4 sidecar backup, or move the file aside — and an error that
+ * does not say so leaves the user with a session that fails and no next step.
+ */
+export class PersistedStateError extends Error {
+    constructor(
+        readonly detail: string,
+        readonly sessionId: string,
+        readonly filePath: string,
+    ) {
+        super(
+            `ICM cannot read this session's saved state: ${detail}. ` +
+                `ICM has stopped rather than continue from state it cannot trust, because ` +
+                `loading it as empty would resurrect previously compressed messages and ` +
+                `previously managed tool output. To recover, restore the verified backup of ` +
+                `${filePath}, or move that file aside to start this session's ICM state fresh.`,
+        )
+        this.name = "PersistedStateError"
+    }
+}
+
+// --- §4.12 strict v4 load ----------------------------------------------------
+
+const KNOWN_COMMIT_KINDS = new Set([
+    "tool-call",
+    "request-tail",
+    "after-part",
+    "legacy-message",
+    "legacy-unanchored",
+])
+
+function isPositiveSafeInteger(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+}
+
+function isStringArray(value: unknown): value is string[] {
+    return Array.isArray(value) && value.every((entry) => typeof entry === "string")
+}
+
+function isNonEmptyString(value: unknown): value is string {
+    return typeof value === "string" && value.length > 0
+}
+
+/**
+ * Recompute a record's current-integrity fingerprint exactly as `sealLegacyRecord` computes
+ * it: the record minus its own fingerprint, minus the three fields that are named
+ * separately. Excluding its own field is what makes the value well-founded.
+ */
+function recomputeRecordIntegrity(record: CompressJournalRecord): string {
+    const { recordIntegrityFingerprint, originProof, forkLineage, commit, ...currentTopology } =
+        record
+    void recordIntegrityFingerprint
+    return computeRecordIntegrityFingerprint({
+        originProof,
+        currentTopology,
+        currentCommit: commit,
+        forkLineage,
+    })
+}
+
+function validateJournalRecordShape(record: unknown, index: number): CompressJournalRecord {
+    const fail = (why: string): never => {
+        throw new Error(`compression record ${index}: ${why}`)
+    }
+    if (!record || typeof record !== "object") return fail("is not an object")
+    const r = record as Record<string, unknown>
+    if (r.kind !== "exact-compress" && r.kind !== "legacy-compress") {
+        return fail(`has unknown kind ${JSON.stringify(r.kind)}`)
+    }
+    if (!isPositiveSafeInteger(r.createdBlockId)) return fail("has no usable createdBlockId")
+    if (!isNonEmptyString(r.anchorMessageId)) return fail("has no anchorMessageId")
+    if (typeof r.storedSummary !== "string") return fail("has no storedSummary")
+    const commit = r.commit as CommitBoundary | undefined
+    if (!commit || typeof commit !== "object" || !KNOWN_COMMIT_KINDS.has(commit.kind)) {
+        return fail("has an unknown commit boundary")
+    }
+    const originProof = r.originProof as Record<string, unknown> | undefined
+    if (!originProof || typeof originProof !== "object") return fail("has no origin proof")
+    if (originProof.kind === "bound-candidate") {
+        if (!isNonEmptyString(originProof.originBoundFingerprint)) {
+            return fail("has an empty bound origin proof")
+        }
+    } else if (originProof.kind === "legacy-migration") {
+        // Empty is REJECTED rather than tolerated (F-22): the in-memory bridge emits `""`
+        // and never persists, so an empty proof on disk means an unsealed record was
+        // written — and treating empty as "nothing to verify" is the check that passes
+        // while proving nothing.
+        if (!isNonEmptyString(originProof.originMigrationFingerprint)) {
+            return fail("has an empty migration origin proof")
+        }
+    } else {
+        return fail("has an unknown origin-proof kind")
+    }
+    if (!Array.isArray(r.forkLineage)) return fail("has no fork lineage array")
+    if (!isNonEmptyString(r.recordIntegrityFingerprint)) {
+        return fail("has no record-integrity fingerprint")
+    }
+    return record as CompressJournalRecord
+}
+
+function validateRevisionJournalShape(revisions: unknown): ToolRevisionJournal {
+    if (!revisions || typeof revisions !== "object" || Array.isArray(revisions)) {
+        throw new Error("manage.revisions is not an object")
+    }
+    for (const [callID, entries] of Object.entries(revisions as Record<string, unknown>)) {
+        if (!Array.isArray(entries) || entries.length === 0) {
+            throw new Error(`manage.revisions[${callID}] is not a non-empty array`)
+        }
+        for (const entry of entries) {
+            if (!entry || typeof entry !== "object") {
+                throw new Error(`manage.revisions[${callID}] holds a non-object revision`)
+            }
+            const revision = entry as Record<string, unknown>
+            const representation = revision.representation as Record<string, unknown> | undefined
+            if (!representation || typeof representation !== "object") {
+                throw new Error(`manage.revisions[${callID}] holds no representation`)
+            }
+            const kind = representation.kind
+            if (kind !== "prune" && kind !== "extract-distill" && kind !== "legacy-opaque") {
+                throw new Error(`manage.revisions[${callID}] has unknown representation ${String(kind)}`)
+            }
+            if (kind !== "prune" && typeof representation.text !== "string") {
+                throw new Error(`manage.revisions[${callID}] has a bodyless ${kind} representation`)
+            }
+            const commit = revision.commit as CommitBoundary | undefined
+            if (!commit || typeof commit !== "object" || !KNOWN_COMMIT_KINDS.has(commit.kind)) {
+                throw new Error(`manage.revisions[${callID}] has an unknown commit boundary`)
+            }
+        }
+    }
+    return revisions as ToolRevisionJournal
+}
+
+/**
+ * §4.12 row 4 — *"Malformed/future v4 journal, legacy floor, high-water, or topology → Abort
+ * before model conversion with a user-visible recovery error; never silently initialize
+ * empty/raw or renumber."*
+ *
+ * Runs on the RAW parsed object before any typed access, and throws before the caller
+ * assigns anything, so a refused file leaves live state untouched rather than half-built.
+ *
+ * Rows 1 and 2 are the same code path deliberately: a valid v4 file is loaded as it stands,
+ * whether its journal and floor are populated or empty. Nothing here re-derives either from
+ * `compressSummaries` or `manage.messageIds` — that is the whole content of "never
+ * remigrate".
+ */
+export function validatePersistedV4(
+    parsed: unknown,
+    currentVersion: number,
+    sessionId: string,
+    filePath: string,
+): void {
+    const state = (parsed ?? {}) as Record<string, any>
+    const version = state.persistedVersion
+
+    if (typeof version === "number" && version > currentVersion) {
+        throw new PersistedStateError(
+            `it was written by a newer ICM (saved-state version ${version}, this build reads ${currentVersion})`,
+            sessionId,
+            filePath,
+        )
+    }
+    if (typeof version !== "number" || version < currentVersion) return
+
+    try {
+        let journal: CompressJournal = []
+        if (state.compressJournal !== undefined) {
+            if (!Array.isArray(state.compressJournal)) {
+                throw new Error("compressJournal is not an array")
+            }
+            journal = state.compressJournal.map(validateJournalRecordShape)
+            for (const record of journal) {
+                if (recomputeRecordIntegrity(record) !== record.recordIntegrityFingerprint) {
+                    throw new Error(
+                        `compression record b${record.createdBlockId} fails its integrity fingerprint`,
+                    )
+                }
+            }
+        }
+
+        if (
+            state.legacyCompressedMessageIds !== undefined &&
+            !isStringArray(state.legacyCompressedMessageIds)
+        ) {
+            throw new Error("legacyCompressedMessageIds is not an array of message IDs")
+        }
+
+        if (state.nextCompressBlockId !== undefined) {
+            if (!isPositiveSafeInteger(state.nextCompressBlockId)) {
+                throw new Error("nextCompressBlockId is not a positive integer")
+            }
+        }
+
+        if (state.manage?.revisions !== undefined) validateRevisionJournalShape(state.manage.revisions)
+
+        // Topology last: the shape checks above are what make a topology failure legible.
+        // `nextCompressBlockId` is passed so CJ-4.4's high-water ceiling is enforced on the
+        // way in — a record at or above the counter means the counter was rewound.
+        validateCompressionGraph(journal, {
+            nextCompressBlockId: isPositiveSafeInteger(state.nextCompressBlockId)
+                ? state.nextCompressBlockId
+                : undefined,
+        })
+    } catch (error: any) {
+        if (error instanceof PersistedStateError) throw error
+        const detail =
+            error instanceof CompressionGraphError
+                ? `its compression history is inconsistent (${error.message})`
+                : `it is malformed (${error?.message ?? String(error)})`
+        throw new PersistedStateError(detail, sessionId, filePath)
+    }
+}
+
+// --- §16 migration -----------------------------------------------------------
+
+/**
+ * §16 step 2 — `legacyCompressedMessageIds = stableUnique(v3.manage.messageIds)`.
+ *
+ * Syntactically valid but currently-missing IDs are PRESERVED (a compressed-away message is
+ * exactly the thing no longer in raw); a non-string element aborts the migration rather than
+ * being dropped, because a floor silently missing an entry resurrects that message.
+ */
+function migrateLegacyFloor(messageIds: Iterable<string>): string[] {
+    const floor: string[] = []
+    const seen = new Set<string>()
+    for (const messageId of messageIds) {
+        if (typeof messageId !== "string" || messageId.length === 0) {
+            throw new Error("legacy omit floor holds a non-string message ID")
+        }
+        if (seen.has(messageId)) continue
+        seen.add(messageId)
+        floor.push(messageId)
+    }
+    return floor
+}
+
+/**
+ * §16's form-aware output table, row for row.
+ *
+ * Every row is a statement about what the V3 RENDERER actually produced for that state, so
+ * the migrated baseline reproduces the model-facing appearance exactly. The v3 pipeline is
+ * `applyManagement` in `messages/apply-management.ts`, in this order:
+ *
+ *   1. `removeManagedFullTools`  — mark ∧ edit/write → the whole PART is dropped, at ANY status
+ *   2. `applyExtractDistillReplacements` — replacement ∧ completed → output := replacement
+ *   3. `removeManagedToolOutputs` — mark ∧ completed ∧ no replacement ∧ not question/edit/write → stub
+ *   4. `removeManagedToolInputs`  — mark ∧ completed ∧ question → `input.questions` scrubbed
+ *   5. `removeManagedToolErrors`  — mark ∧ error → every string input scrubbed
+ *
+ * Two consequences drive the table and are easy to get backwards:
+ *   - Step 1 has NO status check and runs FIRST, so a marked edit/write is a full-part
+ *     removal (a `prune` baseline) and never a visible replacement, error or not.
+ *   - Step 2 requires `completed`, so a stale replacement on an ERROR part was INVISIBLE in
+ *     v3. It must not become visible across the upgrade — hence no `legacy-opaque` for any
+ *     error status, and no revision at all when an error part carries no mark.
+ */
+export function migrateOutputRevisions(
+    state: Pick<
+        SessionState,
+        "manage" | "extractDistillReplacements" | "overflowWithheldCallIds" | "lastCompaction"
+    >,
+    messages: readonly WithParts[],
+): ToolRevisionJournal {
+    const revisions: ToolRevisionJournal = {}
+
+    for (const msg of messages) {
+        // A compacted message's parts are not rendered at all, so there is no v3 appearance
+        // to preserve and nothing to migrate.
+        if (isMessageCompacted(state as SessionState, msg)) continue
+
+        const messageId = msg.info?.id
+        if (typeof messageId !== "string" || messageId.length === 0) continue
+        const commit: CommitBoundary = { kind: "legacy-message", messageId }
+
+        for (const part of Array.isArray(msg.parts) ? msg.parts : []) {
+            if (part.type !== "tool") continue
+            const callID = (part as { callID?: string }).callID
+            if (!callID) continue
+            // Withheld output has its own active appearance (an overflow notice) that is
+            // re-applied from `overflowWithheldOutputs`, not from a body revision.
+            // §16: "no fabricated body revision; preserve the separate active appearance".
+            if (state.overflowWithheldCallIds.has(callID)) continue
+
+            const status = (part as any).state?.status
+            if (status !== "completed" && status !== "error") continue // nonterminal → no revision
+
+            const tool = (part as any).tool as string | undefined
+            const marked = state.manage.toolIds.has(callID)
+            const replacement = state.extractDistillReplacements.get(callID)
+
+            const representation = classifyLegacyRepresentation({
+                tool,
+                status,
+                marked,
+                replacement,
+            })
+            if (!representation) continue
+
+            const revision: ToolRevision = { representation, commit }
+            revisions[callID] = [revision]
+        }
+    }
+
+    return revisions
+}
+
+function classifyLegacyRepresentation(input: {
+    tool: string | undefined
+    status: "completed" | "error"
+    marked: boolean
+    replacement: string | undefined
+}): ToolRepresentation | null {
+    const { tool, status, marked, replacement } = input
+    const isEditWrite = tool === "edit" || tool === "write"
+
+    if (status === "error") {
+        // Mark present (stale replacement present or absent) → `prune` baseline: error-input
+        // scrub for ordinary/question forms, full-part removal for edit/write. Both are the
+        // same v4 representation — `prune` renders per §2.11's per-form active-prune rows.
+        // No mark → raw / no revision: the stale replacement was invisible in v3.
+        return marked ? { kind: "prune" } : null
+    }
+
+    if (isEditWrite) {
+        // Marked → step 1 removed the whole part before any replacement could apply.
+        if (marked) return { kind: "prune" }
+        // Replacement without a mark → v3 rendered it, so it stays visible and opaque.
+        if (replacement !== undefined) {
+            return { kind: "legacy-opaque", form: tool === "edit" ? "edit" : "write", text: replacement }
+        }
+        return null
+    }
+
+    if (tool === "question") {
+        if (replacement !== undefined) {
+            // v3 rendered the replacement AND, when marked, scrubbed `input.questions`.
+            // Both byte-states must survive, which is what `questionInput` records (B4).
+            return {
+                kind: "legacy-opaque",
+                form: "question",
+                text: replacement,
+                questionInput: marked ? "scrubbed" : "raw",
+            }
+        }
+        // Mark without a replacement → the question-input scrub alone.
+        return marked ? { kind: "prune" } : null
+    }
+
+    // Ordinary completed.
+    if (replacement !== undefined) return { kind: "extract-distill", text: replacement }
+    return marked ? { kind: "prune" } : null
+}
+
+export interface V4MigrationSummary {
+    blocks: number
+    floorSize: number
+    revisions: number
+    highWater: number
+    duplicateBlockIds: number[]
+}
+
+/**
+ * §16, applied to live state at first reconciliation. Mutates `state` and clears the
+ * pending flag; the CALLER marks persistence pending, so this module never imports
+ * `persistence.ts` (which imports this one for the loader's fail-closed).
+ *
+ * Order matters in one place only: the floor is migrated BEFORE the records are sealed,
+ * because step 3 binds each record's immutable origin proof over its migration bytes plus
+ * the FLOOR EVIDENCE. Sealing at adoption is the F-22 precedent — the value is fixed by the
+ * state that actually adopted the record, not recomputed per render against an accumulating
+ * floor.
+ */
+export function migratePersistedStateToV4(
+    state: SessionState,
+    messages: readonly WithParts[],
+    logger: Logger,
+): V4MigrationSummary {
+    // Step 6 (EX-3), migration side. The restore path has already run the same two passes
+    // over this array, so this is normally a no-op — but §16 step 6 governs what the
+    // MIGRATION writes, and a journal is about to be built from these IDs and validated for
+    // uniqueness. Re-running the one shared assignment is cheaper than depending on a
+    // caller two modules away.
+    const { duplicateBlockIds } = assignLegacyBlockIds(state.compressSummaries)
+
+    // Step 2 first — step 3 seals over this evidence.
+    const floor = migrateLegacyFloor(state.manage.messageIds)
+
+    // Step 1: each active v3 summary becomes a legacy record skeleton with
+    // `commit:{kind:'legacy-unanchored'}`. No message boundary is inferred from the anchor.
+    // Step 3: seal — immutable `originProof` over migration bytes + floor evidence, empty
+    // `forkLineage`, then the initial `recordIntegrityFingerprint`. Migration cannot
+    // fabricate an `originBoundFingerprint`; a legacy record has no bound candidate.
+    const journal: CompressJournal = legacyRecordsFromV3(state.compressSummaries).map((record) =>
+        sealLegacyRecord(record, floor),
+    )
+
+    // Step 4: the high-water is session-lineage, so it is the ceiling of everything ever
+    // allocated, not of what is active now.
+    const highWater = Math.max(
+        1,
+        state.nextCompressBlockId,
+        ...state.compressSummaries.map((summary: CompressSummary) => summary.blockId + 1),
+    )
+
+    // Step 5 is a statement about what migration does NOT do: exact topology and
+    // predecessors begin with post-v4 exact records only. Nothing is fabricated here.
+
+    // The graph must be loadable by the same validator the loader runs, or the very next
+    // start would fail closed on state this migration just wrote.
+    validateCompressionGraph(journal, { nextCompressBlockId: highWater })
+
+    const revisions = migrateOutputRevisions(state, messages)
+
+    state.compressJournal = journal
+    state.legacyCompressedMessageIds = floor
+    state.nextCompressBlockId = highWater
+    state.manage.revisions = revisions
+    state.legacyPersistedMigrationPending = false
+
+    const summary: V4MigrationSummary = {
+        blocks: journal.length,
+        floorSize: floor.length,
+        revisions: Object.keys(revisions).length,
+        highWater,
+        duplicateBlockIds,
+    }
+    logger.info("Migrated persisted session state to v4", summary)
+    return summary
+}
