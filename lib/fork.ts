@@ -251,27 +251,34 @@ export function remapForkedState(
                   ...(postManagementBaseline ? { postManagementBaseline } : {}),
                   // §9.4 F2-FIRST-PROJECTION — persisted-literal constructor 2 of 2.
                   //
-                  // An armed source RE-ARMS its descendant on the descendant's OWN prefix
-                  // rather than carrying the ancestor's cutoff. Armed means the source had
-                  // observed no reading it earned, so every tokenized assistant copied into
-                  // the descendant is still inherited from the same compressed ancestor —
-                  // whatever the fork point was, and whether or not any particular message
-                  // mapped.
+                  // PROVENANCE COPIES VERBATIM, and the descendant's own prefix answers for
+                  // itself. The cutoff names an INSTANT, and a fork copies its messages with
+                  // `time.created` untouched — opencode's copy loop spreads `...msg.info` and
+                  // overrides only sessionID/id/parentID — so an ancestor's instant and a
+                  // descendant's timestamps are the same clock, not two. Carrying the number
+                  // unchanged therefore compares like with like, and the stateless predicate
+                  // resolves all three prefixes without a mapping question anywhere:
                   //
-                  // This is what dissolved the previous shape's defect AND its machinery. The
-                  // identity version carried the marker only when the recorded message ID
-                  // mapped, so a fork taken BEFORE that message silently dropped a correction
-                  // its whole prefix still needed. Re-arming has no mapping question to get
-                  // wrong, and it also keeps two sessions' clocks from ever being compared:
-                  // the cutoff a descendant holds is always one of its own timestamps.
+                  //   - prefix RETAINS a reading created after the cutoff → that reading
+                  //     measured the same rendered bytes this target will send (an ordinary
+                  //     fork carries compression remapped, and `verifyRemappedState` fails the
+                  //     whole fork CLOSED on an exact record that cannot map, so a
+                  //     half-remapped view never ships) → honest anchor, correction stands down;
+                  //   - prefix retains only readings at or before it → still inherited, still
+                  //     corrected;
+                  //   - prefix retains NO reading → there is no base to anchor on either way,
+                  //     and the target's first own reading is created later than every copied
+                  //     instant, so the correction stands itself down when one arrives.
                   //
-                  // An ordinary fork of an UNARMED source arms nothing: the target inherits
-                  // its source's view unchanged, so the copied reading is still honest.
+                  // RE-ARMING on the descendant's own prefix was the identity era's answer, and
+                  // permanence is what retired it. It read cutoff PRESENCE as "this source is
+                  // currently armed" — true only while the cutoff was DELETED on first evidence.
+                  // A permanent cutoff outlives the correction it records, so a source standing
+                  // down on an earned reading at 900 forked into a descendant re-armed AT 900:
+                  // the one honest reading in the prefix reclassified as inherited, full-
+                  // projecting an unchanged view at 79,135 against an honest 44,130.
                   ...(source.contextAwareness.inheritedReadingCutoff !== undefined
-                      ? (() => {
-                            const cutoff = inheritedReadingCutoffFor(targetMessages)
-                            return cutoff === undefined ? {} : { inheritedReadingCutoff: cutoff }
-                        })()
+                      ? { inheritedReadingCutoff: source.contextAwareness.inheritedReadingCutoff }
                       : {}),
               }
             : undefined,

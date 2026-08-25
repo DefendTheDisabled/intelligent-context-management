@@ -986,15 +986,15 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             )
         })
 
-        it("RE-ARMS a descendant fork taken BEFORE the recorded reading", () => {
+        it("CARRIES the cutoff into a descendant forked BEFORE the recorded reading", () => {
             // Blocker F2-DESCENDANT-FORK. The identity shape carried the marker only when the
             // recorded message ID mapped into the descendant, so a fork whose prefix ends
-            // earlier dropped the correction outright — even though the source was still armed,
-            // which is precisely the evidence that every reading in that prefix is still
-            // inherited from the same compressed ancestor.
+            // earlier dropped the correction outright — even though every reading in that
+            // prefix is still inherited from the same compressed ancestor.
             //
-            // Re-arming on the descendant's OWN prefix has no mapping question to get wrong,
-            // and it never compares two sessions' clocks.
+            // Verbatim carry has no mapping question to get wrong either, and it needs no
+            // re-derivation: a fork preserves `time.created`, so the ancestor's instant and the
+            // descendant's timestamps are one clock.
             const source = v4Source()
             source.contextAwareness.inheritedReadingCutoff = 200
 
@@ -1005,21 +1005,83 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
 
             assert.equal(
                 remapped.contextAwareness.inheritedReadingCutoff,
-                150,
-                "re-armed on the descendant's own newest inherited reading, not dropped",
+                200,
+                "the ancestor's instant carries unchanged — provenance is not re-derived",
+            )
+
+            // What actually matters is the ANSWER, and it is the same one the re-arming shape
+            // produced: reading 150 does not postdate cutoff 200, so the prefix is still stale.
+            const live = armed()
+            live.contextAwareness.inheritedReadingCutoff = remapped.contextAwareness.inheritedReadingCutoff
+            assert.equal(
+                requiresFullCurrentViewProjection(live, descendantMessages),
+                true,
+                "an all-inherited prefix is still corrected",
             )
         })
 
-        it("arms NOTHING when an armed source's descendant prefix holds no reading", () => {
-            // The third disposition, and it is a determination rather than a gap: with no
-            // tokenized assistant there is no stale projection base to distrust, so the
-            // descendant takes its first reading against its own view.
+        it("carries the cutoff into a descendant whose prefix holds no reading", () => {
+            // The third disposition. Nothing is anchorable either way — with no tokenized
+            // assistant there is no projection base at all — so carrying provenance costs
+            // nothing and keeps the lineage's origin true. The target's own first reading is
+            // created later than every copied instant, which stands the correction down.
             const source = v4Source()
             source.contextAwareness.inheritedReadingCutoff = 200
 
             const remapped: any = remapForkedState(source, payload, targetMessages)
 
-            assert.equal(remapped.contextAwareness.inheritedReadingCutoff, undefined)
+            assert.equal(remapped.contextAwareness.inheritedReadingCutoff, 200)
+        })
+
+        it("keeps a STANDING-DOWN source's earned reading honest across an ordinary fork", () => {
+            // Blocker F2-PERMANENT-PROVENANCE-FORK, and it is permanence's own consequence.
+            // Re-arming read cutoff PRESENCE as "currently armed" — true only while the cutoff
+            // was deleted on first evidence. A permanent cutoff outlives the correction, so a
+            // source that has EARNED a reading and is correctly anchoring on it still carries
+            // its 200. Re-deriving from the descendant prefix picked that honest reading itself
+            // as the new cutoff, reclassifying it as inherited and full-projecting an unchanged
+            // view (79,135 against an honest 44,130).
+            const source = v4Source()
+            source.contextAwareness.inheritedReadingCutoff = 200
+
+            // Standing down: permanent provenance 200, plus an earned reading at 900.
+            const descendantMessages = withNewReading()
+            const remapped: any = remapForkedState(source, payload, descendantMessages)
+
+            assert.equal(
+                remapped.contextAwareness.inheritedReadingCutoff,
+                200,
+                "carried verbatim rather than re-derived to the earned reading",
+            )
+            assert.equal(
+                source.contextAwareness.inheritedReadingCutoff,
+                200,
+                "PERMANENCE: forking does not mutate the source's own provenance",
+            )
+
+            const live = armed()
+            live.contextAwareness.inheritedReadingCutoff = remapped.contextAwareness.inheritedReadingCutoff
+            assert.equal(
+                requiresFullCurrentViewProjection(live, descendantMessages),
+                false,
+                "reading 900 postdates cutoff 200 — an honest anchor, exactly as in the source",
+            )
+            updateContextUsage(live, transportCfg(), noopLogger, descendantMessages, false)
+            assert.equal(
+                live.overflowBoundEffects.fullProjectionRequired,
+                false,
+                "the descendant keeps the ordinary anchored projection its source had",
+            )
+
+            // POSITIVE CONTROL: the re-arming shape's own answer on this identical view. Without
+            // it, the assertions above would pass just as well if the predicate never fired.
+            const reArmed = armed()
+            reArmed.contextAwareness.inheritedReadingCutoff = 900
+            assert.equal(
+                requiresFullCurrentViewProjection(reArmed, descendantMessages),
+                true,
+                "re-arming AT the earned reading is what full-projected an unchanged view",
+            )
         })
 
         it("applies in OVERFLOW-ONLY mode, where updateContextUsage never runs", () => {

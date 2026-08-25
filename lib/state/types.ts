@@ -284,9 +284,19 @@ export interface ContextAwareness {
      * transform marks it measured off the INHERITED reading. Order is the strongest fact
      * actually available.
      *
-     * CROSS-TIMELINE COMPARISON IS AVOIDED RATHER THAN TRUSTED: a fork RE-ARMS on the target's
-     * own newest inherited reading instead of carrying this number, so two sessions' clocks are
-     * never compared and the marker needs no ID remapping.
+     * THERE IS NO CROSS-TIMELINE COMPARISON TO AVOID: a fork copies this number VERBATIM, and
+     * that is safe because a fork preserves `time.created` — opencode's copy loop spreads
+     * `...msg.info` and overrides only sessionID/id/parentID. The instants a descendant compares
+     * against are the very instants its ancestor recorded, so this is one clock, not two, and
+     * the marker needs no ID remapping to say so.
+     *
+     * RE-DERIVING A DESCENDANT CUTOFF from the target's own prefix was the earlier answer, and
+     * PERMANENCE retired it. It had to read cutoff PRESENCE as "this source is currently armed",
+     * which holds only while the cutoff is DELETED on first evidence. Once the cutoff outlives
+     * the correction it records, a source standing down on an earned reading forks into a
+     * descendant re-armed AT that reading — reclassifying the one honest reading in the prefix
+     * as inherited. Verbatim carry keeps the inherited/earned boundary exactly where the source
+     * put it and lets the stateless predicate answer for whatever prefix the fork kept.
      *
      * SCOPED TO THE FORK ON PURPOSE — do not generalize this to restore. An ordinary restart's
      * reading was denominated against its own view and needs no correction, so arming on every

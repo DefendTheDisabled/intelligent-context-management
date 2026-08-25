@@ -119,9 +119,15 @@ function hasEarnedReadingAfter(messages: WithParts[], cutoff: number): boolean {
  * stale projection base to distrust, so the session will take its first reading against its
  * own view and needs no correction.
  *
- * Shared by the two arming sites — the reduced-carry fork and a fork of an already-armed
- * session — so a descendant re-anchors on ITS OWN prefix instead of inheriting an ancestor's
- * instant. That is what keeps two sessions' clocks from ever being compared.
+ * ONE caller, and that is the point: the reduced-carry fork, the only site that ARMS. It arms
+ * because dropping compression makes strictly more content render, so every reading in the
+ * prefix — including the newest — measured a view that no longer exists.
+ *
+ * A fork of an already-armed session does NOT come here. It copies the cutoff verbatim, because
+ * the cutoff is permanent provenance naming an instant and a fork preserves `time.created`, so
+ * the ancestor's instant is directly comparable to the descendant's own messages. Re-deriving a
+ * descendant cutoff from its prefix is what reclassified an honest post-cutoff reading as
+ * inherited once the cutoff stopped being deleted on first evidence.
  */
 export function inheritedReadingCutoffFor(messages: WithParts[]): number | undefined {
     const reading = findNewestTokenizedAssistant(messages)
