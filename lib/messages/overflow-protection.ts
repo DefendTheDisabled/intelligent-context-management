@@ -162,13 +162,24 @@ function getProjectionBase(state: SessionState): number | null {
  * §8: resolve the OVERFLOW-ONLY provider-accurate token counter for the active model. Reads
  * providerID/modelID from the last real user message (available in BOTH the `enabled` and
  * `enabled=false` overflow paths — the same fields getCurrentParams reads) plus the configured
- * anthropicTokenFactor. Deterministic from (model, factor): the two overflow entries resolve the
- * identical counter, so threading it is for single-resolution/auditability (and the log `kind`),
- * not correctness.
+ * anthropicTokenFactor.
+ *
+ * ⚠ DETERMINISM IS NOT THE SAFETY ARGUMENT, and this comment used to say it was: that the two
+ * overflow entries resolve an identical counter, that threading it is "for
+ * single-resolution/auditability, not correctness", and that determinism makes a third
+ * resolution site safe. All three are FALSE, and C-4 (`7663aa1`) exists because they are.
+ * The function is deterministic in (model, factor) — and its INPUT moves: it reads the last
+ * real user message, while `applyManagement` rebuilds the message array mid-transform and can
+ * remove the newest model-bearing user under a valid `protectedUserMessages:false`. Two
+ * "deterministic" resolutions across that boundary returned `o200k` and `claude2×1.35`.
+ *
+ * So threading IS correctness. Downstream consumers must take the step's bound identity via
+ * `resolveStepOverflowCounter` rather than call this again; the remaining direct callers are
+ * the two BINDING sites (`updateContextUsage`'s enrolled path and
+ * `preflightOverflowAccounting`'s overflow-only path), which resolve before any mutation.
  *
  * Exported for §9.4's growth charge (C-4): that charge adjusts `getProjectionBase`, so it must
- * be denominated in THIS counter and not the display estimator. Determinism is what makes a
- * third resolution site safe; a second definition would not be.
+ * be denominated in THIS counter and not the display estimator.
  */
 export function resolveOverflowCounter(
     config: PluginConfig,

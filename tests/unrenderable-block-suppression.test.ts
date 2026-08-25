@@ -366,7 +366,12 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
         const text = buildUnrenderableBlocksWarning([1, 4])
         assert.match(text, /b1, b4/)
         assert.match(text, /temporarily unavailable/)
-        // The legacy residual: covered messages stay compressed while the summary is hidden.
+        // The residual, which is GRADE-NEUTRAL: covered messages stay compressed while the
+        // summary standing in for them is hidden. It reads as legacy-only because a legacy
+        // record's omissions ride in the flat floor — but so do an exact record's, because
+        // `installQueueApplication` writes every commit's omissions there regardless of
+        // grade, so filtering an exact record out drops its own contribution and changes
+        // nothing. The warning text asserted below is already grade-neutral and correct.
         assert.match(text, /stay compressed/)
         assert.match(text, /Nothing is deleted/)
         assert.match(text, /renders again as soon as its anchor message is present/)

@@ -237,19 +237,25 @@ export function computeJournalReconciliation(input: {
         // dual-home note on `legacyOmitFloor`, and its fix is §15 step 9 — at which point this
         // loop starts producing the charge it was written for, with no change here.
         //
-        // (b) THIS PASS CANNOT SEE RENDER SUPPRESSION, and that is a real gap rather than a
-        // benign one. F-17 may filter an unrenderable record at RENDER time, which reactivates
-        // a predecessor this pass counted as consumed. `commitSurvives` reports that record as
-        // surviving, so nothing here charges for it. When the reactivated predecessor's summary
-        // is LARGER than the suppressed successor's, rendered content exceeds the projection —
-        // an UNDER-estimate against the model input limit, the one direction §9.4's
-        // prefer-overestimation stance cannot absorb. Consolidating compresses usually shorten,
-        // so reactivation usually grows the view, and a sealed graph-valid control has measured
-        // the delta at 23,999 tokens against a default 16,000-token safety-margin-plus-
-        // operational-room allowance: no code-enforced summary bound makes that allowance an
-        // invariant. Closing it belongs at the suppression site, which is the only place the
-        // outcome is known, and is GATED design work — named here so it is not re-derived as a
-        // fresh finding, and not silently assumed absorbed.
+        // (b) THIS PASS CANNOT SEE RENDER SUPPRESSION — a real limit of the pass, and CLOSED
+        // DOWNSTREAM rather than outstanding. F-17 may filter an unrenderable record at RENDER
+        // time, which reactivates a predecessor this pass counted as consumed. `commitSurvives`
+        // reports that record as surviving, so nothing HERE charges for it, and nothing here
+        // can: survival is all this pass keys on, and the suppression outcome does not exist
+        // yet when it runs.
+        //
+        // Left there it was an UNDER-estimate against the model input limit — the one direction
+        // §9.4's prefer-overestimation stance cannot absorb — measured at 25,601 tokens on a
+        // sealed graph-valid control against a default 16,000-token safety-margin-plus-
+        // operational-room allowance, with no code-enforced summary bound making that allowance
+        // an invariant. It is now charged at the suppression site, the only place both the
+        // suppressed and unsuppressed views are known: `computeSuppressionCharge`
+        // (`apply-management.ts`) values the delta and `getProjectionBase` takes it as a second
+        // independently-clamped input beside this pass's `growthCharge`.
+        //
+        // Stated here because the division is load-bearing and easy to misread as a gap: the
+        // two charges are produced by different passes that see different things, which is
+        // exactly why neither can be folded into the other.
     }
 
     if (callIDs.length === 0) {
