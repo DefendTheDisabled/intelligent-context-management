@@ -99,15 +99,39 @@ import {
  *      fixture that volunteered the discipline. `context-status` is outside the lane
  *      because it mutates nothing.
  *
- *      **The residual, named so this is not read as universal:** `/icm sweep`
- *      (`commands/sweep.ts`, reached from `command.execute.before`) still mutates and
- *      persists outside the lane. Its durable-candidate conversion is §4.14's, not this
- *      wave's, and its mutation region interleaves notification `await`s, so where the lane
- *      boundary belongs there is a real question rather than a wrap. Whether a user slash
- *      command can even fire while a tool executes is UNVERIFIED here — deliberately not
- *      asserted in either direction, because the honest scope of the discharge is "every
- *      mutator ICM itself invokes on the CLI/tool paths", and sweep is the one that falls
- *      outside it.
+ *      **TWO residuals, named so this is not read as universal.**
+ *
+ *      (a) `/icm sweep` (`commands/sweep.ts`, reached from `command.execute.before`) still
+ *      mutates and persists outside the lane. Its durable-candidate conversion is §4.14's,
+ *      not this wave's, and its mutation region interleaves notification `await`s, so where
+ *      the lane boundary belongs there is a real question rather than a wrap. Whether a user
+ *      slash command can even fire while a tool executes is UNVERIFIED here — deliberately
+ *      not asserted in either direction.
+ *
+ *      (b) **The STAGING tools** — `prune` / `extract-distill` / `compress` — do not route
+ *      through the lane either, which §2.14's mutation-entry-point inventory (row 1, "local
+ *      lane; authored key") does not yet record. This one is an EXEMPTION rather than an
+ *      omission, and the ground is the lane's own two-component structure: staging performs
+ *      no persist — QF-3 keeps the staged queue process-local — so ML-3's
+ *      persist-before-install does not apply, and the exclusive section exists *because of*
+ *      that persist (see `mutation-lane.ts`'s header), so it does not apply either. The
+ *      staged append itself is synchronous and therefore atomic against the event loop by
+ *      construction, which is exactly the property the lane was introduced to restore for
+ *      mutations that lost it by gaining an `await`.
+ *
+ *      Its own residual, stated rather than implied: `compress.ts` values asynchronously
+ *      BEFORE staging, so a read-modify-write spans an `await`. An `execute-management`
+ *      landing inside that window applies and clears the queue, and the compress then stages
+ *      an operation computed against pre-execute state. That is ML-6's generation-
+ *      revalidation case, which DD-61 holds as `unresolved pending evidence` and excludes
+ *      from any grant until a reproduced concurrency failure arrives — so it is deliberately
+ *      not closed here, and closing it by holding the lane across the valuation would BE the
+ *      excluded work. Note also what does not rescue it: qualification 2's step-model
+ *      argument forecloses a TRANSFORM firing during tool execution, whereas this hazard is
+ *      tool-vs-tool (parallel calls in one assistant step), so the step model is silent on it.
+ *
+ *      The honest scope of the discharge is therefore "every mutator that PERSISTS on the
+ *      CLI/tool paths"; sweep falls outside it, and staging falls outside its premise.
  *   2. On the OVERFLOW path the load-bearer is not the lane at all: overflow deliberately
  *      stays out of it (§9 rule 7). What actually forecloses interleaving there is
  *      **OpenCode's step model** — no transform can fire during a tool's execution. Worth

@@ -35,6 +35,28 @@ import { AsyncLocalStorage } from "node:async_hooks"
  * ML-5's earlier-authored settlement barrier, ML-6 generation revalidation, ML-8 fork lock
  * ordering, ML-9 deletion tombstone. No reservation ledger type exists.
  *
+ * ALSO NOT ROUTED, and recorded here because the list above is about ML-* clauses while this
+ * is about a whole ENTRY POINT (F-8): §2.14's mutation-entry-point inventory assigns row 1 —
+ * `prune` / `extract-distill` / `compress` **stage** — to "local lane; authored key", and no
+ * staging tool calls `runLocalMutation`. Its only callers are `ipc-server.ts` (authority
+ * commands) and `execute.ts` (the durable variant).
+ *
+ * That is an EXEMPTION, not an oversight, and it follows from the two components above:
+ * staging performs no persist — QF-3 keeps the staged queue process-local — so (1) does not
+ * apply, and (2) exists *because of* (1), so it does not apply either. A staged append is
+ * synchronous and therefore atomic against the event loop by construction, which is the very
+ * property the lane exists to restore for mutations that lost it by gaining an `await`.
+ * Routing the append alone would be ceremony: it would serialize a write that is already
+ * atomic while leaving the window below untouched.
+ *
+ * The residual, stated so the exemption is not read as "no hazard": `compress.ts` values
+ * asynchronously BEFORE it stages, so a read-modify-write spans an `await`, and an
+ * `execute-management` landing inside that window applies and clears the queue while the
+ * compress goes on to stage an operation computed against pre-execute state. That is ML-6's
+ * case — already excluded above — and closing it would mean holding the lane across the
+ * valuation, i.e. performing the excluded work. It waits on the same evidence gate: a
+ * reproduced concurrency failure.
+ *
  * A consequence worth stating, because it is the honest limit of the required half: this
  * lane guarantees **exclusion and ordered persistence**, not **authored order**. Arrival
  * order governs. F-65 ("execute overtakes an earlier parallel mutator") therefore does not
