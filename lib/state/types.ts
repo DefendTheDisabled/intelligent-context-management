@@ -462,7 +462,21 @@ export interface SessionState {
      * reset sets both, but they are not interchangeable.
      */
     resetActive: boolean
-    /** Session-lifetime counter of resets (not agent-facing, survives compaction) */
+    /**
+     * Session-lifetime reset counter, surviving compaction — a MIXED, NON-AUTHORIZING
+     * diagnostic (§8.5). It is not an applied-reset history and must never be used for
+     * authority or inference.
+     *
+     * Mixed in two directions, which is why no reader can tell the eras apart: pre-CP-042
+     * values can include unapplied and passive exits, and even the CP-042 seam counted
+     * applied-EMPTY exits, before CP-036 added the capacity qualification and the full
+     * settlement. From CP-036 forward only a qualified completion increments it
+     * (`settleAppliedReset`) — but a persisted value may still carry either legacy meaning.
+     *
+     * Not agent-facing, and no renderer reads it (re-verified at CP-036 change 15: every
+     * occurrence is a debug-log field, persistence, or the fork copy). Label any future
+     * exposure accordingly.
+     */
     resetCount: number
     /** mode-optimize: set true after first capacity-triggered management; enables reset trigger */
     capacityManagementOccurred: boolean

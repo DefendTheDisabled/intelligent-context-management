@@ -130,7 +130,12 @@ export interface PersistedSessionState {
     // === ICM v2.0 persisted fields ===
     /** Monotonic checkpoint counter (session lifetime, survives compaction) */
     checkpointEpoch?: number
-    /** Session-lifetime reset counter (survives compaction) */
+    /**
+     * Session-lifetime reset counter (survives compaction) — a MIXED, non-authorizing
+     * diagnostic; see its declaration in `types.ts`. A restored value may predate CP-036's
+     * capacity qualification, so nothing may be inferred from it (§8.1 forbids inferring
+     * evidence or latch state from `resetCount`).
+     */
     resetCount?: number
     /** Token count at the last accumulationCounter zeroing. accumulationCounter itself is
      *  DERIVED on resume (DD-1/B5): max(0, count - accumulationAnchor). Replaces the former

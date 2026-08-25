@@ -545,7 +545,9 @@ export async function restoreFromPersistence(
     }
 
     // === ICM v2.0 persisted fields ===
-    // checkpointEpoch, resetCount: session-lifetime diagnostic counters (survive compaction)
+    // checkpointEpoch, resetCount: session-lifetime diagnostic counters (survive compaction).
+    // resetCount is a MIXED, non-authorizing diagnostic — see its declaration in types.ts;
+    // never infer reset history or authority from a restored value.
     // accumulationCounter, capacityManagementOccurred: management state continuity
     // Other v2 fields (assessmentCheckpointActive, phaseReason, managementEntryTokenCount,
     // promotedCallIds, etc.) are NOT persisted — per-phase scope or management-phase-dependent
