@@ -27,7 +27,6 @@ import type { CommandResult } from "./types"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
-    resolveQueueDiagnostic,
     type ResetIneligibilityCode,
 } from "../state/reset-eligibility"
 import { markPersistPending } from "../state/persistence"
@@ -127,7 +126,9 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     state.manageableIdMapFrozen = false
     state.promotedCallIds.clear()
 
-    // allPromoted lifts protected-TOOL-NAME and step-protection checks for EXISTING content.
+    // allPromoted lifts protected-TOOL-NAME checks for EXISTING content. Step protection is
+    // NOT its lift: that is resetActive's, set just below. The two are distinct (CP-036 5.2)
+    // and were described here as if interchangeable.
     // It does not resurrect managed content or auto-removals, and file-path safeguards stay.
     state.allPromoted = true
     // resetActive gates reset-specific behaviour (hard-floor suspension, step bypass).

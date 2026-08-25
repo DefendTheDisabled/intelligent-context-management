@@ -23,7 +23,9 @@ import { markPersistPending } from "./persistence"
  *     managementCycleCount=0, capacityManagementOccurred, initManagementUsedThisEpoch,
  *     assessmentCheckpointActive, resetNoticeShown) — reset-completion branch only
  *   - cycle-count handling (capture before zero vs. conditional ++ then capture)
- *   - capacityManagementOccurred (normal branch, conditioned on phaseReason)
+ *   - capacityManagementOccurred - NO LONGER a branch concern. CP-036 removed the
+ *     exit-time writer entirely; evidence is now recorded at the APPLY boundary, so no exit
+ *     branch here assigns it
  *   - notice emission (E.4 vs E.7/E.4b/E.4) and logging
  *
  * `lastObservedTerminalAssistantId` is intentionally NOT reset here. It is

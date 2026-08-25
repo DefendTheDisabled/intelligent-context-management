@@ -141,7 +141,10 @@ export interface PersistedSessionState {
      *  DERIVED on resume (DD-1/B5): max(0, count - accumulationAnchor). Replaces the former
      *  persisted accumulationCounter. */
     accumulationAnchor?: number
-    /** True after first capacity-triggered management in mode-optimize */
+    /** CP-036: true once at least one NONEMPTY management queue has successfully applied under
+     *  capacity conditions. Recorded at the APPLY boundary, mode-independent, and includes the
+     *  overflow path. The former description - "first capacity-triggered management in
+     *  mode-optimize" - predates the repair on all three counts. */
     capacityManagementOccurred?: boolean
     /** One-shot gate (DD-3/B2): limits init-management to once per accumulation interval.
      *  Restored only when its scope key checkpointEpoch is present. */
@@ -154,8 +157,11 @@ export interface PersistedSessionState {
      *  before it reads as "no record outstanding", which is the truth about such a file. */
     initControlRecord?: InitControlRecord | null
     /** One-shot gate (DD-3/B2): true after the E.12 reset notice injected. Restored only
-     *  when its partner capacityManagementOccurred is present. Prevents E.12 re-injection
-     *  (and, per CP-ICM-cli-gating B3, spurious `icm-cmd reset` re-eligibility) after resume. */
+     *  when the restored capacityManagementOccurred is TRUE - value is the test, not presence -
+     *  and otherwise normalized to false. Suppresses E.12 re-injection after resume. CP-036
+     *  changed both halves of the former description: restore was presence-gated, and this
+     *  latch no longer gates `icm-cmd reset` re-eligibility at all. That is the shared
+     *  predicate's job, and it never reads this field (DD-2: presentation, not authority). */
     resetNoticeShown?: boolean
     /** Schema version (DD-4/B3). Written as PERSISTED_VERSION; absent in a pre-CP file is
      *  treated as 0 (legacy). Migration is otherwise presence-guarded per field. Coordinate

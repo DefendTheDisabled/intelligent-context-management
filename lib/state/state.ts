@@ -580,7 +580,10 @@ export async function restoreFromPersistence(
     // DD-3/B2: pair-persisted one-shot gates — restore each ONLY when its partner latch is
     // present. A fresh-schema snapshot carries both together; a legacy/partial file safely
     // defaults them to false (matches pre-CP behavior). Prevents a 2nd same-epoch
-    // init-management and E.12 re-injection / reset re-eligibility after resume.
+    // init-management and E.12 re-injection after resume. NOTE the scope: this pairing rule
+    // governs the INIT latch. It no longer governs reset re-eligibility, which CP-036 moved to
+    // the shared predicate; the reset latch is presentation-only (DD-2) and restores by the
+    // separate value test below.
     if (persisted.checkpointEpoch != null && persisted.initManagementUsedThisEpoch != null) {
         state.initManagementUsedThisEpoch = persisted.initManagementUsedThisEpoch
         // §4.12 QF-3 — the record travels with the latch it repairs, under the same pairing

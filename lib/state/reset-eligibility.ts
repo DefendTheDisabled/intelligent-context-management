@@ -6,9 +6,9 @@ import { stagedTotals } from "./staged-queue"
  * CP-036 §3 — the ONE reset-eligibility definition, shared by the E.12 notice and the
  * `icm-cmd reset` handler.
  *
- * WHY THIS MODULE EXISTS. R-1: today the handler's only criteria check is
+ * WHY THIS MODULE EXISTS. R-1: until CP-036 the handler's only criteria check was
  * `if (!state.resetNoticeShown)` (`commands/reset.ts:58`) — a PRESENTATION record used as an
- * authority token, which a restart even restores as one. The notice and the handler are two
+ * authority token, which a restart even restored as one. That is the state this module REPLACED: the handler now consumes `evaluateResetEligibility` and the latch carries no authority. The notice and the handler are two
  * separate conditions that can disagree, and drift between them is the defect class. A single
  * side-effect-free predicate is the only non-drifting form (DD-1); the latch becomes
  * presentation state with no authority role (DD-2).
@@ -267,7 +267,7 @@ export function qualifiesForCapacityEvidence(
  *   disabled → awareness-disabled → not-activated → evidence-absent → already-active →
  *   cooldown → queue-nonempty → no-path
  *
- * Note this REORDERS today's handler, which returns `already-active` first
+ * Note this REORDERED the pre-CP-036 handler, which returned `already-active` first
  * (`commands/reset.ts:41`). The new order reports the more fundamental cause: a reset invoked
  * while disabled reports "disabled", not "already active". Deliberate, and pinned.
  *
