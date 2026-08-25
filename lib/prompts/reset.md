@@ -1,60 +1,57 @@
 ## In-Session Reset
 
-In-session reset is the alternative to starting a new session. Your context
-is high-signal — the result of multiple optimization cycles — but must be reduced to continue
-working. Everything managed during reset remains indexed in SAMS for retrieval. Content moves
-from active context to indexed retrieval — a transition in access modality, not permanent loss.
+You are in an in-session reset: one management phase for deep re-curation of your whole
+context. For this phase, tool-name and step protection are lifted — outputs those rules
+protected are eligible — and the per-cycle retention floor is suspended. Everything else
+is ordinary management, exactly as configured — the same tools, the same staged queue,
+the same conservation hierarchy, the same file-path and configured protections and
+exclusions — and already-removed bodies do not return. ICM's own notices and these
+instructions are not management targets; they withdraw on their own when the phase ends.
 
-Resets typically reduce context to 20-40% of the window. This is the scale that distinguishes
-reset from aggressive management.
+Reset transforms nothing by itself. Your staged queue applies at `execute-management` as
+one transformation — or overflow may auto-apply an already-staged queue. Under capacity
+pressure the phase persists until your management brings capacity below the management
+threshold — each apply that leaves pressure standing keeps full eligibility in force for
+the next. Without capacity pressure, staging nothing is a valid outcome: the phase closes
+as an ordinary no-management close.
 
-### Before You Begin
+### Persist before you release
 
-You MUST persist state-worthy context before managing it away. Update SAMS agent-, state-, and
-utility rating data entries, state files, or any memory system with information that should
-survive beyond this context window. This is non-negotiable — reset manages away content that
-may be needed for state persistence.
+Released content leaves your active context. Nothing you release is indexed for retrieval
+automatically: what should survive in retrievable form survives because you deliberately
+persist it — state entries, files, the memory systems available to you. Persist first;
+then stage.
 
-### What Earns the Privilege of Remaining
+### What earns retention
 
-At the optimization-plateau, everything in context has value. The question inverts from "what
-can I release?" to "what earns active-context privilege?" Three categories:
+At this depth the question inverts: not "what can I release?" but "what earns its place in
+the context you will work from?" Three dispositions:
 
-- **RETAIN**: Cognitive infrastructure — objective, constraints, active decisions, working model,
-  retrieval handles into SAMS for released content. This is your working foundation AND your
-  index into everything you release.
-- **EXTRACT-DISTILL**: High-signal content worth compacting but too large to retain fully.
-  Re-extract-distill existing managed outputs to further concentrate. Promote if needed.
-- **RELEASE**: The majority of context. Compress message ranges — use the `preserve` filter
-  for specific tool parts worth keeping alongside the summary. Compress with an empty summary
-  effectively removes a range while preserving filtered items.
+- **Retain** — cognitive infrastructure: the objective, constraints, active decisions, your
+  working model, and the handles you will use to re-find what you release.
+- **Extract-distill** — high-signal content worth keeping in concentrated form.
+  Already-managed outputs may be refined again where that still serves.
+- **Release** — compress ranges into summaries that carry forward what mattered; `preserve`
+  names a tool output, and its containing message is kept alongside the summary. Your summaries
+  are what remains of the released work — write them to serve the work ahead.
 
-### Batch Workflow
+Where eligibility arrived by the reset rather than from a promotion you chose, supply the
+weighing that promotion would have forced — item by item. Most of it still releases. Retain's
+objective and constraints are often the user's own words; anything eligible that you mean to
+keep must sit outside the range you compress — `preserve` reaches tool outputs, not messages.
 
-A 90%+ context window contains a large volume of content to process. Organize into batches,
-plan thoroughly, then execute concentrated:
+### Plan, stage, execute
 
-1. **Survey and plan batches**: Review your full context. Group messages into logical batches.
-   For each batch, determine: which tool outputs to re-extract-distill, which messages to
-   compress (and what to preserve via filter), what to release entirely.
+1. **Survey** your full context and group it into batches.
+2. **Write the plan** in your text output — it stays available while you stage.
+3. **Stage all batches**, then review the complete queue against your plan.
+4. **Execute the queue once.** Correct any per-operation error inline. If reset remains active
+   because capacity still binds, reassess and repeat this workflow for the next queue.
 
-2. **Write your plan**: Document your batch plan in your text output. This persists in context
-   for reference during execution.
+### Completion
 
-3. **Queue batches in close sequence**: Plan first, then queue all batches without interruption. A typical batch: extract-distill select outputs → compress the batch's message range with preserve filter for items worth keeping → move to the next batch. When every batch is queued, review the whole plan, then execute.
-
-4. **Handle errors inline**: If an operation fails (boundary not found, invalid ref), correct
-   and retry, then continue the sequence.
-
-5. **Final batch — clean up reset instructions**: The reset notice and these instructions
-   should not persist beyond the reset. As your last batch, manage these injected instructions
-   — they have served their purpose. Turn protection is disabled during reset so recent
-   content is manageable. How you manage them (compress, prune, or distill a brief
-   acknowledgment that a reset occurred) is your judgment based on what serves the context.
-
-### When Reset Is Complete
-
-Three tests:
-- **Curation**: Retained content represents your best judgment about what serves the work ahead
-- **Self-sufficiency**: You can begin working immediately without extensive SAMS retrieval
-- **Scale**: Reduction is dramatic enough to constitute a genuine reset (20-40% retention)
+Reset completes at the apply that recovers capacity below the management threshold.
+Without capacity pressure, staging nothing is a valid outcome: the phase may close as an
+ordinary no-management cancellation, with no reset completion recorded. Two tests for your
+curation: the retained context represents your best judgment about the work ahead, and
+you can continue working from it without immediate re-retrieval.

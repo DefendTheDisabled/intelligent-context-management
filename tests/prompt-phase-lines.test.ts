@@ -184,10 +184,14 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
             optimize,
             /ICM's management tools — extract-distill, compress, prune, and execute-management — are licensed \*only\* during a management phase/,
         )
+        // CP-036 §7.5 replaced `reset.md` whole, so the prose this pinned is gone — but the
+        // SEQUENCING it was protecting is not. Stage every batch, review the complete queue
+        // against the plan, then execute once. Re-pointed at the steps that now carry it.
         assert.match(
             reset,
-            /3\. \*\*Queue batches in close sequence\*\*: Plan first, then queue all batches without interruption\. A typical batch: extract-distill select outputs → compress the batch's message range with preserve filter for items worth keeping → move to the next batch\. When every batch is queued, review the whole plan, then execute\./,
+            /3\. \*\*Stage all batches\*\*, then review the complete queue against your plan\./,
         )
+        assert.match(reset, /4\. \*\*Execute the queue once\.\*\*/)
         assert.doesNotMatch(reset, /single cache invalidation regardless of how many operations/)
     })
 

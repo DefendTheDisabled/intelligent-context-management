@@ -183,7 +183,11 @@ export const wrapManageableItems = (
     if (inManagementCycle) {
         header =
             phaseReason === "in-session-reset"
-                ? `Manageable outputs — in-session reset: all context eligible, hard floor suspended.`
+                ? // CP-036 §7.2 — byte-stable label. States only the tool-name and step lift:
+                  // at this baseline `allPromoted` has no user-message reach (that is CP-037's
+                  // content), so naming one would ship false. It also does not enumerate what
+                  // is NOT lifted, which is what lets CP-037 land without editing this line.
+                  `Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other eligibility rules unchanged.`
                 : `Manageable outputs — extract-distill or prune by ref; compress targets message ranges (by icm-id), not listed here.`
     } else {
         header = `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
@@ -1047,10 +1051,21 @@ export const insertManagementContext = (
     // Firing condition is isResetNoticeDue (shared with the status-injection event predicate
     // above, so the status line always accompanies this notice).
     if (isResetNoticeDue(state, config, enrolledPolicy.configuredMode, capabilities)) {
-        // A7/B3: E.12 content unchanged (per scope), rendered as a <system-reminder> directive.
+        // Rendered as a <system-reminder> directive (A7/B3). CP-036 §7.1 REPLACED the content —
+        // the note that once stood here saying it was "unchanged (per scope)" was true only of
+        // the injection-redesign CP that wrote it.
+        //
+        // What went, and why: the plateau attribution and the "multiple optimization cycles"
+        // claim were both false — false under the repaired evidence rule too, where ONE
+        // qualifying apply suffices (DD-4: evidence is a weak anti-first-action prerequisite,
+        // not a plateau signal). The batch instructions went because they are execution
+        // guidance and E.12 fires at the DECISION moment; they live in `reset.md`, which
+        // renders at entry. E.12 keeps only the sequencing beat — persist BEFORE entering —
+        // because pre-entry persistence faces no phase-closure clock, while during-phase
+        // persistence spends the within-turn sunset budget (§6.5, DD-20).
         contentParts.push(
             wrapDirective(
-                `IN-SESSION RESET AVAILABLE. Your context has undergone multiple optimization cycles and\nmay have reached the optimization-plateau — further management within normal parameters\nmay not reduce context sufficiently.\n\nYou may perform a full in-session reset by running the \`icm-cmd reset\` CLI command via Bash. Before initiating:\n- You MUST persist state-worthy context (SAMS entries, state files) — reset manages away\n  content that may be needed for state persistence\n- Review your context and plan what to preserve, extract-distill, compress, and prune\n- Plan management in batches for cognitive organization, execute in close sequence\n\nResetting is optional — your assessment decides whether to invoke it.`,
+                `IN-SESSION RESET AVAILABLE. Capacity-conditioned management has applied in this session, which makes \`icm-cmd reset\` (Bash CLI) available: one management phase for deep re-curation of your whole context — tool-name and step protection are lifted, and the per-cycle retention floor is suspended; every other management rule stays as configured. Availability is mechanical; it does not establish that reset is warranted. Weigh it against continuing ordinary management and against carrying the work to a fresh session. Entered under capacity pressure, reset persists until your management recovers capacity below the management threshold. If you proceed, persist state-worthy understanding first — then enter with \`icm-cmd reset\`; entry requires an empty management queue.`,
             ),
         )
         state.resetNoticeShown = true
@@ -1084,10 +1099,17 @@ export const insertManagementContext = (
                 }
                 const exitPct = getThresholdPct(state)
                 cancelUnappliedReset(state)
+                // CP-036 §7.4 — reset-specific cancellation wording. Until now this branch
+                // reused E.4b's generic no-tool close, which is true of an ordinary phase but
+                // silent about the thing the agent most needs to know: the reset it entered
+                // ended with nothing applied, and NOTHING WAS RECORDED. §14.1 forbids an
+                // unapplied close emitting completion wording; this states the opposite fact
+                // plainly rather than leaving the agent to infer it from silence. The E.4b
+                // string it used to share is deliberately left untouched at its own branch.
                 contentParts.push(
                     appendDiscardNotice(
                         wrapDirective(
-                            "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                            "WORK PHASE. The in-session reset closed without an applied management queue — no reset was recorded. Return your full attention to the work — respect phase boundaries.",
                         ),
                         discardedQueue,
                     ),

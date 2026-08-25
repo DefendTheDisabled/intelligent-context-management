@@ -321,15 +321,37 @@ describe("event-gated: status accompanies separate notices (c)", () => {
         assert.match(injected, /IN-SESSION RESET AVAILABLE/, "E.12 notice present")
         assert.match(
             injected,
-            /`icm-cmd reset` CLI command/,
+            /`icm-cmd reset`/,
             "E.12 teaches the canonical reset invocation",
+        )
+        // CP-036 §7.1/§7.6. The old regex pinned the surrounding phrasing ("CLI command"),
+        // which §7.1 rewrote; the INVOCATION is what the stated purpose is about, and it is
+        // unchanged. Pinning the contract instead of the prose: E.12 may not attribute a
+        // plateau or claim prior cycles — both were false even under the repaired evidence
+        // rule, where ONE qualifying apply suffices (DD-4).
+        assert.doesNotMatch(
+            injected,
+            /optimization-plateau|multiple optimization cycles/,
+            "E.12 must not attribute a plateau or claim prior optimization cycles",
         )
         // M-2 (Stage B audit-remediation): the E.12 directive no longer self-contradicts its
         // <system-reminder>/`ICM ·` vehicle label — the old "not a directive" sentence is gone.
+        // §7.1 retired the sentence this pinned ("Resetting is optional — your assessment
+        // decides whether to invoke it."), but not its job. The positive half re-points at the
+        // sentence that now carries it, and carries it harder: availability is a mechanical
+        // fact, not a recommendation (DD-4). The `not a directive` guard below is untouched —
+        // it is the half that actually protects M-2, and it still passes.
         assert.match(
             injected,
-            /Resetting is optional — your assessment decides whether to invoke it\./,
+            /Availability is mechanical; it does not establish that reset is warranted\./,
             "E.12 reset wording is directive-consistent",
+        )
+        // §7.6 — E.12 may not present reset as superior to a fresh orientation. The compare-
+        // alternatives beat belongs at the DECISION moment, which is this notice.
+        assert.match(
+            injected,
+            /carrying the work to a fresh session/,
+            "E.12 weighs reset against ordinary management and a fresh session",
         )
         assert.doesNotMatch(
             injected,
@@ -444,7 +466,16 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         insertManagementContext(state, makeConfig("event-gated"), logger, messages)
         const injected = collectInjectedText(messages)
 
-        assert.match(injected, /Management phase closed — no management this cycle/)
+        // CP-036 §7.4 — this branch pins the RESET cancellation, which now says so. It used to
+        // reuse E.4b's generic no-tool close, true of an ordinary phase but silent on the fact
+        // the agent most needs: the reset ended with nothing applied and nothing recorded.
+        // E.4b's own sites (the `reset: false` closes in this file) keep the generic string and
+        // are deliberately untouched — that they still pass is what shows the edit was scoped
+        // to the reset branch rather than to the shared literal.
+        assert.match(
+            injected,
+            /The in-session reset closed without an applied management queue — no reset was recorded/,
+        )
         assert.doesNotMatch(injected, /Management complete/)
         assert.equal(state.resetActive, false)
         assert.equal(state.resetCount, 0)
@@ -579,9 +610,13 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
                                 } else {
                                     assert.equal(state.resetCount, 0, "!A closes as cancellation")
                                     assert.equal(state.contextAwareness.managementCycleCount, 3)
+                                    // CP-036 §7.4 — every `reset && !applied` row in this matrix
+                                    // closes as a RESET cancellation and now says so. §14.1
+                                    // forbids an unapplied close emitting completion wording;
+                                    // the pair below asserts both halves.
                                     assert.match(
                                         injected,
-                                        /Management phase closed — no management this cycle/,
+                                        /The in-session reset closed without an applied management queue — no reset was recorded/,
                                     )
                                     assert.doesNotMatch(injected, /Management complete/)
                                 }

@@ -443,9 +443,24 @@ export interface SessionState {
     promotedCallIds: Set<string>
     /** Tracks how management phase was entered */
     phaseReason: PhaseReason
-    /** True during in-session reset — bypasses all protection checks */
+    /**
+     * True during in-session reset — lifts protected-TOOL-NAME checks for existing outputs,
+     * so items those rules protected become eligible. It means every PROMOTABLE occurrence is
+     * promoted, so each class enters its reach when its own CP makes that class promotable.
+     * Reset's other two lifts are `resetActive`'s (§5.2).
+     *
+     * This said "bypasses all protection checks" until CP-036. That was false (R-7) and is
+     * the exact overclaim §7.6 forbids: output-level file-path guards, system/SAMS/synthetic
+     * exclusions and managed-output removal marks are all untouched, and reset resurrects
+     * nothing.
+     */
     allPromoted: boolean
-    /** True during in-session reset — gates reset-specific behavior */
+    /**
+     * True during in-session reset — gates reset's other two lifts (§5.2): the per-cycle
+     * retention floor computes 0, and step protection is bypassed so recently produced
+     * outputs are eligible. Distinct from `allPromoted`, which carries the tool-name lift;
+     * reset sets both, but they are not interchangeable.
+     */
     resetActive: boolean
     /** Session-lifetime counter of resets (not agent-facing, survives compaction) */
     resetCount: number
