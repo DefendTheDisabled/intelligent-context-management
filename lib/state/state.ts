@@ -2,12 +2,13 @@ import type { SessionState, ToolParameterEntry, WithParts, ManageOrigin } from "
 import type { Logger } from "../logger"
 import {
     PERSISTED_VERSION,
+    RESET_SEMANTICS_VERSION,
     loadSessionState,
     markPersistPending,
     saveSessionState,
 } from "./persistence"
 import type { PersistedSessionState } from "./persistence"
-import { PersistedStateError } from "./migration"
+import { PersistedStateError, V4_CONVERSION_VERSION } from "./migration"
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
@@ -376,9 +377,15 @@ export async function restoreFromPersistence(
     // §16: a pre-v4 file must be CONVERTED, not merely read. The conversion needs the raw
     // messages (its output table reads each part's form and status), which this function
     // does not have, so it is armed here and run once at the first reconciliation. Until
-    // then no snapshot may claim v4 — see `snapshotPersistedSessionState`.
+    // then no snapshot may claim the converted version — see `snapshotPersistedSessionState`.
+    //
+    // CP-036 §8.1 — keyed on `V4_CONVERSION_VERSION`, NOT `PERSISTED_VERSION`. This flag means
+    // "this file still needs the v3→v4 conversion", which is a statement about ONE conversion,
+    // not about currency. Keyed on the current version instead, the v4→v5 bump would re-arm it
+    // for every already-converted v4 file and hand it to `migratePersistedStateToV4`, which
+    // would overwrite the exact compression journal with legacy skeletons.
     const persistedVersion = persisted.persistedVersion ?? 0
-    state.legacyPersistedMigrationPending = persistedVersion < PERSISTED_VERSION
+    state.legacyPersistedMigrationPending = persistedVersion < V4_CONVERSION_VERSION
 
     state.manage = {
         toolIds: new Set(persisted.manage.toolIds || []),
@@ -558,7 +565,14 @@ export async function restoreFromPersistence(
         state.accumulationAnchor = persisted.accumulationAnchor
         state.accumulationNeedsDerive = true
     }
-    if (persisted.capacityManagementOccurred != null) {
+    // CP-036 §8.1 — the two reset fields restore ONLY from a snapshot written at the repaired
+    // semantics version. A pre-repair value carries the old exit-time meaning (R-3/R-15): it
+    // could have been set by a capacity phase that managed NOTHING, so honouring it would let
+    // a broken record become repaired authority across a restart. Below that version both keep
+    // their `false` defaults, and nothing is inferred from `resetCount`, cycle counts, phase
+    // reason, or overlays.
+    const resetFieldsRestorable = persistedVersion >= RESET_SEMANTICS_VERSION
+    if (resetFieldsRestorable && persisted.capacityManagementOccurred != null) {
         state.capacityManagementOccurred = persisted.capacityManagementOccurred
     }
     // DD-3/B2: pair-persisted one-shot gates — restore each ONLY when its partner latch is
@@ -576,7 +590,16 @@ export async function restoreFromPersistence(
             state.initControlRecord = persisted.initControlRecord
         }
     }
-    if (persisted.capacityManagementOccurred != null && persisted.resetNoticeShown != null) {
+    // CP-036 R-16 — the ORPHANED LATCH. The old rule restored the latch whenever both keys were
+    // merely PRESENT, so `{evidence:false, latch:true}` survived a restart: a presentation
+    // record outliving the evidence it was shown for — and, before §5, an authority token with
+    // it. The latch now restores only when the RESTORED EVIDENCE IS TRUE, and otherwise
+    // normalizes to false. Presence is not the test; value is.
+    if (
+        resetFieldsRestorable &&
+        state.capacityManagementOccurred &&
+        persisted.resetNoticeShown != null
+    ) {
         state.resetNoticeShown = persisted.resetNoticeShown
     }
 

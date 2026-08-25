@@ -40,6 +40,31 @@ import { isMessageCompacted } from "../shared-utils"
  */
 
 /**
+ * CP-036 §8.1 — the version at which the v3→v4 CONVERSION applies, pinned separately from
+ * `PERSISTED_VERSION`.
+ *
+ * WHY THIS CONSTANT EXISTS. "Which conversion does this file still need?" and "is this file
+ * current?" are different questions. CP-038 answered both with `< PERSISTED_VERSION`, which was
+ * correct only while the two coincided at v4. They stop coinciding the moment anything bumps
+ * the version, and both failures are silent:
+ *
+ *   - `restoreFromPersistence` arms `legacyPersistedMigrationPending` from that comparison, and
+ *     ONLY `migratePersistedStateToV4` clears it. Keyed on the current version, a v5 build
+ *     would hand every already-converted **v4** sidecar to the v3→v4 conversion, which
+ *     overwrites `compressJournal` with `legacyRecordsFromV3` skeletons and rebuilds
+ *     `manage.revisions` from the legacy form table — destroying every exact-compress record
+ *     and the exact undo resting on it. Exactly the trap this module's own header names:
+ *     "A half-landed migration is worse than none."
+ *   - `validatePersistedV4` returns early below the current version, so at v5 a v4 file — the
+ *     normal case — would skip journal shape, integrity-fingerprint and topology validation.
+ *
+ * Homed HERE rather than in `persistence.ts` because that module imports this one for the
+ * loader's fail-closed; the reverse import would close a cycle. Adds no apparatus, and every
+ * later bump in the chain inherits the separation instead of rediscovering it.
+ */
+export const V4_CONVERSION_VERSION = 4
+
+/**
  * §4.12's fail-closed: a malformed or future v4 sidecar. Raised BEFORE any state is
  * mutated, so the caller can refuse rather than continue from a half-restored session.
  *
@@ -236,7 +261,11 @@ export function validatePersistedV4(
             filePath,
         )
     }
-    if (typeof version !== "number" || version < currentVersion) return
+    // CP-036 §8.1 — validate every file that has REACHED the v4 shape, not merely the file that
+    // matches the current version. Under CP-038 those were the same set; from v5 onward a v4
+    // file is the ordinary case, and returning here would load its journal unvalidated —
+    // silently forfeiting the shape, integrity-fingerprint and topology checks below.
+    if (typeof version !== "number" || version < V4_CONVERSION_VERSION) return
 
     try {
         let journal: CompressJournal = []

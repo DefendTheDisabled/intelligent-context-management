@@ -11,6 +11,7 @@ const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
 let createSessionState: any
 let loadSessionState: any
 let savePersistedSessionState: any
+let PERSISTED_VERSION: number
 let snapshotSourceState: any
 let remapForkedState: any
 let verifyRemappedState: any
@@ -43,7 +44,9 @@ const noopLogger: any = {
 before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
     ;({ createSessionState } = await import("../lib/state/state.js"))
-    ;({ loadSessionState, savePersistedSessionState } = await import("../lib/state/persistence.js"))
+    ;({ loadSessionState, savePersistedSessionState, PERSISTED_VERSION } = await import(
+        "../lib/state/persistence.js"
+    ))
     ;({ snapshotSourceState, remapForkedState, verifyRemappedState, createSessionForkedHandler } =
         await import("../lib/fork.js"))
     ;({ sealLegacyRecord } = await import("../lib/state/compress-journal.js"))
@@ -518,7 +521,10 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         // The regression this pins: the target stamped PERSISTED_VERSION while carrying NONE
         // of these, and §4.12 reads that as authoritatively empty and never remigrates — so
         // every block and the whole omit floor were lost silently and permanently.
-        assert.equal(remapped.persistedVersion, 4)
+        // Bound to the constant, not a literal: what this test pins is that the target carries
+        // the journal/floor/high-water alongside whatever version it stamps. A hardcoded number
+        // made it restate an increment it does not own, and go stale on every bump.
+        assert.equal(remapped.persistedVersion, PERSISTED_VERSION)
         assert.equal(remapped.compressJournal.length, 1, "forked journal must not be empty")
         assert.deepEqual(remapped.legacyCompressedMessageIds, ["msg-target-1"])
         assert.equal(typeof remapped.nextCompressBlockId, "number")

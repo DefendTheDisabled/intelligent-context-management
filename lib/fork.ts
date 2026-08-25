@@ -290,8 +290,16 @@ export function remapForkedState(
             : undefined,
         isSubAgent: false,
         checkpointEpoch: source.checkpointEpoch,
+        // CP-036 §8.3 / R-11 — `resetCount` copies as a MIXED, NON-AUTHORIZING diagnostic
+        // only. It must never be presented as applied-reset history: pre-CP-042 values can
+        // include unapplied and passive exits, and the current seam can count applied-empty
+        // exits made before CP-036's capacity qualification existed.
         resetCount: source.resetCount,
-        capacityManagementOccurred: source.capacityManagementOccurred,
+        // Evidence does NOT cross a fork. It attests that capacity-conditioned management
+        // applied in THIS session; a fork target has applied none, so inheriting it would let
+        // a brand-new session enter reset as its first management act — the exact thing the
+        // prerequisite exists to prevent (DD-4).
+        capacityManagementOccurred: false,
         // The latch travels WITH its repair record, or not at all — they are one fact in two
         // fields, and separating them is what made this a defect rather than a disposition.
         // `initManagementUsedThisEpoch=true` IS the effect of the `init-management` command;
@@ -315,7 +323,10 @@ export function remapForkedState(
         // fork point did not happen in this timeline, and a record that outlives its
         // invoker is precisely what QF-4 treats as evidence of cleanup.
         ...(initControlRecord ? { initControlRecord } : {}),
-        resetNoticeShown: source.resetNoticeShown,
+        // CP-036 §8.3 / R-11 — notice history does not cross a fork either. The target has
+        // shown no notice, and with evidence forced false above, a copied latch would be
+        // orphaned on arrival (the R-16 shape, created by the fork itself).
+        resetNoticeShown: false,
         persistedVersion: PERSISTED_VERSION,
         lastUpdated: new Date().toISOString(),
     }

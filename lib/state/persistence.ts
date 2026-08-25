@@ -21,7 +21,7 @@ import type {
 } from "./types"
 import type { Logger } from "../logger"
 import { assignLegacyBlockIds } from "./compress-journal"
-import { PersistedStateError, validatePersistedV4 } from "./migration"
+import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
 
 /**
  * Manage state as stored on disk (arrays for JSON compatibility).
@@ -170,7 +170,17 @@ export interface PersistedSessionState {
  *  authoritative even when empty, so a v0–v3 file must be CONVERTED (§16) — never merely
  *  stamped. `snapshotPersistedSessionState` refuses to write this number while a
  *  conversion is still pending. */
-export const PERSISTED_VERSION = 4
+export const PERSISTED_VERSION = 5
+
+/**
+ * CP-036 §8.1 — the version at which reset's REPAIRED field semantics begin.
+ *
+ * Below this, `capacityManagementOccurred` and `resetNoticeShown` carry the pre-repair
+ * exit-time meaning (R-3/R-15) and must never become repaired authority: they initialize
+ * false rather than restoring. `V4_CONVERSION_VERSION` (in `migration.ts`) is the separate,
+ * independent question of which structural conversion a file still needs.
+ */
+export const RESET_SEMANTICS_VERSION = 5
 
 const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
@@ -349,7 +359,14 @@ export function snapshotPersistedSessionState(
         // current schema (legacy keys dropped, overflow metadata normalized) — EXCEPT while
         // the §16 conversion is pending, when the file keeps its pre-v4 stamp so the next
         // start converts it instead of reading unconverted emptiness as authority.
-        persistedVersion: migrationPending ? PERSISTED_VERSION - 1 : PERSISTED_VERSION,
+        // CP-036 §8.1 — the pending-conversion stamp is pinned to the CONVERSION version, not
+        // to "one below current". It formerly read `PERSISTED_VERSION - 1`, which was correct
+        // only while current was 4. At 5 that expression yields 4 — a file still awaiting the
+        // v3→v4 conversion would claim to have COMPLETED it, and the next load would read its
+        // empty journal and empty floor as authoritative. That is the exact trap §16 names:
+        // "never merely stamped". Anchored here, the claim stays truthful across every future
+        // bump. (Caught by `state-persistence.test.ts`'s forward-migration fixture.)
+        persistedVersion: migrationPending ? V4_CONVERSION_VERSION - 1 : PERSISTED_VERSION,
         lastUpdated: new Date().toISOString(),
     }
 }

@@ -22,6 +22,8 @@ let migratePersistedStateToV4: any
 let migrateOutputRevisions: any
 let PersistedStateError: any
 let PERSISTED_VERSION: number
+let V4_CONVERSION_VERSION: number
+let validatePersistedV4: any
 
 const noopLogger: any = {
     info() {},
@@ -40,9 +42,13 @@ before(async () => {
         "../lib/state/persistence.js"
     ))
     ;({ restoreFromPersistence, createSessionState } = await import("../lib/state/state.js"))
-    ;({ migratePersistedStateToV4, migrateOutputRevisions, PersistedStateError } = await import(
-        "../lib/state/migration.js"
-    ))
+    ;({
+        migratePersistedStateToV4,
+        migrateOutputRevisions,
+        PersistedStateError,
+        V4_CONVERSION_VERSION,
+        validatePersistedV4,
+    } = await import("../lib/state/migration.js"))
 })
 
 after(async () => {
@@ -93,7 +99,15 @@ describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
         assert.equal(state.legacyPersistedMigrationPending, true, "conversion is armed")
 
         const snap = snapshotPersistedSessionState(state)
-        assert.equal(snap.persistedVersion, PERSISTED_VERSION - 1, "must not claim v4 yet")
+        // CP-036 §8.1 — the pending stamp is anchored to the CONVERSION version, not to "one
+        // below current". `PERSISTED_VERSION - 1` was correct only while current was 4; at 5 it
+        // yields 4, which would have a still-unconverted file claim the v4 conversion had
+        // COMPLETED. This assertion is what caught that, so it is expressed the corrected way.
+        assert.equal(
+            snap.persistedVersion,
+            V4_CONVERSION_VERSION - 1,
+            "must not claim the v4 conversion yet",
+        )
         assert.equal(snap.compressJournal, undefined)
         assert.equal(snap.legacyCompressedMessageIds, undefined)
         assert.equal(snap.nextCompressBlockId, undefined)
@@ -111,7 +125,14 @@ describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
 
         const snap = snapshotPersistedSessionState(state)
         assert.equal(snap.persistedVersion, PERSISTED_VERSION)
-        assert.equal(snap.persistedVersion, 4, "this CP's increment, pinned where it is the subject")
+        // The ABSOLUTE number belongs to whichever CP last bumped it (CP-038 took it to 4,
+        // CP-036 to 5), so pinning a literal here made this test restate someone else's
+        // increment. What this test is actually the subject of is that the v3->v4 CONVERSION is
+        // reflected in the stamp — which is true at 4 and at every version above it.
+        assert.ok(
+            snap.persistedVersion >= V4_CONVERSION_VERSION,
+            "the completed conversion must be reflected in the stamp",
+        )
         assert.equal(snap.compressJournal?.length, 1)
         assert.deepEqual(snap.legacyCompressedMessageIds, ["m-gone-1"])
         assert.equal(snap.nextCompressBlockId, 2)
@@ -442,5 +463,178 @@ describe("CP-038 §16 — form-aware output migration", () => {
         ]
         // §16: withheld output keeps its own separate active appearance.
         assert.deepEqual(migrateOutputRevisions(state, messages), {})
+    })
+})
+
+// ================================================================
+// CP-036 §8.1 — the version-predicate separation.
+//
+// "Which conversion does this file still need?" and "is this file current?" are
+// different questions. CP-038 answered both with `< PERSISTED_VERSION`, which was
+// correct only while they coincided at v4. CP-036's bump to v5 separates them.
+// These are the three seams that separation has to hold at.
+// ================================================================
+describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from currency", () => {
+    it("CONTROL: the two constants are actually distinct", () => {
+        // If these ever coincide again, every seam below passes vacuously.
+        assert.equal(V4_CONVERSION_VERSION, 4)
+        assert.ok(
+            PERSISTED_VERSION > V4_CONVERSION_VERSION,
+            "coincident constants would make the seams below prove nothing",
+        )
+    })
+
+    // --- SEAM 1: the arm site -------------------------------------------------
+    it("SEAM 1: a v4 sidecar under the v5 build does NOT arm the v3->v4 conversion", async () => {
+        const state = await restored("seam1-v4", {
+            persistedVersion: V4_CONVERSION_VERSION,
+            manage: { toolIds: [], messageIds: ["m-raw-1"] },
+            legacyCompressedMessageIds: ["m-floor-authoritative"],
+        })
+        assert.equal(
+            state.legacyPersistedMigrationPending,
+            false,
+            "an already-converted file must not be re-converted by a later bump",
+        )
+    })
+
+    it("SEAM 1 POSITIVE CONTROL: a genuinely pre-v4 sidecar still arms it", async () => {
+        const state = await restored("seam1-v3", {
+            persistedVersion: V4_CONVERSION_VERSION - 1,
+            manage: { toolIds: [], messageIds: ["m-raw-1"] },
+        })
+        assert.equal(state.legacyPersistedMigrationPending, true)
+    })
+
+    // --- THE DATA-DESTRUCTION GUARD -------------------------------------------
+    it("a v4 file's floor, revisions and high-water survive the v5 build intact", async () => {
+        // THE DISCRIMINATOR: `legacyCompressedMessageIds` deliberately does NOT match what the
+        // conversion would rebuild from `manage.messageIds`. Had the conversion run, the floor
+        // would read ["m-raw-1"]. Its authoritative value surviving is the proof it did not.
+        const state = await restored("guard-v4", {
+            persistedVersion: V4_CONVERSION_VERSION,
+            manage: {
+                toolIds: [],
+                messageIds: ["m-raw-1"],
+                revisions: {
+                    "call-x": [
+                        {
+                            representation: { kind: "prune" },
+                            commit: { kind: "legacy-message", messageId: "m1" },
+                        },
+                    ],
+                },
+            },
+            legacyCompressedMessageIds: ["m-floor-authoritative"],
+            nextCompressBlockId: 7,
+        })
+
+        assert.deepEqual(
+            state.legacyCompressedMessageIds,
+            ["m-floor-authoritative"],
+            "the omit floor must not be rebuilt from manage.messageIds",
+        )
+        assert.deepEqual(Object.keys(state.manage.revisions), ["call-x"], "revisions preserved")
+        assert.equal(state.nextCompressBlockId, 7, "block high-water preserved")
+    })
+
+    it("POSITIVE CONTROL: the same shape at v3 DOES convert, rebuilding the floor", async () => {
+        // Same instrument, opposite required result. This is what makes the assertion above a
+        // fact about the version predicate rather than about the fixture.
+        const state = await restored("guard-v3", {
+            persistedVersion: V4_CONVERSION_VERSION - 1,
+            manage: { toolIds: [], messageIds: ["m-raw-1"] },
+            legacyCompressedMessageIds: ["m-floor-authoritative"],
+        })
+        assert.equal(state.legacyPersistedMigrationPending, true)
+
+        migratePersistedStateToV4(state, [], noopLogger)
+
+        assert.deepEqual(
+            state.legacyCompressedMessageIds,
+            ["m-raw-1"],
+            "conversion rebuilds the floor - the exact overwrite the guard prevents at v4",
+        )
+        assert.equal(state.legacyPersistedMigrationPending, false)
+    })
+
+    // --- SEAM 2: the validator gate -------------------------------------------
+    it("SEAM 2: a MALFORMED v4 file is still validated under the v5 build", () => {
+        assert.throws(
+            () =>
+                validatePersistedV4(
+                    { persistedVersion: V4_CONVERSION_VERSION, compressJournal: "not-an-array" },
+                    PERSISTED_VERSION,
+                    "s",
+                    "/tmp/s.json",
+                ),
+            (e: any) => e instanceof PersistedStateError,
+            "a v4 file must not skip validation merely because the build is newer",
+        )
+    })
+
+    it("SEAM 2 POSITIVE CONTROL: below the conversion version the validator returns early", () => {
+        assert.doesNotThrow(() =>
+            validatePersistedV4(
+                { persistedVersion: V4_CONVERSION_VERSION - 1, compressJournal: "not-an-array" },
+                PERSISTED_VERSION,
+                "s",
+                "/tmp/s.json",
+            ),
+        )
+    })
+
+    it("SEAM 2: a FUTURE version still fails closed", () => {
+        assert.throws(
+            () =>
+                validatePersistedV4(
+                    { persistedVersion: PERSISTED_VERSION + 1 },
+                    PERSISTED_VERSION,
+                    "s",
+                    "/tmp/s.json",
+                ),
+            (e: any) => e instanceof PersistedStateError,
+        )
+    })
+
+    // --- SEAM 3: CP-036's own reset-field rule --------------------------------
+    it("SEAM 3: reset fields restore from a repaired-version snapshot", async () => {
+        const state = await restored("seam3-v5", {
+            persistedVersion: PERSISTED_VERSION,
+            capacityManagementOccurred: true,
+            resetNoticeShown: true,
+        })
+        assert.equal(state.capacityManagementOccurred, true)
+        assert.equal(state.resetNoticeShown, true)
+    })
+
+    it("SEAM 3: below the repaired version they initialize false, never inferred", async () => {
+        const state = await restored("seam3-v4", {
+            persistedVersion: V4_CONVERSION_VERSION,
+            capacityManagementOccurred: true,
+            resetNoticeShown: true,
+            resetCount: 3,
+        })
+        assert.equal(
+            state.capacityManagementOccurred,
+            false,
+            "pre-repair evidence carried the exit-time meaning and must not become authority",
+        )
+        assert.equal(state.resetNoticeShown, false)
+        assert.equal(state.resetCount, 3, "resetCount still restores, as a mixed diagnostic")
+    })
+
+    it("SEAM 3 / R-16: an orphaned latch normalizes to false", async () => {
+        const state = await restored("seam3-orphan", {
+            persistedVersion: PERSISTED_VERSION,
+            capacityManagementOccurred: false,
+            resetNoticeShown: true,
+        })
+        assert.equal(state.capacityManagementOccurred, false)
+        assert.equal(
+            state.resetNoticeShown,
+            false,
+            "the latch must not outlive its evidence - presence is not the test, value is",
+        )
     })
 })

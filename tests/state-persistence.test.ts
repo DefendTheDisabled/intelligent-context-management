@@ -730,7 +730,17 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         assert.equal(r.contextAwareness.activated, true)
         assert.equal(r.checkpointEpoch, 5)
         assert.equal(r.resetCount, 1)
-        assert.equal(r.capacityManagementOccurred, true)
+        // CP-036 §8.1 — a pre-repair value is DELIBERATELY NOT restored. This v0 file carries
+        // `capacityManagementOccurred: true`, but under the old semantics that flag was set at
+        // phase EXIT and could be set by a capacity phase that managed nothing (R-3/R-15).
+        // Honouring it would let a broken record become repaired authority across a restart, so
+        // the field initializes false below the repaired-semantics version. `resetCount` above
+        // still restores, as a mixed non-authorizing diagnostic.
+        assert.equal(
+            r.capacityManagementOccurred,
+            false,
+            "pre-repair evidence must not become repaired authority",
+        )
         assert.equal(r.manage.toolIds.has("t1"), true)
         // Legacy keys ignored:
         assert.equal(r.accumulationAnchor, undefined, "no anchor in v0 → undefined")
