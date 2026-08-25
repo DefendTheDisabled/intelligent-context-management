@@ -520,15 +520,53 @@ export async function loadSessionState(
             state.compressSummaries = []
         }
 
-        // Backward-compat: auto-assign blockIds to legacy summaries
-        let nextBlockId = 1
+        // Backward-compat: assign block IDs to legacy summaries — EX-3, TWO PASSES
+        // (reserve every explicit ID, then fill the gaps), never a running maximum.
+        //
+        // The running maximum this replaces MANUFACTURED collisions. For
+        // `[{no blockId}, {blockId: 1}]` it assigned `1` to the first record, advanced to
+        // `2`, then left the second record — already `1` — alone: two records holding `b1`.
+        // Nothing downstream caught it. Load validation checks only that `anchorMessageId`
+        // and `summary` are strings, `buildSearchContext` keys summaries in a
+        // `Map<number, CompressSummary>` so one silently overwrote the other, and
+        // `upsertCompressedSummary` filters by ID so consuming one `b1` dropped both.
+        //
+        // It stops being merely silent under CP-038: CJ-4.4 fails closed on a duplicate
+        // active block ID, so a colliding restore would abort the session at load rather
+        // than degrade quietly — turning a latent v3 data defect into a hard startup
+        // failure on exactly the legacy sessions this path exists to carry forward.
+        const isUsableBlockId = (value: unknown): value is number =>
+            typeof value === "number" && Number.isInteger(value) && value > 0
+
+        const reservedBlockIds = new Set<number>()
+        const duplicateBlockIds = new Set<number>()
         for (const summary of state.compressSummaries) {
-            if (typeof (summary as any).blockId !== "number") {
-                ;(summary as any).blockId = nextBlockId
+            const blockId = (summary as any).blockId
+            if (!isUsableBlockId(blockId)) continue
+            if (reservedBlockIds.has(blockId)) {
+                duplicateBlockIds.add(blockId)
             }
-            if ((summary as any).blockId >= nextBlockId) {
-                nextBlockId = (summary as any).blockId + 1
-            }
+            reservedBlockIds.add(blockId)
+        }
+
+        let nextFreeBlockId = 1
+        for (const summary of state.compressSummaries) {
+            if (isUsableBlockId((summary as any).blockId)) continue
+            while (reservedBlockIds.has(nextFreeBlockId)) nextFreeBlockId++
+            ;(summary as any).blockId = nextFreeBlockId
+            reservedBlockIds.add(nextFreeBlockId)
+        }
+
+        // Explicit duplicates already on disk are a DIFFERENT defect from the one above and
+        // are deliberately not repaired here: renumbering a record whose ID other persisted
+        // state may reference would trade a visible collision for a silent mis-binding. They
+        // are surfaced instead, so the condition is diagnosable rather than inferred from a
+        // later fail-closed abort.
+        if (duplicateBlockIds.size > 0) {
+            logger.warn("Restored compressSummaries carry duplicate block IDs", {
+                sessionId: sessionId,
+                duplicateBlockIds: [...duplicateBlockIds],
+            })
         }
 
         logger.info("Loaded session state from disk", {
