@@ -7,12 +7,15 @@ import {
     snapshotPersistedSessionState,
 } from "./state/persistence"
 import { sealLegacyRecord } from "./state/compress-journal"
-import { computeForkMappingFingerprint } from "./state/fingerprints"
+import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./state/fingerprints"
 import type {
+    AuthoredMutationKey,
+    CommitBoundary,
     CompressJournal,
     ForkLineageHop,
     LegacyCompressRecord,
     SessionState,
+    ToolRevision,
     ToolRevisionJournal,
     WithParts,
 } from "./state/types"
@@ -27,8 +30,19 @@ export interface SessionForkInfo {
 }
 
 export interface ForkVerificationResult {
+    /**
+     * The remap itself is unsound — a duplicate ID, a source ID that survived translation, a
+     * callID absent from the target. Nothing may be written: the defect is in the evidence,
+     * not in what the fork can carry.
+     */
     hard: string[]
     soft: string[]
+    /**
+     * §4.11's unbuilt half. The remap is sound; the source simply holds compression history
+     * this fork cannot express in the target. Distinct from `hard` because the response is
+     * different: carry everything else and leave compression behind, loudly.
+     */
+    compressionCarry: string[]
 }
 
 export function createSessionForkedHandler(
@@ -59,11 +73,24 @@ export function createSessionForkedHandler(
         const remapped = remapForkedState(source, input, targetMessages)
         const verification = verifyRemappedState(remapped, input, targetMessages, source)
         if (verification.hard.length > 0) {
-            slog.warn("Skipping ICM fork migration; remapped state failed verification", {
-                sourceSessionID: input.sourceSessionID,
-                targetSessionID: input.targetSessionID,
-                errors: verification.hard,
-            })
+            // Still a total refusal, and still correct: a `hard` failure says the REMAP is
+            // unsound, so there is no subset that is safe to keep. What changes is that it can
+            // no longer pass for a fresh session — the target's absent sidecar now has a stated
+            // cause on a surface a user actually sees.
+            await announceForkOutcome(
+                client,
+                slog,
+                "error",
+                "ICM: forked session did not inherit context management",
+                "ICM did not migrate context-management state into this forked session: " +
+                    `${verification.hard.join("; ")}. This session starts with no ICM state. ` +
+                    "The original session's state is untouched.",
+                {
+                    sourceSessionID: input.sourceSessionID,
+                    targetSessionID: input.targetSessionID,
+                    errors: verification.hard,
+                },
+            )
             return
         }
         if (verification.soft.length > 0) {
@@ -74,7 +101,28 @@ export function createSessionForkedHandler(
             })
         }
 
-        const ok = await savePersistedSessionState(input.targetSessionID, remapped, slog, {
+        const compressionCarried = verification.compressionCarry.length === 0
+        const toWrite = compressionCarried ? remapped : withoutCompressionHistory(remapped)
+        if (!compressionCarried) {
+            await announceForkOutcome(
+                client,
+                slog,
+                "warning",
+                "ICM: forked session did not inherit compression history",
+                "ICM migrated this forked session's context-management state but could not carry " +
+                    `its compression history: ${verification.compressionCarry.join("; ")}. ` +
+                    "Conversation that was compressed in the original session appears here in full, " +
+                    "so this session may be substantially larger than the one it was forked from. " +
+                    "Output revisions, withholding metadata and statistics were carried.",
+                {
+                    sourceSessionID: input.sourceSessionID,
+                    targetSessionID: input.targetSessionID,
+                    reasons: verification.compressionCarry,
+                },
+            )
+        }
+
+        const ok = await savePersistedSessionState(input.targetSessionID, toWrite, slog, {
             backupExisting: true,
         })
         if (!ok) return
@@ -83,7 +131,33 @@ export function createSessionForkedHandler(
             targetSessionID: input.targetSessionID,
             messageCount: Object.keys(input.messageIDMap).length,
             copiedCallCount: input.copiedCallIDs.length,
+            compressionCarried,
+            revisionCallCount: Object.keys(toWrite.manage.revisions ?? {}).length,
         })
+    }
+}
+
+/**
+ * F-2. A fork outcome the user will feel must be visible on a surface the user actually reads.
+ * The structured log stays authoritative if TUI delivery is unavailable — the same contract
+ * `createDisabledAgentCompactionDiagnostic` uses, and the reason the toast is best-effort while
+ * the log is not.
+ */
+async function announceForkOutcome(
+    client: any,
+    logger: Logger,
+    variant: "error" | "warning",
+    title: string,
+    message: string,
+    detail: Record<string, unknown>,
+): Promise<void> {
+    if (variant === "error") logger.error(message, detail)
+    else logger.warn(message, detail)
+    if (typeof client?.tui?.showToast !== "function") return
+    try {
+        await client.tui.showToast({ body: { title, message, variant, duration: 12000 } })
+    } catch {
+        // Best-effort by design; the structured log above already carries the whole outcome.
     }
 }
 
@@ -103,9 +177,9 @@ export function remapForkedState(
     targetMessages: WithParts[],
 ): PersistedSessionState {
     const copiedCallIDs = new Set(input.copiedCallIDs)
-    const targetCreatedAt = new Map(targetMessages.map((msg) => [msg.info.id, msg.info.time?.created]))
+    const target = buildForkTargetIndex(targetMessages)
     const postManagementBaseline = source.contextAwareness?.postManagementBaseline?.active
-        ? remapPostManagementBaseline(source.contextAwareness.postManagementBaseline, input, targetCreatedAt)
+        ? remapPostManagementBaseline(source.contextAwareness.postManagementBaseline, input, target.createdById)
         : undefined
 
     const compressSummaries = (source.compressSummaries ?? [])
@@ -131,7 +205,7 @@ export function remapForkedState(
             messageIds: uniqueMap(source.manage.messageIds ?? [], input.messageIDMap),
             origins: remapOrigins(source.manage.origins ?? {}, input, copiedCallIDs),
             ...(source.manage.revisions
-                ? { revisions: filterRevisionsByCallIDs(source.manage.revisions, copiedCallIDs) }
+                ? { revisions: remapForkedRevisions(source.manage.revisions, input, target, copiedCallIDs) }
                 : {}),
         },
         compressSummaries,
@@ -187,30 +261,41 @@ export function verifyRemappedState(
 ): ForkVerificationResult {
     const hard: string[] = []
     const soft: string[] = []
+    const compressionCarry: string[] = []
 
     // v4 fork completeness (§4.11). A dropped record must never reach disk under a v4 stamp:
     // §4.12 reads an empty journal + empty floor as authoritative and never remigrates, so
-    // the loss would be silent AND permanent. Failing the whole fork closed leaves the target
-    // with no sidecar, which is recoverable; a half-forked v4 file is not.
+    // the loss would be silent AND permanent.
+    //
+    // These four are `compressionCarry`, not `hard`, and the distinction is the whole of F-2's
+    // remedy. Each says the same thing: the remap is SOUND, and the source simply holds
+    // compression history this fork cannot express. The old all-or-nothing response threw away
+    // `manage.toolIds`, revisions, `extractDistillReplacements`, overflow metadata, stats and
+    // the baseline as collateral — none of which has anything to do with compression, and all
+    // of which the target could have carried. The compression outcome is IDENTICAL either way
+    // (an absent sidecar and a compression-free one both render the full uncompressed history),
+    // so refusing everything bought nothing and cost the rest. What the old rationale was
+    // actually protecting against — a HALF-forked journal read as authoritative — is preserved
+    // by carrying no compression state at all rather than some of it.
     const sourceJournal = source.compressJournal ?? []
     const exactCount = sourceJournal.filter((record) => record.kind === "exact-compress").length
     if (exactCount > 0) {
-        hard.push(
+        compressionCarry.push(
             `source carries ${exactCount} exact-compress record(s); forking an exact topology ` +
-                `is the unbuilt half of §4.11, so no v4 target is written`,
+                `is the unbuilt half of §4.11, so no compression history is carried`,
         )
     }
     const forkableLegacy = sourceJournal.filter(
         (record) => record.kind === "legacy-compress" && Boolean(input.messageIDMap[record.anchorMessageId]),
     ).length
     if (forkableLegacy > 0 && !input.forkPoint) {
-        hard.push(
+        compressionCarry.push(
             `source carries ${forkableLegacy} forkable legacy record(s) but the fork boundary is ` +
                 `absent, so no lineage hop can be authenticated (§4.11 missing map evidence)`,
         )
     }
     if ((state.compressJournal ?? []).length !== forkableLegacy) {
-        hard.push(
+        compressionCarry.push(
             `forked journal holds ${(state.compressJournal ?? []).length} record(s) where ` +
                 `${forkableLegacy} were forkable; refusing to write an incomplete v4 journal`,
         )
@@ -219,7 +304,7 @@ export function verifyRemappedState(
     // resurrects a message the source had compressed away.
     const forkableFloor = uniqueMap(source.legacyCompressedMessageIds ?? [], input.messageIDMap)
     if ((state.legacyCompressedMessageIds ?? []).length !== forkableFloor.length) {
-        hard.push("forked legacy compression floor does not match the remappable source floor")
+        compressionCarry.push("forked legacy compression floor does not match the remappable source floor")
     }
     if (state.persistedVersion === PERSISTED_VERSION && state.nextCompressBlockId === undefined) {
         hard.push("v4 target is missing nextCompressBlockId; forking must copy the source high-water")
@@ -262,6 +347,21 @@ export function verifyRemappedState(
         }
     }
 
+    // F-1's discriminating check. A revision embeds host identities in `commit` and
+    // `authoredKey`, so a carried-but-un-remapped journal is exactly a set of SOURCE message
+    // IDs sitting in a target sidecar — which is what `checkMessageIDs` already exists to
+    // catch everywhere else. Without this the defect is invisible to verification, and the
+    // suite could only have caught it with a fixture shaped like a real `ToolRevision[]`.
+    const revisionMessageIds: string[] = []
+    for (const entries of Object.values(state.manage.revisions ?? {})) {
+        for (const revision of entries) {
+            const commitMessageId = messageIdOfCommit(revision.commit)
+            if (commitMessageId) revisionMessageIds.push(commitMessageId)
+            if (revision.authoredKey) revisionMessageIds.push(revision.authoredKey.messageId)
+        }
+    }
+    checkMessageIDs("manage.revisions", revisionMessageIds, targetMessageIDs, sourceMessageIDs, hard)
+
     checkCallIDs("manage.toolIds", state.manage.toolIds, copiedCallIDs, targetCallIDs, hard)
     checkCallIDs("manage.origins", Object.keys(state.manage.origins ?? {}), copiedCallIDs, targetCallIDs, hard)
     checkCallIDs(
@@ -291,7 +391,36 @@ export function verifyRemappedState(
         }
     }
 
-    return { hard, soft: unique(soft) }
+    return { hard, soft: unique(soft), compressionCarry }
+}
+
+/** The host message a commit is anchored to, or null for the unanchored legacy variant. */
+function messageIdOfCommit(commit: CommitBoundary): string | null {
+    return commit.kind === "legacy-unanchored" ? null : commit.messageId
+}
+
+/**
+ * F-2's reduced carry. Everything that is not compression history survives; compression is
+ * dropped WHOLE.
+ *
+ * Whole is the load-bearing word. Carrying the remappable legacy records while the
+ * unremappable exact ones vanish would leave the target a PARTIAL topology — consumed-block
+ * edges pointing at producers that no longer exist — which is the half-forked v4 file the
+ * original all-or-nothing rule was written to prevent. Dropping the set entirely leaves the
+ * target honestly compression-free, which is what it will render either way, and §4.12 reading
+ * that as authoritatively empty is then TRUE rather than a silent lie.
+ *
+ * `nextCompressBlockId` is deliberately retained: CJ-2's high-water may only ever rise across a
+ * lineage, and a target that starts above every ID its source issued can never collide with one
+ * if that source's history is ever consulted.
+ */
+function withoutCompressionHistory(state: PersistedSessionState): PersistedSessionState {
+    return {
+        ...state,
+        compressSummaries: [],
+        compressJournal: [],
+        legacyCompressedMessageIds: [],
+    }
 }
 
 async function loadTargetMessages(client: any, sessionID: string, logger: Logger): Promise<WithParts[] | null> {
@@ -363,10 +492,202 @@ function forkedCompressJournal(
     return forked
 }
 
-function filterRevisionsByCallIDs(revisions: ToolRevisionJournal, keep: Set<string>): ToolRevisionJournal {
-    return Object.fromEntries(
-        Object.entries(revisions).filter((entry) => keep.has(entry[0])),
-    ) as ToolRevisionJournal
+/**
+ * The target raw prefix, indexed once. Every remap below resolves against THIS rather than
+ * against the ID maps alone, because §2.14's ordinal/index evidence and CB-4's part-sequence
+ * fingerprint are positions in the target's own history — ML-8's "recomputes target
+ * `messageOrdinal`/`partIndex` evidence from the target raw prefix". The maps translate
+ * addresses; the target decides what those addresses now mean.
+ */
+interface ForkTargetIndex {
+    ordinalById: Map<string, number>
+    createdById: Map<string, number | undefined>
+    partsById: Map<string, readonly any[]>
+}
+
+function buildForkTargetIndex(targetMessages: WithParts[]): ForkTargetIndex {
+    const ordinalById = new Map<string, number>()
+    const createdById = new Map<string, number | undefined>()
+    const partsById = new Map<string, readonly any[]>()
+    for (let ordinal = 0; ordinal < targetMessages.length; ordinal++) {
+        const msg = targetMessages[ordinal]
+        const id = msg?.info?.id
+        if (typeof id !== "string" || !id) continue
+        ordinalById.set(id, ordinal)
+        createdById.set(id, msg.info.time?.created)
+        partsById.set(id, Array.isArray(msg.parts) ? msg.parts : [])
+    }
+    return { ordinalById, createdById, partsById }
+}
+
+/**
+ * F-1. Carrying a `ToolRevision` byte-unchanged is not carrying it: the object embeds SOURCE
+ * host identities — `commit` holds `messageId`/`partId` on every anchored variant, and
+ * `authoredKey` holds `messageOrdinal`/`messageCreatedAt`/`messageId`/`partIndex`/`partId`.
+ * `commitSurvives` resolves those against TARGET raw, so an un-remapped revision fails
+ * survival, `selectSurvivingRevision` returns null, and the output materializes `raw-terminal`
+ * — i.e. forking silently reverts every prune and extract-distill. `fork.ts` already knew it
+ * owed this everywhere else (`compressSummaries.anchorMessageId`, `origins.originMessageId`,
+ * `postManagementBaseline.anchorMessageId`, `legacyCompressedMessageIds`); revisions were the
+ * omission.
+ *
+ * A revision that cannot be expressed in the target is DROPPED, and that is a correct fork
+ * boundary rather than a loss: a mutation authored after the fork point did not happen in the
+ * target's timeline, so its commit message is legitimately uncopied. The direction is also the
+ * safe one — dropping over-renders (the raw body shows, exactly as today), where a mis-remap
+ * that resolved onto some surviving target part would UNDER-render and hide content the fork
+ * should show.
+ */
+function remapForkedRevisions(
+    revisions: ToolRevisionJournal,
+    input: SessionForkInfo,
+    target: ForkTargetIndex,
+    keep: Set<string>,
+): ToolRevisionJournal {
+    const result: ToolRevisionJournal = {}
+    for (const [callID, entries] of Object.entries(revisions)) {
+        if (!keep.has(callID)) continue
+        const carried: ToolRevision[] = []
+        for (const revision of Array.isArray(entries) ? entries : []) {
+            const remapped = remapRevision(revision, input, target)
+            if (remapped) carried.push(remapped)
+        }
+        // Append-only ORDER is preserved; only unexpressible entries vanish. An empty result is
+        // omitted rather than stored as `[]`, so the journal never carries a key asserting a
+        // revision history the target does not have.
+        if (carried.length > 0) result[callID] = carried
+    }
+    return result
+}
+
+function remapRevision(
+    revision: ToolRevision,
+    input: SessionForkInfo,
+    target: ForkTargetIndex,
+): ToolRevision | null {
+    const commit = remapCommitBoundary(revision.commit, input, target)
+    if (!commit) return null
+    if (!revision.authoredKey) return { ...revision, commit }
+    const authoredKey = remapAuthoredKey(revision.authoredKey, input, target)
+    // Stripping an unmappable key instead of dropping the revision would FORGE the one thing
+    // the optional marks: `authoredKey` is "REQUIRED on any post-v4 commit; absent only on a
+    // migrated legacy baseline" (§2.3). A post-v4 revision without one would read as migrated.
+    if (!authoredKey) return null
+    return { ...revision, commit, authoredKey }
+}
+
+function remapCommitBoundary(
+    commit: CommitBoundary,
+    input: SessionForkInfo,
+    target: ForkTargetIndex,
+): CommitBoundary | null {
+    switch (commit.kind) {
+        // D-D: no host identity to remap, and always-surviving by construction.
+        case "legacy-unanchored":
+            return commit
+
+        case "legacy-message": {
+            const messageId = input.messageIDMap[commit.messageId]
+            return messageId ? { ...commit, messageId } : null
+        }
+
+        case "tool-call": {
+            const messageId = input.messageIDMap[commit.messageId]
+            if (!messageId) return null
+            // Resolved by callID, NOT by `partIDMap`: CB-5 requires the surviving part to match
+            // `partId` AND `callId` together, so the part the target actually holds for this
+            // call is the only address that can satisfy it. callIDs are preserved verbatim
+            // across a fork — `manage.toolIds` filters them rather than mapping them, and
+            // `checkCallIDs` asserts their presence in the target.
+            const partId = resolveTargetToolPartId(target, messageId, commit.callId)
+            return partId ? { ...commit, messageId, partId } : null
+        }
+
+        case "after-part": {
+            const messageId = input.messageIDMap[commit.messageId]
+            if (!messageId) return null
+            const partId = resolveMappedPartId(target, messageId, commit.partId, input)
+            return partId ? { ...commit, messageId, partId } : null
+        }
+
+        case "request-tail": {
+            const messageId = input.messageIDMap[commit.messageId]
+            if (!messageId) return null
+            const parts = target.partsById.get(messageId)
+            if (!parts) return null
+            const tailPartId = resolveMappedPartId(target, messageId, commit.tailPartId, input)
+            if (!tailPartId) return null
+            const tailPartIndex = parts.findIndex((part) => part?.id === tailPartId)
+            if (tailPartIndex < 0) return null
+            // Recomputed, never carried: the fingerprint stands for the TARGET's ordered part
+            // sequence through the tail, which is what `commitSurvives` will re-derive and
+            // compare. Carrying the source's value would fail every check by construction.
+            const through = parts.slice(0, tailPartIndex + 1).map((part) => part?.id)
+            if (through.some((id) => typeof id !== "string" || !id)) return null
+            return {
+                ...commit,
+                messageId,
+                messageCreatedAt: target.createdById.get(messageId) ?? 0,
+                tailPartId,
+                tailPartIndex,
+                orderedPartIdsFingerprint: computeOrderedPartIdsFingerprint(through as string[]),
+            }
+        }
+    }
+}
+
+function remapAuthoredKey(
+    key: AuthoredMutationKey,
+    input: SessionForkInfo,
+    target: ForkTargetIndex,
+): AuthoredMutationKey | null {
+    const messageId = input.messageIDMap[key.messageId]
+    if (!messageId) return null
+    const messageOrdinal = target.ordinalById.get(messageId)
+    if (messageOrdinal === undefined) return null
+    const parts = target.partsById.get(messageId) ?? []
+    // The key names the AUTHORING tool part (the prune/extract-distill/compress/execute call),
+    // which need not be in `copiedCallIDs` — that set lists managed tool outputs, not authoring
+    // calls. Resolving against target raw covers both without conflating them.
+    const partIndex = parts.findIndex((part) => part?.type === "tool" && part?.callID === key.callId)
+    if (partIndex < 0) return null
+    const partId = parts[partIndex]?.id
+    if (typeof partId !== "string" || !partId) return null
+    return {
+        messageOrdinal,
+        // Matches `resolveAuthoredKey`'s own tolerance: this field validates the ordinal, it
+        // does not order it, and a host that omits `time.created` must not void the key.
+        messageCreatedAt: target.createdById.get(messageId) ?? 0,
+        messageId,
+        partIndex,
+        partId,
+        callId: key.callId,
+    }
+}
+
+function resolveTargetToolPartId(target: ForkTargetIndex, messageId: string, callId: string): string | null {
+    const part = (target.partsById.get(messageId) ?? []).find(
+        (candidate) => candidate?.type === "tool" && candidate?.callID === callId,
+    )
+    const partId = part?.id
+    return typeof partId === "string" && partId ? partId : null
+}
+
+/**
+ * For boundaries with no callID of their own (`after-part`, and CB-4's tail part), `partIDMap`
+ * is the only available translation — and it is verified against the target message rather
+ * than trusted, so a map entry pointing at a part the fork did not copy fails closed.
+ */
+function resolveMappedPartId(
+    target: ForkTargetIndex,
+    messageId: string,
+    sourcePartId: string,
+    input: SessionForkInfo,
+): string | null {
+    const mapped = input.partIDMap[sourcePartId]
+    if (!mapped) return null
+    const parts = target.partsById.get(messageId) ?? []
+    return parts.some((part) => part?.id === mapped) ? mapped : null
 }
 
 function remapOrigins(

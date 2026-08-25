@@ -16,6 +16,9 @@ let remapForkedState: any
 let verifyRemappedState: any
 let createSessionForkedHandler: any
 let sealLegacyRecord: any
+let buildRawMessageIndex: any
+let commitSurvives: any
+let computeOrderedPartIdsFingerprint: any
 
 const noopLogger: any = {
     info() {},
@@ -34,6 +37,8 @@ before(async () => {
     ;({ snapshotSourceState, remapForkedState, verifyRemappedState, createSessionForkedHandler } =
         await import("../lib/fork.js"))
     ;({ sealLegacyRecord } = await import("../lib/state/compress-journal.js"))
+    ;({ buildRawMessageIndex, commitSurvives } = await import("../lib/messages/active-representation.js"))
+    ;({ computeOrderedPartIdsFingerprint } = await import("../lib/state/fingerprints.js"))
 })
 
 after(async () => {
@@ -108,9 +113,59 @@ const payload = {
 const targetMessages: any[] = [
     {
         info: { id: "msg-target-1", time: { created: 222 } },
-        parts: [{ type: "tool", callID: "call-copied" }],
+        // A real host tool part carries an `id`, and the revision remap resolves through it.
+        // The bare `{type, callID}` this fixture used before could not express a commit
+        // boundary at all, which is half of why F-1 was invisible to the suite.
+        parts: [{ type: "tool", id: "part-target-1", callID: "call-copied" }],
     },
 ]
+
+/**
+ * Real `ToolRevision[]` values (§2.3). The fixture this replaces was
+ * `{ "call-copied": { entries: [] } }` — an object with an `entries` key where the type
+ * declares an array — so it could not express a commit boundary, and no assertion in this
+ * file could have caught F-1 however it was written.
+ *
+ * `call-copied`'s authored key is deliberately mismatched against the target: the target holds
+ * this message at ordinal 0, created 222, part index 0. Carrying the key through unchanged
+ * therefore looks different from recomputing it, which is what makes the assertion bite.
+ */
+function sourceRevisions(): any {
+    return {
+        "call-copied": [
+            {
+                representation: { kind: "prune" },
+                source: "prune",
+                commit: {
+                    kind: "tool-call",
+                    messageId: "msg-source-1",
+                    partId: "part-source-1",
+                    callId: "call-copied",
+                },
+                authoredKey: {
+                    messageOrdinal: 7,
+                    messageCreatedAt: 111,
+                    messageId: "msg-source-1",
+                    partIndex: 3,
+                    partId: "part-source-1",
+                    callId: "call-copied",
+                },
+            },
+        ],
+        "call-dropped": [
+            {
+                representation: { kind: "extract-distill", text: "dropped" },
+                source: "extract-distill",
+                commit: {
+                    kind: "tool-call",
+                    messageId: "msg-dropped",
+                    partId: "part-dropped",
+                    callId: "call-dropped",
+                },
+            },
+        ],
+    }
+}
 
 describe("ICM fork state remapping", () => {
     it("remaps message IDs, filters copied call IDs, and resets fork-shape fields", () => {
@@ -292,7 +347,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
     function v4Source(): any {
         const state = sourceState()
         state.persistedVersion = 4
-        state.manage.revisions = { "call-copied": { entries: [] }, "call-dropped": { entries: [] } }
+        state.manage.revisions = sourceRevisions()
         state.compressJournal = [legacyRecord(1, "msg-source-1")]
         state.legacyCompressedMessageIds = [...FLOOR]
         state.nextCompressBlockId = 3
@@ -336,27 +391,33 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         assert.equal(forked.storedSummary, before.storedSummary)
     })
 
-    it("fails the whole fork closed on an exact-compress record rather than dropping it", () => {
+    it("refuses to carry compression on an exact-compress record rather than dropping it silently", () => {
         const source = v4Source()
         source.compressJournal.push({
             ...legacyRecord(2, "msg-source-1"),
             kind: "exact-compress",
         })
         const remapped = remapForkedState(source, v4Payload, targetMessages)
-        const hard = verifyRemappedState(remapped, v4Payload, targetMessages, source).hard
+        const result = verifyRemappedState(remapped, v4Payload, targetMessages, source)
 
-        assert.equal(hard.length > 0, true)
-        assert.match(hard.join(" "), /exact-compress/)
+        // The refusal is unchanged; its BUCKET moved (F-2). `compressionCarry` says "the remap
+        // is sound, this history cannot be expressed" — which the handler answers by carrying
+        // everything else. `hard` would have meant "the remap is broken", which it is not, and
+        // which used to cost the target every unrelated field it owned.
+        assert.deepEqual(result.hard, [])
+        assert.equal(result.compressionCarry.length > 0, true)
+        assert.match(result.compressionCarry.join(" "), /exact-compress/)
     })
 
-    it("fails closed when a forkable legacy record has no fork boundary", () => {
+    it("refuses to carry compression when a forkable legacy record has no fork boundary", () => {
         const source = v4Source()
         // `payload` deliberately carries no forkPoint, so no hop can be authenticated.
         const remapped = remapForkedState(source, payload, targetMessages)
-        const hard = verifyRemappedState(remapped, payload, targetMessages, source).hard
+        const result = verifyRemappedState(remapped, payload, targetMessages, source)
 
-        assert.equal(hard.length > 0, true)
-        assert.match(hard.join(" "), /fork boundary is absent/)
+        assert.deepEqual(result.hard, [])
+        assert.equal(result.compressionCarry.length > 0, true)
+        assert.match(result.compressionCarry.join(" "), /fork boundary is absent/)
     })
 
     it("CJ-2 high-water is a floor, and BOTH terms are load-bearing", () => {
@@ -380,6 +441,61 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         assert.deepEqual(remapped.legacyCompressedMessageIds, ["msg-target-1"])
     })
 
+    it("carries everything that is not compression when compression cannot be carried (F-2)", async () => {
+        await savePersistedSessionState("source-carry", v4Source(), noopLogger)
+        const toasts: any[] = []
+        const client = {
+            session: { messages: async () => ({ data: targetMessages }) },
+            tui: {
+                showToast: async (args: any) => {
+                    toasts.push(args)
+                },
+            },
+        }
+        const handler = createSessionForkedHandler(client, new Map(), noopLogger)
+
+        // No forkPoint → the legacy hop cannot be authenticated → compression cannot be carried.
+        await handler({ ...payload, sourceSessionID: "source-carry", targetSessionID: "target-carry" })
+
+        const restored: any = await loadSessionState("target-carry", noopLogger)
+        // The regression this pins is the OLD behaviour: no sidecar at all, so the target lost
+        // manage.toolIds, revisions, extract-distill replacements, withholding metadata, stats
+        // and the baseline as collateral for a compression problem none of them share — while
+        // the compression outcome was identical either way.
+        assert.ok(restored, "a sidecar IS written now")
+        assert.deepEqual(restored.compressJournal ?? [], [], "compression is dropped WHOLE, never partially")
+        assert.deepEqual(restored.compressSummaries, [])
+        assert.deepEqual(restored.legacyCompressedMessageIds ?? [], [])
+        assert.deepEqual(restored.manage.toolIds, ["call-copied"])
+        assert.ok(restored.extractDistillReplacements["call-copied"])
+        assert.deepEqual(restored.overflowWithheldCallIds, ["call-copied"])
+        assert.equal(restored.stats.manageTokenCounter, 1)
+        assert.equal(toasts.length, 1, "and it is announced, not silent")
+        assert.match(toasts[0].body.title, /compression history/)
+    })
+
+    it("announces a total refusal instead of leaving a state that looks like a fresh session", async () => {
+        await savePersistedSessionState("source-loud", sourceState(), noopLogger)
+        const toasts: any[] = []
+        const client = {
+            // The target lacks the copied call, so checkCallIDs fails → `hard` → total refusal.
+            session: { messages: async () => ({ data: [{ ...targetMessages[0], parts: [] }] }) },
+            tui: {
+                showToast: async (args: any) => {
+                    toasts.push(args)
+                },
+            },
+        }
+        const handler = createSessionForkedHandler(client, new Map(), noopLogger)
+
+        await handler({ ...payload, sourceSessionID: "source-loud", targetSessionID: "target-loud" })
+
+        assert.equal(existsSync(join(ICM_DIR, "target-loud.json")), false, "a broken remap still writes nothing")
+        assert.equal(toasts.length, 1)
+        assert.equal(toasts[0].body.variant, "error")
+        assert.match(toasts[0].body.message, /original session's state is untouched/)
+    })
+
     it("a source with no v4 compression state still forks exactly as before", () => {
         // Positive control for the fail-closed checks above: they must not fire on the
         // ordinary pre-v4-content fork, or every legacy fork would start refusing to write.
@@ -387,5 +503,135 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         const remapped = remapForkedState(source, payload, targetMessages)
         assert.deepEqual(verifyRemappedState(remapped, payload, targetMessages, source).hard, [])
         assert.deepEqual(remapped.compressJournal, [])
+    })
+})
+
+describe("ICM fork remaps revision identity (F-1)", () => {
+    function revisionSource(): any {
+        const state = sourceState()
+        state.persistedVersion = 4
+        state.manage.revisions = sourceRevisions()
+        return state
+    }
+
+    it("a remapped commit survives against target raw, where the source-identity commit does not", () => {
+        const remapped: any = remapForkedState(revisionSource(), payload, targetMessages)
+        const raw = buildRawMessageIndex(targetMessages)
+
+        const carried = remapped.manage.revisions["call-copied"][0]
+        assert.equal(
+            commitSurvives(carried.commit, raw, computeOrderedPartIdsFingerprint),
+            true,
+            "the whole point: a prune made before the fork must still be a prune in the target",
+        )
+
+        // Negative control — the SAME check against the un-remapped source boundary, which is
+        // the defect exactly. `commitSurvives` resolves against TARGET raw, so every revision
+        // failed, `selectSurvivingRevision` returned null, and materialization fell through to
+        // `raw-terminal`: forking silently reverted every prune and extract-distill.
+        const original = sourceRevisions()["call-copied"][0]
+        assert.equal(commitSurvives(original.commit, raw, computeOrderedPartIdsFingerprint), false)
+    })
+
+    it("recomputes the authored key from the target raw prefix rather than carrying it", () => {
+        const remapped: any = remapForkedState(revisionSource(), payload, targetMessages)
+
+        // Every field the source held is wrong for the target: ordinal 7→0, created 111→222,
+        // partIndex 3→0. Carrying the object byte-unchanged would leave all three.
+        assert.deepEqual(remapped.manage.revisions["call-copied"][0].authoredKey, {
+            messageOrdinal: 0,
+            messageCreatedAt: 222,
+            messageId: "msg-target-1",
+            partIndex: 0,
+            partId: "part-target-1",
+            callId: "call-copied",
+        })
+    })
+
+    it("verification rejects a journal still carrying source identities", () => {
+        const source = revisionSource()
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+        assert.deepEqual(verifyRemappedState(remapped, payload, targetMessages, source).hard, [])
+
+        // Positive control: re-inject the un-remapped revision and the same check must fire —
+        // otherwise this assertion proves only that the array was empty.
+        remapped.manage.revisions["call-copied"] = sourceRevisions()["call-copied"]
+        const hard = verifyRemappedState(remapped, payload, targetMessages, source).hard
+        assert.equal(hard.length > 0, true)
+        assert.match(hard.join(" "), /manage\.revisions[\s\S]*msg-source-1/)
+    })
+
+    it("drops a revision authored past the fork point, and omits a callID left with none", () => {
+        const source = revisionSource()
+        source.manage.revisions["call-copied"].push({
+            representation: { kind: "extract-distill", text: "authored after the fork point" },
+            source: "extract-distill",
+            commit: {
+                kind: "tool-call",
+                messageId: "msg-dropped",
+                partId: "part-dropped",
+                callId: "call-copied",
+            },
+        })
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        // Not a loss — a correct fork boundary. That mutation did not happen in this timeline.
+        assert.equal(remapped.manage.revisions["call-copied"].length, 1)
+        // `call-dropped` is filtered by callID and must not survive as an empty array, which
+        // would assert a revision history the target does not have.
+        assert.equal("call-dropped" in remapped.manage.revisions, false)
+    })
+
+    it("drops a revision whose authored key cannot be remapped rather than stripping the key", () => {
+        const source = revisionSource()
+        source.manage.revisions["call-copied"][0].authoredKey.callId = "call-never-copied"
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        // Stripping would leave a post-v4 revision with no key, which §2.3 reads as a migrated
+        // legacy baseline — forged provenance is worse than an honest drop.
+        assert.equal("call-copied" in remapped.manage.revisions, false)
+    })
+
+    it("recomputes a request-tail boundary's index and fingerprint against target parts", () => {
+        const tailTarget: any[] = [
+            {
+                info: { id: "msg-target-1", time: { created: 222 } },
+                parts: [
+                    { type: "text", id: "part-target-0" },
+                    { type: "tool", id: "part-target-1", callID: "call-copied" },
+                ],
+            },
+        ]
+        const source = revisionSource()
+        source.manage.revisions["call-copied"][0] = {
+            representation: { kind: "prune" },
+            source: "prune",
+            commit: {
+                kind: "request-tail",
+                messageId: "msg-source-1",
+                messageCreatedAt: 111,
+                tailPartId: "part-source-1",
+                tailPartIndex: 9,
+                orderedPartIdsFingerprint: "stale-source-fingerprint",
+            },
+        }
+
+        const remapped: any = remapForkedState(source, payload, tailTarget)
+        const commit = remapped.manage.revisions["call-copied"][0].commit
+
+        assert.equal(commit.messageId, "msg-target-1")
+        assert.equal(commit.tailPartId, "part-target-1")
+        assert.equal(commit.tailPartIndex, 1, "recomputed from the target's own part order, not carried")
+        assert.equal(commit.messageCreatedAt, 222)
+        assert.equal(
+            commit.orderedPartIdsFingerprint,
+            computeOrderedPartIdsFingerprint(["part-target-0", "part-target-1"]),
+        )
+        // CB-4's survival is the sequence check, so the recomputation is only correct if the
+        // boundary it produces actually survives against the raw it was computed from.
+        assert.equal(
+            commitSurvives(commit, buildRawMessageIndex(tailTarget), computeOrderedPartIdsFingerprint),
+            true,
+        )
     })
 })
