@@ -239,3 +239,49 @@ describe("CP-038 4.15.10 - parity routes", () => {
         assert.notEqual(optimize, cyclic)
     })
 })
+
+/**
+ * §19 item 31 closes here. Eleven of its thirteen negative-corpus literals were already
+ * pinned by the NEG assertions above, each paired with a POS on the same surface. The two
+ * below had no pin at all: both are absent from the generated corpus today, so the property
+ * holds — but nothing stopped a future edit from reintroducing them silently, which is the
+ * whole point of a negative corpus.
+ *
+ * These run corpus-WIDE rather than against one surface, because the property is "never
+ * reaches the model", and the model receives the rendered system prompt plus the four tool
+ * specs. A corpus-wide negative is worthless without proof the corpus is real, so the
+ * positive control runs first: an empty or failed `loadPrompt` would otherwise satisfy every
+ * negative here vacuously.
+ */
+describe("CP-038 §19 item 31 - the two unpinned negative-corpus literals", () => {
+    const corpus = (): Array<[string, string]> => [
+        ["system", system()],
+        ["prune-tool-spec", loadPrompt("prune-tool-spec")],
+        ["extract-distill-tool-spec", loadPrompt("extract-distill-tool-spec")],
+        ["compress-tool-spec", loadPrompt("compress-tool-spec")],
+        ["execute-management-tool-spec", loadPrompt("execute-management-tool-spec")],
+    ]
+
+    it("POSITIVE CONTROL: every surface loads with real content", () => {
+        const surfaces = corpus()
+        assert.equal(surfaces.length, 5)
+        for (const [name, text] of surfaces) {
+            assert.ok(text.length > 200, `${name} is empty or truncated`)
+        }
+        // A literal the contract REQUIRES to be present (§4.15's second schema anchor keeps
+        // "irreversible" verbatim). If this ever fails, the negatives below prove nothing.
+        assert.ok(surfaces.some(([, text]) => text.includes("irreversible")))
+    })
+
+    it("NEG: `hard-guarded` never reaches the model", () => {
+        for (const [name, text] of corpus()) {
+            assert.ok(!text.includes("hard-guarded"), `hard-guarded reached ${name}`)
+        }
+    })
+
+    it("NEG: `still running` never reaches the model as a hardcoded literal", () => {
+        for (const [name, text] of corpus()) {
+            assert.ok(!text.includes("still running"), `still running reached ${name}`)
+        }
+    })
+})
