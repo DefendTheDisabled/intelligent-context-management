@@ -9,6 +9,8 @@ import { calculateTokensSaved, getCurrentParams } from "../token-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount } from "../messages/inject"
 import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
+import { recomposeStagedPlan } from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
     buildQueuedProjectionLines,
     formatInlineManagedTargets,
@@ -196,6 +198,8 @@ export async function executePruneOperation(
         // required at bind). Null on an absent authoring message or 0/≥2 matching parts.
         authoredKey: resolveAuthoredKey(messages, toolCtx.messageID, "prune") ?? undefined,
     })
+    // §5.3 row 1 — staging (and any supersession it performed) revises the plan.
+    recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
     logger.debug("Operation staged", {
         tool: "prune",
         seq: staged.operation.seq,

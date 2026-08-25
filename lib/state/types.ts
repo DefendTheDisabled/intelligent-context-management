@@ -291,6 +291,20 @@ export interface SessionState {
      * is empty, so no consumer can read stale effects from a closed phase.
      */
     composedPlan: QueueCompileResult
+    /**
+     * TRUE plan identity (§5.3, G-03) — advanced on every store of `composedPlan`.
+     *
+     * Distinct from `managementActivityGeneration`, and the distinction is the whole point:
+     * §5.3 states the two "advance on different events, are consumed by different code, and
+     * neither substitutes for the other". This one counts PLAN revisions — stage, supersede,
+     * scoped clear, rest — and exists so a bound candidate can name the plan revision it was
+     * computed from. `managementActivityGeneration` counts phase-lifecycle ACTIVITY and is
+     * consumed by terminal-signal evidence; it advances on promote, which changes no plan.
+     *
+     * Process-local per QF-3: the queue it identifies does not survive restart, so a
+     * persisted plan generation could only ever describe a plan that no longer exists.
+     */
+    planGeneration: number
     /** Prune + extract-distill target callIDs already staged. Process-local / phase-local;
      *  NOT persisted. Compress range members are deliberately excluded. */
     stagedPrimaryTargets: Set<string>
@@ -1188,11 +1202,25 @@ export interface BoundCommitCandidate {
      * clause forbids, performed silently.
      *
      * What is captured here is real and useful: it dates the candidate to the phase-lifecycle
-     * state it was built from. It is simply not plan identity. TRUE plan identity belongs with
-     * `composedPlan`, which this sub-wave does not build (the CP records the deferral), and it
-     * would need its own advance events rather than a rename of this one.
+     * state it was built from. It is simply not plan identity.
+     *
+     * **G-03 deferral now DISCHARGED:** true plan identity exists as `planGeneration` below.
+     * This field keeps its honest name and its own meaning; the two are captured side by side
+     * precisely because neither substitutes for the other.
      */
     managementActivityGeneration: number
+    /**
+     * §6.1 step (4)'s PLAN identity — `state.planGeneration` as it stood when this candidate
+     * was computed (G-03).
+     *
+     * Captured, not re-checked, for the same reason the second fingerprint comparison is
+     * waived (Ruling 3): under DD-61's required half the whole computation runs inside the
+     * exclusive section, so nothing can revise the plan between compute and install. It is
+     * recorded because the moment any fallible or interleavable step appears between them,
+     * the value needed to detect a moved plan must already be in the candidate — and because
+     * the bound fingerprint should commit to the plan revision it bound.
+     */
+    planGeneration: number
     orderedIntentKeys: AuthoredMutationKey[]
     commitBoundary: CommitBoundary
     /** Target-bearing: a bare `ToolRevision[]` cannot say which output it changed. */

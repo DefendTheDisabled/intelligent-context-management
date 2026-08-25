@@ -14,6 +14,8 @@ import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
 import { Logger } from "../logger"
 import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
+import { recomposeStagedPlan } from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
     buildQueuedProjectionLines,
     formatCompressCompositionNotes,
@@ -321,6 +323,15 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 tools: manageableToolIds.length,
                 plannedTokens: plannedDelta,
             })
+
+            // §5.3 row 1 — staging revises the plan. Compiled against `rawMessages`, the same
+            // raw fetch this call resolved its authored key and its range against, so the
+            // preview cannot describe a conversation shape the staged intent was not built on.
+            recomposeStagedPlan(
+                state,
+                rawMessages,
+                resolveQueueCurrencyIdentity(state, ctx.config, rawMessages),
+            )
 
             // Construct raw-index result objects for notification
             const rawStartResult = {

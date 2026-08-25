@@ -708,7 +708,7 @@ describe("queue-clear CLI command", () => {
         const state = stageQueueFixture()
         state.contextAwareness.managementPhaseActive = false
 
-        const result = handleQueueClear(state, [], noopLogger)
+        const result = handleQueueClear(state, [], noopLogger, [], makeConfig())
 
         assert.equal(result.success, false)
         assert.match(result.message, /requires active management phase/)
@@ -721,7 +721,7 @@ describe("queue-clear CLI command", () => {
         const state = stageQueueFixture()
         state.contextAwareness.managementPhaseActive = true
 
-        const result = handleQueueClear(state, ["distill"], noopLogger)
+        const result = handleQueueClear(state, ["distill"], noopLogger, [], makeConfig())
 
         assert.equal(result.success, false)
         assert.match(result.message, /Usage: icm-cmd queue-clear \[prune\|extract-distill\|compress\]/)
@@ -735,7 +735,7 @@ describe("queue-clear CLI command", () => {
         state.contextAwareness.managementPhaseActive = true
         state.turnHasUnresolvedManagementRetry = true
 
-        const result = handleQueueClear(state, [], noopLogger)
+        const result = handleQueueClear(state, [], noopLogger, [], makeConfig())
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Queue is already empty.")
@@ -759,7 +759,7 @@ describe("queue-clear CLI command", () => {
         state.managementStatusDueThisStep = false
         state.turnHasUnresolvedManagementRetry = true
 
-        const result = handleQueueClear(state, ["compress"], noopLogger)
+        const result = handleQueueClear(state, ["compress"], noopLogger, [], makeConfig())
 
         assert.equal(result.success, true)
         assert.equal(result.message, "No staged compress operations to clear.")
@@ -775,7 +775,7 @@ describe("queue-clear CLI command", () => {
         const state = stageQueueFixture()
         state.contextAwareness.managementPhaseActive = true
 
-        const result = handleQueueClear(state, [], noopLogger)
+        const result = handleQueueClear(state, [], noopLogger, [], makeConfig())
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 3 staged operation(s).")
@@ -791,7 +791,7 @@ describe("queue-clear CLI command", () => {
         const state = stageQueueFixture()
         state.contextAwareness.managementPhaseActive = true
 
-        const result = handleQueueClear(state, ["prune"], noopLogger)
+        const result = handleQueueClear(state, ["prune"], noopLogger, [], makeConfig())
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 1 staged prune operation(s).")
@@ -805,7 +805,7 @@ describe("queue-clear CLI command", () => {
         const state = stageQueueFixture()
         state.contextAwareness.managementPhaseActive = true
 
-        const result = handleQueueClear(state, ["compress"], noopLogger)
+        const result = handleQueueClear(state, ["compress"], noopLogger, [], makeConfig())
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 1 staged compress operation(s).")

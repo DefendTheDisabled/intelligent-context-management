@@ -12,6 +12,7 @@ import type {
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
     ProviderReadingIdentity,
+    QueueCompileResult,
     RawMessageIndex,
     RawRequestTailBoundary,
     SessionState,
@@ -23,6 +24,7 @@ import type {
 } from "./types"
 import type { PreparedQueueApplication, QueueCurrencyIdentity } from "./staged-queue"
 import { authoredKeyId, compareAuthoredKeys, compileQueue } from "./staged-queue"
+import { restComposedPlan, storeComposedPlan } from "./composed-plan"
 import {
     buildRawMessageIndex,
     commitSurvives,
@@ -282,6 +284,40 @@ export function stagedTargetCallIds(ops: readonly StagedOperation[]): string[] {
         }
     }
     return [...ids]
+}
+
+/**
+ * §5.3 row 1 — recompile the live staged queue and store it as `state.composedPlan`.
+ *
+ * This is the STAGE-TIME half of the plan's life: it runs after staging, after supersession,
+ * and after a scoped `queue-clear` that left a remainder. Its product is a preview the agent's
+ * surfaces read; it is emphatically NOT commit authority, which is why `bindPreparedQueue`
+ * recomputes rather than reading this back (§6.1 step 4 — raw can move between stage and
+ * commit).
+ *
+ * The empty case rests instead of compiling. `compileQueue` would return the same empty-valid
+ * variant, but routing through `restComposedPlan` keeps ONE definition of the resting value,
+ * so the totality rule cannot drift between the two paths that produce it.
+ *
+ * Homed here rather than beside `stageOperation` because it needs `buildRawMessageIndex` and
+ * `buildCompileAddressView`, and `bind.ts` already imports `staged-queue` — putting it there
+ * would close an import cycle. Callers pass `currency` for the same reason `bindPreparedQueue`
+ * takes its token counter as a parameter: keeping the state layer free of `token-utils`.
+ */
+export function recomposeStagedPlan(
+    state: SessionState,
+    messages: readonly WithParts[],
+    currency: QueueCurrencyIdentity,
+): QueueCompileResult {
+    if (state.stagedOps.length === 0) {
+        restComposedPlan(state)
+        return state.composedPlan
+    }
+    const raw = buildRawMessageIndex(messages as WithParts[])
+    const view = buildCompileAddressView(raw, stagedTargetCallIds(state.stagedOps))
+    const result = compileQueue(messages, view, state.stagedOps, currency)
+    storeComposedPlan(state, result)
+    return result
 }
 
 /**
@@ -703,6 +739,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // --- (11) fingerprints + the shared commit ----------------------------
     const boundFingerprint = computeBoundFingerprint({
         managementActivityGeneration: state.managementActivityGeneration,
+        planGeneration: state.planGeneration,
         rawIdentity: computeOrderedPartIdsFingerprint(raw.orderedMessageIds),
         commitBoundary,
         orderedIntentKeys,
@@ -754,6 +791,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
 
     return {
         managementActivityGeneration: state.managementActivityGeneration,
+        planGeneration: state.planGeneration,
         orderedIntentKeys,
         commitBoundary,
         outputRevisions,

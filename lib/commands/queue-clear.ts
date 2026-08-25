@@ -6,8 +6,11 @@
  */
 
 import type { Logger } from "../logger"
-import type { SessionState, StagedManagementTool } from "../state"
+import type { PluginConfig } from "../config"
+import type { SessionState, StagedManagementTool, WithParts } from "../state"
 import { clearStagedOps } from "../state/staged-queue"
+import { recomposeStagedPlan } from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import type { CommandResult } from "./types"
 
 const QUEUE_CLEAR_TOOLS: readonly StagedManagementTool[] = [
@@ -16,10 +19,20 @@ const QUEUE_CLEAR_TOOLS: readonly StagedManagementTool[] = [
     "compress",
 ]
 
+/**
+ * `messages` and `config` are REQUIRED, not optional, because a scoped clear that leaves a
+ * remainder must RECOMPILE the surviving plan (§5.3 row 1) and cannot do so without them.
+ * Optional parameters would let a caller silently skip the recompose and leave
+ * `state.composedPlan` describing operations that no longer exist — a stale plan, which is
+ * precisely what CQ-10 forbids. Making them required moves that from a convention someone
+ * must remember to a condition the compiler enforces.
+ */
 export function handleQueueClear(
     state: SessionState,
     args: string[],
     logger: Logger,
+    messages: WithParts[],
+    config: PluginConfig,
 ): CommandResult {
     if (!state.contextAwareness.managementPhaseActive) {
         const message = "queue-clear requires active management phase."
@@ -56,6 +69,13 @@ export function handleQueueClear(
     }
 
     clearStagedOps(state, tool)
+    // §5.3 row 1 — a scoped clear that left a remainder must RECOMPILE the surviving plan.
+    // Called unconditionally rather than guarded on a non-empty remainder: `clearStagedOps`
+    // already rested the plan if this emptied the queue, and `recomposeStagedPlan` rests
+    // through that same one definition, so the redundant path is idempotent in everything
+    // that matters (`planGeneration` is an identity, not a count of revisions). One
+    // unconditional call cannot drift the way a guard would if either side later changes.
+    recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
     state.managementActivityGeneration++
     state.turnHasUnresolvedManagementRetry = false
     state.cliManagementOccurredLastStep = true

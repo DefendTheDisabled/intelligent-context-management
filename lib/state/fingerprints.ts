@@ -37,7 +37,14 @@ import type {
 // is still 3 and the journals are process-local — so no corpus is being invalidated; the tag
 // moves anyway, because a reader cannot tell that from the code and a silent format change is
 // exactly what the tag exists to prevent.
-const BOUND_V2 = "icm-cp038-bound-v2"
+// G-03 (second hop) — v2 → v3 ADDS a payload key (`planGeneration`), which the rule above
+// covers a fortiori: if a rename moves the tag, an added key certainly does. The digest bytes
+// move regardless, since canonical serialization sorts by key and there is now one more.
+// Still nothing persisted under v1 or v2 — `PERSISTED_VERSION` is 3 and the journals remain
+// process-local until the migration sub-wave — so again no corpus is invalidated. That is
+// precisely why this is the right moment to add it: once v4 persists `originBoundFingerprint`
+// inside compression records, changing this payload stops being free.
+const BOUND_V3 = "icm-cp038-bound-v3"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
 const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
@@ -159,6 +166,19 @@ function tagged(tag: string, payload: unknown): string {
 export function computeBoundFingerprint(input: {
     /** CP-042 phase-lifecycle evidence, named for what it is (G-03) — NOT plan identity. */
     managementActivityGeneration: number
+    /**
+     * §6.1's "generation" — TRUE plan identity (G-03), the `state.planGeneration` this
+     * candidate was compiled from.
+     *
+     * Both counters are hashed because they prove different things and §5.3 forbids treating
+     * either as the other. Until plan identity existed, this digest covered only the
+     * lifecycle counter while §6.1 described it as covering "generation" — and by §5.3's own
+     * disambiguation ("every occurrence outside this note means the plan generation unless it
+     * names `managementActivityGeneration` explicitly") that was the wrong one. A candidate
+     * must commit to the plan revision it bound, or two candidates built from different plans
+     * at the same lifecycle activity would digest identically.
+     */
+    planGeneration: number
     rawIdentity: string
     commitBoundary: CommitBoundary
     orderedIntentKeys: readonly AuthoredMutationKey[]
@@ -171,7 +191,7 @@ export function computeBoundFingerprint(input: {
     ordinaryEffects: unknown
     overflowEffects: unknown
 }): string {
-    return tagged(BOUND_V2, input)
+    return tagged(BOUND_V3, input)
 }
 
 /**

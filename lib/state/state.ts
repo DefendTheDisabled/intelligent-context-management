@@ -10,6 +10,7 @@ import {
 } from "./utils"
 import { getLastUserMessage } from "../shared-utils"
 import { setContextCount } from "./context-count"
+import { restComposedPlan } from "./composed-plan"
 
 /**
  * Check session state for compaction events and update turn count.
@@ -74,6 +75,7 @@ export function createSessionState(): SessionState {
         stagedOps: [],
         // CQ-10: the resting/closed value, never an absence.
         composedPlan: { valid: true, empty: true, displaySummaries: [] },
+        planGeneration: 0,
         stagedPrimaryTargets: new Set<string>(),
         executeCompletedPendingExit: false,
         messageRefs: { byRawId: new Map(), byRef: new Map(), nextRef: 0 },
@@ -180,7 +182,11 @@ export function resetSessionState(state: SessionState): void {
     // NEW session — not `icm-cmd reset` and not compaction retirement, both of which must
     // preserve the high-water.
     state.nextCompressBlockId = 1
-    state.composedPlan = { valid: true, empty: true, displaySummaries: [] }
+    // §6.1 totality: a whole-state reset ends with no staged intents, so the plan rests.
+    // `planGeneration` advances rather than resetting to 0 — it identifies plan revisions
+    // within a process, and reusing a generation number a stale candidate might still carry
+    // is the one thing a revalidation identity must never do.
+    restComposedPlan(state)
     state.stats = {
         manageTokenCounter: 0,
         totalManageTokens: 0,

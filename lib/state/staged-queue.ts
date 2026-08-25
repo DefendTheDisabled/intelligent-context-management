@@ -29,6 +29,7 @@ import type { BoundCommit } from "./bind"
 // Nothing is applied on failure, so there is no partial state to snapshot — only
 // `markPersistPending` for the stay-open fields, which the coalesced flush persists.
 import { markPersistPending } from "./persistence"
+import { restComposedPlan } from "./composed-plan"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
 // `allocateBlockId` is deliberately NOT imported: CJ-2 replaced its `max(active)+1`
 // allocation with the session high-water. It remains exported for the v3 compatibility
@@ -273,7 +274,16 @@ export function stageOperation(
     }
 }
 
-/** Clear the whole staged queue, or only one tool's staged operations, then rebuild target gates. */
+/**
+ * Clear the whole staged queue, or only one tool's staged operations, then rebuild target gates.
+ *
+ * When the clear empties the queue this ALSO rests the plan, which single-homes most of §6.1's
+ * totality rule: clear-all, scoped clear that removed the last operation, `icm-cmd reset`'s
+ * pre-reset clear, and `installStagedQueue`'s post-apply clear all reach the empty state
+ * through here. A scoped clear that leaves a remainder cannot be resolved here — the surviving
+ * plan must be RECOMPILED against raw messages this function does not have — so its caller
+ * owns that recompose (`recomposeStagedPlan`).
+ */
 export function clearStagedOps(state: SessionState, tool?: StagedManagementTool): void {
     if (tool === undefined) {
         state.stagedOps = []
@@ -281,6 +291,9 @@ export function clearStagedOps(state: SessionState, tool?: StagedManagementTool)
         state.stagedOps = state.stagedOps.filter((op) => op.tool !== tool)
     }
     rebuildStagedPrimaryTargets(state)
+    if (state.stagedOps.length === 0) {
+        restComposedPlan(state)
+    }
 }
 
 /**

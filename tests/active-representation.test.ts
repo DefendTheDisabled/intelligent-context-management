@@ -211,6 +211,10 @@ describe("stableCanonicalJson", () => {
 describe("fingerprints", () => {
     const boundInput = {
         managementActivityGeneration: 3,
+        // Deliberately UNEQUAL to the lifecycle counter above: the two are different
+        // identities (§5.3, G-03), so a fixture that gave them one value would let an
+        // implementation that hashed the wrong one — or the same one twice — pass.
+        planGeneration: 5,
         rawIdentity: "raw-1",
         commitBoundary: { kind: "tool-call", messageId: "m1", partId: "p1", callId: "c1" } as CommitBoundary,
         orderedIntentKeys: [],
@@ -229,6 +233,7 @@ describe("fingerprints", () => {
     it("bound fingerprint is stable across a genuinely different key order", () => {
         const a: Record<string, unknown> = {}
         a.managementActivityGeneration = boundInput.managementActivityGeneration
+        a.planGeneration = boundInput.planGeneration
         a.rawIdentity = boundInput.rawIdentity
         a.commitBoundary = boundInput.commitBoundary
         a.orderedIntentKeys = boundInput.orderedIntentKeys
@@ -249,6 +254,7 @@ describe("fingerprints", () => {
         b.orderedIntentKeys = boundInput.orderedIntentKeys
         b.commitBoundary = boundInput.commitBoundary
         b.rawIdentity = boundInput.rawIdentity
+        b.planGeneration = boundInput.planGeneration
         b.managementActivityGeneration = boundInput.managementActivityGeneration
 
         assert.equal(computeBoundFingerprint(a as any), computeBoundFingerprint(b as any))
@@ -312,10 +318,15 @@ describe("fingerprints", () => {
         // the whole reason a literal is pinned here instead of calling the implementation
         // twice. Nothing had been persisted under v1 (`PERSISTED_VERSION` is 3), so no corpus
         // was invalidated; the tag moved regardless, per the module's own rule.
-        it("bound-v2", () => {
+        //
+        // v2 → v3: the composedPlan sub-wave ADDED a payload key (`planGeneration`, true plan
+        // identity per G-03). Same rule, stronger case — an added key moves the bytes at least
+        // as surely as a rename. Still nothing persisted under either prior tag.
+        it("bound-v3", () => {
             assert.equal(
                 computeBoundFingerprint({
                     managementActivityGeneration: 1,
+                    planGeneration: 2,
                     rawIdentity: "raw-1",
                     commitBoundary: commit,
                     orderedIntentKeys: [key],
@@ -328,7 +339,7 @@ describe("fingerprints", () => {
                     ordinaryEffects: { d: 1 },
                     overflowEffects: { d: 2 },
                 }),
-                "1748b2e44cae778a9865b45829c3c360ebbad05e4e26a5e8e0ca360fbf3efdde",
+                "b34b25d27b0a15aeea433c1be25452fff9b9d6ff19c7d81bc047df29a8eae4a8",
             )
         })
 
@@ -386,6 +397,28 @@ describe("fingerprints", () => {
         assert.notEqual(
             computeBoundFingerprint(boundInput),
             computeBoundFingerprint({ ...boundInput, managementActivityGeneration: 4 }),
+        )
+    })
+
+    // G-03's discrimination obligation applied to the field it added: the digest must
+    // separate two candidates that differ ONLY by which plan revision they bound. Without
+    // this, `planGeneration` could be dropped from the hashed payload and every other
+    // fingerprint assertion would still pass.
+    it("bound fingerprint discriminates plan identity from lifecycle activity", () => {
+        assert.notEqual(
+            computeBoundFingerprint(boundInput),
+            computeBoundFingerprint({ ...boundInput, planGeneration: 6 }),
+            "a candidate bound from a different plan revision must not digest identically",
+        )
+        // And the two identities are not interchangeable: swapping their values changes the
+        // digest, which a single shared counter could not detect.
+        assert.notEqual(
+            computeBoundFingerprint(boundInput),
+            computeBoundFingerprint({
+                ...boundInput,
+                managementActivityGeneration: boundInput.planGeneration,
+                planGeneration: boundInput.managementActivityGeneration,
+            }),
         )
     })
 

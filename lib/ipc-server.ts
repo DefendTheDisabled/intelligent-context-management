@@ -252,7 +252,7 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                         })
                     }
                     if (payload.command === "queue-clear") {
-                        return handleQueueClear(state, payload.args, slog)
+                        return handleQueueClear(state, payload.args, slog, messages, config)
                     }
                     if (payload.command === "context-status") {
                         return handleContextStatus({ state, config })

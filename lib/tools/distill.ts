@@ -12,6 +12,8 @@ import { getFilePathsFromParameters, isProtected } from "../protected-file-patte
 import { sendDistillNotification } from "../ui/notification"
 import { loadPrompt } from "../prompts"
 import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
+import { recomposeStagedPlan } from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
     buildQueuedProjectionLines,
     formatQueuedCompressSubsumptionNotes,
@@ -475,6 +477,19 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         superseded: staged.superseded.length,
                     })
                 }
+            }
+
+            // §5.3 row 1 — ONE tool call is one plan revision, so the plan recomposes once
+            // after the whole batch has staged rather than per target. A multi-target
+            // extract-distill stages one record per target (that is what `Queue executed
+            // count=N` counts), but the agent made a single decision, and `planGeneration`
+            // must date plan revisions rather than count staged records.
+            if (successes.length > 0) {
+                recomposeStagedPlan(
+                    state,
+                    messages,
+                    resolveQueueCurrencyIdentity(state, config, messages),
+                )
             }
 
             if (failures.length > 0) {
