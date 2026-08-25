@@ -16,6 +16,12 @@ import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { countTokens } from "../token-utils"
 import { saveSessionState } from "../state/persistence"
 import { runDurableMutation } from "../state/mutation-lane"
+import { ensureEnrolledContextAwarenessPolicy } from "../config"
+import {
+    capturePreApplyEvidence,
+    qualifiesForCapacityEvidence,
+    type PreApplyEvidenceCapture,
+} from "../state/reset-eligibility"
 import type { Logger } from "../logger"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
@@ -110,6 +116,26 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 // here: `index.ts` holds `sessions: Map<string, SessionState>` and `getState`
                 // returns that reference, which callers — including this function, below — hold
                 // across the await.
+                // CP-036 §4.2 — capacity-evidence inputs, captured BEFORE any mutation and
+                // hoisted here deliberately: `prepare` and `install` are sibling callbacks that
+                // must reach the SAME verdict, and the persisted candidate is built from the
+                // former while live state is written by the latter. Computing it in each place
+                // would let the two disagree — the same failure mode the threaded `now` avoids.
+                //
+                // A null policy means thresholds are unavailable; `managementPhaseThreshold: 0`
+                // then disqualifies the threshold branch by §4.2's own `> 0` guard, leaving
+                // capacity/overflow-origin qualification intact. Fail-quiet, not fail-open.
+                const evidencePolicy = ensureEnrolledContextAwarenessPolicy(
+                    state,
+                    config.contextAwareness,
+                    (message, details) => logger.warn(message, details),
+                )
+                const evidenceCapture: PreApplyEvidenceCapture = capturePreApplyEvidence(
+                    state,
+                    evidencePolicy?.thresholds.managementPhase ?? 0,
+                    "explicit",
+                )
+
                 const { applied, approx } = await runDurableMutation(sessionId, {
                     prepare: () => {
                         const now = Date.now()
@@ -202,6 +228,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                     prepared,
                                     bound,
                                     now,
+                                    evidenceCapture,
                                     config,
                                     messages,
                                 ),
@@ -255,6 +282,13 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // carry the SAME timestamp — a second Date.now() here would make the
                         // projection unfaithful in a way no type could catch.
                         state.contextAwareness.lastManagementTimestamp = now
+                        // CP-036 §4.2 — capacity evidence, at the apply boundary. The candidate
+                        // in `projectPostInstallState` sets the same field from the same capture
+                        // and the same `applied.opCount`, so persist-before-install covers the
+                        // evidence too: a failed persist installs nothing and records nothing.
+                        if (qualifiesForCapacityEvidence(evidenceCapture, applied.opCount)) {
+                            state.capacityManagementOccurred = true
+                        }
                         const approx = armCumulativeBaseline(
                             state,
                             config,
@@ -416,7 +450,11 @@ export function projectPostInstallState(
     state: SessionState,
     prepared: PreparedQueueApplication,
     bound: BoundCommit | null,
+    // `now` and `evidenceCapture` are both captured BEFORE mutation and threaded in, so the
+    // persisted candidate and the live install carry identical values. Kept adjacent because
+    // they share that property and the same failure mode if recomputed here.
     now: number,
+    evidenceCapture: PreApplyEvidenceCapture,
     config: ManageToolContext["config"],
     messages: WithParts[],
 ): SessionState {
@@ -449,6 +487,13 @@ export function projectPostInstallState(
     )
     projected.lastManagementSucceeded = true
     projected.contextAwareness.lastManagementTimestamp = now
+    // CP-036 §4.2 — the evidence must be in the PERSISTED bytes, not written to live state
+    // after the install. That is what makes "did not persist ⇒ did not apply" cover evidence
+    // as well as the queue: on a persist failure nothing installs, so no evidence survives to
+    // authorize a later reset. Same capture and same `applied.opCount` as the live install.
+    if (qualifiesForCapacityEvidence(evidenceCapture, applied.opCount)) {
+        projected.capacityManagementOccurred = true
+    }
     armCumulativeBaseline(projected, config, messages, applied.totalDelta)
     projected.executeCompletedPendingExit = true
     return projected

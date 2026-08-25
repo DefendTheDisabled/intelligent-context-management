@@ -1617,8 +1617,21 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
         })
         assert.equal(held.state.contextAwareness.managementPhaseActive, true)
         assert.equal(held.state.contextAwareness.managementCycleCount, 0)
-        assert.equal(held.state.capacityManagementOccurred, false)
-        assert.equal(held.state.resetNoticeShown, false)
+        // CP-036 R-4 — these two flipped, and the flip IS the repair.
+        //
+        // This is the pinned-phase case: a nonempty overflow queue applied (10K of relief),
+        // but the relief was insufficient, so the phase HOLDS and never exits. Under the old
+        // exit-time recording these read false — evidence could only be set when a phase
+        // closed, so management applied inside a phase that never closes could never establish
+        // eligibility. That is R-4 stated exactly, and this assertion pinned it.
+        //
+        // Evidence now records at the qualifying apply (§4.2), so the pinned phase becomes
+        // eligible immediately; and because the phase is still ACTIVE, that is also a
+        // presentation event, so E.12 surfaces here rather than never. The phase-flap
+        // behaviour this test exists to watch is unchanged — cycle count and phase state
+        // above are untouched.
+        assert.equal(held.state.capacityManagementOccurred, true)
+        assert.equal(held.state.resetNoticeShown, true)
         assert.equal(held.state.managementEntryTokenCount, 920_000)
         assert.equal(held.state.cooldownPending, false)
     })

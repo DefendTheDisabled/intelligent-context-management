@@ -1164,13 +1164,25 @@ export const insertManagementContext = (
                 const cycleCount = state.contextAwareness.managementCycleCount
                 const exitPct = getThresholdPct(state)
 
-                // Track capacity management for reset trigger (§13.5.2)
-                if (
-                    state.phaseReason === "capacity-threshold" ||
-                    (wasOverflowPhase && hadManagementTool)
-                ) {
-                    state.capacityManagementOccurred = true
-                }
+                // CP-036 change 4 — THE EXIT-TIME EVIDENCE ASSIGNMENT IS DELIBERATELY GONE.
+                // Do not reinstate it. It read:
+                //
+                //     if (phaseReason === "capacity-threshold" || (wasOverflowPhase && hadManagementTool))
+                //         state.capacityManagementOccurred = true
+                //
+                // and carried three defects at once. R-15: the first disjunct never tested
+                // `hadManagementTool`, so a capacity phase that timed out having managed
+                // NOTHING still recorded evidence — and E.12 then told the agent its context
+                // "has undergone multiple optimization cycles", which was simply false. R-3:
+                // recording at exit is the wrong boundary. R-4: it is also unreachable exactly
+                // when reset matters most — a session pinned above the threshold stays in one
+                // long phase that never exits (PATH A), so real management applied INSIDE it
+                // could never establish eligibility.
+                //
+                // Evidence now records at the successful nonempty apply, under §4.2's
+                // qualification, in `tools/execute.ts` (inside the persisted candidate) and in
+                // `hooks.ts`'s overflow queue-first path. A pinned phase becomes eligible on the
+                // next transform after its queue applies, which is R-4's repair.
 
                 // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4).
                 // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.

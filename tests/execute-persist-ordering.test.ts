@@ -11,6 +11,23 @@ import { projectPostInstallState } from "../lib/tools/execute.js"
 import { runDurableMutation, runLocalMutation } from "../lib/state/mutation-lane.js"
 import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
 import type { SessionState } from "../lib/state/types.js"
+import type { PreApplyEvidenceCapture } from "../lib/state/reset-eligibility.js"
+
+/**
+ * CP-036 §4.2 capture for fixtures that are NOT about capacity evidence.
+ *
+ * These tests pin persist-before-install byte-equality. A NON-qualifying capture is the
+ * faithful choice: it leaves `capacityManagementOccurred` false in both the projection and
+ * live state, so what each test asserts is unchanged by §4's arrival. Evidence-in-the-candidate
+ * has its own coverage in `tests/reset-evidence.test.ts`.
+ */
+const noEvidence = (): PreApplyEvidenceCapture => ({
+    wasResetActive: false,
+    phaseReason: null,
+    preApplyThresholdPct: 0,
+    managementPhaseThreshold: 0,
+    applyPath: "explicit",
+})
 
 /**
  * CP-038 §2.14 / ML-3 — the PROJECTION half of persist-before-install.
@@ -129,7 +146,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const now = 1_700_000_000_000
 
         const prepared = prepareStagedQueue(live, msgs, noopLogger)
-        const projected = projectPostInstallState(live, prepared, null, now, makeConfig(), msgs)
+        const projected = projectPostInstallState(live, prepared, null, now, noEvidence(), makeConfig(), msgs)
 
         // The projection is built BEFORE install, so live must still be untouched here.
         assert.equal(live.manage.toolIds.size, 0, "prepare/projection must not mutate live")
@@ -154,7 +171,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const live = seeded()
         const msgs = messages()
         const prepared = prepareStagedQueue(live, msgs, noopLogger)
-        const projected = projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs)
+        const projected = projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
 
         installStagedQueue(live, prepared)
 
@@ -175,7 +192,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const before = persistedBytes(live)
 
         const prepared = prepareStagedQueue(live, msgs, noopLogger)
-        projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs)
+        projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
 
         assert.equal(
             persistedBytes(live),
@@ -270,7 +287,7 @@ describe("prepare leaves live persisted state clean, so a persist failure applie
         trapLiveWrites(live)
 
         assert.doesNotThrow(() =>
-            projectPostInstallState(live, prepared, null, 1_234, makeConfig(), msgs),
+            projectPostInstallState(live, prepared, null, 1_234, noEvidence(), makeConfig(), msgs),
         )
     })
 
@@ -325,7 +342,7 @@ describe("the 1b promote-erasure window, sharpened against the REAL execute path
                 const prepared = prepareStagedQueue(live, msgs, noopLogger)
                 return {
                     prepared,
-                    projected: projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs),
+                    projected: projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs),
                 }
             },
             persist: async () => {
@@ -395,7 +412,7 @@ describe("Queue executed telemetry survives installing twice", () => {
         // The real path installs TWICE — once over the throwaway projection to produce the
         // bytes it persists, once for real. An emission inside installStagedQueue would make
         // one execution look like two to any agent tracing this signature (project AGENTS.md).
-        projectPostInstallState(live, prepared, null, 1, makeConfig(), msgs)
+        projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
         const applied = installStagedQueue(live, prepared)
         logQueueExecuted(capturing, applied)
 

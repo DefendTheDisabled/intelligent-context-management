@@ -1261,6 +1261,12 @@ describe("queue-first overflow preflight", () => {
         stagePrune(state, "call-old", 5_000)
 
         const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        // CP-036 §4.2 — the overflow apply now also records capacity evidence, which can make
+        // E.12 due in this SAME transform, and E.12 re-marks persistence with its own reason.
+        // `persistPendingReason` is last-writer-wins, so capture the overflow path's reason at
+        // the overflow path's own boundary — that is what this test means to pin. Asserting on
+        // whatever wrote last would quietly turn this into a test about E.12.
+        const overflowPersistReason = state.persistPendingReason
         applyManagement(state, noopLogger, makeConfig(), msgs)
         const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
         insertManagementContext(state, makeConfig(), noopLogger, msgs)
@@ -1282,7 +1288,7 @@ describe("queue-first overflow preflight", () => {
         )
         assert.match(text, /No text tool output was withheld/)
         assert.equal(state.persistPending, true)
-        assert.equal(state.persistPendingReason, "overflow-queue-apply")
+        assert.equal(overflowPersistReason, "overflow-queue-apply")
         assert.equal(state.contextAwareness.postManagementBaseline, null)
     })
 

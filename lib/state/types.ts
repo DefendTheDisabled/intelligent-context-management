@@ -1192,9 +1192,13 @@ export type PersistedPostManagementBaseline =
  * The slice enumeration below is the CP's, re-traced against `updateContextUsage`
  * (`hooks.ts:305-810`) as PA-2 requires, with three corrections:
  *
- *   REMOVED — `capacityManagementOccurred`: zero occurrences in `hooks.ts`. It is
- *     exit-lifecycle state written at `inject.ts:1091`/`:1135` when a capacity-threshold
- *     cycle exits. An applier owning it would clobber the latch gating reset eligibility.
+ *   REMOVED — `capacityManagementOccurred`: not an accounting-mutated field. Since CP-036 it
+ *     is reset-eligibility EVIDENCE recorded at the apply boundary — the persisted candidate
+ *     in `tools/execute.ts`, and live in `hooks.ts`'s `applyQueueOnOverflowPreflight`. (It was
+ *     exit-lifecycle state in `inject.ts` until CP-036 removed that assignment; R-3/R-4/R-15.)
+ *     The exclusion rests on applier-ownership ALONE: an applier owning it would clobber the
+ *     evidence gating reset eligibility. Note the original premise — "zero occurrences in
+ *     `hooks.ts`" — is no longer true and must not be used to re-derive this row.
  *   REMOVED — `postManagementBaselineNeedsValidation`: never assigned in `hooks.ts`. It is
  *     armed at restore and consumed/cleared by the first-use validation in
  *     `post-management-baseline.ts:91`, exactly as PA-3 specifies.

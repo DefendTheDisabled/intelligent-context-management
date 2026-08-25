@@ -608,7 +608,7 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
         assert.equal(
             state.capacityManagementOccurred,
             true,
-            "accounting must not clobber inject.ts's exit-time latch gating reset eligibility",
+            "accounting must not clobber the apply-time evidence gating reset eligibility",
         )
         assert.equal(
             state.postManagementBaselineNeedsValidation,

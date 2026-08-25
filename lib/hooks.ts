@@ -38,7 +38,11 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
-import { resolveManagementCapabilities } from "./state/reset-eligibility"
+import {
+    capturePreApplyEvidence,
+    qualifiesForCapacityEvidence,
+    resolveManagementCapabilities,
+} from "./state/reset-eligibility"
 import { flushPendingPersistence, markPersistPending } from "./state/persistence"
 import {
     clearStagedOps,
@@ -346,6 +350,20 @@ export function applyQueueOnOverflowPreflight(
     //
     // `installStagedQueue` is no-throw by construction, so reaching the catch means nothing
     // was installed and "retained whole" is a fact rather than a hope.
+    // CP-036 §4.2 — capacity-evidence inputs, captured BEFORE the apply. `setContextCount`
+    // below rewrites `lastTokenCount` from the applied delta, so reading the threshold after
+    // the install would measure the post-apply world and silently narrow qualification.
+    const evidencePolicy = ensureEnrolledContextAwarenessPolicy(
+        state,
+        config.contextAwareness,
+        (message, details) => logger.warn(message, details),
+    )
+    const evidenceCapture = capturePreApplyEvidence(
+        state,
+        evidencePolicy?.thresholds.managementPhase ?? 0,
+        "overflow",
+    )
+
     let applied: ApplyStagedQueueResult
     try {
         const prepared = prepareStagedQueue(state, messages, logger)
@@ -386,6 +404,18 @@ export function applyQueueOnOverflowPreflight(
     state.overflowQueueAppliedThisStep = {
         opCount: applied.opCount,
         totalDelta: applied.totalDelta,
+    }
+    // CP-036 §4.2 — capacity evidence on the overflow path.
+    //
+    // DURABILITY IS PER-PATH, and this is the half that cannot persist-before-install. The
+    // explicit path folds evidence into the candidate `runDurableMutation` persists first;
+    // this path runs inside the synchronous region of the transform hook and must not `await`
+    // (see the §9 rule-7 note above), so it takes §6.1's local-swap branch. Evidence is
+    // therefore written live and marked dirty, exactly as the queue-applied event and the
+    // corrected count immediately around it are. The residual — a crash between apply and
+    // flush — is the one already accepted and bounded in this function, not a new exposure.
+    if (qualifiesForCapacityEvidence(evidenceCapture, applied.opCount)) {
+        state.capacityManagementOccurred = true
     }
     markPersistPending(state, "overflow-queue-apply")
     logger.info("Overflow queue-execution applied", {
@@ -563,9 +593,12 @@ export function updateContextUsage(
  * Two fields the CP's original enumeration listed are deliberately absent and MUST NOT
  * be added back (corrected 2026-08-23, PA-2 class-1 correction at `68b396e`):
  *
- *   - `capacityManagementOccurred` — exit-lifecycle state written by `inject.ts` when a
- *     capacity-threshold cycle closes. Writing it here every step would clobber the latch
- *     that gates `icm-cmd reset` eligibility.
+ *   - `capacityManagementOccurred` — reset-eligibility EVIDENCE, recorded at the apply
+ *     boundary (CP-036 §4.2): inside the persisted candidate in `tools/execute.ts`, and live
+ *     in `applyQueueOnOverflowPreflight` below. It was exit-lifecycle state written by
+ *     `inject.ts` until CP-036 removed that assignment (R-3/R-4/R-15). The PROHIBITION is
+ *     unchanged and still load-bearing: writing it here, on every accounting step, would
+ *     clobber the evidence that gates `icm-cmd reset` eligibility.
  *   - `postManagementBaselineNeedsValidation` — armed at restore, consumed/cleared by the
  *     first-use validation in `post-management-baseline.ts`, exactly as PA-3 specifies.
  *

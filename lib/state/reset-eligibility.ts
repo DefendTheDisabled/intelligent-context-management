@@ -1,5 +1,5 @@
 import type { PluginConfig } from "../config"
-import type { SessionState } from "./types"
+import type { PhaseReason, SessionState } from "./types"
 import { stagedTotals } from "./staged-queue"
 
 /**
@@ -120,6 +120,82 @@ export function resolveQueueDiagnostic(state: SessionState): {
     return planAuthoritative
         ? { opCount: totals.opCount, plannedDelta: totals.plannedTotal }
         : { opCount: totals.opCount }
+}
+
+/**
+ * §4.2 — the pre-apply facts, captured BEFORE the queue mutates anything.
+ *
+ * WHY A CAPTURE STRUCT rather than reading state at the decision point. Evidence records at
+ * the apply boundary, and by then `resetActive`, the phase reason and the token count may all
+ * have moved. Capturing once and threading the result is the same discipline `execute.ts`
+ * already applies to `now` — "a second Date.now() here would make the projection unfaithful in
+ * a way no type could catch". The explicit path additionally needs the SAME verdict in two
+ * places (the persisted candidate and the live install), and a struct is what guarantees they
+ * cannot disagree.
+ *
+ * This is also what makes CP-036 arrival-order-tolerant by design (§2.2): every contract is
+ * stated as an as-of-the-apply fact, so none of it turns on authored order.
+ */
+export interface PreApplyEvidenceCapture {
+    wasResetActive: boolean
+    phaseReason: PhaseReason | null
+    /** Management denominator (`usableCapacity`), NEVER the display ceiling (§4.2). */
+    preApplyThresholdPct: number
+    managementPhaseThreshold: number
+    applyPath: "explicit" | "overflow"
+}
+
+export function capturePreApplyEvidence(
+    state: SessionState,
+    managementPhaseThreshold: number,
+    applyPath: "explicit" | "overflow",
+): PreApplyEvidenceCapture {
+    // The same denominator the phase machine uses (`inject.ts` getThresholdPct,
+    // `sync.ts`). Using the display ceiling here would silently shift the qualification
+    // boundary for input-limited models, where the two denominators genuinely differ.
+    const usable = state.contextAwareness.usableCapacity ?? state.modelContextLimit ?? 0
+    const count = state.contextAwareness.lastTokenCount ?? 0
+    return {
+        wasResetActive: state.resetActive,
+        phaseReason: state.phaseReason,
+        preApplyThresholdPct: usable > 0 ? (count / usable) * 100 : 0,
+        managementPhaseThreshold,
+        applyPath,
+    }
+}
+
+/**
+ * §4.1 — evidence means exactly: "at least one nonempty management queue has successfully
+ * applied in this session under capacity conditions." It does NOT mean the context is
+ * optimized, mature, high-signal, or at a plateau (DD-4).
+ *
+ * §4.3's non-events fall out of this rather than needing their own list: staging, promotion,
+ * queue-clear, an empty execute, a validation failure and a zero-applied result all reach here
+ * with `opCount === 0` or never reach it at all; a reset-phase apply is excluded by
+ * `wasResetActive`; and a passive phase exit no longer records evidence at all, because the
+ * exit-time site is removed (R-3/R-15).
+ */
+export function qualifiesForCapacityEvidence(
+    capture: PreApplyEvidenceCapture,
+    opCount: number,
+): boolean {
+    // Reset's own work never establishes the prerequisite for entering reset.
+    if (capture.wasResetActive) return false
+    // "Successful NONEMPTY apply" — the whole of R-15's repair.
+    if (opCount <= 0) return false
+    // Overflow only applies a queue when the transport floor is binding, which is a capacity
+    // condition by construction regardless of the phase's nominal reason.
+    if (capture.applyPath === "overflow") return true
+    if (capture.phaseReason === "capacity-threshold" || capture.phaseReason === "overflow") {
+        return true
+    }
+    // An optimization-origin phase still qualifies when utilization was genuinely at or above
+    // the management threshold at apply time. A disabled/zero threshold has no boundary to be
+    // "at or above", so it qualifies nothing here.
+    return (
+        capture.managementPhaseThreshold > 0 &&
+        capture.preApplyThresholdPct >= capture.managementPhaseThreshold
+    )
 }
 
 /**
