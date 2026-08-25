@@ -467,14 +467,22 @@ export function applyQueueOnOverflowPreflight(
     // §6.4's ORDERING CONSTRAINT — the event is assigned AFTER completion, and the order is
     // the substance. `completeAppliedReset` ends in `exitManagementPhase`, which sets
     // `overflowQueueAppliedThisStep = undefined`; assigning the event first — the natural
-    // reading of "the event gains one field" — would erase the marker and every other consumer
-    // of the event, with NO error and no naive-fixture breakage. The directive would simply
-    // never mention the reset.
+    // reading of "the event gains one field" — would erase the marker with NO error and no
+    // naive-fixture breakage.
     //
-    // The same helper also clears `overflowEventThisStep` and `lastOverflowProjection`, and
-    // those two need no such care: `applyOverflowProtection` runs later in this same transform
-    // and re-establishes both from the transformed view. This event is the one field nothing
-    // downstream rebuilds.
+    // THE BLAST RADIUS IS LARGER THAN "the directive omits the reset" (sharpened by the §13.5
+    // design audit). The same helper also clears `overflowEventThisStep` and
+    // `lastOverflowProjection`, and the branch that rebuilds them
+    // (`overflow-protection.ts:449-466`, the under-trigger case this completion produces) is
+    // itself GATED ON `overflowQueueAppliedThisStep`. So the siblings recover *because* this
+    // assignment happened, not independently of it. Under the wrong order they do not recover:
+    // `overflowEventThisStep` never becomes true, `inject.ts`'s directive gate never fires, and
+    // the ENTIRE overflow directive is suppressed — the agent is told nothing at all about a
+    // transform that applied its queue and closed its reset.
+    //
+    // That coupling is also why `completedReset` is REQUIRED rather than optional on the event
+    // type: the one field nothing downstream rebuilds is the field everything downstream
+    // depends on.
     state.overflowQueueAppliedThisStep = {
         opCount: applied.opCount,
         totalDelta: applied.totalDelta,

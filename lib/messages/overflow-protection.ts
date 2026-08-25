@@ -359,14 +359,35 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
         headroom >= 0
             ? `ICM's preflight projection places this request ~${formatTokenCount(headroom)} under the model input limit.`
             : `ICM's preflight projection places this request ~${formatTokenCount(Math.abs(headroom))} over the model input limit.`
+    // CP-036 F-1 (§13.5 design/integration audit, HIGH). A site-(a) overflow completion closes
+    // the phase INSIDE the preflight, and this builder then runs with `managementPhaseActive`
+    // false — a state that could not arise before CP-036, because a staged queue implied an
+    // active phase and nothing closed one here. Both the closing line and the no-withheld
+    // action line then became false in the same breath: management tools are NOT licensed
+    // (a call throws "Invalid ICM tool use; respect phase boundaries.") and the eligible items
+    // are NOT shown (`inject.ts` gates list emission on the same flag).
+    //
+    // Conditional on the live flag, matching the `queueAppliedLine` pattern above. The audit's
+    // remedy named the closing line; the action line is corrected with it because the finding
+    // names both, and repairing only the closing line would leave the directive still inviting
+    // a tool call that hard-fails — the defect's operative harm rather than its wording.
+    // Deliberately NOT done: calling `enterOverflowPhase` here (contradicts §6.4's "no second
+    // same-transform pass"), or suppressing the event (discards the completion disclosure).
+    const toolsLicensed = state.contextAwareness.managementPhaseActive
     const recoverLine = hasWithheld
         ? "What to do with the withheld output(s) is your call:"
         : "What to do next is your call:"
+    const recoverAction = toolsLicensed
+        ? "• Recover capacity if possible with extract-distill, compress, or prune; non-withholdable content may require starting a new session or avoiding more context."
+        : "• The applied queue already recovered capacity; no management phase is open, so recovering more would need a new one — do so as your mode and configuration provide."
     const actionLines = hasWithheld
         ? `• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.
 • Or keep working without it.`
-        : `• Recover capacity if possible with extract-distill, compress, or prune; non-withholdable content may require starting a new session or avoiding more context.
+        : `${recoverAction}
 • Or keep working if ICM's preflight projection places the request under the model input limit.`
+    const closingLine = toolsLicensed
+        ? "Management tools are licensed and the eligible items are shown."
+        : "The reset completed and this management phase closed; ordinary management authority resumes from the transformed context."
     return `OVERFLOW-THRESHOLD. ICM's preflight projection initially crossed the safety-buffer threshold below — and indicated risk of exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ${opening}
 
 ${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
@@ -374,7 +395,7 @@ ${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
 ${headroomLine} ${recoverLine}
 ${actionLines}
 
-Management tools are licensed and the eligible items are shown.`
+${closingLine}`
 }
 
 export function applyOverflowProtection(
