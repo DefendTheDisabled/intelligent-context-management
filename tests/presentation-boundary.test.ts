@@ -34,6 +34,30 @@ import ts from "typescript"
  * synthetic source that genuinely violates it and at one that legitimately resembles a
  * violation, requiring opposite results. Resemblance is the point: `const messages: string[]`
  * pushed with a template literal LOOKS exactly like a message append to a syntactic scan.
+ *
+ * WHAT IT DOES NOT SEE. A gate's scope is part of its result, so both known gaps are stated
+ * here rather than left for a reader to infer from a green run. Each is safe today by where
+ * its sites happen to sit, not by anything this file asserts:
+ *
+ *   1. WHOLESALE PART-ARRAY REPLACEMENT — `msg.parts = [...]`. R3 sees `.parts.push(...)`,
+ *      never assignment to `.parts` itself. This is canonical message-STRUCTURE mutation and
+ *      falls outside §4.16's three presentation classes.
+ *
+ *   2. TOOL-INPUT MUTATION — the `input.questions` scrub and the errored-tool string-input
+ *      scrub. Under §2.11 these are canonical BODY mutation exactly as an output write is,
+ *      and R1 matches only `<chain>.state.output = ...`. All four sites today are inside
+ *      CANONICAL — `apply-management.ts#removeManagedToolInputs` / `#removeManagedToolErrors`
+ *      and `active-representation.ts#withScrubbedQuestions` / `#withScrubbedErrorInputs` — so
+ *      AM-6's first sentence does hold. It holds by their location, and an input scrub added
+ *      anywhere else under `lib/` would change nothing this file observes.
+ *
+ * A rule for (2) was considered and deliberately NOT added, on this file's own standard.
+ * THREE of those four sites mutate through an ALIAS (`const input = part.state.input; ...;
+ * input[key] = ...`), which a syntactic scan with no type checker cannot follow back to
+ * `.state.input`. A rule matching the direct chain would pin the single site it can see and
+ * pass silently over the three it cannot — certifying precisely the coverage it lacks. That
+ * is the false-guarantee failure WHY THIS FILE LANDS LAST refuses, so the scope is disclosed
+ * instead of half-gated. Closing (2) properly needs a type-aware pass, not another regex.
  */
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
