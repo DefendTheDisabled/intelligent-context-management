@@ -1347,29 +1347,46 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
     ]
 
     // SELF-CORRECTING RECORDS: prose that quotes a forbidden claim in order to retire it. This
-    // CP deliberately creates that class, so the sweep must tolerate it — by FILE, with an
-    // exhaustiveness check below so a stale entry cannot silently widen the allowance.
-    const ALLOWED_FILES = [
-        "state/types.ts", // `allPromoted`: "This said ... until CP-036. That was false (R-7)"
-        "messages/inject.ts", // the E.12 replacement note and the §4 evidence-removal note
-        "commands/reset.ts", // the comment listing what the E.13 message must NOT say
+    // CP deliberately creates that class, so the sweep must tolerate it.
+    //
+    // D-02: the allowance is PER CLAIM, not per file. A file-wide allowlist made the scanner
+    // non-discriminating exactly where reset text lives — once `commands/reset.ts` was allowed,
+    // ANY forbidden claim in it passed, including a newly introduced live one. The closing delta
+    // audit demonstrated it: injecting `all context eligible` into that file produced no
+    // violation, while the identical mutation elsewhere was caught. That defeats the whole
+    // purpose of a standing regression. Each entry below names the ONE occurrence it excuses.
+    const ALLOWED_CLAIMS: Array<[string, string]> = [
+        // `allPromoted`'s doc: "This said ... bypasses all protection ... That was false (R-7)."
+        ["state/types.ts", "bypasses all protection"],
+        // The E.12 replacement note, quoting the superseded notice's plateau framing.
+        ["messages/inject.ts", "multiple optimization cycles"],
+        // The comment listing what the E.13 success message must NOT say.
+        ["commands/reset.ts", "all content eligible"],
     ]
     const rel = (p: string) => path.relative(LIB, p).split(path.sep).join("/")
+    const isAllowed = (file: string, claim: string) =>
+        ALLOWED_CLAIMS.some(([f, c]) => f === file && c === claim)
 
-    const sweep = () => {
+    /**
+     * `overrides` lets a test push mutated content through the SAME rule without touching disk —
+     * which is how the regression below proves the allowance is occurrence-level.
+     */
+    const sweep = (overrides: Record<string, string> = {}) => {
         const violations: string[] = []
-        const allowedHits = new Set<string>()
+        const allowedHits: string[] = []
         for (const file of walk(LIB)) {
-            const text = readFileSync(file, "utf8")
+            const r = rel(file)
+            const text = overrides[r] ?? readFileSync(file, "utf8")
             for (const claim of FORBIDDEN) {
                 if (!text.includes(claim)) continue
-                const r = rel(file)
-                if (ALLOWED_FILES.includes(r)) allowedHits.add(r)
+                if (isAllowed(r, claim)) allowedHits.push(`${r}: ${claim}`)
                 else violations.push(`${r}: ${claim}`)
             }
         }
         return { violations, allowedHits }
     }
+
+    const readLib = (r: string) => readFileSync(path.join(LIB, ...r.split("/")), "utf8")
 
     it("no unallowlisted forbidden claim exists in lib/", () => {
         const { violations } = sweep()
@@ -1380,19 +1397,53 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
         // A clean result is meaningless if the walk found nothing or the reader failed. This
         // proves the instrument discriminates: it DOES find the claims that legitimately remain.
         const { allowedHits } = sweep()
-        assert.ok(allowedHits.size > 0, "the sweep must find the self-correcting records")
+        assert.ok(allowedHits.length > 0, "the sweep must find the self-correcting records")
     })
 
-    it("the allowlist has no stale entries — every allowed file still carries a record", () => {
+    it("the allowlist has no stale entries — every allowed PAIR still exists", () => {
         // Prevents the allowance widening silently: if a self-correcting record is removed or
-        // reworded, its file must leave the allowlist rather than sit there covering future
-        // violations in the same file.
+        // reworded, its entry must leave the allowlist rather than sit there covering a future
+        // violation. Pair-level, so rewording one record cannot license a different claim.
         const { allowedHits } = sweep()
         assert.deepEqual(
             [...allowedHits].sort(),
-            [...ALLOWED_FILES].sort(),
-            "every allowlisted file must still contain a quoted-and-retired claim",
+            ALLOWED_CLAIMS.map(([f, c]) => `${f}: ${c}`).sort(),
+            "every allowlisted (file, claim) pair must still be present",
         )
+    })
+
+    it("REGRESSION (D-02): an allowlisted file gaining a NEW forbidden claim FAILS", () => {
+        // The exact mutation the closing delta audit passed through the old rule, which it
+        // silently accepted. `commands/reset.ts` is allowlisted for `all content eligible`;
+        // adding `all context eligible` — a confusable near-miss differing by one word — must
+        // now be caught, because the allowance names an occurrence rather than a file.
+        const mutated = readLib("commands/reset.ts") + "\n// all context eligible\n"
+        const { violations } = sweep({ "commands/reset.ts": mutated })
+
+        assert.ok(
+            violations.includes("commands/reset.ts: all context eligible"),
+            `the new claim must be reported; got ${JSON.stringify(violations)}`,
+        )
+    })
+
+    it("CONTROL: that same mutation is still caught in a NON-allowlisted file", () => {
+        // Confirms the regression above is testing occurrence-level allowance rather than some
+        // property peculiar to `commands/reset.ts`.
+        const target = "messages/overflow-protection.ts"
+        const mutated = readLib(target) + "\n// all context eligible\n"
+        const { violations } = sweep({ [target]: mutated })
+
+        assert.ok(violations.includes(`${target}: all context eligible`))
+    })
+
+    it("CONTROL: the legitimate record in that same file still passes under the new rule", () => {
+        // The negative pole. If the per-claim rule were too strict it would flag the retired
+        // record itself, and the suite would fail for the wrong reason. Same file, same sweep,
+        // opposite verdict — which is what makes the regression above discriminating.
+        const { violations, allowedHits } = sweep()
+
+        assert.ok(allowedHits.includes("commands/reset.ts: all content eligible"))
+        assert.ok(!violations.some((v) => v.startsWith("commands/reset.ts")))
     })
 
     it("the reset prompt surfaces claim no plateau", () => {
