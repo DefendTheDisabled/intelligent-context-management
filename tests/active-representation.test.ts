@@ -11,6 +11,7 @@ import {
     computeStoredSummaryFingerprint,
     stableCanonicalJson,
 } from "../lib/state/fingerprints.js"
+import type { CurrentRecordTopology } from "../lib/state/fingerprints.js"
 import {
     MalformedJournalError,
     REMOVED_QUESTION_INPUT_REPLACEMENT,
@@ -260,20 +261,50 @@ describe("fingerprints", () => {
         )
     })
 
+    const pinnedCommit: CommitBoundary = {
+        kind: "tool-call",
+        messageId: "m1",
+        partId: "p1",
+        callId: "c1",
+    }
+    const pinnedKey = {
+        messageOrdinal: 1,
+        messageCreatedAt: 1000,
+        messageId: "m1",
+        partIndex: 0,
+        partId: "p1",
+        callId: "c1",
+    }
+
+    /**
+     * A WHOLE record projection, replacing the `{ omitted: ["m2"] }` stand-in these vectors
+     * used while `currentTopology` was typed `unknown`. That stand-in corresponded to no
+     * record ICM can produce, which is the same permissiveness that let four real fields
+     * fall out of the digest (G-01); the type now rejects it.
+     */
+    const pinnedTopology: CurrentRecordTopology = {
+        kind: "exact-compress",
+        authoredKey: pinnedKey,
+        selectedSourceMessageIds: ["m2", "m3"],
+        removableMessageIds: ["m2"],
+        omittedMessageIds: ["m2"],
+        retainedMessageIds: ["m3"],
+        marginallyNewlyOmittedMessageIds: ["m2"],
+        inducedOutputIds: ["cA"],
+        createdBlockId: 1,
+        anchorMessageId: "m1",
+        storedSummary: "[Compressed conversation b1]",
+        consumedBlocks: [],
+        preserveEvidence: [],
+    }
+
     // These digests are the PERSISTED format. Calling the implementation twice and
     // comparing proves only repeatability; it cannot detect an accidental format rewrite.
     // Each literal below is a byte vector — if one changes, a persisted-format change has
     // happened and the version tag must change with it.
     describe("pinned v1 digest vectors (persisted byte contract)", () => {
-        const commit: CommitBoundary = { kind: "tool-call", messageId: "m1", partId: "p1", callId: "c1" }
-        const key = {
-            messageOrdinal: 1,
-            messageCreatedAt: 1000,
-            messageId: "m1",
-            partIndex: 0,
-            partId: "p1",
-            callId: "c1",
-        }
+        const commit = pinnedCommit
+        const key = pinnedKey
 
         it("bound-v1", () => {
             assert.equal(
@@ -299,11 +330,11 @@ describe("fingerprints", () => {
             assert.equal(
                 computeRecordIntegrityFingerprint({
                     originProof: { kind: "bound-candidate", originBoundFingerprint: "abc" },
-                    currentTopology: { omitted: ["m2"] },
+                    currentTopology: pinnedTopology,
                     currentCommit: { kind: "legacy-unanchored" },
                     forkLineage: [],
                 }),
-                "9ea3c7df440769fb396ed4bef4e69bcc7157a88997d7edd28041200978e4a35d",
+                "ac2b82944f2cfe77053a6fb0d84b1db1363b09c2a5ca31a7571eb497f4b776df",
             )
         })
 
@@ -362,12 +393,93 @@ describe("fingerprints", () => {
     it("record-integrity fingerprint excludes its own field (well-founded)", () => {
         const base = {
             originProof: { kind: "bound-candidate" as const, originBoundFingerprint: "abc" },
-            currentTopology: { omitted: ["m2"] },
+            currentTopology: pinnedTopology,
             currentCommit: { kind: "legacy-unanchored" } as CommitBoundary,
             forkLineage: [],
         }
         // Computing twice is stable; there is no self-referential input to diverge.
         assert.equal(computeRecordIntegrityFingerprint(base), computeRecordIntegrityFingerprint(base))
+    })
+
+    // G-01's discrimination matrix. The audit ran this shape as an external probe and got
+    // `SAME` for `authoredKey`, `marginallyNewlyOmittedMessageIds`, `inducedOutputIds` and
+    // `storedSummary` — four fields the hand-written projection had dropped, so a changed
+    // replay-authoritative summary and changed accounting-owned topology both survived
+    // recomputation. It lives in the suite now rather than in a scratch file.
+    //
+    // Coverage is derived from the VALUE's own keys, not from a list written here, so a
+    // field added to `ExactCompressCommitRecord` enters both the digest (by subtraction)
+    // and this matrix (by iteration) without anyone remembering to extend either.
+    it("record-integrity fingerprint moves when ANY owned field changes", () => {
+        const of = (topology: CurrentRecordTopology): string =>
+            computeRecordIntegrityFingerprint({
+                originProof: { kind: "bound-candidate", originBoundFingerprint: "abc" },
+                currentTopology: topology,
+                currentCommit: { kind: "legacy-unanchored" },
+                forkLineage: [],
+            })
+        const baseline = of(pinnedTopology)
+
+        const mutate = (value: unknown): unknown => {
+            if (Array.isArray(value)) return [...value, "MUTANT"]
+            if (typeof value === "number") return value + 1
+            if (typeof value === "string") return `${value}-MUTANT`
+            return { ...(value as Record<string, unknown>), partIndex: 99 }
+        }
+
+        // `kind` is the one owned field deliberately not mutated: it is constant across
+        // this digest's domain, so no other valid value exists to move it to. It is IN the
+        // payload — see the projection's note — and would discriminate the moment a second
+        // record kind earned a real fingerprint.
+        const owned = Object.keys(pinnedTopology).filter((field) => field !== "kind")
+        assert.equal(owned.length, 12, "every owned field must be exercised")
+
+        for (const field of owned) {
+            const mutated = {
+                ...(pinnedTopology as unknown as Record<string, unknown>),
+                [field]: mutate((pinnedTopology as unknown as Record<string, unknown>)[field]),
+            } as unknown as CurrentRecordTopology
+            assert.notEqual(of(mutated), baseline, `${field} does not affect the fingerprint`)
+        }
+    })
+
+    it("record-integrity fingerprint moves when any field carried BESIDE the topology changes", () => {
+        const base = {
+            originProof: { kind: "bound-candidate" as const, originBoundFingerprint: "abc" },
+            currentTopology: pinnedTopology,
+            currentCommit: { kind: "legacy-unanchored" } as CommitBoundary,
+            forkLineage: [],
+        }
+        const baseline = computeRecordIntegrityFingerprint(base)
+
+        assert.notEqual(
+            computeRecordIntegrityFingerprint({
+                ...base,
+                originProof: { kind: "bound-candidate", originBoundFingerprint: "different" },
+            }),
+            baseline,
+        )
+        assert.notEqual(
+            computeRecordIntegrityFingerprint({ ...base, currentCommit: pinnedCommit }),
+            baseline,
+        )
+        assert.notEqual(
+            computeRecordIntegrityFingerprint({
+                ...base,
+                forkLineage: [
+                    {
+                        sourceSessionId: "s",
+                        targetSessionId: "t",
+                        sourceRecordIntegrityFingerprint: "f",
+                        sourceForkBoundary: {
+                            lastCopiedMessageId: "m9",
+                            mappingFingerprint: "mf",
+                        },
+                    },
+                ],
+            }),
+            baseline,
+        )
     })
 
     // The blocker case: one authored key, several target revisions. Under a bare

@@ -615,20 +615,25 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
 
     for (const record of compressRecords) {
         record.originProof = { kind: "bound-candidate", originBoundFingerprint: boundFingerprint }
+        // G-01 — the projection is taken by SUBTRACTION, never re-enumerated by hand. The
+        // hand-written version omitted `authoredKey`, `marginallyNewlyOmittedMessageIds`,
+        // `inducedOutputIds` and `storedSummary`, so a changed replay-authoritative summary
+        // and changed accounting-owned topology both passed recomputation unchanged. Rest
+        // destructuring is what makes that class of omission unrepresentable: the three
+        // fields carried beside the topology are named, `recordIntegrityFingerprint` is
+        // excluded so the digest stays well-founded, and everything else is in by default.
+        const {
+            recordIntegrityFingerprint: _excluded,
+            originProof,
+            forkLineage,
+            commit,
+            ...currentTopology
+        } = record
         record.recordIntegrityFingerprint = computeRecordIntegrityFingerprint({
-            originProof: record.originProof,
-            currentTopology: {
-                createdBlockId: record.createdBlockId,
-                anchorMessageId: record.anchorMessageId,
-                selectedSourceMessageIds: record.selectedSourceMessageIds,
-                removableMessageIds: record.removableMessageIds,
-                omittedMessageIds: record.omittedMessageIds,
-                retainedMessageIds: record.retainedMessageIds,
-                consumedBlocks: record.consumedBlocks,
-                preserveEvidence: record.preserveEvidence,
-            },
-            currentCommit: record.commit,
-            forkLineage: record.forkLineage,
+            originProof,
+            currentTopology,
+            currentCommit: commit,
+            forkLineage,
         })
     }
 

@@ -4,6 +4,7 @@ import type {
     AuthoredMutationKey,
     CommitBoundary,
     CompressionOriginProof,
+    ExactCompressCommitRecord,
     ForkLineageHop,
     ToolRevision,
 } from "./types"
@@ -166,6 +167,28 @@ export function computeBoundFingerprint(input: {
 }
 
 /**
+ * Every field of an exact record except the three carried beside it and its own value.
+ *
+ * Defined by SUBTRACTION rather than enumeration, and that is the whole point (G-01). The
+ * record-field ownership table gives audit authority over *every* record field, but the
+ * payload used to be typed `unknown` and projected by hand — so four fields
+ * (`authoredKey`, `marginallyNewlyOmittedMessageIds`, `inducedOutputIds`, `storedSummary`)
+ * were silently outside the digest, and a calibrated probe confirmed each could be mutated
+ * without changing the value. A hand-written projection cannot fail closed on a field
+ * nobody remembered to add; this one makes the omission a compile error, and a field added
+ * to the record joins the digest without anyone deciding to include it.
+ *
+ * `kind` rides along deliberately. It is constant across today's callers — only exact
+ * records compute this — so it discriminates nothing yet; it costs one key and makes the
+ * digest self-describing about its domain if a second record kind ever earns a real
+ * fingerprint (see F-22, where legacy records currently carry `""`).
+ */
+export type CurrentRecordTopology = Omit<
+    ExactCompressCommitRecord,
+    "recordIntegrityFingerprint" | "originProof" | "forkLineage" | "commit"
+>
+
+/**
  * Proves the CURRENT record, and excludes its own field so it is well-founded.
  *
  * Inputs are entirely ICM-authored (DD-60 removed the two host-evidence terms and the
@@ -174,7 +197,7 @@ export function computeBoundFingerprint(input: {
  */
 export function computeRecordIntegrityFingerprint(input: {
     originProof: CompressionOriginProof
-    currentTopology: unknown
+    currentTopology: CurrentRecordTopology
     currentCommit: CommitBoundary
     forkLineage: readonly ForkLineageHop[]
 }): string {
