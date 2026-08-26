@@ -11,6 +11,7 @@ import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
+import { blockGrantKey } from "../lib/messages/utils.js"
 
 const noopLogger: any = {
     info() {},
@@ -1273,5 +1274,148 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         assert.equal(state.stagedOps.length, 0, "the queue applied")
         assert.equal(state.lastManagementSucceeded, true)
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
+    })
+})
+
+// ===========================================================================
+// CP-033 — block dispositions at the compress TOOL
+//
+// WHAT THESE DRIVE, stated exactly because the label is the thing that went wrong twice in
+// this program: these call `createCompressTool(...).execute(...)` — the production entry point
+// an agent actually invokes. The unit tests in `compressed-block-management.test.ts` drive
+// `validateSummaryPlaceholders` and `injectBlockPlaceholders` directly and cannot see the
+// eligibility gate, the staged-overlap gate, the argument threading, or §4.7's conjunction,
+// because none of those live in the validator. This section is where those ship.
+// ===========================================================================
+
+function blockFixture(anchorParts: any[] = [text("anchor message")]) {
+    const state = makeState()
+    state.compressSummaries = [
+        { blockId: 1, anchorMessageId: "a1", summary: "[Compressed conversation b1] STORED BODY" },
+    ]
+    const messages = [userMessage(), assistantMessage(anchorParts, "a1", 200)]
+    return { state, messages }
+}
+
+describe("CP-033 §4.7 — semantic effect guard at the compress tool", () => {
+    it("rejects an operation that would only re-wrap one carried block", async () => {
+        const { state, messages } = blockFixture()
+
+        await assert.rejects(
+            () =>
+                runCompress(state, messages, makeConfig(), {
+                    topic: "No-op",
+                    content: { startId: "b1", endId: "b1", summary: "(b1)" },
+                }),
+            /would only re-wrap b1/,
+        )
+        assert.equal(state.stagedOps.length, 0, "nothing staged")
+    })
+
+    it("POSITIVE CONTROL: genuine synthesis around the carried body is accepted", async () => {
+        const { state, messages } = blockFixture()
+
+        const { result } = await runCompress(state, messages, makeConfig(), {
+            topic: "Real",
+            content: { startId: "b1", endId: "b1", summary: "(b1) and a genuinely new conclusion" },
+        })
+
+        assert.equal(state.stagedOps.length, 1, result)
+    })
+
+    it("POSITIVE CONTROL: tool relief in the range is accepted", async () => {
+        // Isolates one conjunct: identical to the rejected case except that the anchor carries
+        // a manageable tool part, so real relief exists.
+        const { state, messages } = blockFixture([
+            text("anchor message"),
+            toolPart("call-read", "read", "OUTPUT ".repeat(50)),
+        ])
+
+        const { result } = await runCompress(state, messages, makeConfig(), {
+            topic: "With tools",
+            content: { startId: "b1", endId: "b1", summary: "(b1)" },
+        })
+
+        assert.equal(state.stagedOps.length, 1, result)
+    })
+})
+
+describe("CP-033 §4.2 — the eligibility gate at the compress tool", () => {
+    it("refuses replace on a block that has not been promoted", async () => {
+        const { state, messages } = blockFixture()
+
+        await assert.rejects(
+            () =>
+                runCompress(state, messages, makeConfig(), {
+                    topic: "Replace",
+                    content: { startId: "b1", endId: "b1", summary: "superseding text" },
+                    replace: ["b1"],
+                }),
+            /b1 is not eligible for management/,
+        )
+        assert.equal(state.stagedOps.length, 0)
+    })
+
+    it("accepts it once promoted, consuming the block WITHOUT carrying its text", async () => {
+        const { state, messages } = blockFixture()
+        state.promotedCallIds.add(blockGrantKey(1))
+
+        const { result } = await runCompress(state, messages, makeConfig(), {
+            topic: "Replace",
+            content: { startId: "b1", endId: "b1", summary: "superseding text" },
+            replace: ["b1"],
+        })
+
+        assert.equal(state.stagedOps.length, 1, result)
+        const op = state.stagedOps[0] as any
+        // The load-bearing pair, now at the tool rather than the injector.
+        assert.deepEqual(op.consumedBlockIds, [1], "identity consumed")
+        assert.equal(op.expandedSummary.includes("STORED BODY"), false, "stored text NOT carried")
+        assert.match(op.expandedSummary, /superseding text/)
+    })
+
+    it("allPromoted reaches blocks with no block-specific machinery", async () => {
+        // Reset's lift, inherited by definition: `allPromoted` means every PROMOTABLE
+        // occurrence is promoted, so a block enters its reach by becoming promotable.
+        const { state, messages } = blockFixture()
+        state.allPromoted = true
+
+        const { result } = await runCompress(state, messages, makeConfig(), {
+            topic: "Reset sweep",
+            content: { startId: "b1", endId: "b1", summary: "superseding text" },
+            replace: ["b1"],
+        })
+
+        assert.equal(state.stagedOps.length, 1, result)
+        assert.deepEqual((state.stagedOps[0] as any).consumedBlockIds, [1])
+    })
+
+    it("refuses a block already consumed by a queued compress", async () => {
+        const { state, messages } = blockFixture()
+        state.promotedCallIds.add(blockGrantKey(1))
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a1",
+            expandedSummary: "queued",
+            consumedBlockIds: [1],
+            manageableToolIds: [],
+            manageableMessageIds: ["a-other"],
+            preserveCallIds: [],
+            guardCurrentTurn: true,
+            newSummaryTokens: 5,
+            liveRemoved: 10,
+            plannedDelta: 5,
+            origins: new Map(),
+        })
+
+        await assert.rejects(
+            () =>
+                runCompress(state, messages, makeConfig(), {
+                    topic: "Double",
+                    content: { startId: "b1", endId: "b1", summary: "text" },
+                    replace: ["b1"],
+                }),
+            /already targeted by a queued compress/,
+        )
     })
 })

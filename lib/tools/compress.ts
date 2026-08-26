@@ -39,6 +39,7 @@ import {
     resolveRange,
     validateCompressArgs,
     validateSummaryPlaceholders,
+    authoredBodyWithoutPlaceholders,
 } from "./compress-utils"
 
 const PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE = 999999
@@ -351,6 +352,57 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 searchContext.summaryByBlockId,
                 replaceBlockIds,
             )
+
+            // CP-033 §4.7 — semantic effect guard, restored from the inherited §6.7.
+            //
+            // The empty-removal-set guard above CANNOT see this case, which is why a second one
+            // earns its place. For a block-only range `resolveRange` walks from the block's
+            // anchor to itself and pushes that one anchor message into `messageIds`, so
+            // `manageableMessageIds` is non-empty and the earlier guard passes — while the
+            // operation removes zero live content and merely re-wraps the block's own bytes
+            // under a new ID.
+            //
+            // Rejects ONLY the identity case: one block in range, carried rather than replaced,
+            // no tool relief, no raw-message relief beyond the block's own anchor, and nothing
+            // authored beyond the marker itself. Every real benefit leaves a conjunct false —
+            // consolidating raw conversation, merging several blocks into one, or writing
+            // genuine synthesis around the carried body.
+            //
+            // DELIBERATELY NOT A TOKEN TEST. ICM optimizes capability, not token reduction: a
+            // stale 2,000-token block replaced by a sharper 2,100-token synthesis is a GOOD
+            // operation, and a degraded estimate (`null` from `computeLiveRemoved`) means "not
+            // safely estimated", never "no benefit". Token delta belongs in the surfaced
+            // result, not in the capability gate.
+            //
+            // RESIDUAL, recorded rather than silently skipped: §4.7 also calls for this guard
+            // at BIND, where the view is authoritative rather than a preview. Not implemented
+            // here. The stage-time gap it would close is narrow — reaching bind as a no-op
+            // requires the block set to change between staging and apply, and the staged-block
+            // overlap check above already rejects the reachable way that happens. Deferred with
+            // the rest of the bind-side work rather than expanding this increment's surface.
+            const carriedBlockIds = new Set(parsedPlaceholders.map((p) => p.blockId))
+            const inRangeBlockAnchors = new Set(
+                range.requiredBlockIds
+                    .map((id) => searchContext.summaryByBlockId.get(id)?.anchorMessageId)
+                    .filter((id): id is string => typeof id === "string"),
+            )
+            const rawMessageRelief = manageableMessageIds.filter(
+                (id) => !inRangeBlockAnchors.has(id),
+            )
+            if (
+                range.requiredBlockIds.length === 1 &&
+                carriedBlockIds.size === 1 &&
+                replaceBlockIds.length === 0 &&
+                manageableToolIds.length === 0 &&
+                rawMessageRelief.length === 0 &&
+                authoredBodyWithoutPlaceholders(compressArgs.content.summary, parsedPlaceholders)
+                    .length === 0
+            ) {
+                const only = range.requiredBlockIds[0]
+                throw new Error(
+                    `Compress failed: this would only re-wrap b${only} under a new block ID — its text is carried verbatim, nothing else in the range is removed, and your summary adds nothing beyond the (b${only}) marker. No changes applied. Widen the range to consolidate conversation alongside it, or make b${only} eligible and name it in replace to supersede its text.`,
+                )
+            }
 
             validateNoStagedCompressOverlap(state, manageableMessageIds)
 

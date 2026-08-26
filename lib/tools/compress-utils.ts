@@ -552,6 +552,31 @@ export function injectBlockPlaceholders(
     }
 }
 
+/**
+ * CP-033 §4.7 — the authored summary with every block placeholder removed.
+ *
+ * This is what the agent actually WROTE, as distinct from what expansion produced. The effect
+ * guard needs the distinction: a summary consisting of nothing but `(b3)` expands into a large
+ * body while contributing no synthesis of its own, and it is the authored remainder — not the
+ * expanded size — that says whether anything new was said.
+ */
+export function authoredBodyWithoutPlaceholders(
+    summary: string,
+    placeholders: ParsedBlockPlaceholder[],
+): string {
+    if (placeholders.length === 0) {
+        return summary.trim()
+    }
+    let out = ""
+    let cursor = 0
+    for (const placeholder of placeholders) {
+        out += summary.slice(cursor, placeholder.startIndex)
+        cursor = placeholder.endIndex
+    }
+    out += summary.slice(cursor)
+    return out.trim()
+}
+
 export function allocateBlockId(summaries: CompressSummary[]): number {
     if (summaries.length === 0) {
         return 1
