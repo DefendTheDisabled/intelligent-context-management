@@ -97,7 +97,17 @@ const AUTHORED_KEY = {
 function messagesWithProvableTail(): any[] {
     return [
         {
-            info: { id: "u1", role: "user", time: { created: 100 } },
+            // sessionID/agent/model are FIXTURE FAITHFULNESS (CP-040 DR-1): the turn selector
+            // now asks `isIcmTurnBoundaryMessage`, which requires all three. Without them this
+            // message is not selected and the tail sequence has no base.
+            info: {
+                id: "u1",
+                sessionID: "ses_cdo",
+                role: "user",
+                agent: "build",
+                time: { created: 100 },
+                model: { providerID: "anthropic", modelID: "claude-opus-5" },
+            },
             parts: [{ type: "text", text: "go" }],
         },
         {
@@ -269,6 +279,12 @@ describe("F-6: the transform drains pending degrades into the operator channel",
                     sessionID: "ses_drain",
                     role: "user",
                     time: { created: 100 },
+                    // CP-040 DR-1 fixture faithfulness. The flat providerID/modelID below are
+                    // NOT the stored shape — OpenCode nests them under `info.model`, and
+                    // `isIcmTurnBoundaryMessage` reads them there alongside `agent`. Kept as
+                    // well as, not instead of, because nothing here asserts their absence.
+                    agent: "build",
+                    model: { providerID: "anthropic", modelID: "claude" },
                     providerID: "anthropic",
                     modelID: "claude",
                 },

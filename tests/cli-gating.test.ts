@@ -86,9 +86,25 @@ function makeConfig(): any {
     }
 }
 
+/**
+ * `agent` and `model` are FIXTURE FAITHFULNESS, not decoration (CP-040 DR-1). ICM's turn
+ * selector now asks `isIcmTurnBoundaryMessage`, and all five stored `SessionV1.User`
+ * constructions in OpenCode carry both fields (verified at `d8c23abcb`).
+ */
+const PROMPT_FIELDS = {
+    agent: "build",
+    model: { providerID: "anthropic", modelID: "claude-opus-5" },
+}
+
 function makeUserMessage(id: string): any {
     return {
-        info: { id, sessionID: "ses_test", role: "user", time: { created: Date.now() } },
+        info: {
+            id,
+            sessionID: "ses_test",
+            role: "user",
+            time: { created: Date.now() },
+            ...PROMPT_FIELDS,
+        },
         parts: [
             {
                 type: "text",

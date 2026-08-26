@@ -1,6 +1,6 @@
 import { SessionState, WithParts } from "./state"
 import type { PluginConfig } from "./config"
-import { isIgnoredUserMessage } from "./messages/utils"
+import { isIcmTurnBoundaryMessage } from "./messages/utils"
 
 /**
  * Resolve the denominator/ceiling for the model-facing display percentage and the
@@ -57,15 +57,37 @@ export const isMessageCompacted = (state: SessionState, msg: WithParts): boolean
     return false
 }
 
+/**
+ * Which host prompt may ICM treat as the CURRENT TURN?
+ *
+ * ROUTED BY CP-040 DR-1 to `isIcmTurnBoundaryMessage`, replacing a negated
+ * `isIgnoredUserMessage` test. The old test skipped every all-synthetic message, which is how
+ * ICM lost sight of host-produced content it does pay for: async Task callbacks, auto-compaction
+ * continuations, command summaries, shell wrappers and plan-exit acceptances are all
+ * host-produced and all all-synthetic. The concrete failure was the dormancy bug (§0.3) — a
+ * compacted view holding only a host continuation left ICM with no current turn, and it exited
+ * before doing anything.
+ *
+ * WHAT THIS SELECTION DOES **NOT** ESTABLISH, stated because inferring it is the defect CP-040
+ * §4.1 repairs: a message being the turn boundary says nothing about whether a human AUTHORED an
+ * instruction in it. The three CP-037 current-turn guards need that second question and consume
+ * `getInstructionBeingExecuted` instead. A delivered async task return occupies this position
+ * and is not an instruction — user ruling 2026-08-26 — so reading turnhood as authorship here
+ * would leave the real instruction unprotected. Do not re-narrow this function to serve them:
+ * narrowing it globally re-breaks the dormancy fix for its other ~11 consumers.
+ *
+ * Those consumers want turn-boundary semantics: session/agent/model and tokenizer selection,
+ * U1/U2 and compress-summary base capture, Tier-3 sunset timing and per-turn resets, and
+ * management-origin attribution.
+ */
 export const getLastUserMessage = (
     messages: WithParts[],
     startIndex?: number,
 ): WithParts | null => {
     const start = startIndex ?? messages.length - 1
     for (let i = start; i >= 0; i--) {
-        const msg = messages[i]
-        if (msg.info.role === "user" && !isIgnoredUserMessage(msg)) {
-            return msg
+        if (isIcmTurnBoundaryMessage(messages[i])) {
+            return messages[i]
         }
     }
     return null

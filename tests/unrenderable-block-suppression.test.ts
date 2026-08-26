@@ -68,18 +68,35 @@ before(async () => {
 })
 
 /**
- * A REAL user message — one carrying an ordinary text part.
+ * A REAL user message — one carrying an ordinary text part, and the `agent`/`model` fields a
+ * stored `SessionV1.User` carries.
  *
- * The part is not decoration. `isIgnoredUserMessage` treats a partless message as ignored, so
- * `getLastUserMessage` returns null for it, and `filterCompressedRanges` needs that message as
- * the base for the synthetic it injects: with none it logs "No user message found for compress
- * summary" and injects NOTHING. Every fixture in this file was partless, so no summary had ever
- * rendered here — which the pre-existing assertions (doesNotThrow, an empty warning list) could
- * not detect, and which is exactly why the positive-capability assertions were added.
+ * Neither is decoration, and each is load-bearing for a different reason.
+ *
+ * The PART: `getLastUserMessage` skips a message holding no non-ignored part, and
+ * `filterCompressedRanges` needs a user message as the base for the synthetic it injects — with
+ * none it logs "No user message found for compress summary" and injects NOTHING. Every fixture
+ * in this file was partless, so no summary had ever rendered here, which the pre-existing
+ * assertions (doesNotThrow, an empty warning list) could not detect, and which is exactly why
+ * the positive-capability assertions were added.
+ *
+ * The PROMPT FIELDS: CP-040 DR-1 routed `getLastUserMessage` from a negated
+ * `isIgnoredUserMessage` test to `isIcmTurnBoundaryMessage`, which additionally requires the
+ * fields OpenCode stores on a prompt-driving record. All five stored `SessionV1.User`
+ * constructions carry them (verified at `d8c23abcb`), so a fixture without them is a message
+ * production never emits — and it would silently restore the very no-base condition the part
+ * above was added to fix.
  */
 function message(id: string): WithParts {
     return {
-        info: { id, sessionID: "ses_f17", role: "user", time: { created: 1000 } },
+        info: {
+            id,
+            sessionID: "ses_f17",
+            role: "user",
+            time: { created: 1000 },
+            agent: "build",
+            model: { providerID: "anthropic", modelID: "claude-opus-5" },
+        },
         parts: [{ id: `prt_${id}`, sessionID: "ses_f17", messageID: id, type: "text", text: `body of ${id}` }],
     } as any
 }
@@ -242,7 +259,14 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
         const o200k = () => resolveOverflowTokenCounter({ providerId: "openai", modelId: "gpt-5.6" })
 
         /** A user message carrying a real model, so the counter resolves o200k rather than
-         *  falling through to the byte-length upper bound. */
+         *  falling through to the byte-length upper bound.
+         *
+         *  `agent` added by CP-040 DR-1, and it is what makes the model above REACH the counter:
+         *  the counter is resolved from `getLastUserMessage(...)?.info.model`, and that selector
+         *  now asks `isIcmTurnBoundaryMessage`, which requires agent AND model together. Without
+         *  `agent` this fixture selects nothing, `modelId` resolves empty, and the counter falls
+         *  back to the unfactored `claude2` branch — silently defeating the o200k intent this
+         *  comment states. */
         const modelMessage = (id: string): WithParts =>
             ({
                 info: {
@@ -250,6 +274,7 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
                     sessionID: "ses_f17",
                     role: "user",
                     time: { created: 1000 },
+                    agent: "build",
                     model: { providerID: "openai", modelID: "gpt-5.6" },
                 },
                 parts: [{ id: `prt_${id}`, sessionID: "ses_f17", messageID: id, type: "text", text: "hello" }],

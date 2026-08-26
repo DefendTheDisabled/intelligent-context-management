@@ -222,28 +222,6 @@ export function buildToolIdList(
     return toolIds
 }
 
-export const isIgnoredUserMessage = (message: WithParts): boolean => {
-    const parts = Array.isArray(message.parts) ? message.parts : []
-    if (parts.length === 0) {
-        return true
-    }
-
-    // A message is "ignored" by ICM's selectors when every part is flagged `.ignored`, OR
-    // (M-3, CP-ICM-injection-redesign) every part is `.synthetic`. ICM's own injected messages
-    // (U1/U2) and compress summaries are all-synthetic, so this guarantees ICM selectors
-    // (getLastUserMessage / base capture) never re-select ICM's own injected messages. This is
-    // function-level only: it does not set `.ignored` and does not affect serialization
-    // (synthetic parts still reach the model).
-    let allIgnored = true
-    let allSynthetic = true
-    for (const part of parts) {
-        if (!(part as any).ignored) allIgnored = false
-        if (!(part as any).synthetic) allSynthetic = false
-    }
-
-    return allIgnored || allSynthetic
-}
-
 /**
  * The ICM-generated message-ID prefix. Every ICM-built user message is minted by
  * `createSyntheticUserMessage` above, whose ID is `generateStableId("msg_icm_summary", seed)`
@@ -268,6 +246,48 @@ const ICM_GENERATED_MESSAGE_ID_PREFIX = "msg_icm_summary"
 export const isIcmGeneratedMessage = (message: WithParts): boolean =>
     typeof message.info?.id === "string" &&
     message.info.id.startsWith(ICM_GENERATED_MESSAGE_ID_PREFIX)
+
+/**
+ * Is this a user message ICM's remaining accounting consumers should NOT charge for?
+ *
+ * REDEFINED BY CP-040 §3.1, and the dropped clause is the CP's root repair (§0.2). This asked
+ * *"is every part synthetic?"* and treated yes as *"this is ICM's own, skip it"* — a question
+ * about AUTHORSHIP answered with a proxy for it. Async Task callbacks, auto-compaction
+ * continuations, command summaries, shell wrappers and plan-exit acceptances are all
+ * host-produced and all all-synthetic, so the proxy made ICM skip real host content everywhere
+ * this was consulted. Ownership is now asked directly, via `isIcmGeneratedMessage`.
+ *
+ * MOVED BELOW `isIcmGeneratedMessage` rather than left in place: it now calls that predicate,
+ * and a `const` arrow referenced above its own initializer is a temporal-dead-zone hazard the
+ * moment anything evaluates it during module init. Its two siblings
+ * (`isVisibleHostUserMessage`, `isUserAuthoredMessage`) already sit below for the same reason,
+ * so the file now reads ownership-first, then the three predicates that consume it.
+ *
+ * SCOPE, after this lane. Two consumers remain, both ACCOUNTING sites inside an undo/restoration
+ * charge asking *"would this message contribute tokens to the next request?"*
+ * (`apply-management.ts`, `journal-reconciliation.ts`). The redefinition is what gives them the
+ * right answer — a host callback's synthetic parts DO serialize to the model, so it genuinely
+ * contributes those tokens and must be charged. Neither needs substituting for a different
+ * helper; either would compute the identical result by a longer route (§4.1's note on the two
+ * unlisted invocations).
+ *
+ * NO LONGER a turn selector's predicate: `getLastUserMessage` was routed to
+ * `isIcmTurnBoundaryMessage` in the same commit, deliberately and atomically, because this
+ * function's widening would otherwise have widened all three CP-037 current-turn guards through
+ * it as a side effect. The guards were moved to `getInstructionBeingExecuted` first.
+ *
+ * Function-level only, as before: it sets no flag and changes no serialization.
+ */
+export const isIgnoredUserMessage = (message: WithParts): boolean => {
+    if (isIcmGeneratedMessage(message)) {
+        return true
+    }
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    if (parts.length === 0) {
+        return true
+    }
+    return parts.every((part: any) => part.ignored)
+}
 
 /**
  * CP-040 §3.1 — the class ICM must SEE: a user-role message that ICM did not build and that

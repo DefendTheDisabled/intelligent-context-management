@@ -849,10 +849,24 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
 // ================================================================
 
 describe("CP-038 §9.1 C-4 — the step binds its counter identity", () => {
-    /** A REAL user message: `isIgnoredUserMessage` treats a partless one as ignored, and
-     *  `getLastUserMessage` would skip it — so the part is what makes the fixture reachable. */
+    /** A REAL user message: a partless one holds no non-ignored part, and `getLastUserMessage`
+     *  would skip it - so the part is what makes the fixture reachable.
+     *
+     *  `sessionID` and `agent` added by CP-040 DR-1, and they are what makes the MODEL above
+     *  reach the counter: the selector now asks `isIcmTurnBoundaryMessage`, which requires
+     *  sessionID, agent and model together. Without all three this fixture is never selected,
+     *  both resolutions fall back to the unfactored `claude2` branch, and the "two model
+     *  FAMILIES provably differ" precondition below collapses into a collision - the exact
+     *  failure that precondition exists to rule out. */
     const userMsg = (id: string, providerID: string, modelID: string, created: number): any => ({
-        info: { id, role: "user", time: { created }, model: { providerID, modelID } },
+        info: {
+            id,
+            sessionID: "ses_pat",
+            role: "user",
+            agent: "build",
+            time: { created },
+            model: { providerID, modelID },
+        },
         parts: [{ id: `prt_${id}`, type: "text", text: `body of ${id}` }],
     })
 

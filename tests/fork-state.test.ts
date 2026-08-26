@@ -79,8 +79,19 @@ function renderTarget(restored: any, messageIds: string[]): string[] {
     // A REAL text part, because `isIgnoredUserMessage` treats a partless message as ignored:
     // `filterCompressedRanges` would then find no base user message and inject no summary,
     // making the "still compresses" control below vacuously pass.
+    // `agent`/`model` are FIXTURE FAITHFULNESS (CP-040 DR-1): the turn selector now asks
+    // `isIcmTurnBoundaryMessage`, which requires them alongside sessionID. Without them
+    // `filterCompressedRanges` finds no base user message and injects no summary — the same
+    // vacuous-pass hazard the text part above was added to close.
     const messages: any[] = messageIds.map((id) => ({
-        info: { id, sessionID: "target-carry", role: "user", time: { created: 1000 } },
+        info: {
+            id,
+            sessionID: "target-carry",
+            role: "user",
+            agent: "build",
+            time: { created: 1000 },
+            model: { providerID: "anthropic", modelID: "claude-opus-5" },
+        },
         parts: [{ id: `prt_${id}`, sessionID: "target-carry", messageID: id, type: "text", text: `body of ${id}` }],
     }))
     applyManagement(live, noopLogger, deepCloneConfig(defaultConfig), messages)

@@ -43,6 +43,26 @@ function makeConfig(over: any = {}): any {
                 maxWithheldOutputs: 16,
                 reRunSafeTools: ["read", "grep", "glob", "list"],
                 excludedTools: [],
+                // CP-040 DR-1 — the token factor is held at its IDENTITY value, and this is a
+                // fixture-neutrality decision rather than a tuning one.
+                //
+                // `userMessage()` used to carry no model at all, so `resolveOverflowCounter`
+                // took the `modelId === ""` branch and this whole suite ran on UNFACTORED
+                // claude2. DR-1 requires that fixture to be a turn boundary, which requires a
+                // model, which necessarily selects a real counter — and every present-model
+                // branch changes the arithmetic these budgets are calibrated against.
+                //
+                // This suite's subject is withholding ORDER, GROUPING and CAPS; the counter is
+                // incidental machinery whose SCALE decides which items fit a tuned budget.
+                // `claude2x1` is exactly the arithmetic the suite was written against, so the
+                // fixture becomes faithful in the dimension DR-1 changed while the dimension
+                // under test is untouched. No assertion moved.
+                //
+                // Counter IDENTITY is tested elsewhere and is unaffected: the resolution matrix
+                // below calls `resolveOverflowTokenCounter` directly with no config (so it still
+                // sees the 1.35 default via `DEFAULT_ANTHROPIC_TOKEN_FACTOR`), and factor
+                // behaviour proper is owned by `reasoning-token-overflow.test.ts` T3/M1.
+                anthropicTokenFactor: 1,
             },
             sunsetSteps: 6,
             stepProtection: 4,
@@ -92,9 +112,26 @@ function makeInputLimitedState(tokens = 240_000): any {
     return state
 }
 
+/**
+ * `agent` and `model` are FIXTURE FAITHFULNESS, not decoration (CP-040 DR-1). ICM's turn
+ * selector now asks `isIcmTurnBoundaryMessage`, and all five stored `SessionV1.User`
+ * constructions in OpenCode carry both fields (verified at `d8c23abcb`). A user fixture without
+ * them is a message production never emits.
+ */
+const PROMPT_FIELDS = {
+    agent: "build",
+    model: { providerID: "anthropic", modelID: "claude-opus-5" },
+}
+
 function userMessage(id = "u1"): any {
     return {
-        info: { id, sessionID: "ses_overflow", role: "user", time: { created: Date.now() } },
+        info: {
+            id,
+            sessionID: "ses_overflow",
+            role: "user",
+            time: { created: Date.now() },
+            ...PROMPT_FIELDS,
+        },
         parts: [{ type: "text", text: "user", id: `${id}_p`, messageID: id, sessionID: "ses_overflow" }],
     }
 }

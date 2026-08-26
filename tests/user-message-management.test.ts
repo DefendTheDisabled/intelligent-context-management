@@ -138,7 +138,31 @@ const syntheticPart = (text = "MACHINE EXPANSION ".repeat(40)): any => ({
 })
 const ignoredPart = (text = "DROPPED ".repeat(40)): any => ({ type: "text", text, ignored: true })
 
+/**
+ * The `agent`/`model` pair a stored `SessionV1.User` carries. FIXTURE FAITHFULNESS, not
+ * decoration (CP-040 DR-1): `getLastUserMessage` now asks `isIcmTurnBoundaryMessage`, which
+ * requires both, and all five stored constructions in OpenCode carry them (verified at
+ * `d8c23abcb`). A user fixture without them is a message production never emits.
+ */
+const PROMPT_FIELDS = {
+    agent: "build",
+    model: { providerID: "anthropic", modelID: "claude-opus-5" },
+}
+
 function userMsg(id: string, parts: any[], created = 100): any {
+    return {
+        info: { id, sessionID: SES, role: "user", time: { created }, ...PROMPT_FIELDS },
+        parts,
+    }
+}
+
+/**
+ * A user message with NO prompt-driving fields — used only where the absence is the subject.
+ *
+ * Kept as an explicit builder rather than as `userMsg`'s default: the faithful shape should be
+ * what a test gets without asking, so a fixture that exercises the unfaithful one has to say so.
+ */
+function bareUserMsg(id: string, parts: any[], created = 100): any {
     return { info: { id, sessionID: SES, role: "user", time: { created } }, parts }
 }
 function asstMsg(id: string, parts: any[], created = 200): any {
@@ -284,10 +308,21 @@ describe("CP-037 §3.2 — isUserAuthoredMessage: the class boundary", () => {
             syntheticPart("<summary>done</summary>"),
         ])
         assert.equal(isUserAuthoredMessage(callback), false)
-        // The guarantee the CP relies on is stronger than the predicate: such a message is
-        // already dropped from every compress range by `resolveRange`'s isIgnoredUserMessage
-        // filter, so it never reaches the veto at all.
-        assert.equal(isIgnoredUserMessage(callback), true)
+        // A-6 REWRITE (CP-040 §3.1). This asserted `isIgnoredUserMessage(callback) === true`,
+        // under a comment claiming the callback "is already dropped from every compress range by
+        // `resolveRange`'s isIgnoredUserMessage filter, so it never reaches the veto at all".
+        //
+        // BOTH halves are superseded, and the comment was ALREADY false before this commit: lane
+        // 4a routed `resolveRange` to `isVisibleHostUserMessage`, so a host callback IS admitted
+        // to ranges today. CP-040 §3.1 then redefines `isIgnoredUserMessage` to ask ownership
+        // directly, so it stops claiming the callback at all.
+        //
+        // What survives is the assertion above it, and that is the real guarantee: the callback
+        // is not user-authored, so the protected-user class does not cover it. It is ordinary
+        // message-scale manageable content held by Task-name protection until promoted — the
+        // §3.1.3 default — rather than content ICM cannot see.
+        assert.equal(isIgnoredUserMessage(callback), false, "ownership is asked directly now")
+        assert.equal(isIcmGeneratedMessage(callback), false, "and this host callback is not ICM's")
     })
 
     it("T-7/T-11: FALSE for ICM-owned U1/U2 and compress-summary carriers", () => {
@@ -757,8 +792,26 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
     it("the transition is REAL: A becomes current, and grant plus queue survive", async () => {
         const { state, afterCleanup } = await stageThenTransition()
 
-        // ICM's own proxy now points at A — this is the premise A-8 denied.
-        assert.equal(getLastUserMessage(afterCleanup)?.info.id, "u_A", "A is current by the proxy")
+        // A-6 REWRITE (CP-040 §4.1). This asserted `getLastUserMessage(...) === "u_A"` under the
+        // label "A is current by the proxy". DR-1 widens that selector to admit host-synthetic
+        // continuations, so it now correctly returns `u_mcp` — and B-1's witness is UNCHANGED,
+        // because the guard was never really about the positional selector. It is about the
+        // instruction being executed, and `u_mcp` is attachment-only all-synthetic: it carries
+        // no authored part and no instruction.
+        //
+        // Both selectors are asserted so the DIVERGENCE is the fixture rather than an
+        // assumption. The old form could not distinguish "A is the instruction" from "A happens
+        // to be positionally last", which is precisely the conflation §4.1 removes.
+        assert.equal(
+            getLastUserMessage(afterCleanup)?.info.id,
+            "u_mcp",
+            "the turn boundary is the new prompt — DR-1 admits host-synthetic continuations",
+        )
+        assert.equal(
+            getInstructionBeingExecuted(afterCleanup)?.info.id,
+            "u_A",
+            "but the INSTRUCTION is A again — the premise A-8 denied, now keyed on authorship",
+        )
         assert.equal(state.promotedCallIds.size, 1, "grant survived host cleanup")
         assert.equal(state.stagedOps.length, 1, "queue survived host cleanup")
     })
@@ -830,12 +883,9 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
 // ===========================================================================
 
 describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage", () => {
-    /** A prompt-driving record as OpenCode stores one: agent + model on the info. */
-    const drivable = (msg: any, agent = "build"): any => {
-        msg.info.agent = agent
-        msg.info.model = { providerID: "anthropic", modelID: "claude-opus-5" }
-        return msg
-    }
+    // The former local `drivable()` helper is RETIRED: it added exactly the agent/model pair
+    // `userMsg` now supplies by default (CP-040 DR-1 fixture faithfulness), so it had become an
+    // identity function. Tests that need the fields ABSENT use `bareUserMsg` and say so.
     const ICM_ID = "msg_icm_summary_0123456789abcdef"
 
     describe("isVisibleHostUserMessage — does the model PAY for this message?", () => {
@@ -846,9 +896,21 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
                 100,
             )
             assert.equal(isVisibleHostUserMessage(callback), true)
-            // The old proxy said the opposite, which is the whole defect: it read
-            // "every part synthetic" as "ICM built this".
-            assert.equal(isIgnoredUserMessage(callback), true, "the old predicate still says skip")
+            // A-6 REWRITE (CP-040 §3.1). This asserted `isIgnoredUserMessage(callback) === true`
+            // with the message "the old predicate still says skip", pinning the CONTRAST between
+            // the new predicate and the proxy it was replacing. That contrast was the right thing
+            // to pin while the proxy still existed; §3.1 removes it, so the assertion now pins a
+            // predicate that no longer exists in that form.
+            //
+            // Rewritten to the CP's SPECIFIED behaviour rather than to whatever passes: the two
+            // predicates must now AGREE on a host callback, because both ask ownership. The
+            // disagreement they must still show is on ICM's own message, asserted directly below
+            // so the agreement above cannot be satisfied by a predicate that says "false" to
+            // everything.
+            assert.equal(isIgnoredUserMessage(callback), false, "and so does the redefined one")
+            const own = userMsg(ICM_ID, [syntheticPart("[icm] U2 notice")], 100)
+            assert.equal(isIgnoredUserMessage(own), true, "CONTROL: ICM's own is still skipped")
+            assert.equal(isVisibleHostUserMessage(own), false, "and both agree it is not host")
         })
 
         it("EXCLUDES ICM's own message by IDENTITY, not by the synthetic proxy", () => {
@@ -875,7 +937,7 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
 
     describe("isIcmTurnBoundaryMessage — is this a host prompt ICM may call the current turn?", () => {
         it("admits a host callback carrying agent+model (DD-2)", () => {
-            const cb = drivable(userMsg("u_cb", [syntheticPart("<task_result>done</task_result>")], 100))
+            const cb = userMsg("u_cb", [syntheticPart("<task_result>done</task_result>")], 100)
             assert.equal(isIcmTurnBoundaryMessage(cb), true)
         })
 
@@ -883,7 +945,7 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
             // `createSyntheticUserMessage` COPIES agent/model from its base, so this record
             // satisfies the field test on its own. Only the visibility conjunct refuses it — drop
             // that conjunct and this test is the one that fails.
-            const own = drivable(userMsg(ICM_ID, [syntheticPart("[icm] U2 notice")], 100))
+            const own = userMsg(ICM_ID, [syntheticPart("[icm] U2 notice")], 100)
             assert.equal(own.info.agent, "build", "fixture guard: the field test WOULD pass")
             assert.ok(own.info.model, "fixture guard: model present")
             assert.equal(isIcmTurnBoundaryMessage(own), false, "refused on ownership")
@@ -892,13 +954,13 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
         it("refuses a visible host message that carries no prompt-driving fields", () => {
             // Bare visible content is not a prompt record. Verified against OpenCode d8c23abcb:
             // all five stored SessionV1.User constructions carry agent and model.
-            const bare = userMsg("u_bare", [authoredPart()], 100)
+            const bare = bareUserMsg("u_bare", [authoredPart()], 100)
             assert.equal(isVisibleHostUserMessage(bare), true, "fixture guard: it IS visible")
             assert.equal(isIcmTurnBoundaryMessage(bare), false, "but not a turn boundary")
         })
 
         it("refuses a partial model record — providerID/modelID must both be present", () => {
-            const partial = userMsg("u_p", [authoredPart()], 100)
+            const partial = bareUserMsg("u_p", [authoredPart()], 100)
             partial.info.agent = "build"
             partial.info.model = { providerID: "anthropic" }
             assert.equal(isIcmTurnBoundaryMessage(partial), false)
@@ -912,8 +974,10 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
             // The subtle half of the source verification: tools/system/format appear only on the
             // ordinary-prompt record (prompt.ts:1218). A compaction summary (:938), the tool
             // wrapper (:997) and the plan-exit acceptance (plan.ts:53) carry agent+model only.
-            const continuation = drivable(
-                userMsg("u_cont", [syntheticPart("Summarize the task tool output above")], 100),
+            const continuation = userMsg(
+                "u_cont",
+                [syntheticPart("Summarize the task tool output above")],
+                100,
             )
             assert.equal((continuation.info as any).tools, undefined, "fixture guard: no tools")
             assert.equal(isIcmTurnBoundaryMessage(continuation), true, "still a turn boundary")
@@ -1366,7 +1430,15 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         assert.equal(op.manageableMessageIds.includes("u_A"), true, "A is staged for removal")
         const stagedPlannedDelta = op.plannedDelta
         const live = afterTransition()
-        assert.equal(getLastUserMessage(live)?.info.id, "u_A", "A is current after the transition")
+        // A-6 REWRITE (CP-040 §4.1) — same substitution as the B-1 block above, same reason.
+        // DR-1 makes the attachment-only prompt the turn boundary; the INSTRUCTION is A again,
+        // and that is the property every assertion downstream of this guard depends on.
+        assert.equal(getLastUserMessage(live)?.info.id, "u_mcp", "the turn boundary moved")
+        assert.equal(
+            getInstructionBeingExecuted(live)?.info.id,
+            "u_A",
+            "A is the instruction being executed after the transition",
+        )
         return { state, config, op, live, stagedPlannedDelta }
     }
 
@@ -1590,7 +1662,15 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             userMsg("u_mcp", [syntheticPart("RESOURCE ".repeat(40))], 500),
             asstMsg("a_exec", [EXEC], 600),
         ]
-        assert.equal(getLastUserMessage(live)?.info.id, "u_C", "u_C is current after the transition")
+        // A-6 REWRITE (CP-040 §4.1) — same substitution, same reason. `u_C` is the last AUTHORED
+        // message (u_D was dropped by cleanup); the arriving all-synthetic prompt is the turn
+        // boundary but carries no instruction.
+        assert.equal(getLastUserMessage(live)?.info.id, "u_mcp", "the turn boundary moved")
+        assert.equal(
+            getInstructionBeingExecuted(live)?.info.id,
+            "u_C",
+            "u_C is the instruction being executed after the transition",
+        )
         // The reading sits at a2 — after every surviving target, before the withheld one.
         state.overflowBoundEffects = {
             reading: { messageId: "a2", stepFinishPartId: "sf_a2", timeCreated: 200 },

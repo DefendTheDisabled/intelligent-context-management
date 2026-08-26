@@ -31,15 +31,31 @@ const noConfig: any = { contextAwareness: {} }
 
 /**
  * A REAL user message. The text part is load-bearing rather than decorative:
- * `getLastUserMessage` skips any user message `isIgnoredUserMessage` accepts, and that
- * predicate reduces to `allIgnored || allSynthetic` over the parts — which an EMPTY
- * `parts: []` satisfies VACUOUSLY. A parts-less fixture is therefore silently skipped as an
- * ICM-injected message, and a test expecting an empty provider would pass for the wrong
- * reason (no message found) rather than the intended one (message found, no model attached).
+ * `getLastUserMessage` skips any user message holding no non-ignored part, which an EMPTY
+ * `parts: []` satisfies VACUOUSLY. A parts-less fixture is therefore silently skipped, and a
+ * test expecting an empty provider would pass for the wrong reason (no message found) rather
+ * than the intended one (message found, no model attached).
+ *
+ * CP-040 DR-1, recorded honestly rather than papered over: the selector now asks
+ * `isIcmTurnBoundaryMessage`, which requires sessionID, agent AND model together. So
+ * "message found, no model attached" is NO LONGER A REACHABLE STATE for this selector - a
+ * message without a model is simply not a turn boundary. The `sessionID`/`agent` added below
+ * make the model-BEARING fixtures selectable, which is what the positive controls need; the
+ * model-less contrast case below now resolves empty via non-selection rather than via model
+ * absence. The contrast still discriminates (the control resolves, the bare case does not),
+ * but its isolation claim is weaker than it was, and that is a real consequence of DR-1
+ * rather than a fixture defect: production user messages always carry a model.
  */
 function userMessage(id: string, created: number, model?: Record<string, string>): WithParts {
     return {
-        info: { id, role: "user", time: { created }, ...(model ? { model } : {}) },
+        info: {
+            id,
+            sessionID: "ses_svs",
+            role: "user",
+            agent: "build",
+            time: { created },
+            ...(model ? { model } : {}),
+        },
         parts: [{ type: "text", text: "hello" }],
     } as unknown as WithParts
 }

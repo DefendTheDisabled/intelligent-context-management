@@ -102,7 +102,21 @@ function makeOverflowState(tokens = 40_000, limit = 50_000): any {
 }
 
 function userMessage(id = "u1", modelID?: string, providerID = "openai"): any {
-    const info: any = { id, sessionID: "ses_rt", role: "user", time: { created: 100 } }
+    // `agent` is FIXTURE FAITHFULNESS (CP-040 DR-1): `getLastUserMessage` now asks
+    // `isIcmTurnBoundaryMessage`, which requires agent AND model together. Without it this
+    // fixture is never selected, `modelID` never reaches `resolveOverflowTokenCounter`, and
+    // every counter in this suite silently collapses to the unfactored `claude2` fallback —
+    // which is exactly what the "counters differ" assertions exist to disprove.
+    //
+    // The no-`modelID` calls are unaffected either way: an unselected message and a selected
+    // one carrying no model both resolve `modelId: undefined`, i.e. the same `claude2` branch.
+    const info: any = {
+        id,
+        sessionID: "ses_rt",
+        role: "user",
+        time: { created: 100 },
+        agent: "build",
+    }
     if (modelID !== undefined) info.model = { providerID, modelID }
     return {
         info,
