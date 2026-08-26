@@ -68,6 +68,7 @@ function compressDraft(
         manageableToolIds: ["tool-compress"],
         manageableMessageIds: ["m-compress"],
         preserveCallIds: [],
+        guardCurrentTurn: true,
         newSummaryTokens: 12,
         liveRemoved: 80,
         plannedDelta: 68,

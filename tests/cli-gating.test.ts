@@ -154,6 +154,7 @@ function stageQueueFixture(state = createSessionState()): any {
         manageableToolIds: ["call-compress"],
         manageableMessageIds: ["a1"],
         preserveCallIds: [],
+        guardCurrentTurn: true,
         newSummaryTokens: 10,
         liveRemoved: 100,
         plannedDelta: 90,

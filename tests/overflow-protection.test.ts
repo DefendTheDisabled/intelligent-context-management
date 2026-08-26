@@ -1374,6 +1374,7 @@ describe("queue-first overflow preflight", () => {
             manageableToolIds: ["call-new"],
             manageableMessageIds: ["a-new"],
             preserveCallIds: [],
+            guardCurrentTurn: true,
             newSummaryTokens: 10,
             liveRemoved: 5_000,
             plannedDelta: 4_990,

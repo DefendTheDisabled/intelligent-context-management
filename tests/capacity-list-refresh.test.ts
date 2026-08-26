@@ -183,6 +183,7 @@ function stageCompressMember(state: any, i: number, plannedDelta = 1000): void {
         manageableToolIds: [cidOf(i)],
         manageableMessageIds: [RAW],
         preserveCallIds: [],
+        guardCurrentTurn: true,
         newSummaryTokens: 10,
         liveRemoved: plannedDelta + 10,
         plannedDelta,

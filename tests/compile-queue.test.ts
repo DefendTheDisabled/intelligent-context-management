@@ -123,6 +123,7 @@ function compress(
         manageableToolIds: opts.manageableToolIds ?? [],
         manageableMessageIds: opts.manageableMessageIds ?? ["m1", "m2"],
         preserveCallIds: opts.preserveCallIds ?? [],
+        guardCurrentTurn: true,
         newSummaryTokens: 50,
         liveRemoved: 950,
     } as StagedOperation
