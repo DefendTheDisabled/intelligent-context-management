@@ -2,9 +2,14 @@
  * CP-040 4c — async-callback message-ref promotion and the region grant (§4.2, §4.4, §10.4).
  *
  * SUBJECT, stated exactly because proximity is not coverage: these drive `handlePromote` with a
- * MESSAGE ref and assert what lands in the ONE grant datum. They do NOT drive body tools —
- * consuming the region grant is Tier B, and no read of a `region:` key exists yet. A test here
- * that appeared to show a body tool honouring the grant would be testing a fiction.
+ * MESSAGE ref and assert what lands in the ONE grant datum, and then drive the COMPRESS TOOL to
+ * assert what consumes it (§4.6). They do NOT drive body tools — prune/extract-distill on a
+ * region is Tier B, and no body read of a `region:` key exists yet. A test here that appeared to
+ * show a body tool honouring the grant would be testing a fiction.
+ *
+ * Compress is the one Tier-A consumer, which is why it is in this file rather than a later
+ * lane's: the grant would otherwise be inert, and an inert grant that reports green is the
+ * silent-inertness signature §12.2 names.
  *
  * FIXTURE FAITHFULNESS. Envelopes come from `fixtures/opencode-task-return-envelopes.json`,
  * captured from OpenCode's own render path, and config is derived with
@@ -21,6 +26,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { handlePromote } from "../lib/commands/promote.js"
+import { createCompressTool } from "../lib/tools/compress.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import {
@@ -437,5 +443,219 @@ describe("CP-040 4c — the pre-existing message-ref meanings are unchanged", ()
         const result = await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0001"]))
         assert.equal(result.success, false)
         assert.match(result.message, /no promotable tool parts/)
+    })
+})
+
+// ===========================================================================
+// 5. COMPRESS — the one Tier-A consumer of the region grant (§4.6)
+//
+// Everything above asserts what promotion PUTS IN the grant. This section
+// asserts what READS it. Without these, §4.6's ordering change is inert
+// machinery that reports green — the signature §12.2 names, and the exact
+// state this file was in before this section existed (suite count unchanged
+// after the compress.ts edit, which is how the gap was caught).
+// ===========================================================================
+
+const asstText = (text: string): any => ({
+    info: {
+        id: `msg_asst${String(++seq).padStart(20, "0")}`,
+        role: "assistant",
+        sessionID: PARENT,
+        time: { created: 1_756_000_020_000 },
+    },
+    parts: [{ id: partId(), type: "text", text }],
+})
+
+/** An all-synthetic host user message that is NOT a task callback (§3.1.3 default). */
+const hostSynthetic = (text: string): any => ({
+    info: {
+        id: `msg_hostsyn${String(++seq).padStart(18, "0")}`,
+        role: "user",
+        sessionID: PARENT,
+        agent: "build",
+        model: { providerID: "anthropic", modelID: "claude-opus-5" },
+        time: { created: 1_756_000_030_000 },
+    },
+    parts: [{ id: partId(), type: "text", synthetic: true, text }],
+})
+
+const makeClient = (messages: any[]): any => ({
+    session: { messages: async () => ({ data: messages }), prompt: async () => {} },
+    tui: { showToast: async () => {} },
+})
+
+const toolCtx = (state: any, messages: any[], config: any): any => ({
+    client: makeClient(messages),
+    config,
+    workingDirectory: "",
+    logger: noopLogger,
+    getState: () => state,
+})
+
+async function runCompress(
+    state: any,
+    messages: any[],
+    config: any,
+    startId: string,
+    endId: string,
+    preserve?: string[],
+): Promise<{ ok: boolean; error?: string }> {
+    const tool = createCompressTool(toolCtx(state, messages, config)) as any
+    try {
+        await tool.execute(
+            {
+                topic: "Range Summary",
+                content: { startId, endId, summary: "a short consolidated summary of the range" },
+                ...(preserve ? { preserve } : {}),
+            },
+            // sessionID MUST equal state.sessionId: on a mismatch ensureSessionInitialized
+            // calls resetSessionState, clearing promotedCallIds — silently erasing the very
+            // grant these tests exist to observe.
+            { sessionID: PARENT as any, ask: async () => {} } as any,
+        )
+        return { ok: true }
+    } catch (error: any) {
+        return { ok: false, error: error?.message ?? String(error) }
+    }
+}
+
+const stagedCompress = (state: any): any =>
+    state.stagedOps.find((op: any) => op.tool === "compress")
+
+/**
+ * THE SHAPE IS LOAD-BEARING, three ways:
+ *
+ *  - a LATER human message, so `getInstructionBeingExecuted` resolves OUTSIDE the compressed
+ *    range. Without it C-4 refuses every case and the suite cannot tell "the callback anchored"
+ *    from "the current-turn floor fired".
+ *  - a plain assistant FILLER inside the range, because compress throws "Nothing to compress in
+ *    range" when every member is protected. Without it the unpromoted-anchor case would throw
+ *    and assert nothing about the callback.
+ *  - an EARLIER human message, which anchors under C-3 and therefore proves the range is being
+ *    filtered rather than wholly admitted.
+ */
+const compressConversation = (over: { extraParts?: any[]; trailing?: any[] } = {}) => {
+    const filler = asstText("FILLER REPLY ".repeat(40))
+    const callback = callbackMessage(bytes("completed.plain"), { extraParts: over.extraParts })
+    const messages = [
+        humanMessage("EARLIER INSTRUCTION"),
+        filler,
+        taskStartMessage(),
+        callback,
+        ...(over.trailing ?? []),
+        humanMessage("THE INSTRUCTION BEING EXECUTED"),
+    ]
+    return {
+        messages,
+        state: stateFor(messages),
+        callbackRef: "msg0003",
+        callbackId: callback.info.id as string,
+        fillerId: filler.info.id as string,
+        endRef: `msg${String(3 + (over.trailing?.length ?? 0)).padStart(4, "0")}`,
+    }
+}
+
+describe("CP-040 §4.6 — compress consumes the region grant", () => {
+    it("FIXTURE GUARD: the filler folds, so a later 'callback absent' means anchored, not empty", async () => {
+        const { messages, state, callbackId, fillerId } = compressConversation()
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes(fillerId), true, "filler must fold")
+        // And the callback is genuinely REACHABLE by this range — otherwise every assertion
+        // below is vacuous, because a message that was never a range candidate is "absent from
+        // manageableMessageIds" for the wrong reason. Proven positively: promoting it makes it
+        // fold, which only a range member can do.
+        const proof = compressConversation()
+        const cfg = makeConfig()
+        await handlePromote(cmdCtx(proof.state, cfg, proof.messages, [proof.callbackRef]))
+        await runCompress(proof.state, proof.messages, cfg, "msg0000", "msg0003")
+        assert.equal(
+            stagedCompress(proof.state).manageableMessageIds.includes(proof.callbackId),
+            true,
+            "callback must be a range member, else the anchor assertions are vacuous",
+        )
+        assert.notEqual(callbackId, proof.callbackId, "control: distinct fixtures")
+    })
+
+    it("row 1 — classified + UNPROMOTED anchors as a Task occurrence", async () => {
+        const { messages, state, callbackId, fillerId } = compressConversation()
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        const op = stagedCompress(state)
+        assert.equal(op.manageableMessageIds.includes(callbackId), false, "must anchor")
+        assert.equal(op.manageableMessageIds.includes(fillerId), true, "control: filler folded")
+    })
+
+    it("row 2 — classified + PROMOTED folds", async () => {
+        const { messages, state, callbackRef, callbackId } = compressConversation()
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+        const r = await runCompress(state, messages, config, "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(stagedCompress(state).manageableMessageIds.includes(callbackId), true)
+    })
+
+    it("row 4 — promoted + preserve:[msgNNNN] keeps the whole message", async () => {
+        const { messages, state, callbackRef, callbackId } = compressConversation()
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+        const r = await runCompress(state, messages, config, "msg0000", "msg0003", [callbackRef])
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(
+            stagedCompress(state).manageableMessageIds.includes(callbackId),
+            false,
+            "preserve must re-anchor what the grant released",
+        )
+    })
+
+    it("row 3a — promoted + a SYNTHETIC reminder co-part still folds", async () => {
+        // Distinct from row 1 on purpose: both end in "the message is present/absent", but the
+        // mechanism differs. Here Task protection is RELEASED by the grant and step 4 does not
+        // re-anchor, because a synthetic co-part leaves the message all-synthetic.
+        const { messages, state, callbackRef, callbackId } = compressConversation({
+            extraParts: [{ id: partId(), type: "text", synthetic: true, text: "<reminder/>" }],
+        })
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+        const r = await runCompress(state, messages, config, "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(stagedCompress(state).manageableMessageIds.includes(callbackId), true)
+    })
+
+    it("row 3b — promoted + a NON-SYNTHETIC co-part anchors at step 4", async () => {
+        const { messages, state, callbackRef, callbackId } = compressConversation({
+            extraParts: [{ id: partId(), type: "text", text: "typed by the user" }],
+        })
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+        const r = await runCompress(state, messages, config, "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(
+            stagedCompress(state).manageableMessageIds.includes(callbackId),
+            false,
+            "a non-synthetic co-part anchors the parent REGARDLESS of promotion (§4.6 row 3)",
+        )
+    })
+
+    it("row 5 — an unclassified host-synthetic message is ordinary manageable content", async () => {
+        const host = hostSynthetic("Continuing from a previous session.")
+        const { messages, state, endRef } = compressConversation({ trailing: [host] })
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", endRef)
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(
+            stagedCompress(state).manageableMessageIds.includes(host.info.id),
+            true,
+            "§3.1.3 default: visible and accounted, NOT covered by protectedUserMessages",
+        )
+    })
+
+    it("a preserve message ref outside the range is rejected, naming the ref", async () => {
+        const { messages, state } = compressConversation()
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003", ["msg0004"])
+        assert.equal(r.ok, false, "must reject")
+        assert.match(r.error ?? "", /msg0004/)
+        assert.match(r.error ?? "", /No changes applied/)
     })
 })

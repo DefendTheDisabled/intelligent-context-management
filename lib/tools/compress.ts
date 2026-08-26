@@ -11,11 +11,14 @@ import { formatTokenCount } from "../messages/inject"
 import { isMessageCompacted } from "../shared-utils"
 import {
     getInstructionBeingExecuted,
+    isMessageRef,
     isUserAuthoredMessage,
     messageGrantKey,
     parseBlockRef,
     blockGrantKey,
+    regionGrantKey,
 } from "../messages/utils"
+import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
@@ -168,11 +171,32 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const manageableToolIds: string[] = []
 
             // Resolve preserve refs to callIDs (§5.5 — survive alongside summary)
+            //
+            // CP-040 §4.4/§4.6 — `preserve` is ADDITIVE here, not redefined. A tool-output
+            // COMPOUND ref keeps its whole containing message exactly as before; a MESSAGE ref
+            // now keeps that message directly, which is what retains a promoted callback whose
+            // Task hold the grant has released. What `preserve` still does not take is a
+            // REGION ref (`msgNNNN-task_result`): regions exist below the scale compress
+            // operates at, and that is the sense in which §4.6 says compress "rejects a
+            // compound ref" — a region one. A tool-output compound ref remains valid, as the
+            // §6.4 schema string this CP specifies continues to state.
             const preserveCallIds = new Set<string>()
+            const preserveMessageIds = new Set<string>()
             const preserveRefs: string[] | undefined = (args as any).preserve
             if (preserveRefs && preserveRefs.length > 0) {
                 const rangeToolIdSet = new Set(range.toolIds)
+                const rangeMessageIdSet = new Set(range.messageIds)
                 for (const ref of preserveRefs) {
+                    if (isMessageRef(ref)) {
+                        const rawId = state.messageRefs.byRef.get(ref)
+                        if (!rawId || !rangeMessageIdSet.has(rawId)) {
+                            throw new Error(
+                                `Compress failed: preserve ref ${ref} not found in range. No changes applied. Verify the message ref exists within the specified range boundaries.`,
+                            )
+                        }
+                        preserveMessageIds.add(rawId)
+                        continue
+                    }
                     const callId = state.manageableIdMap.get(ref)
                     if (!callId || !rangeToolIdSet.has(callId)) {
                         throw new Error(
@@ -182,6 +206,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     preserveCallIds.add(callId)
                 }
             }
+
+            // CP-040 §4.6 step 1 — classify once for the whole operation. The classifier walks
+            // the snapshot deriving episode pairings across it, so it must not run per message.
+            const asyncClassifications = classifyAsyncCallbacks(rawMessages)
+            const compressProtectsTask = protectedTools.includes("task")
 
             for (const toolCallId of range.toolIds) {
                 const toolName = getToolNameFromMessages(
@@ -241,12 +270,51 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // content, which is exactly the §3.1.3 default CP-040 sets for host-synthetic
                 // producers: visible and accounted, NOT covered by `protectedUserMessages`.
                 //
-                // STILL OWED (§4.4 step 3, lane 4c): a POSITIVELY CLASSIFIED async Task callback
-                // must be held by logical Task-name protection unless promoted. That classifier
-                // does not exist yet, so between this commit and 4c a classified callback is
-                // compressible without its Task hold — the §11 ordering note, "a predicate fix
-                // without classifier work is unsafe", in its concrete form. Nothing is deployed
-                // and the portfolio ships whole, so the exposure is branch-local.
+                // DISCHARGED BY CP-040 lane 4c — the block immediately above this one. The note
+                // that stood here said a classified callback was "compressible without its Task
+                // hold" because no classifier existed; it exists now (lane 4b) and steps 1-3
+                // below apply the hold. What remains true from that note is the reason the order
+                // matters, which §4.6 states outright: if this generic role check runs FIRST,
+                // promotion can never make a callback foldable.
+                //
+                // §4.6 STEPS 1-3, in the CP's order.
+                //
+                // Step 1-2 — recognize a classified async Task occurrence and apply logical
+                // Task-name protection with its promotion escape. This is the same shape as the
+                // protected-TOOL test above and the user-role test below: a protection test with
+                // a promotion escape, reading the ONE grant datum. The grant it reads is the
+                // region key, because that is what `icm-cmd promote msgNNNN` mints for this
+                // class (§4.2) — a message-scale `msg:` key is a DIFFERENT class and must not
+                // be consulted here, or a promoted user message would silently release a
+                // callback's Task hold.
+                const asyncOutcome = asyncClassifications.get(msgId)
+                if (isClassifiedAsyncCallback(asyncOutcome)) {
+                    const granted =
+                        state.allPromoted ||
+                        state.promotedCallIds.has(
+                            regionGrantKey(
+                                msgId,
+                                asyncOutcome.witness.partId,
+                                asyncOutcome.value.regionTag,
+                            ),
+                        )
+                    if (compressProtectsTask && !granted) {
+                        continue
+                    }
+                    // Promoted (or `task` unprotected): fall through. Step 4 below still decides
+                    // whether a co-part anchors it — which is why the fold is NOT unconditional
+                    // here. A decorated callback carrying genuine typed user text reaches the
+                    // user-role veto and is held there; a purely synthetic reminder co-part
+                    // leaves it all-synthetic, so the veto does not fire and it folds (§4.6).
+                }
+
+                // Step 3 — explicit `preserve` for the callback's own `msgNNNN`. Placed after
+                // Task protection to match §4.6's stated order; both outcomes are "anchor", so
+                // the order changes which reason applies rather than the result.
+                if (preserveMessageIds.has(msgId)) {
+                    continue
+                }
+
                 if (
                     ctx.config.protectedUserMessages &&
                     isUserAuthoredMessage(msg) &&
