@@ -16,6 +16,7 @@ import type {
 } from "../state"
 import { setContextCount } from "../state"
 import { applyRequestPresentation } from "./request-presentation"
+import { isVisibleHostUserMessage } from "./utils"
 import type { Logger } from "../logger"
 import {
     getDisplayCeiling,
@@ -940,10 +941,15 @@ function estimateMessageIdTagBudget(state: SessionState, messages: WithParts[]):
     let count = 0
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) continue
-        if (
-            msg.info.role === "user" &&
-            (msg.parts ?? []).every((p: any) => p.synthetic || p.ignored)
-        ) {
+        // CP-040 §4.1 — budget exactly the tags actual insertion will add, by asking the SAME
+        // predicate `insertMessageIdContext` asks. This site previously reconstructed the gate
+        // inline as `every(p => p.synthetic || p.ignored)`, which was never equivalent to the
+        // insertion site's `allIgnored || allSynthetic`: a message holding one
+        // synthetic-not-ignored part and one ignored-not-synthetic part satisfies the
+        // per-part disjunction while failing both universals, so it was TAGGED and not
+        // BUDGETED. That divergence predates this CP and is closed here rather than carried
+        // forward — an under-budgeted tag is an overflow projection that reads low.
+        if (msg.info.role === "user" && !isVisibleHostUserMessage(msg)) {
             continue
         }
         count++

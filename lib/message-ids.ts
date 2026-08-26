@@ -1,5 +1,5 @@
 import type { RequestPresentationOperation, SessionState, WithParts } from "./state"
-import { generateStableId, isIgnoredUserMessage } from "./messages/utils"
+import { generateStableId, isVisibleHostUserMessage } from "./messages/utils"
 import { applyRequestPresentation } from "./messages/request-presentation"
 import type { PluginConfig } from "./config"
 import type { Logger } from "./logger"
@@ -159,12 +159,26 @@ export const insertMessageIdContext = (
     }
 
     // CP-038 §4.16: this function SELECTS which part carries each tag; writing the bytes is
-    // `request-presentation.ts`'s alone. Every gate below is the one that governed the direct
-    // write before the reroute, kept here so the set of tagged parts is unchanged.
+    // `request-presentation.ts`'s alone. The gates below were CP-038's, kept verbatim then so
+    // the set of tagged parts was unchanged across that reroute.
+    //
+    // CP-040 §4.1 DELIBERATELY CHANGES THAT SET, so the "unchanged" clause no longer holds and
+    // has been withdrawn rather than left standing. The user-role gate now asks
+    // `isVisibleHostUserMessage`: every host message the model pays for gets a `<icm-id>` tag,
+    // including the all-synthetic producers ICM previously mistook for its own — async Task
+    // callbacks, compaction continuations, command summaries, shell wrappers, plan-exit
+    // acceptances. Untagged still means untagged for the right reasons: ICM's own U1/U2 and
+    // compress-summary carriers (by identity, `isIcmGeneratedMessage`), and empty or all-ignored
+    // messages (by their own clauses).
+    //
+    // A tag is VISIBILITY, never authority (§4.2): being addressable is not being manageable.
+    // Expect the disclosed one-time cache cost (§0.9) on first appearance — previously untagged
+    // historical messages receive a tag, invalidating the prefix from the earliest one. It is
+    // deterministic and non-recurring.
     const operations: RequestPresentationOperation[] = []
 
     for (const message of messages) {
-        if (message.info.role === "user" && isIgnoredUserMessage(message)) {
+        if (message.info.role === "user" && !isVisibleHostUserMessage(message)) {
             continue
         }
 

@@ -1,7 +1,7 @@
 import type { SessionState, WithParts, PostManagementBaseline } from "./types"
 import { markPersistPending } from "./persistence"
 import { isMessageCompacted } from "../shared-utils"
-import { isIgnoredUserMessage, findMessageIndex } from "../messages/utils"
+import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
 import { collectMessageContents, estimateTokensBatch } from "../token-utils"
 import { setContextCount } from "./context-count"
 
@@ -53,15 +53,22 @@ export function findLastAssistantMessage(messages: WithParts[]): WithParts | nul
 }
 
 /**
- * Max time.created among real (live) messages — excludes ICM synthetic / ignored user
- * messages (whose created is ~Date.now() and would wrongly advance the anchor past real
+ * Max time.created among real (live) messages — excludes ICM's OWN injected messages and
+ * ignored ones (whose created is ~Date.now() and would wrongly advance the anchor past real
  * content). Used by R2 reconciliation to advance anchorCreatedAt to "now" so all current
  * real content stays rejected by the discriminator after a roll-forward.
+ *
+ * CP-040 §4.1 — the test now matches the REASON. The rationale above is about ICM's own
+ * messages: `createSyntheticUserMessage` stamps `created: Date.now()`, so counting them would
+ * advance the anchor past genuine content. That argument never applied to a HOST all-synthetic
+ * message — an async Task callback carries a real host-assigned timestamp reflecting when real
+ * content arrived — yet the old `allSynthetic` proxy excluded it anyway, holding the anchor
+ * behind content that had genuinely landed. Ownership is now asked directly.
  */
 export function maxRealMessageCreatedAt(messages: WithParts[]): number {
     let max = 0
     for (const msg of messages) {
-        if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
+        if (msg.info.role === "user" && !isVisibleHostUserMessage(msg)) continue
         if (msg.info.time.created > max) max = msg.info.time.created
     }
     return max
@@ -171,13 +178,27 @@ export function estimatePostAnchorGrowth(
         if (isMessageCompacted(state, msg)) {
             continue
         }
-        // ICM's own injected user messages (status / directives / compress summaries) are
-        // all-synthetic — never count them as growth (byte-unstable ephemeral overhead).
-        if (msg.info.role === "user" && isIgnoredUserMessage(msg)) {
+        // ICM's own injected user messages (status / directives / compress summaries) are never
+        // counted as growth — they are byte-unstable ephemeral overhead, not content.
+        //
+        // CP-040 §4.1 — again the test now matches the reason. "All-synthetic" was the proxy for
+        // "ICM's own"; a host async callback is all-synthetic and yet is durable host content
+        // that genuinely grows the request, so excluding it UNDERSTATED growth and left the
+        // sticky baseline reporting less occupancy than the request actually carried.
+        if (msg.info.role === "user" && !isVisibleHostUserMessage(msg)) {
             continue
         }
         messageCount++
-        contents.push(...collectMessageContents(msg))
+        // CP-040 §4.1 — container visibility does not authorize counting every part.
+        // `collectMessageContents` deliberately applies no message- or part-level filter ("which
+        // messages are in scope is the caller's question", `token-utils.ts`), so the ignore check
+        // belongs here. It matters now in a way it did not before: admitting all-synthetic host
+        // messages brings their individually-ignored parts into scope for the first time.
+        // Filtered by shallow clone rather than inside the shared collector, whose other callers
+        // ask a different question.
+        const parts = Array.isArray(msg.parts) ? msg.parts : []
+        const visible = parts.filter((part: any) => !part.ignored)
+        contents.push(...collectMessageContents({ ...msg, parts: visible } as WithParts))
     }
     return estimateTokensBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD
 }

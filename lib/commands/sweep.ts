@@ -13,7 +13,7 @@ import type { PluginConfig } from "../config"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatManagedItemsList } from "../ui/utils"
 import { getCurrentParams, calculateTokensSaved } from "../token-utils"
-import { buildToolIdList, isIgnoredUserMessage } from "../messages/utils"
+import { buildToolIdList, isIcmTurnBoundaryMessage } from "../messages/utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { isMessageCompacted, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
@@ -30,10 +30,15 @@ export interface SweepCommandContext {
     workingDirectory: string
 }
 
+// CP-040 §4.1 — sweep's own turn boundary, routed to the explicit predicate rather than to a
+// negated visibility test. This is a LOCAL selector: it does not go through
+// `getLastUserMessage`, so routing it reaches none of the current-turn protection guards
+// (`promote.ts` C-2, `compress.ts` C-4) that share the module-level selector. Sweep's targets
+// stay tool-only; only the boundary it scans back from changes.
 function findLastUserMessageIndex(messages: WithParts[]): number {
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
-        if (msg.info.role === "user" && !isIgnoredUserMessage(msg)) {
+        if (isIcmTurnBoundaryMessage(msg)) {
             return i
         }
     }

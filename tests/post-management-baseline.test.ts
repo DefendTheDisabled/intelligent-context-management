@@ -359,10 +359,30 @@ describe("estimatePostAnchorGrowth", () => {
         assert.equal(estimatePostAnchorGrowth(state, [atAnchor] as any, baseline), 0)
     })
 
-    it("excludes ICM synthetic user messages", () => {
+    it("excludes ICM's OWN injected user messages — by identity, not by syntheticity", () => {
+        // CP-040 §4.1. This assertion previously used a HOST-shaped id (`m_syn`) carrying a
+        // synthetic part, and read its exclusion as proof that ICM's own messages are excluded.
+        // It never exercised that: `m_syn` is not an ICM-generated id, so what it actually pinned
+        // was the `allSynthetic` proxy. The real guarantee is exercised here with a genuine
+        // `msg_icm_summary` id — the prefix `createSyntheticUserMessage` mints.
         const state = createSessionState()
-        const synth = textMsg("m_syn", "user", 2000, "ICM injected status line", true)
-        assert.equal(estimatePostAnchorGrowth(state, [synth] as any, baseline), 0)
+        const own = textMsg("msg_icm_summary_0123456789abcdef", "user", 2000, "[icm] status", true)
+        assert.equal(estimatePostAnchorGrowth(state, [own] as any, baseline), 0)
+    })
+
+    it("COUNTS a host all-synthetic message as growth — it is real content the request carries", () => {
+        // The reversal, stated as an assertion rather than left implicit. An async Task callback
+        // or a compaction continuation is host-produced, durably recorded, and genuinely grows
+        // the next request. Excluding it understated growth and left the sticky baseline
+        // reporting less occupancy than the request actually carried.
+        const state = createSessionState()
+        const callback = textMsg("m_cb", "user", 2000, "<task_result>child finished</task_result>", true)
+        const growth = estimatePostAnchorGrowth(state, [callback] as any, baseline)
+        assert.ok(growth > 0, "host-synthetic content contributes growth")
+        // POSITIVE CONTROL: the only difference between this and the test above is the message
+        // ID, so the split is ownership rather than anything about the parts.
+        const own = textMsg("msg_icm_summary_0123456789abcdef", "user", 2000, "<task_result>child finished</task_result>", true)
+        assert.equal(estimatePostAnchorGrowth(state, [own] as any, baseline), 0, "same parts, ICM id → excluded")
     })
 
     it("excludes compacted / managed messages", () => {

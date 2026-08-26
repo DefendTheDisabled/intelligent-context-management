@@ -45,7 +45,7 @@ import type { SessionState, WithParts } from "../state"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageCompacted } from "../shared-utils"
-import { isIgnoredUserMessage } from "../messages/utils"
+import { isVisibleHostUserMessage } from "../messages/utils"
 import { countTokens, getCurrentParams, hasTokenizedAssistantUsage } from "../token-utils"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
@@ -124,7 +124,19 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
     for (const msg of messages) {
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         const isCompacted = isMessageCompacted(state, msg)
-        const isIgnoredUser = msg.info.role === "user" && isIgnoredUserMessage(msg)
+        // CP-040 §4.1 — count the user messages the model actually PAYS for. Previously this
+        // skipped every all-synthetic host message, so async Task callbacks, compaction
+        // continuations and command summaries contributed bytes to the request that this
+        // breakdown never counted: the reported total was understated by exactly that mass.
+        //
+        // KNOWN INTERIM CATEGORY (§4.8, lane 4b/4d): a classified callback's bytes belong in
+        // TOOLS, not User, because the callback is the output of its Task operation. The
+        // classifier does not exist yet, so until it lands those bytes are counted here under
+        // User. The TOTAL is now right and the CATEGORY is not — which is the correct direction
+        // to be wrong in for a context-accounting diagnostic, and it is strictly better than
+        // omitting them. §4.9 permits exactly this: corrected visibility applies to every
+        // host-synthetic producer, while Task-category accounting waits on classification.
+        const isHiddenUser = msg.info.role === "user" && !isVisibleHostUserMessage(msg)
 
         for (const part of parts) {
             if (part.type === "tool") {
@@ -156,7 +168,11 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
                 part.type === "text" &&
                 msg.info.role === "user" &&
                 !isCompacted &&
-                !isIgnoredUser
+                !isHiddenUser &&
+                // CP-040 §3.1 — container visibility does not authorize counting every part.
+                // A visible host message can still carry individually-ignored parts, and those
+                // reach no request. The message-level and part-level questions are separate.
+                !(part as any).ignored
             ) {
                 const textPart = part as TextPart
                 const text = textPart.text || ""
@@ -167,7 +183,7 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
             }
         }
 
-        if (msg.info.role === "user" && !isIgnoredUser && !foundFirstUser) {
+        if (msg.info.role === "user" && !isHiddenUser && !foundFirstUser) {
             foundFirstUser = true
         }
     }

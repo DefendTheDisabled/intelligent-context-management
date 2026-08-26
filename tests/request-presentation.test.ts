@@ -187,16 +187,37 @@ describe("CP-038 §4.16 — <icm-id> tag placement (previously untested path)", 
         assert.deepEqual(warns, [], "a pending tail is not an unmatched-target defect")
     })
 
-    it("skips an all-synthetic user message and any message with no allocated ref", () => {
-        const messages = [userMessage("u1"), userMessage("u-synth", { synthetic: true })]
+    it("skips ICM's OWN message and any message with no allocated ref; TAGS a host synthetic one", () => {
+        // CP-040 §4.1. This test previously asserted that a host-shaped synthetic message
+        // (`u-synth`) went untagged, and labelled that "ICM's own injected message". It was not:
+        // `u-synth` carries no `msg_icm_summary` prefix, so what the assertion pinned was the
+        // `allSynthetic` proxy rather than the ownership guarantee it claimed. Both halves are
+        // now exercised separately, and on different messages.
+        const messages = [
+            userMessage("u1"),
+            userMessage("u-synth", { synthetic: true }),
+            userMessage("msg_icm_summary_0123456789abcdef", { synthetic: true }),
+        ]
         const state = stateFor(messages)
         // Drop one ref so the "no ref" branch is exercised on a real, otherwise-eligible message.
         state.messageRefs.byRawId.delete("u1")
 
+        // FIXTURE GUARD: ICM's own message DOES hold a ref, so its exclusion below is the
+        // ownership gate firing and not the no-ref branch it would otherwise be confused with.
+        assert.ok(
+            state.messageRefs.byRawId.get("msg_icm_summary_0123456789abcdef"),
+            "the ICM-owned message has an allocated ref",
+        )
+
         insertMessageIdContext(state, makeConfig(), noopLogger, messages)
 
         assert.equal(messages[0].parts.length, 1, "no ref → no tag")
-        assert.equal(messages[1].parts.length, 1, "synthetic (ICM's own injected message) → no tag")
+        assert.equal(
+            messages[1].parts.length,
+            2,
+            "host synthetic (async callback, continuation) → TAGGED: the model pays for it",
+        )
+        assert.equal(messages[2].parts.length, 1, "ICM's own → no tag, by identity")
     })
 
     it("is idempotent: a second pass over the same request adds no second tag", () => {
