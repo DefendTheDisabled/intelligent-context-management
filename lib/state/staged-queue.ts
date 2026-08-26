@@ -44,10 +44,9 @@ import {
     sealLegacyRecord,
 } from "./compress-journal"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
-import { getLastUserMessage } from "../shared-utils"
 // Value import into `lib/state/*` from `lib/messages/utils`, matching the established
 // direction at `post-management-baseline.ts:4`; no cycle is closed.
-import { isUserAuthoredMessage } from "../messages/utils"
+import { getInstructionBeingExecuted } from "../messages/utils"
 
 export interface SupersededTarget {
     callID: string
@@ -431,10 +430,17 @@ export type MeasureMessageTokens = (message: WithParts) => number
  * CP-037 B-1F — derive the ONE effective apply-time operation set.
  *
  * B-1 established the property: a compress staged while message A was safe must not remove A
- * once A has BECOME the current turn (OpenCode revert cleanup removes the then-current message
- * without invoking compaction, so neither grant nor queue is cleared; an attachment-only
- * all-synthetic next prompt is then skipped by `getLastUserMessage`, exposing A as current by
- * ICM's own proxy).
+ * once A has BECOME the instruction being executed (OpenCode revert cleanup removes the
+ * then-current message without invoking compaction, so neither grant nor queue is cleared; an
+ * attachment-only all-synthetic next prompt carries no authored part, so `getInstructionBeing-
+ * Executed` walks past it and A is the live instruction again).
+ *
+ * CP-040 §4.1 rewrote the witness's second clause from a PROXY into a definition. It used to
+ * read "skipped by `getLastUserMessage`, exposing A as current by ICM's own proxy" — true, but
+ * true by coincidence, and CP-040 ends the coincidence by delivering async task returns into
+ * that same position. Selecting by authorship makes A's re-exposure the selector's stated
+ * behaviour rather than a side effect of one, and it extends the witness: a delivered async
+ * callback re-exposes A exactly as an attachment-only prompt does.
  *
  * B-1's first implementation filtered `candidate.manageMessageIds` — the legacy FLAT cache —
  * and that was only one of CP-038's two representations of a compression. Bind recompiles from
@@ -474,12 +480,19 @@ export function deriveEffectiveOps(
 ): StagedOperation[] {
     // Resolved at most once per application, and only if some operation actually carries the
     // guard regime — under `protectedUserMessages: false` nothing here may fire at all (A-7).
-    let currentTurn: WithParts | null | undefined
-    const resolveCurrentTurn = (): WithParts | null => {
-        if (currentTurn === undefined) {
-            currentTurn = getLastUserMessage(messages)
+    //
+    // CP-040 §4.1 — RE-SELECTS on authorship. It does not gate an already-selected message: an
+    // interim shape did exactly that (a `!isUserAuthoredMessage(live)` conjunct below), and a
+    // conjunct can only decline to exclude. It cannot find the message the guard is FOR. With a
+    // delivered async task return sitting last, gating leaves the real instruction unselected
+    // and therefore unprotected — the fail-open half of the defect. Re-selection closes both
+    // halves with one question.
+    let instruction: WithParts | null | undefined
+    const resolveInstructionBeingExecuted = (): WithParts | null => {
+        if (instruction === undefined) {
+            instruction = getInstructionBeingExecuted(messages)
         }
-        return currentTurn
+        return instruction
     }
 
     const effective: StagedOperation[] = []
@@ -519,34 +532,28 @@ export function deriveEffectiveOps(
             admit(op)
             continue
         }
-        const live = resolveCurrentTurn()
-        // CP-040 §4.1/§4.4 — the exclusion applies only to a message `protectedUserMessages`
-        // actually governs, which is the class its STAGE-TIME sibling already tests
-        // (`compress.ts`: `config.protectedUserMessages && isUserAuthoredMessage(msg) && …`).
-        // Without this conjunct the two halves ask different questions about the same regime.
+        const live = resolveInstructionBeingExecuted()
+        // The exclusion applies to the message `protectedUserMessages` actually governs, which
+        // is the class the STAGE-TIME sibling tests (`compress.ts`: `protectedUserMessages &&
+        // isUserAuthoredMessage(msg) && …`). Both halves now ask ONE question of ONE selector,
+        // rather than two questions that merely coincided.
         //
-        // Reachable TODAY, narrowly: `isUserAuthoredMessage` is narrower than
-        // `!isIgnoredUserMessage`, not its negation (see its docblock). A message mixing an
-        // ignored-non-synthetic part with a synthetic-non-ignored part is "not ignored", so
-        // `getLastUserMessage` can select it, while holding no live authored part — so stage
-        // time admits it and apply time stripped it. That is the current inconsistency.
+        // THE INTERIM CONJUNCT IS GONE, and its removal is not a relaxation. It read
+        // `!isUserAuthoredMessage(live)` over a message `getLastUserMessage` had already
+        // chosen; every message this selector returns satisfies that predicate by
+        // construction, so keeping it would be dead code asserting a property of the selector
+        // at its consumer. What the conjunct could never do is find the instruction when the
+        // positional selector had walked past it — a delivered async callback sitting last left
+        // the real instruction unselected, and a conjunct on the wrong message cannot protect
+        // the right one.
         //
-        // Load-bearing under CP-040: DR-1 rewrites `getLastUserMessage`'s class to the latest
-        // visible HOST user message, which admits all-synthetic async callbacks and host
-        // continuations. Today all-synthetic messages are skipped, so "last user message" and
-        // "message this regime governs" coincide; DR-1 removes that coincidence. Without this
-        // conjunct a promoted callback that is the live turn — the state right after delivery,
-        // which DD-2 makes intentional — would be silently stripped from its own compress while
-        // the tool reported success, contradicting §4.6's foldable outcome. This is CP-033 B-2's
-        // shape: one CP's apply-time rewrite falsifying another's stage-time precondition.
-        //
-        // A `!promoted` conjunct was CONSIDERED AND REJECTED. B-1 exists precisely because a
-        // PROMOTED message can become current again (`types.ts` `guardCurrentTurn`: "an earlier
-        // promoted message becomes current by ICM's own proxy"), so stripping a promoted live
-        // message is the guard's purpose, not a defect in it. Narrowing by authorship keeps
-        // B-1 whole — an ICM-generated submission still leaves the earlier authored message
-        // live, and it is still stripped.
-        if (!live || !isUserAuthoredMessage(live) || !op.manageableMessageIds.includes(live.info.id)) {
+        // A `!promoted` conjunct was CONSIDERED AND REJECTED, and that rejection still stands.
+        // B-1 exists precisely because a PROMOTED message can become current again (`types.ts`
+        // `guardCurrentTurn`: "an earlier promoted message becomes current by ICM's own
+        // proxy"), so stripping a promoted live message is the guard's purpose, not a defect in
+        // it. Keying on authorship keeps B-1 whole — an ICM-generated or host-synthetic
+        // submission still leaves the earlier authored message live, and it is still stripped.
+        if (!live || !op.manageableMessageIds.includes(live.info.id)) {
             admit(op)
             continue
         }

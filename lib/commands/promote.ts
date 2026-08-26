@@ -36,13 +36,13 @@ import {
     extractFragment,
     extractParameterKey,
     formatPositionHint,
+    getInstructionBeingExecuted,
     isUserAuthoredMessage,
     messageGrantKey,
     isBlockRef,
     parseBlockRef,
     blockGrantKey,
 } from "../messages/utils"
-import { getLastUserMessage } from "../shared-utils"
 import { estimateTokensBatch } from "../token-utils"
 import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -416,16 +416,23 @@ function promoteUserAuthoredMessage(
 ): { successes: string[]; failures: string[] } {
     // §3.4 — the instruction currently being executed can never be promoted. This is the one
     // guard that is NOT judgment-mediated, because compressing the instruction being executed
-    // is incoherent rather than merely unwise. A direct comparison against the latest genuine
-    // user message in the current raw snapshot — no persisted frontier, no epoch counter, no
-    // capture-failure matrix.
+    // is incoherent rather than merely unwise. A direct comparison against the current raw
+    // snapshot — no persisted frontier, no epoch counter, no capture-failure matrix.
     //
-    // `getLastUserMessage` cannot return null on this path: it scans for a user-role message
-    // that is not `isIgnoredUserMessage`, and any message reaching here satisfies both by
-    // construction (a part that is neither ignored nor synthetic falsifies both `allIgnored`
-    // and `allSynthetic`). So the optional chain is type discipline, not a live branch.
-    const currentTurn = getLastUserMessage(messages)
-    if (currentTurn?.info.id === msg.info.id) {
+    // CP-040 §4.1 — SELECTS BY AUTHORSHIP, not by position. §3.4's contract is semantic ("the
+    // user message *being executed*"); its former "latest genuine user message" wording named a
+    // positional implementation that held only while every host-synthetic class was skipped.
+    // CP-040 delivers async task returns into the last user-role POSITION, and the user ruled
+    // 2026-08-26 that a delivered task return is not user direction or instruction — it is
+    // protected by the protected-tool-output regime, which is a DIFFERENT regime from this
+    // guard. Reading `getLastUserMessage` here would let a freshly-delivered callback displace
+    // the real instruction and leave it promotable: a fail-open, not a refusal.
+    //
+    // `getInstructionBeingExecuted` cannot return null on this path: the caller reached here
+    // through `isUserAuthoredMessage(msg)`, and `msg` came from `messages`, so the scan finds
+    // at least `msg` itself. The optional chain is type discipline, not a live branch.
+    const instruction = getInstructionBeingExecuted(messages)
+    if (instruction?.info.id === msg.info.id) {
         return {
             successes: [],
             failures: [`${msgRef}: the instruction you are currently executing — not promotable.`],

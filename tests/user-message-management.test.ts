@@ -1075,7 +1075,7 @@ describe("CP-040 §4.1 — getInstructionBeingExecuted and the containment invar
 // CP-040 §4.1 — the apply-time guard is scoped to the class the regime governs
 // ===========================================================================
 
-describe("CP-040 §4.1 — the apply-time current-turn guard tests the same class as its stage-time sibling", () => {
+describe("CP-040 §4.1 — the apply-time guard RE-SELECTS the instruction being executed", () => {
     /**
      * THE ASYMMETRY. C-3's stage-time veto asks `protectedUserMessages && isUserAuthoredMessage(msg)
      * && !promoted` (`compress.ts`). B-1's apply-time exclusion asked only "is this the message
@@ -1085,25 +1085,39 @@ describe("CP-040 §4.1 — the apply-time current-turn guard tests the same clas
      * `isUserAuthoredMessage` is NARROWER than `!isIgnoredUserMessage`, not its negation (see its
      * docblock). A message mixing an ignored-non-synthetic part with a synthetic-non-ignored part
      * is "not ignored", so `getLastUserMessage` selects it, while holding no live authored part.
-     * Stage time therefore admits it to the removal set — correctly, it carries no instruction —
-     * and apply time then stripped it back out.
      *
-     * WHY IT MATTERS BEYOND THE NARROW CASE. CP-040 DR-1 rewrites `getLastUserMessage`'s class to
+     * REWRITTEN FOR THE SELECTOR (CP-040 §4.1, A-6 precedent). An earlier form of this block
+     * asserted the behaviour of a CONJUNCT — `!isUserAuthoredMessage(live)` applied to a message
+     * `getLastUserMessage` had already chosen. The user ruling of 2026-08-26 replaced that shape
+     * with a guard-scoped selector, and the two are not variants of one fix:
+     *
+     *   - A conjunct can only DECLINE TO EXCLUDE. It closes the over-protection direction and
+     *     leaves the fail-open one open, because when the positional selector walks past the
+     *     instruction the conjunct is being asked about the wrong message entirely.
+     *   - Re-selection asks one question — "where is the instruction?" — and closes both.
+     *
+     * THE DISCRIMINATION, run rather than argued. Removing the conjunct changed NOTHING in this
+     * suite (1833 / 1832 pass, unchanged); deleting the exclusion entirely turns 12 tests red,
+     * including B-1's own and the B-1F blocks below. That is exactly the calibrated control this
+     * block already specified for itself, and both halves were executed. The conjunct was
+     * subsumed, not weakened: every message the selector returns satisfies `isUserAuthoredMessage`
+     * by construction, so the conjunct had become an assertion about the selector, restated at its
+     * consumer. The third test below pins what the conjunct could NOT do, and it is red without
+     * the selector.
+     *
+     * STILL TRUE, and the reason the selector had to exist: DR-1 widens `getLastUserMessage` to
      * the latest visible HOST user message, admitting all-synthetic async callbacks and host
-     * continuations. Today all-synthetic messages are skipped, so "last user message" and "message
-     * this regime governs" coincide; DR-1 removes that coincidence. Without the conjunct a
-     * promoted callback that is the live turn — the state right after delivery, which DD-2 makes
-     * intentional — would be silently stripped from its own compress while the tool reported
-     * success. That is CP-033 B-2's shape: one CP's apply-time rewrite falsifying another's
-     * stage-time precondition, invisible to either CP alone.
+     * continuations. Today all-synthetic messages are skipped, so "last user message" and
+     * "instruction being executed" coincide; DR-1 removes that coincidence. A promoted callback
+     * that is the live turn — the state right after delivery, which DD-2 makes intentional —
+     * must not be stripped from its own compress while the tool reports success.
      *
      * WHAT THIS BLOCK IS MEASURED TO CATCH, stated no wider than it exercises. The change lives in
      * `deriveEffectiveOps`, which B-1F established is the ONE seam feeding both the flat candidate
      * and the authoritative record. So these tests enter at `prepareStagedQueue` and assert the
      * DERIVATION. They do not re-prove propagation to the bound record or the rendered request —
-     * the B-1F blocks below own that, and they are also this block's calibrated negative control:
-     * removing the conjunct must leave them all green, while deleting the exclusion entirely must
-     * turn them red.
+     * the B-1F blocks below own that, and they remain this block's calibrated negative control:
+     * deleting the exclusion entirely must turn them red.
      */
     /**
      * Not ignored (a part is unignored) and not all-synthetic (a part is unsynthetic), so
@@ -1124,6 +1138,9 @@ describe("CP-040 §4.1 — the apply-time current-turn guard tests the same clas
             false,
             "but it holds no part that is neither ignored nor synthetic",
         )
+        // ...so the guard selector walks past it, and with nothing authored behind it there is
+        // no instruction to protect. That is the null case, and it is not a degraded one.
+        assert.equal(getInstructionBeingExecuted(live), null, "the two selectors disagree here")
     })
 
     it("a live message the regime does NOT govern stays in the effective removal set", async () => {
@@ -1190,6 +1207,65 @@ describe("CP-040 §4.1 — the apply-time current-turn guard tests the same clas
             "the instruction being executed is still withheld — a PROMOTED message becoming current is exactly what B-1 exists for",
         )
         assert.equal(effective.manageableMessageIds.includes("a1"), true, "the rest still applies")
+    })
+
+    it("THE FAIL-OPEN, closed: the instruction is withheld even when a non-authored message sits LAST", async () => {
+        /**
+         * WHAT THE CONJUNCT COULD NOT DO, and therefore the reason the fix is a selector.
+         *
+         * Here the positional selector and the guard selector disagree AND an authored message
+         * is behind the disagreement — the case neither the old bare exclusion nor the interim
+         * conjunct handled. Positionally last is `u_mixed`, which holds no instruction; the
+         * instruction is `u_A`, staged for removal while a later turn made it safe.
+         *
+         * RED WITHOUT THE SELECTOR. Under the conjunct shape `getLastUserMessage` returns
+         * `u_mixed`, `!isUserAuthoredMessage(u_mixed)` is true, and the operation is admitted
+         * UNCHANGED — so `u_A`, the instruction being executed, is compressed away while the
+         * tool reports success. Verified by running this test against that shape.
+         *
+         * This is the same class as the async task return CP-040 delivers, reachable today with
+         * a mixed-flag message instead of a callback, and it needs no predicate redefinition to
+         * exercise.
+         */
+        const messages = [
+            userMsg("u_A", [authoredPart("THE EARLIER INSTRUCTION ".repeat(30))], 100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+            userMsg("u_B", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+        ]
+        const state = stateFor(messages)
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        // Stage-time: u_B is the instruction, so a range over u_A..a2 is legitimately allowed.
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+        assert.equal(run.ok, true, run.error)
+        assert.equal(stagedCompress(state).manageableMessageIds.includes("u_A"), true, "staged")
+
+        // Revert cleanup drops u_B; a mixed-flag host message arrives and sits LAST.
+        const live = [messages[0], messages[1], messages[2], mixedMsg(500)]
+        assert.equal(
+            getLastUserMessage(live)?.info.id,
+            "u_mixed",
+            "FIXTURE GUARD: positionally last is the message holding no instruction",
+        )
+        assert.equal(
+            getInstructionBeingExecuted(live)?.info.id,
+            "u_A",
+            "FIXTURE GUARD: the instruction is behind it — this is the disagreement under test",
+        )
+
+        const prepared = deriveOver(state, live)
+        const effective = prepared.effectiveOps.find((o: any) => o.tool === "compress")
+        assert.ok(effective, "the operation survives derivation")
+        assert.equal(
+            effective.manageableMessageIds.includes("u_A"),
+            false,
+            "the instruction being executed is withheld even though it is not positionally last",
+        )
+        // POSITIVE CONTROL: the rest of the range still applies, so the withholding above is the
+        // guard firing on one message rather than the whole operation collapsing.
+        assert.equal(effective.manageableMessageIds.includes("a1"), true, "the range is intact")
+        assert.equal(effective.manageableMessageIds.includes("a2"), true)
     })
 })
 

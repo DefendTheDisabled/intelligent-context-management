@@ -8,8 +8,9 @@ import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
-import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
+import { isMessageCompacted } from "../shared-utils"
 import {
+    getInstructionBeingExecuted,
     isUserAuthoredMessage,
     messageGrantKey,
     parseBlockRef,
@@ -282,16 +283,32 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // of that class's protection; an operator who turns it off has said to treat user
             // messages as ordinary content, and T-10 requires that configuration to behave as
             // it does today.
+            //
+            // CP-040 §4.1 — SELECTS BY AUTHORSHIP, not by position, and this guard is the one
+            // that made the distinction load-bearing. Reading `getLastUserMessage` here failed
+            // in BOTH directions once a delivered async task return occupies the last user-role
+            // position: (1) over-protection — it refused every range covering the callback,
+            // making §4.2's promotion path and §4.6's foldable outcome unreachable for the
+            // common case; and (2) fail-open — with the callback selected, the user's actual
+            // instruction is no longer "the current turn", so this guard and B-1 both go inert
+            // and the instruction becomes compressible. A reset-path guard sweep found nothing
+            // else protecting it. The user ruled 2026-08-26 that a task return is protected as
+            // a task return — by promotion — and is not user direction; that ruling is what
+            // separates the two regimes here.
+            //
+            // A conjunct on the already-selected message was considered and rejected: it closes
+            // (1) only, and VOIDS §3.4 for the authored class whenever a host-synthetic message
+            // sits last. Re-selecting on authorship preserves §3.4 exactly.
             if (ctx.config.protectedUserMessages) {
-                const currentTurn = getLastUserMessage(rawMessages)
-                if (currentTurn && manageableMessageIds.includes(currentTurn.info.id)) {
+                const instruction = getInstructionBeingExecuted(rawMessages)
+                if (instruction && manageableMessageIds.includes(instruction.info.id)) {
                     // Interpolate the ref the agent needs to ACT on. A refusal arrives at a
                     // moment of blocked action, and on a wide reset sweep the boundary is
                     // exactly what must be re-issued — naming the constraint without the handle
                     // makes the recipient re-derive it. The sibling `preserve` error two blocks
                     // up already interpolates. No plumbing: the raw ID is in hand and
                     // `messageRefs.byRawId` is the same state this function already reads.
-                    const ref = state.messageRefs.byRawId.get(currentTurn.info.id)
+                    const ref = state.messageRefs.byRawId.get(instruction.info.id)
                     const named = ref ? ` (${ref})` : ""
                     throw new Error(
                         `Compress failed: the range covers the instruction you are currently executing${named}, which cannot be compressed. No changes applied. End the range before that message.`,
