@@ -297,6 +297,46 @@ export const isVisibleHostUserMessage = (message: WithParts): boolean => {
 }
 
 /**
+ * CP-040 §3.1 / DD-7 — is this a host prompt ICM may treat as the CURRENT TURN?
+ *
+ * A STRUCTURAL rule, deliberately carrying no persistence qualifier: visibility plus the
+ * session/agent/model fields OpenCode stores on a message that drives a prompt.
+ *
+ * VERIFIED AT SOURCE rather than inferred (OpenCode `d8c23abcb`). Five sites construct a stored
+ * `SessionV1.User`: the ordinary prompt (`session/prompt.ts:1218`), the task-summary
+ * continuation (`:938`), the "tool executed by the user" wrapper (`:997`), the plan-exit
+ * acceptance (`tool/plan.ts:53`), and the frozen-pair reconstruction
+ * (`session/closure/record.ts:105`). `agent` and `model` are the fields common to ALL FIVE;
+ * `tools`, `system` and `format` appear only on the ordinary-prompt record.
+ *
+ * That is why this tests agent/model and NOT tools/system/format: the latter would exclude four
+ * of the five constructions — exactly the host-synthetic continuations DD-7 exists to admit, and
+ * the ones whose absence produced the dormancy bug (§0.3), where a compacted view holding only a
+ * host continuation left ICM with no current turn and it exited before doing anything.
+ *
+ * Corroboration that this is the host's own marker, not a convention invented here:
+ * `tool/plan.ts:49` finds the last real user message with
+ * `messages.findLast((item) => item.info.role === "user" && item.info.model)`.
+ *
+ * The `isVisibleHostUserMessage` conjunct is load-bearing, not decoration:
+ * `createSyntheticUserMessage` COPIES `agent` and `model` from its base message, so ICM's own
+ * U1/U2 and summary carriers would satisfy the field test on their own. Ownership has to be
+ * excluded explicitly or ICM would select its own injection as the turn.
+ */
+export const isIcmTurnBoundaryMessage = (message: WithParts): boolean => {
+    if (!isVisibleHostUserMessage(message)) return false
+    const info = message.info as any
+    const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0
+    return (
+        nonEmpty(info.sessionID) &&
+        nonEmpty(info.agent) &&
+        !!info.model &&
+        nonEmpty(info.model.providerID) &&
+        nonEmpty(info.model.modelID)
+    )
+}
+
+/**
  * CP-037 §3.2 — the class CP-037 reaches: a user-role message carrying at least one part that
  * is neither `.ignored` nor `.synthetic`. Stated POSITIVELY, so the class is defined by what it
  * is rather than by what it is not.

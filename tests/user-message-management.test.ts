@@ -54,8 +54,10 @@ import {
 } from "../lib/state/persistence.js"
 import {
     isIcmGeneratedMessage,
+    isIcmTurnBoundaryMessage,
     isIgnoredUserMessage,
     isUserAuthoredMessage,
+    isVisibleHostUserMessage,
     messageGrantKey,
 } from "../lib/messages/utils.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
@@ -819,6 +821,102 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
         applyStagedQueue(state, afterCleanup, noopLogger)
 
         assert.equal(state.manage.messageIds.has("u_A"), true, "unchanged under `false`")
+    })
+})
+
+// ===========================================================================
+// CP-040 §3.1 — the two new predicates, and what each is NOT
+// ===========================================================================
+
+describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage", () => {
+    /** A prompt-driving record as OpenCode stores one: agent + model on the info. */
+    const drivable = (msg: any, agent = "build"): any => {
+        msg.info.agent = agent
+        msg.info.model = { providerID: "anthropic", modelID: "claude-opus-5" }
+        return msg
+    }
+    const ICM_ID = "msg_icm_summary_0123456789abcdef"
+
+    describe("isVisibleHostUserMessage — does the model PAY for this message?", () => {
+        it("ADMITS an all-synthetic host callback — the root repair (§0.2)", () => {
+            const callback = userMsg(
+                "u_cb",
+                [syntheticPart("<task_result>child finished</task_result>")],
+                100,
+            )
+            assert.equal(isVisibleHostUserMessage(callback), true)
+            // The old proxy said the opposite, which is the whole defect: it read
+            // "every part synthetic" as "ICM built this".
+            assert.equal(isIgnoredUserMessage(callback), true, "the old predicate still says skip")
+        })
+
+        it("EXCLUDES ICM's own message by IDENTITY, not by the synthetic proxy", () => {
+            const own = userMsg(ICM_ID, [syntheticPart("[icm] U2 notice")], 100)
+            assert.equal(isVisibleHostUserMessage(own), false)
+            assert.equal(isIcmGeneratedMessage(own), true, "and it is excluded for THAT reason")
+        })
+
+        it("excludes all-ignored, empty, and non-user; admits authored and mixed", () => {
+            assert.equal(isVisibleHostUserMessage(userMsg("u_i", [ignoredPart()], 100)), false)
+            assert.equal(isVisibleHostUserMessage(userMsg("u_e", [], 100)), false)
+            assert.equal(
+                isVisibleHostUserMessage(asstMsg("a1", [{ type: "text", text: "hi" }], 100)),
+                false,
+            )
+            assert.equal(isVisibleHostUserMessage(userMsg("u_a", [authoredPart()], 100)), true)
+            // Mixed ignored/synthetic: a part is unignored, so the model still pays for it.
+            const mixed = userMsg("u_m", [ignoredPart(), syntheticPart("x")], 100)
+            assert.equal(isVisibleHostUserMessage(mixed), true)
+            // ...but it holds no live authored part, so it is NOT the protected class.
+            assert.equal(isUserAuthoredMessage(mixed), false, "visible is not authored")
+        })
+    })
+
+    describe("isIcmTurnBoundaryMessage — is this a host prompt ICM may call the current turn?", () => {
+        it("admits a host callback carrying agent+model (DD-2)", () => {
+            const cb = drivable(userMsg("u_cb", [syntheticPart("<task_result>done</task_result>")], 100))
+            assert.equal(isIcmTurnBoundaryMessage(cb), true)
+        })
+
+        it("LOAD-BEARING NEGATIVE: ICM's own message carries agent+model and is still refused", () => {
+            // `createSyntheticUserMessage` COPIES agent/model from its base, so this record
+            // satisfies the field test on its own. Only the visibility conjunct refuses it — drop
+            // that conjunct and this test is the one that fails.
+            const own = drivable(userMsg(ICM_ID, [syntheticPart("[icm] U2 notice")], 100))
+            assert.equal(own.info.agent, "build", "fixture guard: the field test WOULD pass")
+            assert.ok(own.info.model, "fixture guard: model present")
+            assert.equal(isIcmTurnBoundaryMessage(own), false, "refused on ownership")
+        })
+
+        it("refuses a visible host message that carries no prompt-driving fields", () => {
+            // Bare visible content is not a prompt record. Verified against OpenCode d8c23abcb:
+            // all five stored SessionV1.User constructions carry agent and model.
+            const bare = userMsg("u_bare", [authoredPart()], 100)
+            assert.equal(isVisibleHostUserMessage(bare), true, "fixture guard: it IS visible")
+            assert.equal(isIcmTurnBoundaryMessage(bare), false, "but not a turn boundary")
+        })
+
+        it("refuses a partial model record — providerID/modelID must both be present", () => {
+            const partial = userMsg("u_p", [authoredPart()], 100)
+            partial.info.agent = "build"
+            partial.info.model = { providerID: "anthropic" }
+            assert.equal(isIcmTurnBoundaryMessage(partial), false)
+            // POSITIVE CONTROL: completing the record flips it, so the refusal above is the
+            // field check rather than something else in the conjunction.
+            partial.info.model.modelID = "claude-opus-5"
+            assert.equal(isIcmTurnBoundaryMessage(partial), true)
+        })
+
+        it("does not test tools/system/format — that would exclude host continuations", () => {
+            // The subtle half of the source verification: tools/system/format appear only on the
+            // ordinary-prompt record (prompt.ts:1218). A compaction summary (:938), the tool
+            // wrapper (:997) and the plan-exit acceptance (plan.ts:53) carry agent+model only.
+            const continuation = drivable(
+                userMsg("u_cont", [syntheticPart("Summarize the task tool output above")], 100),
+            )
+            assert.equal((continuation.info as any).tools, undefined, "fixture guard: no tools")
+            assert.equal(isIcmTurnBoundaryMessage(continuation), true, "still a turn boundary")
+        })
     })
 })
 
