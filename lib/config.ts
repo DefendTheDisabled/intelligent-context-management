@@ -181,6 +181,14 @@ export interface PluginConfig {
     commands: Commands
     stepProtection: StepProtection
     protectedFilePatterns: string[]
+    /**
+     * Protect user-authored messages from management operations. Protection is
+     * PROMOTION-LIFTABLE, not absolute (CP-037): a user-authored message passes through a
+     * compress range until `icm-cmd promote msgNNNN` grants it, or an in-session reset lifts
+     * the class. The instruction currently being executed is never promotable, and compress
+     * refuses any range covering it. Tool outputs inside user messages remain skipped by
+     * extract-distill and prune — that is a separate, part-level guard this key also governs.
+     */
     protectedUserMessages: boolean
     tools: Tools
     contextAwareness: ContextAwarenessConfig

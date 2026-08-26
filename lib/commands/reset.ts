@@ -5,14 +5,22 @@
  * invocation. Anti-eagerness by design.
  *
  * Reset opens ONE management phase for a deep re-curation of the whole context. Its residual
- * scope is exactly three things (CP-036 §5.2, DD-6), and every broader claim this file used to
- * make was false (R-7):
+ * scope is exactly four things (CP-036 §5.2, DD-6; CP-037 §3.5), and every broader claim this
+ * file used to make was false (R-7):
  *   - protected-TOOL-NAME checks lift for existing outputs;
  *   - step protection is bypassed, so recently produced outputs become eligible;
- *   - the per-cycle retention floor is suspended.
+ *   - the per-cycle retention floor is suspended;
+ *   - user-authored messages lift, so compress reaches them with no per-message promotion act
+ *     (CP-037) — except the instruction currently being executed, which compress refuses at
+ *     validation (CP-037 C-4). That refusal is the ONLY current-turn guard on this path,
+ *     because the promotion-time guard never runs where nothing is promoted per message.
  * Everything else stays exactly as configured. Output-level file-path guards still protect
  * output bodies, system/SAMS/synthetic exclusions still apply, and already-removed bodies do
  * not return. Reset resurrects nothing and deletes no raw session record.
+ *
+ * The fourth lift is not reset-specific machinery: `allPromoted` means every PROMOTABLE
+ * occurrence is promoted, so a class enters reset's reach the moment its own CP makes that
+ * class promotable (see `allPromoted` in state/types.ts).
  *
  * Entry is gated by the shared predicate in `state/reset-eligibility.ts` — never by whether
  * the E.12 notice was shown. That latch is presentation state with no authority role (DD-2).
@@ -138,10 +146,14 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // surfaced-refs set would be a real behaviour change for a retarget that later returns to
     // capacity work, and nothing requires it.
 
-    // allPromoted lifts protected-TOOL-NAME checks for EXISTING content. Step protection is
-    // NOT its lift: that is resetActive's, set just below. The two are distinct (CP-036 5.2)
-    // and were described here as if interchangeable.
+    // allPromoted lifts protected-TOOL-NAME checks for EXISTING content, and (CP-037) the
+    // compress veto on user-authored messages. Step protection is NOT its lift: that is
+    // resetActive's, set just below. The two are distinct (CP-036 5.2) and were described here
+    // as if interchangeable.
     // It does not resurrect managed content or auto-removals, and file-path safeguards stay.
+    // The instruction currently being executed stays out of reach: compress refuses any range
+    // covering it at validation (CP-037 C-4), which is what stands in for the per-message
+    // promotion act this path does not perform.
     state.allPromoted = true
     // resetActive gates reset-specific behaviour (hard-floor suspension, step bypass).
     state.resetActive = true
