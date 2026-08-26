@@ -267,6 +267,14 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
     const lines: string[] = []
     const barWidth = 30
 
+    // CP-040 §4.8 bullet 7 — THIS SUBTRACTION IS WHY `manage.toolIds` HOLDS TOOL CALL IDS ONLY.
+    // `toolCount` counts distinct tool-part callIDs; `managedToolCount` is `manage.toolIds.size`.
+    // The two are only commensurable while every member of that set is a callID the loop above
+    // could have counted. Put a `msgNNNN`, a raw MessageID or a PartID in there and the
+    // subtrahend grows against a minuend that cannot — the displayed count silently goes
+    // NEGATIVE. It is a real hazard for the Tier-B lanes, which add a body-level managed target
+    // whose natural-looking home is this set; DR-8's remedy is to keep them out, NOT to clamp
+    // here, because clamping would hide the miscount rather than prevent it.
     const toolsInContext = breakdown.toolCount - breakdown.managedToolCount
     const toolsLabel = `Tools (${toolsInContext})`
 
