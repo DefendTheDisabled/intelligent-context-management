@@ -39,6 +39,9 @@ import { dirname, join } from "node:path"
 import { analyzeTokens } from "../lib/commands/context.js"
 import { createSessionState } from "../lib/state/state.js"
 import { countTokens } from "../lib/token-utils.js"
+import { assignMessageRefs, insertMessageIdContext } from "../lib/message-ids.js"
+import { projectOverflow } from "../lib/messages/overflow-protection.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(readFileSync(join(HERE, "fixtures", "opencode-task-return-envelopes.json"), "utf8"))
@@ -213,5 +216,187 @@ describe("CP-040 §4.8 — a classified callback's bytes are Tools; its co-parts
         assert.equal(analyze().toolCount, 1, "undecorated")
         assert.equal(analyze([reminderPart()]).toolCount, 1, "reminder-decorated")
         assert.equal(analyze([reminderPart({ ignored: true })]).toolCount, 1, "ignored-decorated")
+    })
+})
+
+// ============================================================================================
+// §4.8 part 3, bullet 4 — "the overflow message-ID tag budget uses the same predicate as actual
+// tag insertion".
+//
+// WHY THIS IS WORTH A TEST WHEN THE CODE IS ALREADY CORRECT. Both sites were routed to
+// `isVisibleHostUserMessage` by lane 4a, in one commit, so they agree today. What is unpinned is
+// the COUPLING: they are two functions in two modules with no compile-time link, and the failure
+// mode of divergence is silent and one-directional. If a later lane narrows insertion without
+// narrowing the budget, the projection reads HIGH and the gate fires early (safe). If it widens
+// insertion without widening the budget, the projection reads LOW and the overflow gate fires
+// LATE — the exact class of miss that overflow protection exists to prevent, and nothing in the
+// suite would say so. `estimateMessageIdTagBudget`'s own comment records that this pair had
+// already diverged once before CP-040, undetected.
+//
+// SCOPE, stated so this is not read as more than it is. DR-8 cites `message-ids.ts:161-206` —
+// the USER-ROLE gate, which is what CP-040 changed. The assistant branch carries further
+// conditions the budget does not model (missing ref, non-completed tool part, non-string output,
+// compress permission `deny`). Those predate this CP and every one of them makes the budget an
+// OVER-count, i.e. conservative. This test pins the user-role predicate parity, not an exact
+// identity across all roles, and the fixture keeps the assistant messages on their tagging path
+// so the comparison stays about the gate under test.
+// ============================================================================================
+
+/** `MESSAGE_ID_TAG_BUDGET`, private to overflow-protection.ts. The suite already carries this
+ *  literal at `reasoning-token-overflow.test.ts` ("messageIdTags(2*10)"). */
+const PER_TAG = 10
+
+const ordinaryUser = (text: string): any => ({
+    info: {
+        id: `msg_human${String(++seq).padStart(21, "0")}`,
+        role: "user",
+        sessionID: PARENT,
+        agent: "build",
+        model: { providerID: "anthropic", modelID: "claude-opus-5" },
+        time: { created: 1_756_000_000_000 },
+    },
+    parts: [{ id: partId(), type: "text", text }],
+})
+
+/** ICM's own injected message — excluded by IDENTITY (`msg_icm_summary` prefix), never by
+ *  syntheticity. Its parts are deliberately NOT marked synthetic, so a predicate that regressed
+ *  to the old all-synthetic proxy would wrongly treat it as host content. */
+const icmOwnedMessage = (): any => ({
+    info: {
+        id: `msg_icm_summary${String(++seq).padStart(14, "0")}`,
+        role: "user",
+        sessionID: PARENT,
+        time: { created: 1_756_000_110_000 },
+    },
+    parts: [{ id: partId(), type: "text", text: "[context: 40K/1000K tokens (4%)]" }],
+})
+
+/** Excluded by its own clause: every part ignored, so it reaches no request. */
+const allIgnoredUserMessage = (): any => ({
+    info: {
+        id: `msg_ignored${String(++seq).padStart(19, "0")}`,
+        role: "user",
+        sessionID: PARENT,
+        agent: "build",
+        model: { providerID: "anthropic", modelID: "claude-opus-5" },
+        time: { created: 1_756_000_120_000 },
+    },
+    parts: [{ id: partId(), type: "text", ignored: true, text: "not on the wire" }],
+})
+
+const overflowState = (messages: any[]): any => {
+    const state: any = createSessionState()
+    state.sessionId = PARENT
+    state.contextAwareness.activated = true
+    state.modelContextLimit = 1_000_000
+    state.modelInputLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    state.contextAwareness.lastTokenCount = 40_000
+    state.contextAwareness.lastUsagePct = 4
+    state.resolvedMode = "optimize"
+    // Production assigns refs before insertion, and insertion skips a message without one.
+    assignMessageRefs(state, messages)
+    return state
+}
+
+/** Cloned from the real defaults, never hand-enumerated: a hand-built config drifts silently
+ *  from `defaultConfig` and is this suite's known systemic fixture trap. */
+const overflowConfig = (): any => {
+    const cfg: any = deepCloneConfig(defaultConfig)
+    // Only a literal `false` keeps the boundary at the true model input limit.
+    cfg.compactionAuto = false
+    return cfg
+}
+
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return noopLogger
+    },
+}
+
+/** How many messages actually carry an `<icm-id>` tag, across BOTH carriers (own text part for
+ *  user/text-only-assistant messages, appended tool output for tool-bearing assistants). */
+const taggedMessageCount = (messages: any[]): number =>
+    messages.filter((m: any) =>
+        (Array.isArray(m.parts) ? m.parts : []).some((p: any) => {
+            const text = typeof p?.text === "string" ? p.text : ""
+            const output = typeof p?.state?.output === "string" ? p.state.output : ""
+            return text.includes("<icm-id>") || output.includes("<icm-id>")
+        }),
+    ).length
+
+const budgetedTagCount = (messages: any[]): number => {
+    const projection = projectOverflow(overflowState(messages), overflowConfig(), messages as any)
+    assert.ok(projection, "projectOverflow returned null — the fixture never reached the budget")
+    assert.equal(projection!.components.messageIdTags % PER_TAG, 0, "budget is a whole number of tags")
+    return projection!.components.messageIdTags / PER_TAG
+}
+
+/** Every class the user-role gate must decide, in one array. */
+const mixedFixture = (): any[] => [
+    ordinaryUser("please analyse this"),
+    taskStartMessage(),
+    callbackMessage(COMPLETED),
+    icmOwnedMessage(),
+    allIgnoredUserMessage(),
+    tokenizedAssistant(),
+]
+
+describe("CP-040 §4.8 — tag budget and tag insertion decide the same messages", () => {
+    it("budgets exactly the tags insertion adds, over every user-role class", () => {
+        const forBudget = mixedFixture()
+        const forInsertion = structuredClone(forBudget)
+
+        const budgeted = budgetedTagCount(forBudget)
+        insertMessageIdContext(overflowState(forInsertion), overflowConfig(), noopLogger, forInsertion)
+        const inserted = taggedMessageCount(forInsertion)
+
+        assert.ok(inserted > 0, "CONTROL: insertion tagged nothing — the comparison would be vacuous")
+        assert.equal(
+            budgeted,
+            inserted,
+            "the overflow tag budget and actual tag insertion disagree about which messages are tagged; " +
+                "a budget below insertion makes the overflow projection read LOW and the gate fire LATE",
+        )
+    })
+
+    it("the async callback is on the tagged side of that agreement (the class CP-040 changed)", () => {
+        const messages = mixedFixture()
+        const callbackId = messages[2].info.id
+        insertMessageIdContext(overflowState(messages), overflowConfig(), noopLogger, messages)
+
+        assert.equal(
+            taggedMessageCount([messages[2]]),
+            1,
+            "a visible host callback must be addressable — every host message the model pays for gets a tag",
+        )
+        assert.ok(callbackId.startsWith("msg_callback"), "fixture sanity: index 2 is the callback")
+    })
+
+    it("both sides skip ICM-owned and all-ignored messages — proven as a delta, not an absolute", () => {
+        // Removing exactly the two excluded messages must change NEITHER side. An absolute count
+        // could be matched by a wrong predicate that happened to total the same; a delta of zero
+        // on removal can only hold if neither side was counting them.
+        const full = mixedFixture()
+        const trimmed = full.filter((_m, i) => i !== 3 && i !== 4)
+
+        assert.equal(budgetedTagCount(full), budgetedTagCount(trimmed), "budget counted an excluded message")
+
+        const fullCopy = structuredClone(full)
+        const trimmedCopy = structuredClone(trimmed)
+        insertMessageIdContext(overflowState(fullCopy), overflowConfig(), noopLogger, fullCopy)
+        insertMessageIdContext(overflowState(trimmedCopy), overflowConfig(), noopLogger, trimmedCopy)
+
+        assert.equal(
+            taggedMessageCount(fullCopy),
+            taggedMessageCount(trimmedCopy),
+            "insertion tagged an ICM-owned or all-ignored message",
+        )
+        assert.equal(taggedMessageCount([fullCopy[3]]), 0, "ICM's own message must never be tagged")
+        assert.equal(taggedMessageCount([fullCopy[4]]), 0, "an all-ignored message must never be tagged")
     })
 })
