@@ -41,9 +41,17 @@ function processConditionals(template: string, flags: ToolFlags): string {
         "execute-management":
             flags.executeManagement ?? (flags.distill || flags.compress || flags.prune),
         "context-awareness": flags.contextAwareness ?? true,
-        // `?? true` mirrors the CONFIG default (`protectedUserMessages: true`), so an omitted
-        // flag and the default configuration agree and the passage renders exactly where it is
-        // true. The one production supply site passes the resolved value explicitly.
+        // `?? true` because for a PROTECTIVE passage, rendering is the fail-closed direction.
+        // Work the two failure modes for an omitted flag: rendering while config says `false`
+        // leaves the agent over-cautious about promoting a user message — non-destructive;
+        // omitting while config says `true` denies it the scrutiny standard entirely, so it
+        // promotes without one — destructive. Fail-closed therefore means RENDER.
+        //
+        // Not "mirror the config default": that reasoning returns the right answer here only
+        // because `protectedUserMessages` happens to default `true`, and would silently invert
+        // to fail-open if that default ever flipped. The protective ground does not.
+        // The one production supply site passes the resolved value explicitly, so this default
+        // is reachable only from tests today.
         "protected-user-messages": flags.protectedUserMessages ?? true,
     }
     let result = template

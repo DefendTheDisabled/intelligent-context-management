@@ -466,6 +466,58 @@ describe("CP-037 §3.3 — the message grant is a key INSIDE the one grant", () 
         assert.equal(state.promotedCallIds.size, 0)
         assert.equal(state.allPromoted, false)
     })
+
+    it("T-4: cannot survive restore or fork — it is absent from the shape both consume", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        state.contextAwareness.managementCycleCount = 7
+        await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0000"]))
+        assert.equal(state.promotedCallIds.size, 1)
+
+        // Restore rehydrates a PersistedSessionState and `remapForkedState(source:
+        // PersistedSessionState, …)` remaps one, so the decisive property for BOTH paths is
+        // that the grant never enters that shape. Pinning it here covers the CP's "survives
+        // neither restore nor fork" without constructing a fork fixture, because there is no
+        // route by which either could read a field that was never written.
+        const snapshot: any = snapshotPersistedSessionState(state)
+
+        assert.equal(JSON.stringify(snapshot).includes("msg:"), false, "no grant key persists")
+        assert.equal("promotedCallIds" in snapshot, false, "the grant is not a persisted field")
+
+        // CONTROL: this IS a real snapshot of THIS state — it carries a live value set above —
+        // so the absence asserted is the field being unpersisted, not an empty snapshot.
+        assert.equal(
+            snapshot.contextAwareness?.managementCycleCount,
+            7,
+            "the snapshot captured live state",
+        )
+    })
+
+    it("T-9: a promoted user message's tokens are COUNTED, not just selected", async () => {
+        const messages = conversation()
+        const config = makeConfig()
+
+        const bare = stateFor(messages)
+        await runCompress(bare, messages, config, "msg0000", "msg0002")
+        const unpromoted = stagedCompress(bare)
+
+        const granted = stateFor(messages)
+        await handlePromote(cmdCtx(granted, config, messages, ["msg0000"]))
+        await runCompress(granted, messages, config, "msg0000", "msg0002")
+        const promoted = stagedCompress(granted)
+
+        assert.ok(unpromoted && promoted, "both ranges staged")
+        assert.equal(unpromoted.manageableMessageIds.includes("u_first"), false)
+        assert.equal(promoted.manageableMessageIds.includes("u_first"), true)
+
+        // The property worth pinning: SELECTING the message must also COUNT it. A regression
+        // that removed the message but omitted it from the estimate would under-report savings
+        // silently — the accounting and the removal set would disagree with nothing to catch it.
+        assert.ok(
+            promoted.plannedDelta > unpromoted.plannedDelta,
+            `promoted delta ${promoted.plannedDelta} must exceed unpromoted ${unpromoted.plannedDelta}`,
+        )
+    })
 })
 
 // ===========================================================================
@@ -544,7 +596,7 @@ describe("CP-037 C-3/C-4 — the promotion-aware veto and the current-turn floor
         assert.equal(state.stagedOps.length, 1)
     })
 
-    it("T-6b: the floor also fires on the ordinary promotion path, not only under reset", async () => {
+    it("the ordinary unpromoted path retains the current turn via the veto, WITHOUT firing the floor", async () => {
         // C-2 refuses to GRANT the current turn, so the only way a range covers it on the
         // ordinary path is by spanning it unpromoted — which the veto would skip. The floor is
         // scoped to what compress actually selects, so a range spanning the current turn while
@@ -589,6 +641,85 @@ describe("CP-037 C-3/C-4 — the promotion-aware veto and the current-turn floor
         const op = stagedCompress(state)
         assert.ok(op, "compress staged")
         assert.equal(op.manageableMessageIds.includes("u_current"), true)
+    })
+})
+
+// ===========================================================================
+// A-6 — the guarantee is `resolveRange`'s filter, NOT the class predicate
+// ===========================================================================
+
+describe("CP-037 A-6 — ICM-owned and machine-emitted user messages never reach the veto", () => {
+    /**
+     * The audited gap this closes: the suite asserted `isIgnoredUserMessage(callback) === true`
+     * — the filter's INPUT — and nothing drove the filter itself. That is the wrong thing to
+     * pin, and the regression it misses is destructive rather than merely silent.
+     *
+     * With `resolveRange`'s drop removed, an all-synthetic or all-ignored user message reaches
+     * the veto, `isUserAuthoredMessage` returns FALSE for it, the veto therefore does NOT fire,
+     * and the message is ADDED to the removal set. Protection would invert into selection. So
+     * these tests drive a real range and assert absence from `manageableMessageIds`.
+     */
+    const withMachineMessages = (): any[] => [
+        userMsg("u_first", [authoredPart()], 100),
+        asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+        // An async Task callback: all-synthetic (CP-040's population).
+        userMsg("u_callback", [syntheticPart("<task_result>child finished</task_result>")], 300),
+        // ICM's own notification message: all-ignored.
+        userMsg("u_notice", [ignoredPart("[icm] compressed 3 messages")], 400),
+        asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 500),
+        userMsg("u_current", [authoredPart("THE LIVE INSTRUCTION ".repeat(40))], 600),
+    ]
+    // msg0000 u_first · msg0001 a1 · msg0002 u_callback · msg0003 u_notice · msg0004 a2 ·
+    // msg0005 u_current
+
+    it("drops them from the removal set — the MECHANISM, not the input predicate", async () => {
+        const messages = withMachineMessages()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0004")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_callback"), false, "all-synthetic dropped")
+        assert.equal(op.manageableMessageIds.includes("u_notice"), false, "all-ignored dropped")
+        // POSITIVE CONTROL: the range really does span them, and the assertion can fail — the
+        // assistant messages on both sides ARE selected.
+        assert.deepEqual(op.manageableMessageIds, ["a1", "a2"])
+    })
+
+    it("drops them even under allPromoted — the filter precedes every promotion read", async () => {
+        // The stronger claim, and the one that makes the guarantee unconditional: `resolveRange`
+        // runs before any `allPromoted`/grant consultation, so reset cannot reach these either.
+        const messages = withMachineMessages()
+        const state = stateFor(messages)
+        const config = makeConfig()
+        state.allPromoted = true
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0004")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_callback"), false)
+        assert.equal(op.manageableMessageIds.includes("u_notice"), false)
+        // CONTROL, and it is what makes the two absences meaningful: under the SAME allPromoted
+        // state a genuinely authored user message IS selected. So the instrument can add user
+        // messages to this set — the machine-emitted ones are absent because they were dropped,
+        // not because nothing was added.
+        assert.equal(op.manageableMessageIds.includes("u_first"), true, "authored one IS selected")
+    })
+
+    it("cannot even be named as a range boundary", async () => {
+        // `buildBoundaryReferenceLookup` drops the same class, so such a message is unaddressable
+        // as an endpoint — a second, independent expression of the same filter.
+        const messages = withMachineMessages()
+        const state = stateFor(messages)
+
+        const run = await runCompress(state, messages, makeConfig(), "msg0002", "msg0004")
+
+        assert.equal(run.ok, false, "an all-synthetic message must not resolve as a boundary")
     })
 })
 

@@ -11,9 +11,14 @@
  *   - step protection is bypassed, so recently produced outputs become eligible;
  *   - the per-cycle retention floor is suspended;
  *   - user-authored messages lift, so compress reaches them with no per-message promotion act
- *     (CP-037) — except the instruction currently being executed, which compress refuses at
- *     validation (CP-037 C-4). That refusal is the ONLY current-turn guard on this path,
- *     because the promotion-time guard never runs where nothing is promoted per message.
+ *     (CP-037) — except, WHILE `protectedUserMessages` IS IN FORCE, the instruction currently
+ *     being executed, which compress refuses at validation (CP-037 C-4). That refusal is the
+ *     ONLY current-turn guard on this path, because the promotion-time guard never runs where
+ *     nothing is promoted per message. Under `protectedUserMessages: false` the floor is scoped
+ *     out with the class it belongs to, and the current turn is ordinary content — the
+ *     pre-CP-037 behavior that configuration must preserve (CP-037 §3.4, A-7). The floor is not
+ *     to be re-tightened inside the protection regime; if it must hold regardless, it has to be
+ *     lifted out of that regime instead.
  * Everything else stays exactly as configured. Output-level file-path guards still protect
  * output bodies, system/SAMS/synthetic exclusions still apply, and already-removed bodies do
  * not return. Reset resurrects nothing and deletes no raw session record.
@@ -151,9 +156,12 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // resetActive's, set just below. The two are distinct (CP-036 5.2) and were described here
     // as if interchangeable.
     // It does not resurrect managed content or auto-removals, and file-path safeguards stay.
-    // The instruction currently being executed stays out of reach: compress refuses any range
-    // covering it at validation (CP-037 C-4), which is what stands in for the per-message
-    // promotion act this path does not perform.
+    // While `protectedUserMessages` is in force, the instruction currently being executed stays
+    // out of reach: compress refuses any range covering it at validation (CP-037 C-4), which is
+    // what stands in for the per-message promotion act this path does not perform. That floor is
+    // scoped to the config key that constitutes the protected class, so under
+    // `protectedUserMessages: false` it is scoped out with the class and the current turn is
+    // ordinary content — preserving pre-CP-037 behavior (CP-037 §3.4, A-7).
     state.allPromoted = true
     // resetActive gates reset-specific behaviour (hard-floor suspension, step bypass).
     state.resetActive = true

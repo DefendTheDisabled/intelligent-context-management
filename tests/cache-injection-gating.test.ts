@@ -334,6 +334,21 @@ describe("event-gated: status accompanies separate notices (c)", () => {
             /optimization-plateau|multiple optimization cycles/,
             "E.12 must not attribute a plateau or claim prior optimization cycles",
         )
+        // CP-037 A-9. E.12's closure clause is BOUNDED to management method. The universal it
+        // replaced — "every other management rule stays as configured" — became false once
+        // `allPromoted` gained user-message reach, and nothing else in this file would catch
+        // its restoration: the assertions above pin the notice's presence and its plateau
+        // contract, both of which survive the old wording intact.
+        assert.match(
+            injected,
+            /how you manage is otherwise exactly as configured/,
+            "E.12 states the bounded closure clause",
+        )
+        assert.doesNotMatch(
+            injected,
+            /every other management rule stays as configured/,
+            "E.12 must not reassert the retired universal — allPromoted now lifts a fourth rule",
+        )
         // M-2 (Stage B audit-remediation): the E.12 directive no longer self-contradicts its
         // <system-reminder>/`ICM ·` vehicle label — the old "not a directive" sentence is gone.
         // §7.1 retired the sentence this pinned ("Resetting is optional — your assessment

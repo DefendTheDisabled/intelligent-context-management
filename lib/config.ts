@@ -185,9 +185,22 @@ export interface PluginConfig {
      * Protect user-authored messages from management operations. Protection is
      * PROMOTION-LIFTABLE, not absolute (CP-037): a user-authored message passes through a
      * compress range until `icm-cmd promote msgNNNN` grants it, or an in-session reset lifts
-     * the class. The instruction currently being executed is never promotable, and compress
-     * refuses any range covering it. Tool outputs inside user messages remain skipped by
-     * extract-distill and prune — that is a separate, part-level guard this key also governs.
+     * the class. Tool outputs inside user messages remain skipped by extract-distill and prune
+     * — that is a separate, part-level guard this key also governs.
+     *
+     * The current-turn floor is scoped to THIS KEY, and the halves differ (CP-037 §3.4, A-7):
+     *   - never promotable — true under both settings. Under `false` a user message is not
+     *     promotable at all, since `promote msgNNNN` falls through to the tool-part path.
+     *   - compress refuses any range covering it — true only WHILE THIS IS TRUE. Under `false`
+     *     the current turn is ordinary content and that floor is scoped out with the class.
+     *
+     * Why it is conditional, recorded because this is the surface a maintainer reads BEFORE the
+     * CP: `false` must behave as it did before CP-037, where the current turn was compressible
+     * and no current-turn guard existed anywhere. Making the bar unconditional would be a
+     * behavior change, not a preservation. The guard is the innermost floor of a protected
+     * class, and this key is what constitutes that class — so disabling the class disables its
+     * floors. If field evidence ever shows real incoherence under `false`, the repair is to lift
+     * the guard OUT of the protection regime, never to re-tighten it inside.
      */
     protectedUserMessages: boolean
     tools: Tools
