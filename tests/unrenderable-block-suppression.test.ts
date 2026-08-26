@@ -82,8 +82,9 @@ before(async () => {
  *
  * The PROMPT FIELDS: CP-040 DR-1 routed `getLastUserMessage` from a negated
  * `isIgnoredUserMessage` test to `isIcmTurnBoundaryMessage`, which additionally requires the
- * fields OpenCode stores on a prompt-driving record. All five stored `SessionV1.User`
- * constructions carry them (verified at `d8c23abcb`), so a fixture without them is a message
+ * fields OpenCode stores on a prompt-driving record. All TEN sites that persist a
+ * `SessionV1.User` carry them (verified at `d8c23abcb`; corrected from five at CP-040 DD-7
+ * Revision 14 — two mint no literal `role`), so a fixture without them is a message
  * production never emits — and it would silently restore the very no-base condition the part
  * above was added to fix.
  */

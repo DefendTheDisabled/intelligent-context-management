@@ -141,8 +141,10 @@ const ignoredPart = (text = "DROPPED ".repeat(40)): any => ({ type: "text", text
 /**
  * The `agent`/`model` pair a stored `SessionV1.User` carries. FIXTURE FAITHFULNESS, not
  * decoration (CP-040 DR-1): `getLastUserMessage` now asks `isIcmTurnBoundaryMessage`, which
- * requires both, and all five stored constructions in OpenCode carry them (verified at
- * `d8c23abcb`). A user fixture without them is a message production never emits.
+ * requires both, and all TEN sites that persist a `SessionV1.User` carry them (verified at
+ * `d8c23abcb`; corrected from five at CP-040 DD-7 Revision 14, where "constructions" was itself
+ * the misleading word — two of the ten mint no literal `role` and a constructor-shaped search
+ * cannot see them). A user fixture without them is a message production never emits.
  */
 const PROMPT_FIELDS = {
     agent: "build",
@@ -953,7 +955,8 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
 
         it("refuses a visible host message that carries no prompt-driving fields", () => {
             // Bare visible content is not a prompt record. Verified against OpenCode d8c23abcb:
-            // all five stored SessionV1.User constructions carry agent and model.
+            // all TEN sites that persist a SessionV1.User carry agent and model, measured at
+            // 28,891/28,891 persisted user messages (CP-040 DD-7 Revision 14).
             const bare = bareUserMsg("u_bare", [authoredPart()], 100)
             assert.equal(isVisibleHostUserMessage(bare), true, "fixture guard: it IS visible")
             assert.equal(isIcmTurnBoundaryMessage(bare), false, "but not a turn boundary")

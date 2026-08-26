@@ -73,8 +73,9 @@ function makeConfig(over: any = {}): any {
 
 /**
  * `agent` and `model` are FIXTURE FAITHFULNESS, not decoration (CP-040 DR-1). ICM's turn
- * selector now asks `isIcmTurnBoundaryMessage`, and all five stored `SessionV1.User`
- * constructions in OpenCode carry both fields (verified at `d8c23abcb`). A user fixture without
+ * selector now asks `isIcmTurnBoundaryMessage`, and all TEN sites that persist a `SessionV1.User`
+ * carry both fields (verified at `d8c23abcb`; corrected from five at CP-040 DD-7 Revision 14,
+ * where "constructions" was the misleading word — two of the ten mint no literal `role`). A user fixture without
  * them is a message production never emits, and it would make this suite assert against a state
  * ICM never sees.
  */
