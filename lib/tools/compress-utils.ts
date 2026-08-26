@@ -1,6 +1,6 @@
 import type { SessionState, WithParts, CompressSummary } from "../state"
 import { formatBlockRef, formatMessageIdTag, parseBoundaryId } from "../message-ids"
-import { isIgnoredUserMessage } from "../messages/utils"
+import { isVisibleHostUserMessage } from "../messages/utils"
 
 const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)|\{block_(\d+)\}/gi
 
@@ -193,7 +193,10 @@ function buildBoundaryReferenceLookup(
         if (!rawMessage) {
             continue
         }
-        if (rawMessage.info.role === "user" && isIgnoredUserMessage(rawMessage)) {
+        // CP-040 §4.1 — admit VISIBLE HOST user messages as compress boundaries. The class
+        // widens by exactly the all-synthetic host producers ICM previously mistook for its own
+        // (§3.1); ICM-generated messages, empty messages and all-ignored messages stay excluded.
+        if (rawMessage.info.role === "user" && !isVisibleHostUserMessage(rawMessage)) {
             continue
         }
 
@@ -216,7 +219,8 @@ function buildBoundaryReferenceLookup(
         if (!anchorMessage) {
             continue
         }
-        if (anchorMessage.info.role === "user" && isIgnoredUserMessage(anchorMessage)) {
+        // CP-040 §4.1 — a visible host message may anchor a raw block, on the same widened class.
+        if (anchorMessage.info.role === "user" && !isVisibleHostUserMessage(anchorMessage)) {
             continue
         }
 
@@ -257,7 +261,11 @@ export function resolveRange(
         if (!rawMessage) {
             continue
         }
-        if (rawMessage.info.role === "user" && isIgnoredUserMessage(rawMessage)) {
+        // CP-040 §4.1 — admit visible host messages to the RANGE. This is the site whose prior
+        // behavior `compress.ts`'s per-message veto comment relied on: it used to drop every
+        // all-synthetic message here, which is why that comment could say async Task callbacks
+        // "never reach this test at all". They do now, and that comment has been re-authored.
+        if (rawMessage.info.role === "user" && !isVisibleHostUserMessage(rawMessage)) {
             continue
         }
 

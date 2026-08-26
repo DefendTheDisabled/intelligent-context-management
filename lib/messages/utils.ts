@@ -270,6 +270,33 @@ export const isIcmGeneratedMessage = (message: WithParts): boolean =>
     message.info.id.startsWith(ICM_GENERATED_MESSAGE_ID_PREFIX)
 
 /**
+ * CP-040 §3.1 — the class ICM must SEE: a user-role message that ICM did not build and that
+ * carries at least one part not marked `.ignored`.
+ *
+ * It deliberately neither requires nor excludes `.synthetic`. That single omission is CP-040's
+ * root repair (§0.2): `isIgnoredUserMessage` asks *"is every part synthetic?"* and treats yes as
+ * *"this is ICM's own, skip it"*, which is a question about AUTHORSHIP answered with a proxy for
+ * it. Async Task callbacks, auto-compaction continuations, command summaries, shell wrappers and
+ * plan-exit acceptances are all host-produced and all all-synthetic, so ICM has been skipping
+ * real host content everywhere this predicate is consulted — not protecting it, unable to see it.
+ * Ownership is now asked directly, via `isIcmGeneratedMessage`.
+ *
+ * NOT the same class as `isUserAuthoredMessage` below, and the difference is the point: this one
+ * says the model PAYS for the message, that one says a human WROTE something in it. A host
+ * continuation is visible (bytes on the wire) but not authored (no instruction to protect). Using
+ * either as a proxy for the other is the conflation §3.1 forecloses.
+ *
+ * Empty and all-ignored messages stay excluded under their own clauses — `[].some()` is false, so
+ * no separate length guard is needed.
+ */
+export const isVisibleHostUserMessage = (message: WithParts): boolean => {
+    if (message.info.role !== "user") return false
+    if (isIcmGeneratedMessage(message)) return false
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    return parts.some((part: any) => !part.ignored)
+}
+
+/**
  * CP-037 §3.2 — the class CP-037 reaches: a user-role message carrying at least one part that
  * is neither `.ignored` nor `.synthetic`. Stated POSITIVELY, so the class is defined by what it
  * is rather than by what it is not.

@@ -221,18 +221,31 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     manageableMessageIds.push(msgId)
                     continue
                 }
-                // CP-037 C-3 — the user-role veto now takes the shape its protected-tool
-                // sibling above already has: a protection test with a promotion escape.
+                // CP-037 C-3 — the user-role veto takes the shape its protected-tool sibling
+                // above already has: a protection test with a promotion escape.
                 //
-                // The class narrows from `role === "user"` to `isUserAuthoredMessage`, and the
-                // narrowing is smaller than it looks: `resolveRange` already drops every
-                // `isIgnoredUserMessage` message from `range.messageIds`, so ICM's own U1/U2,
-                // compress-summary carriers and all-synthetic async Task callbacks never reach
-                // this test at all. THAT range filter — not this predicate — is what keeps
-                // ICM-owned messages out of a compress range. The only messages this narrowing
-                // newly admits are those mixing ignored-but-not-synthetic with
-                // synthetic-but-not-ignored parts and holding no part that is neither: a
-                // message with no live authored part.
+                // RE-AUTHORED BY CP-040 §4.1, because the premise this comment rested on is no
+                // longer true. It used to say `resolveRange` drops every `isIgnoredUserMessage`
+                // message, "so ICM's own U1/U2, compress-summary carriers and all-synthetic
+                // async Task callbacks never reach this test at all". `resolveRange` now admits
+                // VISIBLE HOST messages (`compress-utils.ts`), so the third of those three DOES
+                // reach here. Half the old claim survives: ICM's own U1/U2 and summary carriers
+                // are still excluded upstream, now by `isIcmGeneratedMessage` inside
+                // `isVisibleHostUserMessage` rather than by an all-synthetic proxy.
+                //
+                // What that means HERE: an all-synthetic host message — async callback,
+                // compaction continuation, command summary, shell wrapper — reaches this test
+                // and fails it, because it holds no part that is neither ignored nor synthetic.
+                // So the veto does not fire and it stays ordinary message-scale manageable
+                // content, which is exactly the §3.1.3 default CP-040 sets for host-synthetic
+                // producers: visible and accounted, NOT covered by `protectedUserMessages`.
+                //
+                // STILL OWED (§4.4 step 3, lane 4c): a POSITIVELY CLASSIFIED async Task callback
+                // must be held by logical Task-name protection unless promoted. That classifier
+                // does not exist yet, so between this commit and 4c a classified callback is
+                // compressible without its Task hold — the §11 ordering note, "a predicate fix
+                // without classifier work is unsafe", in its concrete form. Nothing is deployed
+                // and the portfolio ships whole, so the exposure is branch-local.
                 if (
                     ctx.config.protectedUserMessages &&
                     isUserAuthoredMessage(msg) &&

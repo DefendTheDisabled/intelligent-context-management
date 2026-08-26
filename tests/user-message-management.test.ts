@@ -856,12 +856,6 @@ describe("CP-040 §4.1 — the apply-time current-turn guard tests the same clas
      * removing the conjunct must leave them all green, while deleting the exclusion entirely must
      * turn them red.
      */
-    const ignoredPart = (text = "STALE ATTACHMENT ".repeat(20)): any => ({
-        type: "text",
-        text,
-        ignored: true,
-    })
-
     /**
      * Not ignored (a part is unignored) and not all-synthetic (a part is unsynthetic), so
      * `getLastUserMessage` selects it — yet no part is BOTH unignored and unsynthetic, so it holds
@@ -1680,78 +1674,117 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
 // A-6 — the guarantee is `resolveRange`'s filter, NOT the class predicate
 // ===========================================================================
 
-describe("CP-037 A-6 — ICM-owned and machine-emitted user messages never reach the veto", () => {
+describe("CP-037 A-6 / CP-040 §4.1 — what `resolveRange` drops, and what it deliberately no longer drops", () => {
     /**
-     * The audited gap this closes: the suite asserted `isIgnoredUserMessage(callback) === true`
-     * — the filter's INPUT — and nothing drove the filter itself. That is the wrong thing to
-     * pin, and the regression it misses is destructive rather than merely silent.
+     * A-6's original claim: ICM-owned AND machine-emitted user messages never reach the veto,
+     * because `resolveRange` drops them before it. The mechanism is still the point — asserting
+     * `isIgnoredUserMessage(x) === true` pins the filter's INPUT and would miss a destructive
+     * regression, so these tests drive a real range and assert membership.
      *
-     * With `resolveRange`'s drop removed, an all-synthetic or all-ignored user message reaches
-     * the veto, `isUserAuthoredMessage` returns FALSE for it, the veto therefore does NOT fire,
-     * and the message is ADDED to the removal set. Protection would invert into selection. So
-     * these tests drive a real range and assert absence from `manageableMessageIds`.
+     * CP-040 §4.1 SPLITS THE CONJUNCTION, and that is the whole proposal in one fixture. "ICM's
+     * own" and "machine-emitted" were treated as one class because `isIgnoredUserMessage` asked
+     * *"is every part synthetic?"* as a proxy for *"did ICM build this?"*. They are different
+     * questions. `resolveRange` now filters on `isVisibleHostUserMessage`, so:
+     *
+     *   - ICM-owned messages  -> still dropped, now by IDENTITY (`isIcmGeneratedMessage`)
+     *   - all-ignored messages -> still dropped, by their own clause
+     *   - host all-synthetic  -> ADMITTED, by design (§0.2 root repair, §3.1.3 default)
+     *
+     * An async callback is host content the model pays for on every request; dropping it was
+     * never protection, it was blindness. Admitted, it fails the authored-class veto below and
+     * so becomes ordinary message-scale manageable content — exactly §3.1.3's default.
+     *
+     * THE FIXTURE GAP THIS ALSO CLOSES: the previous version claimed to guard "ICM-owned" but
+     * contained no ICM-owned message — it used an all-ignored HOST message as a stand-in, so the
+     * identity guarantee was never exercised. `u_icm` below is a real one, and under the new
+     * predicate it is the case that would break first if ownership were ever re-proxied.
      */
     const withMachineMessages = (): any[] => [
         userMsg("u_first", [authoredPart()], 100),
         asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
-        // An async Task callback: all-synthetic (CP-040's population).
+        // An async Task callback: all-synthetic, HOST-produced (CP-040's population).
         userMsg("u_callback", [syntheticPart("<task_result>child finished</task_result>")], 300),
-        // ICM's own notification message: all-ignored.
+        // All-ignored host message.
         userMsg("u_notice", [ignoredPart("[icm] compressed 3 messages")], 400),
+        // ICM's OWN injected message. `isIcmGeneratedMessage` reads the `msg_icm_summary` ID
+        // prefix that `createSyntheticUserMessage` mints for U1, U2 and summary carriers.
+        userMsg("msg_icm_summary_0123456789abcdef", [syntheticPart("[icm] U2 notice")], 450),
         asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 500),
         userMsg("u_current", [authoredPart("THE LIVE INSTRUCTION ".repeat(40))], 600),
     ]
-    // msg0000 u_first · msg0001 a1 · msg0002 u_callback · msg0003 u_notice · msg0004 a2 ·
-    // msg0005 u_current
+    // msg0000 u_first · msg0001 a1 · msg0002 u_callback · msg0003 u_notice ·
+    // msg0004 msg_icm_summary_* · msg0005 a2 · msg0006 u_current
+    const ICM_OWNED = "msg_icm_summary_0123456789abcdef"
 
-    it("drops them from the removal set — the MECHANISM, not the input predicate", async () => {
+    it("drops ICM-owned and all-ignored, and ADMITS the host callback — the MECHANISM", async () => {
         const messages = withMachineMessages()
         const state = stateFor(messages)
         const config = makeConfig()
 
-        const run = await runCompress(state, messages, config, "msg0000", "msg0004")
+        const run = await runCompress(state, messages, config, "msg0000", "msg0005")
 
         assert.equal(run.ok, true, run.error)
         const op = stagedCompress(state)
         assert.ok(op, "compress staged")
-        assert.equal(op.manageableMessageIds.includes("u_callback"), false, "all-synthetic dropped")
+        assert.equal(op.manageableMessageIds.includes(ICM_OWNED), false, "ICM-owned dropped")
         assert.equal(op.manageableMessageIds.includes("u_notice"), false, "all-ignored dropped")
-        // POSITIVE CONTROL: the range really does span them, and the assertion can fail — the
-        // assistant messages on both sides ARE selected.
-        assert.deepEqual(op.manageableMessageIds, ["a1", "a2"])
+        // CP-040's reversal, stated as an assertion rather than left implicit: the host callback
+        // is real content and is now reachable.
+        assert.equal(op.manageableMessageIds.includes("u_callback"), true, "host callback ADMITTED")
+        // POSITIVE CONTROL: the exact selected set, so the three assertions above cannot pass
+        // against an empty or mis-ordered collection. `u_first` is absent because the authored
+        // veto fires on it, not because the range missed it.
+        assert.deepEqual(op.manageableMessageIds, ["a1", "u_callback", "a2"])
     })
 
-    it("drops them even under allPromoted — the filter precedes every promotion read", async () => {
-        // The stronger claim, and the one that makes the guarantee unconditional: `resolveRange`
-        // runs before any `allPromoted`/grant consultation, so reset cannot reach these either.
+    it("drops ICM-owned even under allPromoted — the filter precedes every promotion read", async () => {
+        // The stronger claim, and the one that makes the identity guarantee unconditional:
+        // `resolveRange` runs before any `allPromoted`/grant consultation, so reset cannot reach
+        // ICM's own messages either.
         const messages = withMachineMessages()
         const state = stateFor(messages)
         const config = makeConfig()
         state.allPromoted = true
 
-        const run = await runCompress(state, messages, config, "msg0000", "msg0004")
+        const run = await runCompress(state, messages, config, "msg0000", "msg0005")
 
         assert.equal(run.ok, true, run.error)
         const op = stagedCompress(state)
         assert.ok(op, "compress staged")
-        assert.equal(op.manageableMessageIds.includes("u_callback"), false)
+        assert.equal(op.manageableMessageIds.includes(ICM_OWNED), false, "ICM-owned still dropped")
         assert.equal(op.manageableMessageIds.includes("u_notice"), false)
-        // CONTROL, and it is what makes the two absences meaningful: under the SAME allPromoted
-        // state a genuinely authored user message IS selected. So the instrument can add user
-        // messages to this set — the machine-emitted ones are absent because they were dropped,
-        // not because nothing was added.
+        // CONTROL, and it is what makes the absences meaningful: under the SAME allPromoted state
+        // a genuinely authored user message IS selected, so the instrument can add user messages
+        // to this set — the dropped ones are absent because they were filtered, not because
+        // nothing was added.
         assert.equal(op.manageableMessageIds.includes("u_first"), true, "authored one IS selected")
     })
 
-    it("cannot even be named as a range boundary", async () => {
-        // `buildBoundaryReferenceLookup` drops the same class, so such a message is unaddressable
-        // as an endpoint — a second, independent expression of the same filter.
+    it("ICM-owned cannot be named as a range boundary; the host callback now can", async () => {
+        // `buildBoundaryReferenceLookup` applies the same filter, so addressability follows
+        // membership — a second, independent expression of the split.
         const messages = withMachineMessages()
-        const state = stateFor(messages)
 
-        const run = await runCompress(state, messages, makeConfig(), "msg0002", "msg0004")
+        const icmBoundary = await runCompress(
+            stateFor(messages),
+            messages,
+            makeConfig(),
+            "msg0004",
+            "msg0005",
+        )
+        assert.equal(icmBoundary.ok, false, "an ICM-owned message must not resolve as a boundary")
 
-        assert.equal(run.ok, false, "an all-synthetic message must not resolve as a boundary")
+        // POSITIVE CONTROL for the negative above: the identical call shape with the host
+        // callback as its start DOES resolve, so the rejection is the ownership filter firing
+        // rather than the range machinery failing for some unrelated reason.
+        const hostBoundary = await runCompress(
+            stateFor(messages),
+            messages,
+            makeConfig(),
+            "msg0002",
+            "msg0005",
+        )
+        assert.equal(hostBoundary.ok, true, hostBoundary.error)
     })
 })
 
