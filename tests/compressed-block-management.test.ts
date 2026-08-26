@@ -21,7 +21,13 @@ import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
-import { blockGrantKey, messageGrantKey, isBlockRef, parseBlockRef } from "../lib/messages/utils.js"
+import {
+    blockGrantKey,
+    messageGrantKey,
+    regionGrantKey,
+    isBlockRef,
+    parseBlockRef,
+} from "../lib/messages/utils.js"
 import {
     validateSummaryPlaceholders,
     injectBlockPlaceholders,
@@ -235,18 +241,68 @@ describe("CP-033 — the block namespace is inert at the grant's existing reader
         assert.equal(state.promotedCallIds.has(blockGrantKey(3)), true)
     })
 
-    it("the two namespaced key classes cannot collide with each other", () => {
-        // Both classes are minted from one site in messages/utils.ts. This pins that their
+    it("the three namespaced key classes cannot collide with one another", () => {
+        // Every class is minted from one site in messages/utils.ts. This pins that their
         // images stay disjoint, which is what makes the shared Set safe as classes are added.
+        //
+        // CP-040 EXTENDS this control rather than replacing it: the block-vs-message assertions
+        // below are CP-033's, unchanged, and the region class is added alongside them. The
+        // per-class constructor pins are the assertions that bite when a prefix is deleted —
+        // each names the exact string its prefix produces, so removing any one turns this red.
         const blockKeys = [1, 3, 42].map(blockGrantKey)
         const msgKeys = ["1", "3", "42", "b3", "block:3"].map(messageGrantKey)
+        // Adversarial by construction: components that LOOK like the other classes' keys.
+        const regionKeys: string[] = [
+            ["msg_a", "prt_a", "task_result"],
+            ["3", "42", "task_error"],
+            ["block:3", "msg:3", "task_result"],
+        ].map(([m, p, r]) => regionGrantKey(m, p, r))
 
         for (const b of blockKeys) {
             assert.equal(msgKeys.includes(b), false, `${b} collides with a message key`)
         }
-        // And neither class can be produced by the other's constructor.
+        // Pairwise across all three images, so adding a class cannot silently reopen the
+        // property that adding a class is exactly what threatens.
+        const classes: Array<[string, string[]]> = [
+            ["block", blockKeys],
+            ["message", msgKeys],
+            ["region", regionKeys],
+        ]
+        for (const [nameA, keysA] of classes) {
+            for (const [nameB, keysB] of classes) {
+                if (nameA === nameB) continue
+                for (const k of keysA) {
+                    assert.equal(keysB.includes(k), false, `${nameA} key ${k} collides with ${nameB}`)
+                }
+            }
+        }
+
+        // And no class can be produced by another's constructor.
         assert.equal(blockGrantKey(3), "block:3")
         assert.equal(messageGrantKey("3"), "msg:3")
+        assert.equal(
+            regionGrantKey("msg_a", "prt_a", "task_result"),
+            "region:msg_a:prt_a:task_result",
+        )
+    })
+
+    it("distinct async callback regions produce distinct grant keys", () => {
+        // Nothing reads a grant key back, so an ambiguous join would surface only as one
+        // promotion silently granting a DIFFERENT target. The join is unambiguous structurally:
+        // the region tag's own grammar excludes `:` (ref-grammar REGION_TAG_REGEX) and host
+        // identifiers are colon-free. This pins the consequence rather than the argument.
+        const keys = [
+            regionGrantKey("msg_a", "prt_a", "task_result"),
+            regionGrantKey("msg_a", "prt_a", "task_error"), // same part, other region
+            regionGrantKey("msg_a", "prt_b", "task_result"), // same message, other part
+            regionGrantKey("msg_b", "prt_a", "task_result"), // other message, same part id
+        ]
+        assert.equal(new Set(keys).size, keys.length, "two distinct targets share one grant key")
+
+        // POSITIVE CONTROL: the same instrument reports a genuine duplicate, so a passing
+        // result above is discrimination rather than silence.
+        const withDuplicate = [...keys, regionGrantKey("msg_a", "prt_a", "task_result")]
+        assert.equal(new Set(withDuplicate).size, keys.length)
     })
 
     it("a raw callID that merely LOOKS like a block ref is not granted by promoting bN", async () => {

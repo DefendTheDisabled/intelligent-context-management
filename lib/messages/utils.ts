@@ -505,6 +505,48 @@ const BLOCK_GRANT_KEY_PREFIX = "block:"
 
 export const blockGrantKey = (blockId: number): string => `${BLOCK_GRANT_KEY_PREFIX}${blockId}`
 
+/**
+ * CP-040 §4.4 — the promotion grant's async-callback-region variant.
+ *
+ * Minted HERE because the two docblocks above say the next class belongs here, and that
+ * instruction is the design rather than tidiness (SAMS `context-management:1019`). Three
+ * prefixes now share one `Set<string>`; a fourth authored anywhere else is how a collision
+ * becomes creatable, and NOTHING iterates the grant, so nothing downstream could detect one.
+ *
+ * KEYED OVER DURABLE IDENTITY, NEVER THE RENDERED LABEL. The components are the host's own
+ * `msg_…`/`prt_…` IDs plus the region tag — never `msgNNNN`. Per §3.3 a message ref is a
+ * session-local rendered label that is re-derived on resume and rebuilt wholesale by a fork,
+ * so a grant keyed on one would silently point at a different target after either event.
+ *
+ * WHY THREE FIELDS WHEN TWO WOULD BE UNIQUE. `parentMessageId + partId` already identifies the
+ * target: a classified callback exposes exactly ONE region, because the two-region shape (an
+ * `error`/`cancelled` envelope carrying `task_prior_output`) is DECLINED and never classified
+ * (§4.3). The region is carried anyway for the three reasons §3.3 gives — it keeps the key
+ * self-describing for journal replay and diagnostics, it keeps the shape uniform should a class
+ * with several regions ever arrive, and it costs nothing — and explicitly NOT because
+ * uniqueness depends on it. §3.3 states this exactly, because an earlier revision overstated it
+ * as a silent-corruption defect.
+ *
+ * THE THREE-FIELD JOIN CANNOT BE RE-PARSED TWO WAYS, and the reason is structural rather than
+ * assumed: the region tag's own grammar (`ref-grammar.ts` `REGION_TAG_REGEX`) excludes `:`, and
+ * host identifiers are colon-free, so no two distinct triples collapse onto one string. Pinned
+ * by test rather than left to inspection — nothing reads the key back, so an ambiguity here
+ * would surface only as one promotion silently granting a different target.
+ *
+ * The namespace is free, verified the way CP-037 verified `msg:` and CP-033 verified `block:`:
+ * a case-insensitive sweep of `lib/` and `tests/` for `region:` returns only prose — a docblock
+ * sentence and a test comment — with `block:` run through the same instrument as a positive
+ * control returning real values. The variant is therefore inert at the grant's existing
+ * readers, all four of which ask `.has(<a raw callID>)`.
+ */
+const REGION_GRANT_KEY_PREFIX = "region:"
+
+export const regionGrantKey = (
+    rawMessageId: string,
+    rawPartId: string,
+    regionTag: string,
+): string => `${REGION_GRANT_KEY_PREFIX}${rawMessageId}:${rawPartId}:${regionTag}`
+
 export const findMessageIndex = (messages: WithParts[], messageId: string): number => {
     return messages.findIndex((msg) => msg.info.id === messageId)
 }
