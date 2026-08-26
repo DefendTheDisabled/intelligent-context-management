@@ -329,10 +329,137 @@ export interface QueueApplicationCandidate {
  *
  * `ops` is retained alongside the candidate because obligation 2 is gated on the attempt
  * having been NONEMPTY, and after `clearStagedOps` the queue can no longer answer that.
+ *
+ * `effectiveOps` is what this application will ACTUALLY perform (CP-037 B-1F). The two differ
+ * only when apply-time current-turn exclusion rewrites or drops an operation; see
+ * `deriveEffectiveOps`. The distinction is load-bearing in both directions: the ATTEMPT
+ * governs settlement (an attempt was made, so it must settle and the queue must clear), while
+ * the EFFECT governs every representation and every currency (what applied, what it cost, and
+ * what may be credited for it).
  */
 export interface PreparedQueueApplication {
     ops: StagedOperation[]
+    effectiveOps: StagedOperation[]
     candidate: QueueApplicationCandidate
+}
+
+/**
+ * What one message costs in the ordinary counter, supplied by the caller.
+ *
+ * CALLER-SUPPLIED for the same recorded reason `bindPreparedQueue` takes `countSummaryTokens`:
+ * `token-utils` imports the `./state` barrel and the barrel re-exports THIS module, so any
+ * route from here to a tokenizer closes a runtime cycle. (`state/post-management-baseline.ts`
+ * imports `token-utils` safely precisely because the barrel does not re-export it.)
+ *
+ * `measureMessageTokensFor` in `tools/compress.ts` is the ONE production implementation, and
+ * it is `sumRemovedMessages` over a single message — deliberately the very function whose sum
+ * produced `liveRemoved` at stage time, so the subtraction below is dimensionally identical to
+ * the addition it reverses rather than a second opinion about what a message weighs.
+ */
+export type MeasureMessageTokens = (message: WithParts) => number
+
+/**
+ * CP-037 B-1F — derive the ONE effective apply-time operation set.
+ *
+ * B-1 established the property: a compress staged while message A was safe must not remove A
+ * once A has BECOME the current turn (OpenCode revert cleanup removes the then-current message
+ * without invoking compaction, so neither grant nor queue is cleared; an attachment-only
+ * all-synthetic next prompt is then skipped by `getLastUserMessage`, exposing A as current by
+ * ICM's own proxy).
+ *
+ * B-1's first implementation filtered `candidate.manageMessageIds` — the legacy FLAT cache —
+ * and that was only one of CP-038's two representations of a compression. Bind recompiles from
+ * the staged operation, `compressDraftFor` copies `op.manageableMessageIds` into
+ * `removable`/`omitted`, and the resulting exact record is the one replay reads: the journal,
+ * not the flat cache, is render authority. So the excluded message came straight back on both
+ * production paths, and the committed witness could not see it because it drove
+ * `applyStagedQueue`, the no-journal wrapper with no production caller.
+ *
+ * The repair is to exclude ONCE, here, and let the rewritten operation feed every downstream
+ * consumer — `computeQueueApplication`'s candidate, `compileQueue`/`compressDraftFor`'s drafts
+ * and the bound exact record, both currencies' per-intent and total effects, the stats credit,
+ * and the baseline/reset qualification that reads them. One derivation, so a representation
+ * added later inherits the exclusion instead of having to remember it.
+ *
+ * TWO CURRENCIES, both recomputed rather than inherited. Excluding a message without restating
+ * its value leaves the operation claiming savings it no longer produces, which over-credits
+ * stats, arms the sticky baseline too low, and lets overflow report a post-apply count reduced
+ * by bytes that are still there — the one error direction the transport floor cannot absorb.
+ * `liveRemoved` therefore loses the withheld message's measured weight and `plannedDelta` is
+ * restated from it; every total (`totalDelta`, the pre/post-anchor split, `creditedTokens`,
+ * `finalSignedDelta`, `nonnegativeManagedCredit`) is a sum over these fields and so corrects
+ * itself, and `targetCount` falls out of the rewritten set.
+ *
+ * WITHOUT A MEASURER the operation takes the ESTABLISHED DD-5 degradation rung instead:
+ * `liveRemoved = null`, `plannedDelta = 0` — claim nothing rather than claim wrong. This is
+ * the same disposition `compress.ts` already applies when its stage-time estimate cannot be
+ * computed, and it errs by UNDER-crediting, which leaves the post-apply estimate high and
+ * overflow conservative. A `() => 0` default was rejected for failing in the opposite
+ * direction, silently.
+ */
+export function deriveEffectiveOps(
+    ops: readonly StagedOperation[],
+    messages: WithParts[],
+    logger: Logger,
+    measureMessageTokens?: MeasureMessageTokens,
+): StagedOperation[] {
+    // Resolved at most once per application, and only if some operation actually carries the
+    // guard regime — under `protectedUserMessages: false` nothing here may fire at all (A-7).
+    let currentTurn: WithParts | null | undefined
+    const resolveCurrentTurn = (): WithParts | null => {
+        if (currentTurn === undefined) {
+            currentTurn = getLastUserMessage(messages)
+        }
+        return currentTurn
+    }
+
+    const effective: StagedOperation[] = []
+    for (const op of ops) {
+        if (op.tool !== "compress" || !op.guardCurrentTurn) {
+            effective.push(op)
+            continue
+        }
+        const live = resolveCurrentTurn()
+        if (!live || !op.manageableMessageIds.includes(live.info.id)) {
+            effective.push(op)
+            continue
+        }
+
+        const surviving = op.manageableMessageIds.filter((id) => id !== live.info.id)
+
+        // The apply-time counterpart of the stage-time empty-removal guard in `compress.ts`.
+        // With nothing left to remove, applying this operation would allocate a block and
+        // inject a summary against no removal at all — net context GROWTH, the exact inverse of
+        // what it was staged to do. It is dropped rather than applied; the queue still clears,
+        // so a dropped operation cannot re-drop forever.
+        if (surviving.length === 0 && op.manageableToolIds.length === 0) {
+            logger.debug("Staged compress dropped at application — no target survives", {
+                seq: op.seq,
+                withheldMessageId: live.info.id,
+            })
+            continue
+        }
+
+        let liveRemoved = op.liveRemoved
+        if (liveRemoved !== null) {
+            liveRemoved = measureMessageTokens
+                ? Math.max(0, liveRemoved - measureMessageTokens(live))
+                : null
+        }
+        // Signed, exactly as `compress.ts` computes it at stage time: growth must stay visible.
+        const plannedDelta = liveRemoved === null ? 0 : liveRemoved - op.newSummaryTokens
+
+        logger.debug("Current-turn message withheld from queue application", {
+            seq: op.seq,
+            messageId: live.info.id,
+            targetCount: surviving.length,
+            plannedDelta,
+            valued: measureMessageTokens !== undefined,
+        })
+
+        effective.push({ ...op, manageableMessageIds: surviving, liveRemoved, plannedDelta })
+    }
+    return effective
 }
 
 /**
@@ -464,37 +591,17 @@ function computeQueueApplication(
             for (const callID of op.manageableToolIds) {
                 manageToolIds.push(callID)
             }
-            // CP-037 B-1 — APPLY-TIME current-turn revalidation.
+            // CP-037 B-1F — the current-turn exclusion is NOT performed here.
             //
-            // C-4 refuses a range covering the current turn at STAGE time, but that is a
-            // stage-time evaluation of a property that must hold at APPLY time, and the two can
-            // diverge: OpenCode revert cleanup removes the then-current message without
-            // invoking compaction (so ICM's compaction clear never runs, and the grant and this
-            // queue both survive), and if the next ordinary prompt is an attachment-only
-            // all-synthetic submission, `getLastUserMessage` skips it — exposing an earlier,
-            // validly-staged user message as current by ICM's own proxy. The staged compression
-            // would then remove the instruction being executed.
-            //
-            // This is the ONE seam both application paths reach: explicit execute
-            // (`execute.ts` → `prepareStagedQueue`) and overflow preflight (`hooks.ts` →
-            // `prepareStagedQueue`). `messages` here is the apply-time snapshot, so the current
-            // turn is computed FRESHLY rather than trusted from staging.
-            //
-            // It EXCLUDES rather than throws, deliberately. Overflow applies this queue as its
-            // first recovery tier under transport pressure, so a throw here would defeat
-            // capacity recovery at the moment it is most needed. Excluding is also the
-            // established semantic for a protected user message inside a range: it passes
-            // through and is retained alongside the summary, exactly as the stage-time veto
-            // would have left it.
-            const liveCurrentTurn = op.guardCurrentTurn ? getLastUserMessage(messages) : null
+            // B-1 originally filtered this loop, which reaches only the legacy FLAT cache. Bind
+            // recompiles the operation into the exact compression record that replay treats as
+            // authority, so an exclusion applied here alone was undone on both production
+            // paths. `deriveEffectiveOps` now performs it ONCE, upstream in
+            // `prepareStagedQueue`, so `op` has already lost the withheld message and carries
+            // the restated valuation — and every representation compiled from `op`, this one
+            // included, inherits both. Filtering again here would be a second home for one
+            // rule, which is how the two representations diverged in the first place.
             for (const messageId of op.manageableMessageIds) {
-                if (liveCurrentTurn && messageId === liveCurrentTurn.info.id) {
-                    logger.debug("Current-turn message withheld from queue application", {
-                        seq: op.seq,
-                        messageId,
-                    })
-                    continue
-                }
                 manageMessageIds.push(messageId)
             }
             perOpSummaries.push({
@@ -587,8 +694,12 @@ function buildDegradedRecords(
     state: SessionState,
     prepared: PreparedQueueApplication,
 ): LegacyCompressRecord[] {
-    const { ops, candidate } = prepared
-    const opBySeq = new Map(ops.map((op) => [op.seq, op]))
+    // CP-037 B-1F — `effectiveOps`, so a dropped operation contributes no degraded record and
+    // a rewritten one is looked up in the form that actually applied. The candidate's
+    // `perOpSummaries` are already derived from the same set, so the two cannot disagree about
+    // which blocks this batch created.
+    const { effectiveOps, candidate } = prepared
+    const opBySeq = new Map(effectiveOps.map((op) => [op.seq, op]))
     const summaryByBlockId = new Map(
         candidate.compressSummaries.map((summary) => [summary.blockId, summary.summary]),
     )
@@ -680,8 +791,9 @@ export function applyStagedQueue(
     state: SessionState,
     messages: WithParts[],
     logger: Logger,
+    measureMessageTokens?: MeasureMessageTokens,
 ): ApplyStagedQueueResult {
-    const prepared = prepareStagedQueue(state, messages, logger)
+    const prepared = prepareStagedQueue(state, messages, logger, measureMessageTokens)
     const result = installStagedQueue(state, prepared)
     logQueueExecuted(logger, result)
     return result
@@ -725,15 +837,32 @@ export function prepareStagedQueue(
     state: SessionState,
     messages: WithParts[],
     logger: Logger,
+    /**
+     * CP-037 B-1F — see `MeasureMessageTokens`. Optional so the ~45 test sites that exercise
+     * queue application without caring about current-turn valuation stay untouched; ABSENT is
+     * the DD-5 rung (claim nothing), never a silent zero. Both production callers supply it.
+     */
+    measureMessageTokens?: MeasureMessageTokens,
 ): PreparedQueueApplication {
     const ops = [...state.stagedOps].sort(compareStagedOps)
     if (ops.length > 0) {
         // Obligation 1 — once per nonempty attempt, before replay and before any mutation.
+        // Gated on the ATTEMPT, not on the effect: an attempt whose every operation is dropped
+        // by current-turn exclusion still happened, and a terminal signal stamped before it
+        // must not close the phase over work since applied.
         state.managementActivityGeneration++
     }
 
     try {
-        return { ops, candidate: computeQueueApplication(state, ops, messages, logger) }
+        // CP-037 B-1F — the ONE exclusion, computed before either representation is built, so
+        // the candidate below and the drafts bind compiles from `effectiveOps` cannot disagree
+        // about which messages this application removes or what it may claim for them.
+        const effectiveOps = deriveEffectiveOps(ops, messages, logger, measureMessageTokens)
+        return {
+            ops,
+            effectiveOps,
+            candidate: computeQueueApplication(state, effectiveOps, messages, logger),
+        }
     } catch (error) {
         settleFailedManagementAttempt(state, logger, {
             stage: "prepare",
@@ -816,7 +945,7 @@ export function installStagedQueue(
      */
     bound?: BoundCommit | null,
 ): ApplyStagedQueueResult {
-    const { ops, candidate } = prepared
+    const { ops, effectiveOps, candidate } = prepared
     // F-1 — the degrade path still has to close the graph, and its records must be resolved
     // BEFORE `installQueueApplication` runs: that call replaces `compressSummaries` with an
     // array `upsertCompressedSummary` has already stripped consumed predecessors from, so a
@@ -831,7 +960,13 @@ export function installStagedQueue(
     }
 
     if (ops.length > 0) {
-        // Obligation 2.
+        // Obligation 2, gated on the ATTEMPT rather than the effect, deliberately (CP-037
+        // B-1F). An application whose every operation was dropped by current-turn exclusion
+        // still SUCCEEDED — it ran to completion and `clearStagedOps` below consumes the
+        // queue — so there is nothing left to retry, and leaving
+        // `turnHasUnresolvedManagementRetry` set would advertise a retry against a queue that
+        // no longer exists. `phaseHadManagementTool` likewise records that management ran this
+        // phase, which it did.
         state.stats.totalManageTokens += state.stats.manageTokenCounter
         state.stats.manageTokenCounter = 0
         state.phaseHadManagementTool = true
@@ -841,7 +976,18 @@ export function installStagedQueue(
     clearStagedOps(state)
 
     return {
-        opCount: ops.length,
+        // The EFFECT, not the attempt (CP-037 B-1F). Every consumer of `opCount` asks what
+        // this application actually did: `qualifiesForCapacityEvidence` and
+        // `qualifiesForResetCompletion` both refuse at `opCount <= 0`, overflow's
+        // `isResetApply` gates on `> 0`, and the execute result reports it to the agent. CP-036
+        // already specifies this reading — `qualifiesForCapacityEvidence`'s own contract names
+        // "a zero-applied result" among the non-events that "reach here with `opCount === 0`"
+        // — so an all-dropped application must present zero here or it would record capacity
+        // evidence, complete a reset, and arm a baseline for work it did not do.
+        //
+        // Inert on every pre-existing path: both production callers refuse an empty queue
+        // before preparing, and without exclusion `effectiveOps` is `ops`.
+        opCount: effectiveOps.length,
         totalDelta: candidate.totalDelta,
         preAnchorDelta: candidate.preAnchorDelta,
         postAnchorDelta: candidate.postAnchorDelta,

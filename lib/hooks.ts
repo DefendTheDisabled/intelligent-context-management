@@ -63,6 +63,7 @@ import {
     resolveRequestTailBoundary,
 } from "./state/bind"
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
+import { measureMessageTokensFor } from "./tools/compress"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
@@ -369,7 +370,17 @@ export function applyQueueOnOverflowPreflight(
 
     let applied: ApplyStagedQueueResult
     try {
-        const prepared = prepareStagedQueue(state, messages, logger)
+        // CP-037 B-1F — same apply-time valuation as the explicit path, from the one shared
+        // definition. Overflow is the path where inherited accounting does its damage: it
+        // reports a post-apply count from `preAnchorDelta`, so crediting a message that was
+        // withheld would under-report the request by bytes that are still there — the one error
+        // direction the transport floor cannot absorb.
+        const prepared = prepareStagedQueue(
+            state,
+            messages,
+            logger,
+            measureMessageTokensFor(state),
+        )
         const bound = bindPreparedQueue({
             state,
             messages,

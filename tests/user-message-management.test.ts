@@ -7,17 +7,34 @@
  * current-turn floor on the reset path (T-6b), the compress-only property (C-5), and the
  * unchanged `protectedUserMessages: false` configuration (T-10).
  *
- * T-6 is NOT implemented: the CP marks it CONDITIONAL on a witness surviving the store fold,
- * and none does. The transition it describes (promoted-then-became-current) had exactly one
- * candidate during review, which ran through the withdrawn parallel store's compaction leak —
- * unrepresentable under the fold, since there is no second datum to leak. C-4 is required
- * regardless and is pinned by T-6b.
+ * T-6 IS implemented. An earlier form of this header recorded it as unwitnessed — that was
+ * false, and the witness is B-1's: OpenCode revert cleanup removes the then-current message
+ * without invoking compaction, so neither grant nor queue is cleared, and an attachment-only
+ * all-synthetic next prompt is skipped by `getLastUserMessage`, leaving an earlier promoted
+ * message current with a compression already staged against it. C-4 remains required
+ * independently, because it guards the reset path where nothing is promoted per message, and is
+ * pinned by T-6b.
+ *
+ * B-1F then established that the fix has to reach FURTHER than B-1's first implementation did.
+ * Excluding the message from the flat candidate is not enough: bind recompiles the staged
+ * operation into the exact compression record that replay treats as authority, so the exclusion
+ * has to happen once, upstream, and flow into every representation AND both accounting
+ * currencies. The final section drives the PRODUCTION commit paths for exactly that reason —
+ * a test that calls `applyStagedQueue` cannot see any of it, which is why the original
+ * four-test witness passed while both production paths were still broken.
  */
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { createCompressTool } from "../lib/tools/compress.js"
+import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
+import { bindPreparedQueue } from "../lib/state/bind.js"
+import {
+    capturePreApplyEvidence,
+    qualifiesForCapacityEvidence,
+} from "../lib/state/reset-eligibility.js"
+import { applyManagement } from "../lib/messages/apply-management.js"
 import {
     __setPhysicalWriteForTests,
     snapshotPersistedSessionState,
@@ -31,7 +48,11 @@ import {
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { renderSystemPrompt, loadPrompt } from "../lib/prompts/index.js"
-import { applyStagedQueue } from "../lib/state/staged-queue.js"
+import {
+    applyStagedQueue,
+    installStagedQueue,
+    prepareStagedQueue,
+} from "../lib/state/staged-queue.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 
 const SES = "ses_cp037"
@@ -172,6 +193,15 @@ async function runCompress(
     config: any,
     startId: string,
     endId: string,
+    /**
+     * The authoring message, when the test needs the staged operation to carry a §2.14 authored
+     * key. OMITTED BY DEFAULT so every pre-existing caller is unchanged: without it
+     * `resolveAuthoredKey` returns null, the op stages keyless, and `compileQueue` fails closed
+     * — which is fine for tests that never bind, and fatal for tests that must. The B-1F
+     * production-path suite supplies it and asserts `bound !== null` as a fixture guard, because
+     * a silently degrading bind would assert nothing about the record it exists to check.
+     */
+    messageID?: string,
 ): Promise<{ ok: boolean; error?: string; result?: string }> {
     const tool = createCompressTool(toolCtx(state, messages, config)) as any
     try {
@@ -185,7 +215,7 @@ async function runCompress(
             // `promotedCallIds` and `allPromoted` — silently erasing the very grant these tests
             // exist to observe. Production always matches, so a mismatched fixture asserts
             // against a state production never reaches.
-            { sessionID: SES as any, ask: async () => {} },
+            { sessionID: SES as any, messageID, ask: async () => {} } as any,
         )
         return { ok: true, result }
     } catch (error: any) {
@@ -772,6 +802,404 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
         applyStagedQueue(state, afterCleanup, noopLogger)
 
         assert.equal(state.manage.messageIds.has("u_A"), true, "unchanged under `false`")
+    })
+})
+
+// ===========================================================================
+// B-1F — the exclusion must reach the AUTHORITATIVE representation and BOTH
+//        accounting currencies, on the PRODUCTION commit paths
+// ===========================================================================
+
+describe("CP-037 B-1F — exclusion reaches the journal record, both currencies, and the drop", () => {
+    /**
+     * WHY THIS SUITE EXISTS, and why the B-1 block above was not sufficient evidence.
+     *
+     * Those tests call `applyStagedQueue`, whose own source warning says it commits NO journal
+     * records and has NO PRODUCTION CALLER. It proves the legacy flat candidate and nothing
+     * else. Both real commit paths — explicit execute and overflow preflight — run
+     * `prepareStagedQueue → bindPreparedQueue → installStagedQueue`, and bind recompiles the
+     * staged operation into an `ExactCompressCommitRecord` whose `omittedMessageIds` replay
+     * treats as authority OVER the flat cache. B-1's first implementation filtered only the
+     * flat cache, so the excluded message came back through the record on both paths while the
+     * four-test witness went on passing.
+     *
+     * Every test below therefore enters through a production seam and asserts on the
+     * representation that seam actually renders from.
+     */
+    const CMP: any = {
+        type: "tool",
+        id: "prt_cmp",
+        tool: "compress",
+        callID: "call_cmp",
+        state: { status: "completed", input: {}, output: "" },
+    }
+    const EXEC: any = {
+        type: "tool",
+        id: "prt_exec",
+        tool: "execute-management",
+        callID: "call_exec",
+        state: { status: "completed", input: {}, output: "" },
+    }
+    /** What the explicit path resolves from its own execute-management part (CB-3). */
+    const COMMIT: any = {
+        kind: "tool-call",
+        messageId: "a_exec",
+        partId: "prt_exec",
+        callId: "call_exec",
+    }
+    const currency: any = {
+        ordinaryCounterId: "provider-usage",
+        reading: { messageId: "a1", stepFinishPartId: "sf1", timeCreated: 200 },
+        overflowCounterId: "overflow-o200k",
+        provider: "openai",
+        model: "gpt-5.5",
+        tokenizer: "o200k",
+    }
+    const COUNT = (bytes: string): number => Math.ceil(bytes.length / 4)
+
+    // `a_cmp` AUTHORS the compress, so the staged op carries a §2.14 key and the queue can
+    // actually compile. Without it `resolveAuthoredKey` returns null, compile fails closed on
+    // `missing-authored-key`, bind degrades to null — and every record assertion here would be
+    // vacuously true against a record that was never built.
+    const stageMessages = (): any[] => [
+        userMsg("u_A", [authoredPart("THE EARLIER INSTRUCTION ".repeat(30))], 100),
+        asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+        asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+        userMsg("u_B", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+        asstMsg("a_cmp", [CMP], 500),
+    ]
+    // msg0000 u_A · msg0001 a1 · msg0002 a2 · msg0003 u_B · msg0004 a_cmp
+
+    /** Revert cleanup drops `u_B` onward; the next prompt is attachment-only all-synthetic. */
+    const afterTransition = (): any[] => [
+        userMsg("u_A", [authoredPart("THE EARLIER INSTRUCTION ".repeat(30))], 100),
+        asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+        asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+        userMsg(
+            "u_mcp",
+            [
+                syntheticPart("Called the Read tool with the following input: ..."),
+                syntheticPart("RESOURCE BODY ".repeat(40)),
+            ],
+            500,
+        ),
+        asstMsg("a_exec", [EXEC], 600),
+    ]
+
+    const stageThenTransition = async (start = "msg0000", end = "msg0002") => {
+        const messages = stageMessages()
+        const state = stateFor(messages)
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        const run = await runCompress(state, messages, config, start, end, "a_cmp")
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.ok(
+            op.authoredKey,
+            "FIXTURE GUARD: the staged op must carry an authored key, or bind degrades and the record assertions prove nothing",
+        )
+        assert.equal(op.manageableMessageIds.includes("u_A"), true, "A is staged for removal")
+        const stagedPlannedDelta = op.plannedDelta
+        const live = afterTransition()
+        assert.equal(getLastUserMessage(live)?.info.id, "u_A", "A is current after the transition")
+        return { state, config, op, live, stagedPlannedDelta }
+    }
+
+    const bindOn = (
+        state: any,
+        prepared: any,
+        live: any[],
+        path: "execute-management" | "overflow-preflight",
+    ): any =>
+        bindPreparedQueue({
+            state,
+            messages: live,
+            prepared,
+            currency,
+            commitBoundary: COMMIT,
+            countSummaryTokens: COUNT,
+            path,
+            logger: noopLogger,
+        })
+
+    it("EXPLICIT: the bound exact record does not omit the now-current message", async () => {
+        const { state, live } = await stageThenTransition()
+
+        const prepared = prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state),
+        )
+        const bound = bindOn(state, prepared, live, "execute-management")
+
+        assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind, or this asserts nothing")
+        assert.equal(bound.compressRecords.length, 1, "exactly one exact compression record")
+        const record = bound.compressRecords[0]
+        assert.equal(
+            record.omittedMessageIds.includes("u_A"),
+            false,
+            "the record replay renders from must not omit the instruction being executed",
+        )
+        assert.equal(record.removableMessageIds.includes("u_A"), false)
+        assert.equal(record.selectedSourceMessageIds.includes("u_A"), false)
+        // POSITIVE CONTROL: the record is real and DOES omit the rest of the range, so u_A's
+        // absence is the exclusion firing rather than an empty or unbuilt record.
+        assert.equal(record.omittedMessageIds.includes("a1"), true, "the rest of the range IS omitted")
+        assert.equal(record.omittedMessageIds.includes("a2"), true)
+    })
+
+    it("EXPLICIT: after install, replay leaves the now-current message in the rendered request", async () => {
+        const { state, config, live } = await stageThenTransition()
+        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const bound = bindOn(state, prepared, live, "execute-management")
+        assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind")
+
+        installStagedQueue(state, prepared, bound)
+
+        // End to end, through the same call the transform hook makes.
+        const rendered = live.map((m: any) => ({ ...m, parts: [...m.parts] }))
+        applyManagement(state, noopLogger, config, rendered)
+
+        assert.ok(
+            rendered.some((m: any) => m.info.id === "u_A"),
+            "the instruction being executed must survive into the rendered request",
+        )
+        // POSITIVE CONTROL: the compression really did happen in this same pass.
+        assert.equal(
+            rendered.some((m: any) => m.info.id === "a1"),
+            false,
+            "the rest of the range really was compressed away",
+        )
+    })
+
+    it("PROJECTION: the PERSISTED candidate carries the same corrected record as the live install", async () => {
+        const { state, config, live } = await stageThenTransition()
+        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const bound = bindOn(state, prepared, live, "execute-management")
+        assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind")
+        const capture = capturePreApplyEvidence(state, 90, "explicit")
+
+        // This is the object `saveSessionState` writes BEFORE the live mutation, so a defect
+        // here is persisted and survives a restart even if live state were somehow correct.
+        const projected: any = projectPostInstallState(
+            state,
+            prepared,
+            bound,
+            1_000,
+            capture,
+            config,
+            live,
+        )
+
+        const exact = projected.compressJournal.filter((r: any) => r.kind === "exact-compress")
+        assert.equal(exact.length, 1, "FIXTURE GUARD: the projection must carry the exact record")
+        assert.equal(
+            exact[0].omittedMessageIds.includes("u_A"),
+            false,
+            "the PERSISTED record must not omit the instruction being executed",
+        )
+        assert.equal(exact[0].omittedMessageIds.includes("a1"), true, "POSITIVE CONTROL: it omits the range")
+        assert.equal(
+            projected.manage.messageIds.has("u_A"),
+            false,
+            "and the persisted flat cache agrees with the persisted record",
+        )
+    })
+
+    it("OVERFLOW: bind, install and same-transform applyManagement keep the now-current message", async () => {
+        const { state, config, live } = await stageThenTransition()
+
+        // Mirrors `applyQueueOnOverflowPreflight`: prepare → bind → install, then
+        // `applyManagement` LATER IN THE SAME TRANSFORM. This is the path where the defect bit
+        // hardest, because the removal happened immediately rather than on a later replay.
+        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const bound = bindOn(state, prepared, live, "overflow-preflight")
+        assert.notEqual(bound, null, "FIXTURE GUARD: the overflow queue must bind")
+        const applied = installStagedQueue(state, prepared, bound)
+
+        const rendered = live.map((m: any) => ({ ...m, parts: [...m.parts] }))
+        applyManagement(state, noopLogger, config, rendered)
+
+        assert.ok(
+            rendered.some((m: any) => m.info.id === "u_A"),
+            "overflow must not remove the instruction being executed in the same transform",
+        )
+        assert.equal(applied.opCount, 1, "POSITIVE CONTROL: the queue really did apply")
+        assert.equal(
+            rendered.some((m: any) => m.info.id === "a1"),
+            false,
+            "POSITIVE CONTROL: the rest of the range was compressed",
+        )
+    })
+
+    it("DEGRADE + CURRENCIES: an unbound apply excludes the message AND restates its accounting", async () => {
+        const { state, live, stagedPlannedDelta } = await stageThenTransition()
+        const measure = measureMessageTokensFor(state)
+        const withheldCost = measure(live[0])
+        assert.ok(withheldCost > 0, "FIXTURE GUARD: the withheld message must be worth something")
+
+        const prepared = prepareStagedQueue(state, live, noopLogger, measure)
+        // The supported no-bound path (CB-3 could not resolve a boundary): the flat stores still
+        // mutate, so this is exactly where inherited accounting would over-credit unchecked.
+        const applied = installStagedQueue(state, prepared, null)
+
+        assert.equal(state.manage.messageIds.has("u_A"), false, "excluded from the flat cache too")
+        assert.equal(
+            applied.totalDelta,
+            stagedPlannedDelta - withheldCost,
+            "the delta must lose exactly the withheld message's measured weight, not inherit the staged figure",
+        )
+        assert.equal(
+            applied.perOpSummaries[0].targetCount,
+            2,
+            "targetCount is the SURVIVING set (a1, a2), not the staged three",
+        )
+        assert.ok(
+            applied.totalDelta < stagedPlannedDelta,
+            "POSITIVE CONTROL: the restatement moved the number in the safe direction",
+        )
+    })
+
+    it("CONTROL: with no transition the same production path credits the FULL staged delta", async () => {
+        // The discriminator for the test above: same fixture, same seam, no transition — so the
+        // accounting must be untouched. Without this, a restatement that always fired would pass.
+        const messages = stageMessages()
+        const state = stateFor(messages)
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        await runCompress(state, messages, config, "msg0000", "msg0002", "a_cmp")
+        const staged = stagedCompress(state).plannedDelta
+
+        const prepared = prepareStagedQueue(
+            state,
+            messages,
+            noopLogger,
+            measureMessageTokensFor(state),
+        )
+        const applied = installStagedQueue(state, prepared, null)
+
+        assert.equal(state.manage.messageIds.has("u_A"), true, "A is removed when it is not current")
+        assert.equal(applied.totalDelta, staged, "and its full planned delta is credited")
+        assert.equal(applied.perOpSummaries[0].targetCount, 3, "all three targets survive")
+    })
+
+    it("OVERFLOW CURRENCY: the pre/post-reading split is computed from the SURVIVING set", async () => {
+        /**
+         * The one currency the earlier tests cannot discriminate, and it needs its own shape.
+         *
+         * Bind splits each intent's delta pre/post provider-reading via `isAtOrBeforeReading`,
+         * which walks `op.manageableMessageIds` from a `seq`-keyed lookup built inside
+         * `bindCommitCandidate`. Keyed on the staged attempt rather than the effective set, that
+         * lookup sees a message the drafts beside it no longer carry — the same
+         * two-representations split as B-1F, landing in the currency the transport floor reads.
+         *
+         * The fixtures above cannot catch it: their withheld message is FIRST in the range, so
+         * including it never changes `every(ordinal <= reading)`. Here the range ENDS at the
+         * message that becomes current, and the reading sits just before it — so the stale set
+         * straddles the reading (post) while the surviving set does not (pre). That is the only
+         * shape in which the two answers differ.
+         */
+        const messages = [
+            userMsg("u_first", [authoredPart("EARLIEST ".repeat(20))], 50),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 100),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 200),
+            userMsg("u_C", [authoredPart("THE INSTRUCTION ".repeat(30))], 300),
+            userMsg("u_D", [authoredPart("THE LIVE ONE ".repeat(30))], 400),
+            asstMsg("a_cmp", [CMP], 500),
+        ]
+        // msg0000 u_first · msg0001 a1 · msg0002 a2 · msg0003 u_C · msg0004 u_D · msg0005 a_cmp
+        const state = stateFor(messages)
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, ["msg0003"]))
+        const run = await runCompress(state, messages, config, "msg0001", "msg0003", "a_cmp")
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.equal(op.manageableMessageIds.includes("u_C"), true, "u_C is staged for removal")
+
+        const live = [
+            messages[0],
+            messages[1],
+            messages[2],
+            messages[3],
+            userMsg("u_mcp", [syntheticPart("RESOURCE ".repeat(40))], 500),
+            asstMsg("a_exec", [EXEC], 600),
+        ]
+        assert.equal(getLastUserMessage(live)?.info.id, "u_C", "u_C is current after the transition")
+        // The reading sits at a2 — after every surviving target, before the withheld one.
+        state.overflowBoundEffects = {
+            reading: { messageId: "a2", stepFinishPartId: "sf_a2", timeCreated: 200 },
+        }
+
+        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const bound = bindOn(state, prepared, live, "overflow-preflight")
+        assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind")
+        assert.equal(
+            bound.overflowEffects.projectionBase.kind,
+            "provider-reading",
+            "FIXTURE GUARD: the reading must actually anchor this commit, or the split is trivial",
+        )
+
+        // THE DISCRIMINATOR. Keyed on the staged set, `isAtOrBeforeReading` sees u_C at an
+        // ordinal past the reading, the intent straddles it, and the whole delta is charged
+        // POST-reading instead.
+        assert.equal(
+            bound.overflowEffects.postReadingDelta,
+            0,
+            "every SURVIVING target is at or before the reading, so nothing is charged post-reading",
+        )
+        assert.equal(
+            bound.overflowEffects.preReadingDelta,
+            prepared.effectiveOps[0].plannedDelta,
+            "the whole RESTATED delta is established-base reduction",
+        )
+        assert.ok(bound.overflowEffects.preReadingDelta > 0, "and it is a real quantity, not zero")
+        // RECORDED, not asserted, because it looks like a defect and is not: this figure does
+        // NOT equal `ordinaryEffects.finalSignedDelta`. The two currencies legitimately differ
+        // by `summaryCorrection` — the ordinary one revalues the summary at its REAL block ID
+        // while the overflow split totals from the unbound plan's placeholder-valued
+        // `plannedDelta` (`PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE`). An equality
+        // assertion between them would encode the placeholder as the committed valuation, and
+        // pinning their INEQUALITY would pin an incidental of the tokenizer instead.
+    })
+
+    it("ZERO SURVIVING TARGETS: the operation is DROPPED and the apply settles as a clean no-op", async () => {
+        // A compress whose only removal target is the message that became current. Applying it
+        // would allocate a block and inject a summary against no removal at all — net GROWTH,
+        // the apply-time counterpart of the stage-time empty-removal guard.
+        const { state, live } = await stageThenTransition("msg0000", "msg0000")
+        const op = stagedCompress(state)
+        assert.deepEqual(
+            op.manageableMessageIds,
+            ["u_A"],
+            "FIXTURE GUARD: the op must target ONLY the message that becomes current",
+        )
+        assert.equal(op.manageableToolIds.length, 0, "FIXTURE GUARD: and no tool targets either")
+        const summariesBefore = state.compressSummaries.length
+        const nextBlockBefore = state.nextCompressBlockId
+
+        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        assert.equal(prepared.ops.length, 1, "the ATTEMPT was nonempty")
+        assert.equal(prepared.effectiveOps.length, 0, "and every operation dropped")
+        const bound = bindOn(state, prepared, live, "execute-management")
+        assert.equal(bound, null, "nothing to commit, so no commit boundary is bound")
+        const applied = installStagedQueue(state, prepared, bound)
+
+        assert.equal(applied.opCount, 0, "a zero-applied result must present opCount 0 (CP-036 §4.1)")
+        assert.equal(applied.totalDelta, 0, "and claim no savings")
+        assert.equal(state.manage.messageIds.has("u_A"), false, "the message is not removed")
+        assert.equal(state.compressSummaries.length, summariesBefore, "no summary block was created")
+        assert.equal(state.nextCompressBlockId, nextBlockBefore, "and no block ID was consumed")
+        assert.equal(state.compressJournal.length, 0, "no journal record — not even a degraded one")
+        assert.equal(state.stagedOps.length, 0, "the queue still CLEARS, so it cannot re-drop forever")
+        // Settlement: the attempt succeeded, so retry resolves — but nothing is credited.
+        assert.equal(state.turnHasUnresolvedManagementRetry, false, "no retry is left advertised")
+        assert.equal(
+            qualifiesForCapacityEvidence(capturePreApplyEvidence(state, 90, "explicit"), applied.opCount),
+            false,
+            "and a no-op apply records no capacity evidence",
+        )
     })
 })
 

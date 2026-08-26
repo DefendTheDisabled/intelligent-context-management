@@ -14,6 +14,7 @@ import type { BoundCommit } from "../state/bind"
 import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import { countTokens } from "../token-utils"
+import { measureMessageTokensFor } from "./compress"
 import { saveSessionState } from "../state/persistence"
 import { runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
@@ -142,7 +143,15 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 const { applied, approx, completedReset } = await runDurableMutation(sessionId, {
                     prepare: () => {
                         const now = Date.now()
-                        const prepared = prepareStagedQueue(state, messages, logger)
+                        // CP-037 B-1F — the apply-time valuation of any message withheld by
+                        // current-turn exclusion, so this path's accounting is restated from
+                        // what actually applies rather than inherited from what was staged.
+                        const prepared = prepareStagedQueue(
+                            state,
+                            messages,
+                            logger,
+                            measureMessageTokensFor(state),
+                        )
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,
                         // `bindPreparedQueue` (including `UnboundDraftError` and, since
@@ -270,10 +279,18 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         }
                     },
                     install: ({ prepared, bound, now }) => {
+                        // CP-037 B-1F — `effectiveOps`. On the degrade branch `withBoundEffects`
+                        // reads `intentDispositions` to subtract subsumed intents, and a
+                        // disposition describes what APPLIED: an intent swallowed by a compress
+                        // that was itself dropped is no longer subsumed and must keep its own
+                        // credit. (A subsuming compress cannot in fact drop — dropping requires
+                        // zero surviving tool targets, and swallowing something means it has
+                        // one — but reading the effective set makes that a property of the code
+                        // rather than a coincidence a later change could quietly break.)
                         const applied = withBoundEffects(
                             installStagedQueue(state, prepared, bound),
                             bound,
-                            prepared.ops,
+                            prepared.effectiveOps,
                         )
                         logQueueExecuted(logger, applied)
                         // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
@@ -320,12 +337,18 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             // deliberately absent from the persisted candidate.
                             state.postManagementBaselineNeedsValidation = false
                         }
-                        const approx = armCumulativeBaseline(
-                            state,
-                            config,
-                            messages,
-                            applied.totalDelta,
-                        )
+                        // CP-037 B-1F — never arm for nothing. `qualifiesForCapacityEvidence`
+                        // and `qualifiesForResetCompletion` already refuse at `opCount <= 0`;
+                        // the baseline had no such gate, so an application whose every
+                        // operation was dropped by current-turn exclusion would arm a sticky
+                        // hold over a zero delta — anchoring the reported count to an apply
+                        // that removed nothing and suppressing genuine readings until release.
+                        // Gated identically in `projectPostInstallState`, because the persisted
+                        // candidate and the live install must not disagree about the baseline.
+                        const approx =
+                            applied.opCount > 0
+                                ? armCumulativeBaseline(state, config, messages, applied.totalDelta)
+                                : null
                         // §6.3 — never set for a completed reset. `exitManagementPhase` would
                         // clear it a moment later anyway; the gate states the contract at the
                         // assignment rather than resting on a downstream clear.
@@ -530,7 +553,7 @@ export function projectPostInstallState(
     const applied = withBoundEffects(
         installStagedQueue(projected, prepared, bound),
         bound,
-        prepared.ops,
+        prepared.effectiveOps,
     )
     projected.lastManagementSucceeded = true
     projected.contextAwareness.lastManagementTimestamp = now
@@ -557,7 +580,13 @@ export function projectPostInstallState(
         applied.opCount,
         postApplyThresholdPct(projected, postApplyTokenEstimate(projected, applied.totalDelta)),
     )
-    armCumulativeBaseline(projected, config, messages, applied.totalDelta)
+    // CP-037 B-1F — the same `opCount > 0` gate the live install applies. These two sites must
+    // reach the same verdict or the persisted candidate would carry a baseline the session
+    // never armed (or omit one it did), which is precisely the divergence persist-before-install
+    // exists to prevent.
+    if (applied.opCount > 0) {
+        armCumulativeBaseline(projected, config, messages, applied.totalDelta)
+    }
     if (!completesReset) {
         projected.executeCompletedPendingExit = true
     }

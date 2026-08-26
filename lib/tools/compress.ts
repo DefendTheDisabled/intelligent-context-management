@@ -14,6 +14,7 @@ import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
 import { Logger } from "../logger"
+import type { MeasureMessageTokens } from "../state/staged-queue"
 import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
@@ -519,6 +520,34 @@ export function sumRemovedMessages(
         toolCount * TOOL_OVERHEAD +
         thinkingCount * THINKING_OVERHEAD
     )
+}
+
+/**
+ * CP-037 B-1F — the ONE production valuation of a message withheld at queue application.
+ *
+ * `deriveEffectiveOps` cannot reach a tokenizer: `token-utils` imports the `./state` barrel and
+ * the barrel re-exports `staged-queue`, so any route from there to a token counter closes a
+ * runtime cycle. The measurement is therefore supplied by the caller, exactly as
+ * `bindPreparedQueue` takes `countSummaryTokens` for the same reason.
+ *
+ * It is `sumRemovedMessages` over a single message DELIBERATELY, and that is the whole point of
+ * single-homing it here: `liveRemoved` was built by summing this very function over the removal
+ * set, so subtracting one message's term reverses exactly the addition that produced it rather
+ * than offering a second opinion about what a message weighs. `isMessageCompacted` is honored
+ * through the shared `state`, so an already-compacted message contributes 0 in both passes.
+ *
+ * Two callers — `execute.ts` and `hooks.ts` — and one definition, so the explicit and overflow
+ * paths cannot drift about apply-time valuation.
+ *
+ * FIDELITY NOTE: stage time measured the message at its post-`applyManagement` representation,
+ * while this reads it raw. The two agree for every message this can withhold, because only a
+ * `isUserAuthoredMessage` message is ever excluded and a user message carries no tool parts
+ * under any normal producer (CP-M's rejection finding) — so there is nothing for management to
+ * have transformed. The `Math.max(0, …)` floor at the subtraction site absorbs the residue if
+ * that ever ceases to hold, erring toward under-crediting.
+ */
+export function measureMessageTokensFor(state: SessionState): MeasureMessageTokens {
+    return (message: WithParts) => sumRemovedMessages(state, new Set([message.info.id]), [message])
 }
 
 /**

@@ -465,9 +465,17 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // Real IDs are allocated exactly once, by `prepareStagedQueue`'s CJ-2 preflight. Bind
     // reads them back rather than allocating a second time: two allocators over one
     // counter is precisely the drift §2.15's "established inversion" is made of.
-    const opBySeq = new Map<number, StagedOperation>(prepared.ops.map((op) => [op.seq, op]))
+    // CP-037 B-1F — keyed on the EFFECTIVE operations, and this is load-bearing rather than
+    // tidiness. `opBySeq` is read back at the exact-record build and again at the overflow
+    // pre/post-reading split, where `isAtOrBeforeReading` walks `op.manageableMessageIds`.
+    // Keyed on the staged attempt, those consumers would see the operation as staged while the
+    // drafts beside them carry the surviving set — the same two-representations-of-one-
+    // operation split that made B-1's flat-cache-only exclusion ineffective, reappearing inside
+    // bind and landing in the overflow currency the transport floor reads.
+    const effectiveOps = prepared.effectiveOps
+    const opBySeq = new Map<number, StagedOperation>(effectiveOps.map((op) => [op.seq, op]))
     const seqByKey = new Map<string, number>()
-    for (const op of prepared.ops) {
+    for (const op of effectiveOps) {
         if (op.authoredKey) seqByKey.set(authoredKeyId(op.authoredKey), op.seq)
     }
     const blockIdBySeq = new Map<number, number>()
@@ -862,11 +870,26 @@ export function bindPreparedQueue(input: {
     logger?: Logger
 }): BoundCommit | null {
     const { state, messages, prepared, currency, commitBoundary, countSummaryTokens } = input
-    if (prepared.ops.length === 0) return null
+    // CP-037 B-1F — bind compiles the EFFECTIVE operations, never the staged attempt.
+    //
+    // This is where B-1's first implementation leaked. `computeQueueApplication` had excluded
+    // the now-current message from the flat candidate, but this function recompiled from the
+    // original staged op, `compressDraftFor` copied its unfiltered `manageableMessageIds` into
+    // `removable`/`omitted`, and the resulting exact record — which replay treats as authority
+    // over the flat cache — put the message straight back. Overflow then removed it later in
+    // the same transform, and explicit execute persisted the wrong record through
+    // `projectPostInstallState` before removing it on the next replay.
+    //
+    // Reading `effectiveOps` here is what makes the exclusion reach the authoritative
+    // representation, and it corrects the bound currency in the same move: `compileQueue`
+    // values every intent from `op.plannedDelta`/`beforeTokensOf(op)`, which
+    // `deriveEffectiveOps` has already restated for the surviving set.
+    const ops = prepared.effectiveOps
+    if (ops.length === 0) return null
 
     const raw = buildRawMessageIndex(messages)
-    const view = buildCompileAddressView(raw, stagedTargetCallIds(prepared.ops))
-    const compiled = compileQueue(messages, view, prepared.ops, currency)
+    const view = buildCompileAddressView(raw, stagedTargetCallIds(ops))
+    const compiled = compileQueue(messages, view, ops, currency)
 
     if (!compiled.valid) {
         // F-7 — the SECOND degrade entrance, and per F-5 possibly the more common one. It
@@ -893,8 +916,8 @@ export function bindPreparedQueue(input: {
     input.logger?.debug("Commit boundary bound", {
         path: input.path,
         boundaryKind: commitBoundary.kind,
-        opCount: prepared.ops.length,
-        keyedOps: prepared.ops.reduce((n, op) => n + (op.authoredKey ? 1 : 0), 0),
+        opCount: ops.length,
+        keyedOps: ops.reduce((n, op) => n + (op.authoredKey ? 1 : 0), 0),
     })
 
     return bindCommitCandidate({
