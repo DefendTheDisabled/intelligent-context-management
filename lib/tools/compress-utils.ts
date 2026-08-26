@@ -11,6 +11,16 @@ export interface CompressToolArgs {
         endId: string
         summary: string
     }
+    /**
+     * CP-033 §4.2 — canonical `bN` refs whose stored text is NOT carried into the summary.
+     *
+     * Typed here rather than read through the `(args as any).preserve` escape hatch its sibling
+     * uses. That hatch exists because this interface has never mirrored the schema's optional
+     * arguments; propagating it for a new field would trade real type coverage for symmetry
+     * with a gap. `preserve` is deliberately left as it is — correcting it is not this CP's
+     * scope, and its call sites are outside this change.
+     */
+    replace?: string[]
 }
 
 export interface BoundaryReference {
@@ -350,33 +360,72 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
     return placeholders
 }
 
+/**
+ * CP-033 §4.2/§4.4 — every in-range block gets an EXPLICIT disposition: carried as `(bN)`, or
+ * named in `replace`. There is no third meaning and no positional exception.
+ *
+ * §4.4 removed the boundary exemption that used to live here. A block supplied as an explicit
+ * `bN` range boundary was exempt from the placeholder requirement and then silently
+ * auto-carried, which consumed the block's identity on an act the agent never authored and
+ * made ICM's own always-loaded prompt false. It also priced block-targeting unevenly: naming a
+ * block as `startId`/`endId` cost no placeholder while naming the SAME block mid-range did — an
+ * operational-friction asymmetry that rewarded boundary-targeting for reasons unrelated to
+ * merit. Removing it makes a block cost the same wherever it sits in the range, so a `msgNNNN`
+ * boundary and a `bN` boundary compete on merit alone.
+ *
+ * The two dispositions stay deliberately asymmetric in EFFORT, and that asymmetry is the
+ * positive case of the same mechanism: `(bN)` costs nothing, while `replace` requires a prior
+ * `icm-cmd promote bN`. The destructive disposition is the one that takes a separate,
+ * deliberate act — a structural anti-eagerness effect no prompt sentence could achieve.
+ *
+ * Authority note: `replace` is an operation-local ACTION SELECTOR, parallel in kind to
+ * `preserve`. It names what this operation does to a named object; it is not a source of
+ * eligibility. Eligibility is checked by the caller against the one promotion grant.
+ */
 export function validateSummaryPlaceholders(
     placeholders: ParsedBlockPlaceholder[],
     requiredBlockIds: number[],
-    startReference: BoundaryReference,
-    endReference: BoundaryReference,
     summaryByBlockId: Map<number, CompressSummary>,
+    replaceBlockIds: readonly number[] = [],
 ): void {
     const issues: string[] = []
 
-    const boundaryOptionalIds = new Set<number>()
-    if (startReference.kind === "compressed-block") {
-        if (startReference.blockId === undefined) {
-            issues.push("Failed to map boundary matches back to raw messages")
-        } else {
-            boundaryOptionalIds.add(startReference.blockId)
+    const requiredSet = new Set(requiredBlockIds)
+
+    // `replace` is validated BEFORE the carried set. A duplicate or out-of-range entry there
+    // would otherwise surface as a confusing "Block not handled" naming a block the author
+    // did name — reporting the cause rather than its downstream symptom.
+    const replaceSet = new Set<number>()
+    const duplicateReplaceIds = new Set<number>()
+    for (const id of replaceBlockIds) {
+        if (replaceSet.has(id)) {
+            duplicateReplaceIds.add(id)
+            continue
         }
+        replaceSet.add(id)
     }
-    if (endReference.kind === "compressed-block") {
-        if (endReference.blockId === undefined) {
-            issues.push("Failed to map boundary matches back to raw messages")
-        } else {
-            boundaryOptionalIds.add(endReference.blockId)
-        }
+    if (duplicateReplaceIds.size > 0) {
+        issues.push(
+            `Duplicate entries in replace: ${[...duplicateReplaceIds].map(formatBlockPlaceholder).join(", ")}`,
+        )
     }
 
-    const strictRequiredIds = requiredBlockIds.filter((id) => !boundaryOptionalIds.has(id))
-    const requiredSet = new Set(requiredBlockIds)
+    const unknownReplace = [...replaceSet].filter((id) => !summaryByBlockId.has(id))
+    if (unknownReplace.length > 0) {
+        issues.push(
+            `Unknown blocks in replace: ${unknownReplace.map(formatBlockPlaceholder).join(", ")}`,
+        )
+    }
+
+    const outOfRangeReplace = [...replaceSet].filter(
+        (id) => summaryByBlockId.has(id) && !requiredSet.has(id),
+    )
+    if (outOfRangeReplace.length > 0) {
+        issues.push(
+            `Blocks named in replace are outside the selected range: ${outOfRangeReplace.map(formatBlockPlaceholder).join(", ")}`,
+        )
+    }
+
     const placeholderIds = placeholders.map((p) => p.blockId)
     const placeholderSet = new Set<number>()
     const duplicateIds = new Set<number>()
@@ -389,10 +438,23 @@ export function validateSummaryPlaceholders(
         placeholderSet.add(id)
     }
 
-    const missing = strictRequiredIds.filter((id) => !placeholderSet.has(id))
+    // Both dispositions on one block is a contradiction, not a preference to resolve silently
+    // in either direction.
+    const bothWays = [...replaceSet].filter((id) => placeholderSet.has(id))
+    if (bothWays.length > 0) {
+        issues.push(
+            `Blocks are both carried and replaced: ${bothWays.map(formatBlockPlaceholder).join(", ")}. Choose one disposition for each.`,
+        )
+    }
+
+    // §4.4: one rule, no positional exception. Every in-range block must be carried or
+    // replaced. Fail-closed everywhere, where the boundary case used to fail open.
+    const missing = requiredBlockIds.filter(
+        (id) => !placeholderSet.has(id) && !replaceSet.has(id),
+    )
     if (missing.length > 0) {
         issues.push(
-            `Missing required block placeholders: ${missing.map(formatBlockPlaceholder).join(", ")}`,
+            `Block not handled: ${missing.map(formatBlockPlaceholder).join(", ")}. Carry each as (bN) in your summary, or name it in replace.`,
         )
     }
 
@@ -425,12 +487,27 @@ export function validateSummaryPlaceholders(
     }
 }
 
+/**
+ * CP-033 §4.2 — expand carried blocks, and record replaced ones as consumed.
+ *
+ * THE TWO DISPOSITIONS ARE IDENTICAL AT THE JOURNAL LEVEL, which is the finding that makes
+ * replacement cheap: both `(bN)` and `replace` consume the block. The ONLY difference is
+ * whether the predecessor's stored text is expanded into the successor's body. That is why
+ * replacement needs no separate consumption path — `consumedBlockIds` is already a first-class
+ * field carried from here through the staged operation and the draft into the bound record —
+ * and why inherited omissions follow automatically: CJ-4.2 unions a consumed producer's
+ * omissions at bind regardless of disposition, so a replaced block's source messages stay
+ * omitted exactly as a carried block's do.
+ *
+ * §4.4 removed the boundary auto-carry that used to run after the expansion loop. A block
+ * named as a range boundary is now carried only if the author wrote its placeholder, and is
+ * otherwise rejected by `validateSummaryPlaceholders` before reaching here.
+ */
 export function injectBlockPlaceholders(
     summary: string,
     placeholders: ParsedBlockPlaceholder[],
     summaryByBlockId: Map<number, CompressSummary>,
-    startReference: BoundaryReference,
-    endReference: BoundaryReference,
+    replaceBlockIds: readonly number[] = [],
 ): InjectedSummaryResult {
     let cursor = 0
     let expanded = summary
@@ -460,22 +537,14 @@ export function injectBlockPlaceholders(
         expanded += summary.slice(cursor)
     }
 
-    expanded = injectBoundarySummaryIfMissing(
-        expanded,
-        startReference,
-        "start",
-        summaryByBlockId,
-        consumed,
-        consumedSeen,
-    )
-    expanded = injectBoundarySummaryIfMissing(
-        expanded,
-        endReference,
-        "end",
-        summaryByBlockId,
-        consumed,
-        consumedSeen,
-    )
+    // A replaced block is consumed without its text being carried. Order is deliberate: the
+    // carried blocks are appended first so `consumedBlockIds` reads in authored-summary order
+    // then replace-list order, which is stable and reproducible for the bound record.
+    for (const blockId of replaceBlockIds) {
+        if (consumedSeen.has(blockId)) continue
+        consumedSeen.add(blockId)
+        consumed.push(blockId)
+    }
 
     return {
         expandedSummary: expanded,
@@ -558,49 +627,19 @@ function restoreStoredCompressedSummary(summary: string): string {
         .replace(/(?:\r?\n)+$/, "")
 }
 
-function injectBoundarySummaryIfMissing(
-    summary: string,
-    reference: BoundaryReference,
-    position: "start" | "end",
-    summaryByBlockId: Map<number, CompressSummary>,
-    consumed: number[],
-    consumedSeen: Set<number>,
-): string {
-    if (reference.kind !== "compressed-block" || reference.blockId === undefined) {
-        return summary
-    }
-    if (consumedSeen.has(reference.blockId)) {
-        return summary
-    }
-
-    const target = summaryByBlockId.get(reference.blockId)
-    if (!target) {
-        throw new Error(`Compressed block not found: ${formatBlockPlaceholder(reference.blockId)}`)
-    }
-
-    const injectedBody = restoreStoredCompressedSummary(target.summary)
-    const next =
-        position === "start"
-            ? mergeWithSpacing(injectedBody, summary)
-            : mergeWithSpacing(summary, injectedBody)
-
-    consumedSeen.add(reference.blockId)
-    consumed.push(reference.blockId)
-    return next
-}
-
-function mergeWithSpacing(left: string, right: string): string {
-    const l = left.trim()
-    const r = right.trim()
-
-    if (!l) {
-        return right
-    }
-    if (!r) {
-        return left
-    }
-    return `${l}\n\n${r}`
-}
+// `injectBoundarySummaryIfMissing` and its `mergeWithSpacing` helper were REMOVED by CP-033
+// §4.4. They implemented the boundary auto-carry: a block named as `startId`/`endId` whose
+// placeholder the author omitted had its stored body silently prepended or appended to the
+// summary and was recorded as consumed. Nothing disclosed this — not the tool description, not
+// `system.md`, not the error text — so the block's identity was consumed on an act the agent
+// never authored, and `compress.md`'s claim that in-range blocks must be referenced was false
+// for exactly the boundary case. `validateSummaryPlaceholders` now rejects an unhandled block
+// wherever it sits, so nothing can reach an auto-carry path and none exists.
+//
+// Do not restore these as a convenience: the exemption is the controlling dependency of
+// CP-038's EX-1b decline (§2.12), which declined to DISCLOSE the exemption on the grounds that
+// this CP removes it. Reinstating the behavior silently reopens a prompt-truth question that
+// was closed structurally rather than textually.
 
 function throwCombinedIssues(issues: string[]): never {
     if (issues.length === 1) {

@@ -22,6 +22,11 @@ import { createSessionState as createRawSessionState } from "../lib/state/state.
 import { handlePromote } from "../lib/commands/promote.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { blockGrantKey, messageGrantKey, isBlockRef, parseBlockRef } from "../lib/messages/utils.js"
+import {
+    validateSummaryPlaceholders,
+    injectBlockPlaceholders,
+    parseBlockPlaceholders,
+} from "../lib/tools/compress-utils.js"
 
 const SES = "ses_cp033_test"
 
@@ -234,5 +239,153 @@ describe("CP-033 — the block namespace is inert at the grant's existing reader
 
         assert.equal(state.promotedCallIds.has("b3"), false, "the raw callID is untouched")
         assert.equal(state.promotedCallIds.has(blockGrantKey(3)), true, "the block is granted")
+    })
+})
+
+// ===========================================================================
+// §4.2 / §4.4 — explicit disposition and affirmative replace
+//
+// SCOPE OF THIS SECTION, stated because the label must say what it drives: these exercise
+// `validateSummaryPlaceholders` and `injectBlockPlaceholders` DIRECTLY. They cover the
+// disposition rules and the consumption path. They do NOT drive the compress tool, so the
+// eligibility gate, the staged-overlap gate and the argument threading in `compress.ts` are
+// NOT covered here — those need a tool-level fixture and are called out as an open gap rather
+// than implied by proximity.
+// ===========================================================================
+
+const blockMap = (...ids: number[]): Map<number, any> => {
+    const m = new Map<number, any>()
+    for (const id of ids) {
+        m.set(id, { blockId: id, anchorMessageId: `m${id}`, summary: `BODY-${id}` })
+    }
+    return m
+}
+
+describe("CP-033 §4.4 — every in-range block gets an explicit disposition", () => {
+    it("rejects an in-range block that is neither carried nor replaced", () => {
+        assert.throws(
+            () =>
+                validateSummaryPlaceholders(
+                    parseBlockPlaceholders("a summary naming nothing"),
+                    [3],
+                    blockMap(3),
+                    [],
+                ),
+            /Block not handled/,
+        )
+    })
+
+    it("POSITIVE CONTROL: the same call passes once the block is carried", () => {
+        assert.doesNotThrow(() =>
+            validateSummaryPlaceholders(
+                parseBlockPlaceholders("before (b3) after"),
+                [3],
+                blockMap(3),
+                [],
+            ),
+        )
+    })
+
+    it("naming it in replace also satisfies the requirement", () => {
+        assert.doesNotThrow(() =>
+            validateSummaryPlaceholders(parseBlockPlaceholders("no marker"), [3], blockMap(3), [3]),
+        )
+    })
+
+    // The boundary exemption is not merely unused — it is UNREPRESENTABLE. The validator no
+    // longer accepts the start/end references it keyed on, so no caller can restore the
+    // positional exception without changing this signature. That is the structural form of
+    // §4.4's "one rule, no positional exception", and it is why no test asserts "a boundary
+    // block is rejected" as a separate case: there is no boundary channel left to test.
+    it("applies one rule regardless of position — several blocks, same treatment", () => {
+        assert.throws(
+            () =>
+                validateSummaryPlaceholders(
+                    parseBlockPlaceholders("(b1) only"),
+                    [1, 2, 3],
+                    blockMap(1, 2, 3),
+                    [2],
+                ),
+            /Block not handled/,
+            "b3 is unhandled even though b1 is carried and b2 is replaced",
+        )
+    })
+})
+
+describe("CP-033 §4.2 — replace is affirmative, never by omission", () => {
+    it("rejects a block that is both carried and replaced", () => {
+        assert.throws(
+            () =>
+                validateSummaryPlaceholders(
+                    parseBlockPlaceholders("(b3)"),
+                    [3],
+                    blockMap(3),
+                    [3],
+                ),
+            /both carried and replaced/,
+        )
+    })
+
+    it("rejects duplicate entries within replace", () => {
+        assert.throws(
+            () =>
+                validateSummaryPlaceholders(parseBlockPlaceholders(""), [3], blockMap(3), [3, 3]),
+            /Duplicate entries in replace/,
+        )
+    })
+
+    it("rejects an unknown block in replace", () => {
+        assert.throws(
+            () =>
+                validateSummaryPlaceholders(parseBlockPlaceholders(""), [3], blockMap(3), [9]),
+            /Unknown blocks in replace/,
+        )
+    })
+
+    it("rejects a replace target outside the selected range", () => {
+        assert.throws(
+            () =>
+                validateSummaryPlaceholders(
+                    parseBlockPlaceholders("(b3)"),
+                    [3],
+                    blockMap(3, 4),
+                    [4],
+                ),
+            /outside the selected range/,
+        )
+    })
+})
+
+describe("CP-033 §4.2 — consumption: carried expands, replaced does not", () => {
+    it("a carried block's stored text is expanded into the summary", () => {
+        const result = injectBlockPlaceholders(
+            "start (b3) end",
+            parseBlockPlaceholders("start (b3) end"),
+            blockMap(3),
+            [],
+        )
+        assert.match(result.expandedSummary, /BODY-3/)
+        assert.deepEqual(result.consumedBlockIds, [3])
+    })
+
+    it("a replaced block is consumed WITHOUT its text being carried", () => {
+        const summary = "the successor stands in its place"
+        const result = injectBlockPlaceholders(summary, parseBlockPlaceholders(summary), blockMap(3), [3])
+
+        // The load-bearing pair: consumed, but its bytes are gone. This is the whole
+        // difference between the two dispositions.
+        assert.deepEqual(result.consumedBlockIds, [3], "identity consumed")
+        assert.equal(result.expandedSummary.includes("BODY-3"), false, "text NOT carried")
+        assert.equal(result.expandedSummary, summary, "authored text passes through unchanged")
+    })
+
+    it("mixed dispositions consume both, expanding only the carried one", () => {
+        const summary = "keeping (b1), dropping the other"
+        const result = injectBlockPlaceholders(summary, parseBlockPlaceholders(summary), blockMap(1, 2), [2])
+
+        assert.match(result.expandedSummary, /BODY-1/)
+        assert.equal(result.expandedSummary.includes("BODY-2"), false)
+        // Carried first, then replace-list order — stable and reproducible for the record.
+        assert.deepEqual(result.consumedBlockIds, [1, 2])
     })
 })

@@ -9,7 +9,12 @@ import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
-import { isUserAuthoredMessage, messageGrantKey } from "../messages/utils"
+import {
+    isUserAuthoredMessage,
+    messageGrantKey,
+    parseBlockRef,
+    blockGrantKey,
+} from "../messages/utils"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
@@ -92,6 +97,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 .optional()
                 .describe(
                     "Compound refs of tool outputs to preserve within the range — each keeps its whole containing message beside the summary",
+                ),
+            replace: tool.schema
+                .array(tool.schema.string())
+                .optional()
+                .describe(
+                    'Eligible compressed-block IDs to replace within the range (e.g., ["b3"]) — their stored text is not carried into the summary',
                 ),
         },
         async execute(args, toolCtx) {
@@ -288,23 +299,57 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // 8. Resolve anchor message ID
             const anchorMessageId = resolveAnchorMessageId(range.startReference)
 
+            // CP-033 §4.2 — resolve `replace` to canonical block IDs, then check eligibility.
+            //
+            // Eligibility is checked HERE rather than inside `validateSummaryPlaceholders`
+            // because that validator is pure over the summary and the range, while eligibility
+            // is a fact about the promotion grant. The split matches the authority model:
+            // `replace` names what this operation DOES to a block; the grant decides whether it
+            // MAY. Reading `allPromoted` first is what gives reset block reach with no
+            // reset-specific machinery.
+            const replaceBlockIds: number[] = []
+            for (const ref of compressArgs.replace ?? []) {
+                const blockId = parseBlockRef(ref)
+                if (blockId === null) {
+                    throw new Error(
+                        `Compress failed: "${ref}" is not a compressed-block ID. Use the canonical form, e.g. b3. No changes applied.`,
+                    )
+                }
+                if (!state.allPromoted && !state.promotedCallIds.has(blockGrantKey(blockId))) {
+                    throw new Error(
+                        `Compress failed: b${blockId} is not eligible for management. Make it eligible with \`icm-cmd promote b${blockId}\`, or carry its text with (b${blockId}) instead. No changes applied.`,
+                    )
+                }
+                // A block already consumed by a queued compress cannot be targeted again. Bind
+                // would otherwise emit two records consuming one producer, which CJ-4.4 rejects
+                // as a graph defect — a hard failure far from its cause, and after the agent
+                // believed both operations were accepted.
+                const stagedOwner = state.stagedOps.find(
+                    (op) => op.tool === "compress" && op.consumedBlockIds.includes(blockId),
+                )
+                if (stagedOwner) {
+                    throw new Error(
+                        `Compress failed: b${blockId} is already targeted by a queued compress operation. Execute the queue first, or run \`icm-cmd queue-clear compress\` and re-queue. No changes applied.`,
+                    )
+                }
+                replaceBlockIds.push(blockId)
+            }
+
             // 9-10. Parse and validate block placeholders from summary
             const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
             validateSummaryPlaceholders(
                 parsedPlaceholders,
                 range.requiredBlockIds,
-                range.startReference,
-                range.endReference,
                 searchContext.summaryByBlockId,
+                replaceBlockIds,
             )
 
-            // 11. Inject block placeholders
+            // 11. Inject block placeholders, and consume replaced blocks
             const injected = injectBlockPlaceholders(
                 compressArgs.content.summary,
                 parsedPlaceholders,
                 searchContext.summaryByBlockId,
-                range.startReference,
-                range.endReference,
+                replaceBlockIds,
             )
 
             validateNoStagedCompressOverlap(state, manageableMessageIds)
