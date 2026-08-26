@@ -216,11 +216,31 @@ export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
  * TUI and excluded from the model context — so this is operator-facing with no agent-facing
  * change, which is what F-6 recommends and all it recommends.
  */
+/*
+ * CP-033 B-1 — "The queue applied in full" was true until blocks became manageable, and is now
+ * false for one operation class. The distinction the text must carry is real rather than
+ * pedantic, and it runs along render authority:
+ *
+ *   · For TOOL OUTPUTS the flat stores (`manage.toolIds`, `manage.messageIds`,
+ *     `extractDistillReplacements`) ARE render authority, so a degraded tool prune or
+ *     extract-distill genuinely applies — at reduced fidelity, because no record proves it.
+ *   · For a COMPRESSED BLOCK the JOURNAL is render authority, so with no record there is
+ *     nothing to apply. The block prune is withheld whole (see `installStagedQueue`).
+ *
+ * Stated STATICALLY rather than parameterized by whether the batch held a block prune: the
+ * warning is drained from a plain counter once per transform step, so making it conditional
+ * would mean threading a second signal through that counter for a rare operator-facing notice.
+ * The conditional phrasing below stays truthful when no block prune was involved, and the
+ * per-event `path`/`reason` detail remains in the debug log where it always was.
+ */
 export const COMMIT_DEGRADED_USER_WARNING =
     "[ICM] A management queue was applied without exact journal records because its commit " +
-    "boundary could not be resolved. The queue applied in full; the compressions it created " +
-    "are legacy-grade for the rest of this session and are not exact-undoable. See the ICM " +
-    "debug log (`Commit boundary unresolved`) for the path and reason."
+    "boundary could not be resolved. Tool-output management applied in full but at legacy " +
+    "grade: the compressions it created are legacy-grade for the rest of this session and are " +
+    "not exact-undoable. A compressed-block prune, if the queue contained one, did NOT apply — " +
+    "a block's removal is carried by its journal record, so with no record the block remains " +
+    "present and can be pruned again. See the ICM debug log (`Commit boundary unresolved`) for " +
+    "the path and reason."
 
 /**
  * Record a DEGRADE: the batch is applied, but no journal records prove it.

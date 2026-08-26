@@ -39,6 +39,7 @@ import {
 } from "../lib/state/fingerprints.js"
 import {
     compileQueue,
+    installStagedQueue,
     isBlockPrune,
     prepareStagedQueue,
     stageOperation,
@@ -779,18 +780,25 @@ describe("CP-033 §4.5 — the staged block-prune shape", () => {
 })
 
 describe("CP-033 §4.5 — applying a staged block prune", () => {
-    it("removes the block from the flat cache and allocates a record ID for it", async () => {
+    it("allocates a record ID but does NOT touch the flat cache — removal is record-coupled", async () => {
         const state = stateWithBlocks([3, 4])
         state.nextCompressBlockId = 5
         const staged = stageBlocks(state, [{ blockId: 3, anchorMessageId: "m_anchor_3" }])
 
         const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
 
+        // B-1 — the candidate deliberately leaves `compressSummaries` ALONE. The removal is
+        // performed in `installBoundCommit`, coupled to the record, so a degraded batch that
+        // writes no record cannot drop the block from the flat cache while the journal goes on
+        // rendering it. Where the removal DOES land is pinned by the B-1 suite below.
         assert.deepEqual(
             prepared.candidate.compressSummaries.map((s: any) => s.blockId),
-            [4],
-            "b3 leaves the flat cache; b4 is untouched",
+            [3, 4],
+            "the candidate leaves the flat cache untouched",
         )
+        // The effects are held separable so a degrade can withhold all of them at once.
+        assert.deepEqual(prepared.candidate.blockRemovals.seqs, [staged.operation.seq])
+        assert.deepEqual(prepared.candidate.blockRemovals.blockIds, [3])
         // The removal takes a REAL id from the monotonic high-water, because replay is one
         // ascending-`createdBlockId` pass and every structural gate keys on that field.
         assert.equal(prepared.candidate.removalBlockIdBySeq.get(staged.operation.seq), 5)
@@ -889,5 +897,103 @@ describe("CP-033 §4.5 — the inline result line renders a block", () => {
 
     it("renders `none` for an empty collection", () => {
         assert.equal(formatInlineManagedTargets([], new Map()), "none")
+    })
+})
+
+// ===========================================================================
+// B-1 — a degraded block prune must be a true no-op, not a silent non-effect
+// ===========================================================================
+
+describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
+    /** One block that is BOTH journaled (so replay renders it) and in the flat cache. */
+    const stateWithJournaledBlock = (): any => {
+        const state = stateWithBlocks([1])
+        state.nextCompressBlockId = 2
+        state.compressJournal = [exactRecord(1, "m_a", "call_a")]
+        // Anchor and stored bytes match the record's, or the two stores would be describing
+        // different blocks before the test even begins.
+        state.compressSummaries = [
+            { blockId: 1, anchorMessageId: "m_a", summary: "summary b1" },
+        ]
+        return state
+    }
+
+    /** RENDER authority: the journal. This is what the model actually sees. */
+    const renders = (state: any): boolean =>
+        replayCompressionJournal({
+            journal: state.compressJournal,
+            legacyCompressedMessageIds: [],
+            commitSurvives: () => true,
+        }).activeBlocks.has(1)
+
+    /** ADDRESSING authority: the flat cache, which every agent-facing block surface reads. */
+    const addressable = (state: any): boolean =>
+        (state.compressSummaries || []).some((s: any) => s.blockId === 1)
+
+    /** Minimal bound commit — only the fields `installBoundCommit` reads. */
+    const boundWith = (removalRecords: any[]): any => ({
+        outputRevisions: [],
+        compressRecords: [],
+        removalRecords,
+        materializedLegacyRecords: [],
+    })
+
+    it("leaves the block rendered AND addressable — the two stores agree", () => {
+        const state = stateWithJournaledBlock()
+        stageBlocks(state, [{ blockId: 1, anchorMessageId: "m_a" }])
+        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
+
+        // The degrade: no commit boundary resolved, so no bound candidate exists.
+        const result = installStagedQueue(state, prepared, null)
+
+        assert.equal(renders(state), true, "the journal still creates b1")
+        assert.equal(addressable(state), true, "b1 is still in the flat cache")
+        // THE PROPERTY THAT FAILED BEFORE. Previously the flat cache dropped b1 while the
+        // journal kept creating it, so the block was visible in context and unreachable by
+        // promote / prune / replace / (bN) — persisted, and undetectable by the agent.
+        assert.equal(
+            renders(state),
+            addressable(state),
+            "rendered and addressable must AGREE; divergence IS the B-1 defect",
+        )
+        assert.equal(
+            state.compressJournal.filter((r: any) => r.kind === "block-removal").length,
+            0,
+            "no removal record was written, which is why nothing may have been applied",
+        )
+        // ...and it must not be REPORTED as applied either.
+        assert.equal(result.opCount, 0, "a withheld operation is not counted as applied")
+        assert.equal(result.totalDelta, 0, "and is credited nothing")
+        assert.equal(result.perOpSummaries.length, 0, "no line item claims it applied")
+    })
+
+    it("POSITIVE CONTROL: with a bound commit the block leaves BOTH stores", () => {
+        // Without this the assertions above would pass just as well against an implementation
+        // that had simply stopped removing blocks at all.
+        const state = stateWithJournaledBlock()
+        stageBlocks(state, [{ blockId: 1, anchorMessageId: "m_a" }])
+        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
+        const removal = removalRecord(2, state.compressJournal[0], "call_r")
+
+        const result = installStagedQueue(state, prepared, boundWith([removal]))
+
+        assert.equal(addressable(state), false, "b1 left the flat cache")
+        assert.equal(renders(state), false, "b1 no longer renders")
+        assert.equal(result.opCount, 1, "the applied operation IS counted")
+        assert.equal(result.perOpSummaries.length, 1)
+    })
+
+    it("the flat-cache removal is driven by the RECORD, not by the staged operation", () => {
+        // Coupling check: a bound commit carrying no removal record must not drop the block,
+        // even though a block prune was staged and prepared. This is what makes the two stores
+        // unable to disagree — the record is the single source for both.
+        const state = stateWithJournaledBlock()
+        stageBlocks(state, [{ blockId: 1, anchorMessageId: "m_a" }])
+        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
+
+        installStagedQueue(state, prepared, boundWith([]))
+
+        assert.equal(addressable(state), true)
+        assert.equal(renders(state), true)
     })
 })

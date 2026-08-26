@@ -354,6 +354,34 @@ export interface QueueApplicationCandidate {
      * counter is the drift §2.15's "established inversion" is made of.
      */
     removalBlockIdBySeq: Map<number, number>
+    /**
+     * CP-033 B-1 — every effect a block prune contributes, held SEPARABLE from the totals.
+     *
+     * WHY THIS EXISTS. A degraded batch writes no bound records, and a block's render authority
+     * is the JOURNAL (CJ-1), not `compressSummaries`. A degraded block prune that still mutated
+     * the flat cache would therefore leave the block RENDERED — its creating record replays and
+     * `activeBlocks.set` re-creates it, footer and all — while every agent-facing surface that
+     * addresses a block resolves against `compressSummaries`, which no longer holds it:
+     * `promoteBlockRef`, `stageBlockPrune`, `buildSearchContext`'s `summaryByBlockId` and
+     * `requiredBlockIds`. The block would be visible and unreachable, and that state persists.
+     * That is exactly the unreachable-block class §2.2/§2.3 exists to close, recreated by this
+     * CP's own degrade path.
+     *
+     * Blocks are the FIRST operation class with this property. For tool outputs the flat stores
+     * ARE render authority, so a degraded tool prune genuinely applies — which is why the
+     * operator warning could truthfully say "applied in full" before this CP.
+     *
+     * Keeping the effects separable lets `installStagedQueue` withhold ALL of them when no
+     * bound commit exists, making the operation a true no-op rather than a silent non-effect.
+     */
+    blockRemovals: {
+        seqs: number[]
+        blockIds: number[]
+        totalDelta: number
+        preAnchorDelta: number
+        postAnchorDelta: number
+        creditedTokens: number
+    }
     extractDistillReplacements: Array<[string, string]>
     manageToolIds: string[]
     manageMessageIds: string[]
@@ -518,6 +546,14 @@ function computeQueueApplication(
     const manageMessageIds: string[] = []
     const origins: Array<[string, ManageOrigin]> = []
     const removalBlockIdBySeq = new Map<number, number>()
+    const blockRemovals: QueueApplicationCandidate["blockRemovals"] = {
+        seqs: [],
+        blockIds: [],
+        totalDelta: 0,
+        preAnchorDelta: 0,
+        postAnchorDelta: 0,
+        creditedTokens: 0,
+    }
     let compressSummaries = [...state.compressSummaries]
 
     // CJ-2 whole-batch preflight. The high-water is a validated integer in
@@ -572,8 +608,11 @@ function computeQueueApplication(
     }
 
     for (const op of ops) {
+        // Hoisted so the block-removal branch can record its OWN share of the split without
+        // asking the same question twice and risking two different answers.
+        const preAnchor = isPreAnchorOperation(op, messages, anchorIndex)
         totalDelta += op.plannedDelta
-        if (isPreAnchorOperation(op, messages, anchorIndex)) {
+        if (preAnchor) {
             preAnchorDelta += op.plannedDelta
         } else {
             postAnchorDelta += op.plannedDelta
@@ -591,17 +630,23 @@ function computeQueueApplication(
             nextBlockId = blockId + 1
             removalBlockIdBySeq.set(op.seq, blockId)
 
-            // The flat cache only. `compressSummaries` is a process-local cache and the JOURNAL
-            // is render authority (CJ-1), so what actually retires the block is the removal
-            // record bind writes from this batch's draft — this keeps the cache in step, as
-            // `upsertCompressedSummary` does for a consumed predecessor. NOTHING ELSE is
-            // touched: no stub, no tombstone, and no raw message, `manage.messageIds`,
-            // `manage.toolIds` or extract-distill overlay, because a block is a synthetic user
-            // message under no tool_call/tool_result pairing constraint — it simply goes.
-            const removed = new Set(op.blocks.map((block) => block.blockId))
-            compressSummaries = compressSummaries.filter(
-                (summary) => !removed.has(summary.blockId),
-            )
+            // B-1 — the flat-cache removal is NOT performed here. It is coupled to the record
+            // and lands in `installBoundCommit`, so the two stores can never disagree: either
+            // the removal record is written AND the block leaves `compressSummaries`, or
+            // neither happens. Performing it here would apply unconditionally, including on a
+            // degraded batch that writes no record — leaving the block rendered by the journal
+            // but unaddressable through the flat cache (see `blockRemovals` on the candidate).
+            //
+            // NOTHING ELSE is touched when it does land: no stub, no tombstone, and no raw
+            // message, `manage.messageIds`, `manage.toolIds` or extract-distill overlay,
+            // because a block is a synthetic user message under no tool_call/tool_result
+            // pairing constraint — it simply goes.
+            blockRemovals.seqs.push(op.seq)
+            for (const block of op.blocks) blockRemovals.blockIds.push(block.blockId)
+            blockRemovals.totalDelta += op.plannedDelta
+            if (preAnchor) blockRemovals.preAnchorDelta += op.plannedDelta
+            else blockRemovals.postAnchorDelta += op.plannedDelta
+            blockRemovals.creditedTokens += Math.max(0, op.plannedDelta)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -704,6 +749,7 @@ function computeQueueApplication(
         compressSummaries,
         nextCompressBlockId: nextBlockId,
         removalBlockIdBySeq,
+        blockRemovals,
         extractDistillReplacements,
         manageToolIds,
         manageMessageIds,
@@ -768,6 +814,28 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
  * So the degrade writes one `legacy-compress` record per block it created, carrying that
  * block's consumed edges. Legacy grade is honest here — no commit proof, always surviving,
  * never exact-undoable, no omission set of its own — while the consumption it records is real.
+ *
+ * CP-033 B-1 — WHY A BLOCK PRUNE GETS NOTHING HERE, and a correction to the reasoning that
+ * originally accompanied that fact.
+ *
+ * A `legacy-compress` record cannot express a REMOVAL: it always survives and it creates a
+ * block. There is therefore no honest degraded analogue to write, and that half of the original
+ * reasoning stands. What did NOT stand was the conclusion drawn from it — that letting the flat
+ * cache change anyway was "the same direction as every undo here (skip the record, the block
+ * returns) and loses nothing". Both clauses were wrong:
+ *
+ *   · DIRECTION IS NOT THE PROPERTY AT ISSUE. An undo is an EXTERNAL rewind of the authoring
+ *     turn — `commitSurvives` goes false because the authoring message or part left raw — and
+ *     the agent's operation did take effect when it was authored. A degrade is NON-APPLICATION
+ *     AT THE MOMENT OF EXECUTION, with no external cause and no agent-visible signal. "Same
+ *     direction" answers a data-safety question; the question here is whether the agent's
+ *     authored operation happened at all.
+ *   · IT DID LOSE SOMETHING: ADDRESSABILITY. The block re-rendered from its creating record
+ *     while every surface that can address a block — promote, prune, `replace`, `(bN)` — reads
+ *     `compressSummaries`, which no longer held it. Visible and unreachable, and persisted.
+ *
+ * The repair is not a record but a WITHHOLDING: with no bound commit the block prune applies
+ * nothing at all (`installStagedQueue`), so the two stores agree by construction.
  */
 function buildDegradedRecords(
     state: SessionState,
@@ -813,6 +881,21 @@ function buildDegradedRecords(
 }
 
 function installBoundCommit(state: SessionState, bound: BoundCommit): void {
+    // CP-033 B-1 — the block's departure from the flat cache is COUPLED to its record, and this
+    // is the only site that performs it. Either both happen or neither does, so the two stores
+    // cannot disagree about whether a block exists. Driven off the RECORDS rather than off the
+    // staged operation, because the records are what replay will read: anything that reaches
+    // `compressJournal` here is exactly what stops rendering the block, so taking the same
+    // source for the cache makes divergence unrepresentable rather than merely unlikely.
+    if (bound.removalRecords.length > 0) {
+        const removed = new Set<number>()
+        for (const record of bound.removalRecords) {
+            for (const edge of record.consumedBlocks) removed.add(edge.blockId)
+        }
+        state.compressSummaries = state.compressSummaries.filter(
+            (summary) => !removed.has(summary.blockId),
+        )
+    }
     for (const { callID, revision } of bound.outputRevisions) {
         const existing = state.manage.revisions[callID]
         state.manage.revisions[callID] = existing ? [...existing, revision] : [revision]
@@ -1034,7 +1117,35 @@ export function installStagedQueue(
      */
     bound?: BoundCommit | null,
 ): ApplyStagedQueueResult {
-    const { ops, effectiveOps, candidate } = prepared
+    const { ops, effectiveOps, candidate: computed } = prepared
+
+    // CP-033 B-1 — with no bound commit there is no removal record, so a block prune must be a
+    // TRUE NO-OP rather than a silent non-effect. Every effect it contributed is withheld here:
+    // it does not mutate the flat cache (that is coupled to the record in `installBoundCommit`),
+    // it contributes no line item the agent could read as applied, and it is credited nothing.
+    //
+    // This is the disposition CP-037 already chose for an operation that cannot honestly apply
+    // — `deriveEffectiveOps` DROPS a compress with no surviving target rather than half-applying
+    // it — and the disposition Wave 1's discipline requires: an operation that cannot apply is
+    // refused or disclosed, never silently voided.
+    //
+    // RETENTION IS DELIBERATELY NOT ADDED. Under this fix the block stays addressable, so the
+    // agent can simply re-issue the prune; retention machinery would be scope the defect does
+    // not need.
+    const withheld = bound ? null : computed.blockRemovals
+    const candidate: QueueApplicationCandidate =
+        withheld === null || withheld.seqs.length === 0
+            ? computed
+            : {
+                  ...computed,
+                  totalDelta: computed.totalDelta - withheld.totalDelta,
+                  preAnchorDelta: computed.preAnchorDelta - withheld.preAnchorDelta,
+                  postAnchorDelta: computed.postAnchorDelta - withheld.postAnchorDelta,
+                  creditedTokens: computed.creditedTokens - withheld.creditedTokens,
+                  perOpSummaries: computed.perOpSummaries.filter(
+                      (summary) => !withheld.seqs.includes(summary.seq),
+                  ),
+              }
     // F-1 — the degrade path still has to close the graph, and its records must be resolved
     // BEFORE `installQueueApplication` runs: that call replaces `compressSummaries` with an
     // array `upsertCompressedSummary` has already stripped consumed predecessors from, so a
@@ -1076,7 +1187,12 @@ export function installStagedQueue(
         //
         // Inert on every pre-existing path: both production callers refuse an empty queue
         // before preparing, and without exclusion `effectiveOps` is `ops`.
-        opCount: effectiveOps.length,
+        // CP-033 B-1 — a withheld block prune is not applied, so it is not counted. This is
+        // load-bearing rather than cosmetic: `qualifiesForCapacityEvidence`, reset completion
+        // and `isResetApply` all gate on `opCount > 0`, so a degraded batch of nothing but block
+        // prunes must present ZERO here or it would record capacity evidence, complete a reset
+        // and arm a baseline for work it did not do.
+        opCount: effectiveOps.length - (withheld?.seqs.length ?? 0),
         totalDelta: candidate.totalDelta,
         preAnchorDelta: candidate.preAnchorDelta,
         postAnchorDelta: candidate.postAnchorDelta,
