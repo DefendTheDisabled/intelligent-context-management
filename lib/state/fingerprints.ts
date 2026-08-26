@@ -5,6 +5,7 @@ import type {
     CommitBoundary,
     CompressionOriginProof,
     BlockRemovalRecord,
+    ConsumedBlockEvidence,
     ExactCompressCommitRecord,
     ForkLineageHop,
     LegacyCompressRecord,
@@ -51,8 +52,25 @@ import type {
 // journals were process-local — so again no corpus was invalidated. That window has since
 // CLOSED: the journals persist from v4 onward, and v4 stores
 // `originBoundFingerprint` inside compression records, so changing this payload is no longer
-// free. A further hop now invalidates a real corpus and needs a migration, not just a tag.
-const BOUND_V3 = "icm-cp038-bound-v3"
+// free.
+// CP-033 §4.5 — v3 → v4 ADDS a payload key (`removals`), so the rule above applies and the tag
+// moves with it. What does NOT follow is the warning this note used to end with — "a further
+// hop now invalidates a real corpus and needs a migration, not just a tag" — which was written
+// prospectively and is OVER-BROAD as a general claim. Source-verified at this hop, with a
+// positive control:
+//   · `computeBoundFingerprint` has exactly ONE production call site (`bind.ts`).
+//   · Every read of a stored `originBoundFingerprint` is either a WRITE (bind) or a SHAPE check
+//     (`migration.ts` asserts `isNonEmptyString`). Nothing recomputes one, and nothing compares
+//     a stored value against a freshly computed one.
+//   · The control that makes that negative trustworthy: `computeRecordIntegrityFingerprint`
+//     DOES have the recompute shape — three call sites, over persisted inputs — so the same
+//     search distinguishes the two cases instead of being blind to both.
+// A stored bound fingerprint is therefore write-once PROVENANCE. A pre-v4 record keeps its
+// v3-derived string and a new record gets a v4-derived one; the two never meet, so no corpus is
+// invalidated and no migration is owed here. `PERSISTED_VERSION` is a different constant and is
+// UNCHANGED by this hop. The property to test at the NEXT hop is therefore not "is anything
+// persisted" but "is any stored value ever recomputed and compared".
+const BOUND_V4 = "icm-cp038-bound-v4"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
 const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
@@ -195,11 +213,40 @@ export function computeBoundFingerprint(input: {
     outputRevisions: ReadonlyArray<{ callID: string; revision: ToolRevision }>
     
     completeCompressionTopology: unknown
+    /**
+     * CP-033 §4.5 — the block removals this candidate commits.
+     *
+     * WHY THE DIGEST MUST COVER THEM AT ALL. This value proves a candidate's IDENTITY. A
+     * removal is part of the authored mutation, so omitting it would let two materially
+     * different candidates — one that prunes `b3`, one that does not — hash identically. That
+     * is an integrity defect, not a cosmetic gap.
+     *
+     * WHY IT IS NON-OPTIONAL. Omission becomes a compile error at every call site, which is the
+     * enforcement form Wave 2 established after a non-optional field caught what a prose
+     * enumeration had missed. An optional field would reintroduce exactly the class G-01 fixed,
+     * where four record fields sat silently outside the digest and a calibrated probe confirmed
+     * each could be mutated without changing the value.
+     *
+     * WHY IT IS ITS OWN COLLECTION rather than a widened `completeCompressionTopology`. That
+     * projection is FLAT — its honesty comes from mapping one record shape completely — so a
+     * removal passing through it would emit `undefined` for `anchorMessageId`,
+     * `selectedSourceMessageIds`, `storedSummary` and the rest, which is the silent-`undefined`
+     * projection G-01's by-subtraction typing exists to prevent. Note this is the opposite call
+     * from `CurrentRecordTopology` below, where a third arm by subtraction WAS correct: that
+     * type is defined by subtraction and this field by explicit projection. What would reverse
+     * it: a later CP giving `compressRecords` a genuinely polymorphic consumer, at which point a
+     * discriminated projection becomes the cheaper shape and the two digests should converge.
+     */
+    removals: ReadonlyArray<{
+        createdBlockId: number
+        authoredKey: AuthoredMutationKey
+        consumedBlocks: readonly ConsumedBlockEvidence[]
+    }>
     exactSummaryBytes: readonly string[]
     ordinaryEffects: unknown
     overflowEffects: unknown
 }): string {
-    return tagged(BOUND_V3, input)
+    return tagged(BOUND_V4, input)
 }
 
 /**

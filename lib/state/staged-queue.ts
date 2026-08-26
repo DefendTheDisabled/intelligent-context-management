@@ -1,6 +1,7 @@
 import type {
     ActiveRepresentationTable,
     AuthoredMutationKey,
+    BoundaryFreeBlockRemovalDraft,
     BoundaryFreeCommitDraft,
     BoundaryFreeCompressDraft,
     IntentDisposition,
@@ -12,6 +13,7 @@ import type {
     ProviderReadingIdentity,
     QueueCompileResult,
     SessionState,
+    StagedBlockPruneOperation,
     StagedCompressOperation,
     StagedManagementTool,
     StagedOperation,
@@ -74,6 +76,29 @@ export interface ApplyStagedQueueResult {
     preAnchorDelta: number
     postAnchorDelta: number
     perOpSummaries: AppliedStagedOperationSummary[]
+}
+
+/** Both forms the guard below has to answer for: a staged block prune before and after `seq`. */
+type StagedBlockPruneLike = StagedBlockPruneOperation | Omit<StagedBlockPruneOperation, "seq">
+
+/**
+ * CP-033 §4.5 — the single home for *"is this the block-domain prune?"*.
+ *
+ * ONE home, deliberately. `blockGrantKey`'s note records why every key class inside the
+ * promotion grant must be minted from one site; the same argument governs a discriminator. Two
+ * hand-written `"blocks" in op` tests are two things to keep in agreement, and the one that
+ * drifts fails SILENTLY — by taking the wrong branch, not by throwing. This mirrors
+ * `createsBlock`, which does exactly this job for the journal's record union.
+ *
+ * Typed over the draft union as well, because `primaryTargetsFor` runs before a `seq` exists.
+ * The predicate still subtracts correctly at `StagedOperation` sites: `StagedPruneOperation`
+ * carries no `blocks` and so is assignable to neither member, which leaves it — and only it —
+ * standing in the false branch.
+ */
+export function isBlockPrune(
+    op: StagedOperation | StagedOperationDraft,
+): op is StagedBlockPruneLike {
+    return op.tool === "prune" && "blocks" in op
 }
 
 /**
@@ -316,6 +341,19 @@ export interface QueueApplicationCandidate {
     compressSummaries: SessionState["compressSummaries"]
     /** CJ-2 high-water AFTER this batch's allocations. Only ever moves forward. */
     nextCompressBlockId: number
+    /**
+     * CP-033 §4.5 — seq → the block ID this batch allocated for that block-prune's REMOVAL
+     * record.
+     *
+     * Its own channel, NOT `perOpSummaries[].blockId`. That field is the agent-visible *"this
+     * operation created block bN"* — `formatGroupedExecutionLines` renders it as `(block b7)` —
+     * and a removal creates nothing, so putting an allocated ID there would tell the agent a
+     * block exists that it can neither see nor address. Bind reads the allocation back from
+     * here for the same reason it reads compress allocations back from `perOpSummaries`: real
+     * IDs are allocated exactly once, by the CJ-2 preflight, and two allocators over one
+     * counter is the drift §2.15's "established inversion" is made of.
+     */
+    removalBlockIdBySeq: Map<number, number>
     extractDistillReplacements: Array<[string, string]>
     manageToolIds: string[]
     manageMessageIds: string[]
@@ -479,6 +517,7 @@ function computeQueueApplication(
     const manageToolIds: string[] = []
     const manageMessageIds: string[] = []
     const origins: Array<[string, ManageOrigin]> = []
+    const removalBlockIdBySeq = new Map<number, number>()
     let compressSummaries = [...state.compressSummaries]
 
     // CJ-2 whole-batch preflight. The high-water is a validated integer in
@@ -486,7 +525,15 @@ function computeQueueApplication(
     // here — before any allocation — so no queue, counter, or ID is consumed. Partial
     // allocation followed by a mid-batch failure is exactly what the transactional model
     // exists to prevent.
-    const compressCount = ops.reduce((n, op) => n + (op.tool === "compress" ? 1 : 0), 0)
+    // CP-033 §4.5 — a block prune ALLOCATES too, so it counts here. The removal record takes a
+    // real `createdBlockId` from this same monotonic high-water (see `BlockRemovalRecord`), and
+    // a preflight that counted only compressions would let a batch pass the ceiling check and
+    // then exceed MAX_SAFE_INTEGER mid-allocation — the exact partial-allocation failure this
+    // whole-batch guard exists to prevent.
+    const allocatingCount = ops.reduce(
+        (n, op) => n + (op.tool === "compress" || isBlockPrune(op) ? 1 : 0),
+        0,
+    )
     const highWater = state.nextCompressBlockId
     if (!Number.isSafeInteger(highWater) || highWater < 1) {
         throw new Error(
@@ -506,9 +553,9 @@ function computeQueueApplication(
     // representable and rounds DOWN to `MAX + 1`, so `- 1` returns `MAX` and the guard reads
     // `MAX > MAX` — false. The overflow check was defeated by the overflow it exists to
     // catch. Subtraction keeps both operands inside the safe range.
-    if (compressCount > 0 && compressCount - 1 > Number.MAX_SAFE_INTEGER - nextBlockId) {
+    if (allocatingCount > 0 && allocatingCount - 1 > Number.MAX_SAFE_INTEGER - nextBlockId) {
         throw new Error(
-            `Allocating ${compressCount} compression block ID(s) from ${nextBlockId} would ` +
+            `Allocating ${allocatingCount} compression block ID(s) from ${nextBlockId} would ` +
                 `exceed Number.MAX_SAFE_INTEGER; the whole batch is rejected (CJ-2).`,
         )
     }
@@ -532,7 +579,38 @@ function computeQueueApplication(
             postAnchorDelta += op.plannedDelta
         }
 
-        if (op.tool === "prune") {
+        if (isBlockPrune(op)) {
+            // CP-033 §4.5 — the removal, in the flat cache and in the counter.
+            //
+            // The ID is taken BEFORE the filter below, from the pre-removal array. Both terms
+            // of the `max` are then at least as high as they would be afterwards, which is the
+            // safe direction: the high-water may only ever move forward, and a removal that
+            // lowered `maxActiveBlockId` must not thereby lower the floor for its own
+            // allocation.
+            const blockId = Math.max(nextBlockId, maxActiveBlockId(compressSummaries) + 1)
+            nextBlockId = blockId + 1
+            removalBlockIdBySeq.set(op.seq, blockId)
+
+            // The flat cache only. `compressSummaries` is a process-local cache and the JOURNAL
+            // is render authority (CJ-1), so what actually retires the block is the removal
+            // record bind writes from this batch's draft — this keeps the cache in step, as
+            // `upsertCompressedSummary` does for a consumed predecessor. NOTHING ELSE is
+            // touched: no stub, no tombstone, and no raw message, `manage.messageIds`,
+            // `manage.toolIds` or extract-distill overlay, because a block is a synthetic user
+            // message under no tool_call/tool_result pairing constraint — it simply goes.
+            const removed = new Set(op.blocks.map((block) => block.blockId))
+            compressSummaries = compressSummaries.filter(
+                (summary) => !removed.has(summary.blockId),
+            )
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: op.blocks.length,
+                beforeTokens: Math.max(0, op.plannedDelta),
+                afterTokens: 0,
+            })
+        } else if (op.tool === "prune") {
             for (const callID of op.callIDs) {
                 manageToolIds.push(callID)
                 recordOrigin(callID, op.origins.get(callID))
@@ -625,6 +703,7 @@ function computeQueueApplication(
         postAnchorDelta,
         compressSummaries,
         nextCompressBlockId: nextBlockId,
+        removalBlockIdBySeq,
         extractDistillReplacements,
         manageToolIds,
         manageMessageIds,
@@ -738,11 +817,21 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
         const existing = state.manage.revisions[callID]
         state.manage.revisions[callID] = existing ? [...existing, revision] : [revision]
     }
-    if (bound.materializedLegacyRecords.length > 0 || bound.compressRecords.length > 0) {
+    if (
+        bound.materializedLegacyRecords.length > 0 ||
+        bound.compressRecords.length > 0 ||
+        // CP-033 §4.5 — a batch of nothing but block prunes still has history to write. Omitting
+        // this disjunct would leave `compressJournal` untouched while `installQueueApplication`
+        // had already dropped the block from the flat cache, and since the journal is render
+        // authority the block would simply come back on the next replay: the removal silently
+        // undone, with the agent told it applied.
+        bound.removalRecords.length > 0
+    ) {
         state.compressJournal = [
             ...state.compressJournal,
             ...bound.materializedLegacyRecords,
             ...bound.compressRecords,
+            ...bound.removalRecords,
         ]
     }
 }
@@ -1073,6 +1162,7 @@ export function compileQueue(
         const intents: IntentDisposition[] = []
         const outputRevisionDrafts: BoundaryFreeCommitDraft["outputRevisionDrafts"] = []
         const compressBlockDrafts: BoundaryFreeCompressDraft[] = []
+        const blockRemovalDrafts: BoundaryFreeBlockRemovalDraft[] = []
         const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
         const overflowPerIntent: OverflowCurrencyEffects["perIntent"] = {}
 
@@ -1131,6 +1221,20 @@ export function compileQueue(
 
             if (op.tool === "compress") {
                 compressBlockDrafts.push(compressDraftFor(op, authoredKey, parentOf))
+            } else if (isBlockPrune(op)) {
+                // CP-033 §4.5 — a block prune drafts a REMOVAL, never an output revision.
+                //
+                // This branch is the reason the staged shape discriminates by payload presence.
+                // Without it a block prune fell into the `else` below, whose loop runs over
+                // `targetsOf(op)` — empty for a block, since a block carries no callID — so the
+                // operation produced NO draft at all: bind wrote no record, replay never
+                // retired the block, and the agent was told the prune was queued. A green suite
+                // and a silently dropped destructive operation. `targetsOf` returning `[]` is
+                // correct; falling through on it was not.
+                blockRemovalDrafts.push({
+                    authoredKey,
+                    blockIds: op.blocks.map((block) => block.blockId),
+                })
             } else {
                 // §6.1 (corrected at f542a92): every output draft is TARGET-BEARING and
                 // carries its authored key. Both are load-bearing and neither is recoverable
@@ -1147,9 +1251,14 @@ export function compileQueue(
                 }
             }
 
+            // CP-033 §4.5 — a block prune's targets are blocks, which `targetsOf` (the callID
+            // domain) correctly reports as none. Counting them here rather than falling back to
+            // the `|| 1` default keeps a `prune b1 b2` from previewing as "1 targets" — and the
+            // fallback's own singular/plural disagreement is why it must not be reached.
+            const targetCount = isBlockPrune(op) ? op.blocks.length : targets.length
             displaySummaries.push(
-                `#${op.seq} ${op.tool} → ${disposition} (${targets.length || 1} target${
-                    targets.length === 1 ? "" : "s"
+                `#${op.seq} ${op.tool} → ${disposition} (${targetCount || 1} target${
+                    targetCount === 1 ? "" : "s"
                 }, ${op.plannedDelta >= 0 ? "-" : "+"}${Math.abs(op.plannedDelta)} tokens)`,
             )
         }
@@ -1187,6 +1296,7 @@ export function compileQueue(
             commitDraft: {
                 outputRevisionDrafts,
                 compressBlockDrafts,
+                blockRemovalDrafts,
                 statsDrafts: {
                     managedOutputTargetEvents,
                     tokenCredit: nonnegativeManagedCredit,
@@ -1210,6 +1320,12 @@ export function compileQueue(
 }
 
 function targetsOf(op: StagedOperation): string[] {
+    // CP-033 §4.5 — the CALLID domain, and a block has none. `[]` is the right answer at all
+    // three consumers: no output revision is drafted for a block (it has no `ToolRevision` to
+    // draft), it can be subsumed by no compress (subsumption is keyed on `manageableToolIds`),
+    // and the plan preview counts blocks separately. A `bN` returned here would be a callID-
+    // shaped lie that `intentDispositions` would then look up in a map of call IDs.
+    if (isBlockPrune(op)) return []
     if (op.tool === "prune") return op.callIDs
     if (op.tool === "extract-distill") return [op.callID]
     return op.manageableToolIds
@@ -1334,6 +1450,24 @@ function maxActiveBlockId(summaries: readonly SessionState["compressSummaries"][
 }
 
 function normalizeDraft(draft: StagedOperationDraft): StagedOperationDraft {
+    // CP-033 §4.5 — same rule, block domain: deduplicate by ID and refuse an empty operation.
+    // Deduplicating on `blockId` rather than on the whole entry is deliberate — two entries for
+    // one block cannot legitimately differ, since a block's anchor is fixed at creation, so
+    // structural dedup would silently keep a contradictory pair and emit two consumed edges for
+    // one block, which CJ-4.4 rejects as a graph defect far from here.
+    if (isBlockPrune(draft)) {
+        const seen = new Set<number>()
+        const blocks = []
+        for (const block of draft.blocks) {
+            if (seen.has(block.blockId)) continue
+            seen.add(block.blockId)
+            blocks.push(block)
+        }
+        if (blocks.length === 0) {
+            throw new Error("Cannot stage a prune operation with no blocks")
+        }
+        return { ...draft, blocks }
+    }
     if (draft.tool !== "prune") {
         return draft
     }
@@ -1349,6 +1483,16 @@ function nextSeq(state: SessionState): number {
 }
 
 function primaryTargetsFor(op: StagedOperation | StagedOperationDraft): string[] {
+    // CP-033 §4.5 — `stagedPrimaryTargets` is a set of CALL IDs, read by
+    // `formatCompressCompositionNotes` against call IDs, so a block contributes none. Last-
+    // write-wins supersession is therefore unavailable to blocks BY DESIGN, and the gap is
+    // closed at the other end: re-targeting a block already named by a staged operation is
+    // REJECTED at stage time (§4.2's rejection list) rather than silently superseding. That is
+    // the safer half of the trade — supersession on a destructive block operation would let a
+    // second call quietly redefine what the first one removes.
+    if (isBlockPrune(op)) {
+        return []
+    }
     if (op.tool === "prune") {
         return op.callIDs
     }
@@ -1363,7 +1507,9 @@ function removeSupersededTarget(state: SessionState, callID: string): Superseded
     const remaining: StagedOperation[] = []
 
     for (const op of state.stagedOps) {
-        if (op.tool === "prune" && op.callIDs.includes(callID)) {
+        // CP-033 §4.5 — `!isBlockPrune` first, because supersession is keyed on a call ID and a
+        // block prune holds none (see `primaryTargetsFor`). It falls through to `remaining`.
+        if (!isBlockPrune(op) && op.tool === "prune" && op.callIDs.includes(callID)) {
             const nextCallIDs = op.callIDs.filter((id) => id !== callID)
             const removedOperation = nextCallIDs.length === 0
             superseded.push({ callID, tool: op.tool, seq: op.seq, removedOperation })
@@ -1407,6 +1553,16 @@ function isPreAnchorOperation(
 }
 
 function targetMessageIndexes(op: StagedOperation, messages: WithParts[]): number[] {
+    // CP-033 §4.5 — a block is positioned by its ANCHOR, which is why the staged operation
+    // carries one per block. With bare IDs this would find nothing and `isPreAnchorOperation`
+    // would report post-anchor for every block prune: conservative, but systematically wrong,
+    // since a block stands where old history was and is nearly always pre-anchor.
+    if (isBlockPrune(op)) {
+        return messageIndexes(
+            op.blocks.map((block) => block.anchorMessageId),
+            messages,
+        )
+    }
     if (op.tool === "prune") {
         return toolMessageIndexes(op.callIDs, messages)
     }

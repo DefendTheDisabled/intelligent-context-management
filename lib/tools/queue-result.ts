@@ -1,7 +1,7 @@
 import type { PluginConfig } from "../config"
 import type { SessionState, StagedOperation, ToolParameterEntry } from "../state"
 import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
-import { stagedTotals } from "../state/staged-queue"
+import { isBlockPrune, stagedTotals } from "../state/staged-queue"
 import { formatTokenCount } from "../messages/inject"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
@@ -181,7 +181,10 @@ function stagedPrimaryToolFor(
     callID: string,
 ): PrimaryQueueTool | null {
     for (const op of state.stagedOps) {
-        if (op.tool === "prune" && op.callIDs.includes(callID)) {
+        // CP-033 §4.5 — this answers "which primary tool has queued THIS call ID", and a block
+        // prune queues none. `!isBlockPrune` first, so the block variant is skipped rather than
+        // asked for a `callIDs` it does not carry.
+        if (!isBlockPrune(op) && op.tool === "prune" && op.callIDs.includes(callID)) {
             return "prune"
         }
         if (op.tool === "extract-distill" && op.callID === callID) {

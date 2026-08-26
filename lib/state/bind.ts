@@ -9,6 +9,7 @@ import type {
     ConsumedBlockEvidence,
     ExactCompressCommitRecord,
     BlockCreatingRecord,
+    BlockRemovalRecord,
     LegacyCompressRecord,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
@@ -24,7 +25,7 @@ import type {
     WithParts,
 } from "./types"
 import type { PreparedQueueApplication, QueueCurrencyIdentity } from "./staged-queue"
-import { authoredKeyId, compareAuthoredKeys, compileQueue } from "./staged-queue"
+import { authoredKeyId, compareAuthoredKeys, compileQueue, isBlockPrune } from "./staged-queue"
 import { restComposedPlan, storeComposedPlan } from "./composed-plan"
 import {
     buildRawMessageIndex,
@@ -302,6 +303,10 @@ export function buildCompileAddressView(
 export function stagedTargetCallIds(ops: readonly StagedOperation[]): string[] {
     const ids = new Set<string>()
     for (const op of ops) {
+        // CP-033 §4.5 — a block prune touches no call ID, so it contributes nothing to the
+        // address view. Skipped explicitly rather than by an empty iteration, so the reason is
+        // visible where the next reader will ask it.
+        if (isBlockPrune(op)) continue
         if (op.tool === "prune") for (const callID of op.callIDs) ids.add(callID)
         else if (op.tool === "extract-distill") ids.add(op.callID)
         else {
@@ -452,9 +457,16 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     const outputDrafts = [...plan.commitDraft.outputRevisionDrafts].sort((a, b) =>
         compareAuthoredKeys(a.authoredKey, b.authoredKey),
     )
+    // CP-033 §4.5 — removals sort into the SAME authored order and join `orderedIntentKeys`
+    // below. Not cosmetic: that projection is a bound-fingerprint input, so a removal left out
+    // of it would let two candidates differing only in an authored removal digest identically —
+    // and §6.1 step 6 sorts "drafts", which now means three kinds rather than two.
+    const removalDrafts = [...plan.commitDraft.blockRemovalDrafts].sort((a, b) =>
+        compareAuthoredKeys(a.authoredKey, b.authoredKey),
+    )
     const orderedIntentKeys: AuthoredMutationKey[] = []
     const seenKeys = new Set<string>()
-    for (const draft of [...compressDrafts, ...outputDrafts].sort((a, b) =>
+    for (const draft of [...compressDrafts, ...outputDrafts, ...removalDrafts].sort((a, b) =>
         compareAuthoredKeys(a.authoredKey, b.authoredKey),
     )) {
         const id = authoredKeyId(draft.authoredKey)
@@ -643,6 +655,61 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         })
     }
 
+    // --- (11) block-removal records, in authored order --------------------
+    // CP-033 §4.5. One record per authored `prune bN` call, carrying one consumed edge per
+    // block it removed — never one record per block. Undo is per record, so a `prune b1 b2`
+    // skipped at replay must restore BOTH: that was one act, and splitting it would let a
+    // partial undo produce a state the agent never authored. This mirrors compress, where one
+    // operation yields one record that may consume several blocks.
+    const removalRecords: BlockRemovalRecord[] = []
+    for (const draft of removalDrafts) {
+        const seq = seqByKey.get(authoredKeyId(draft.authoredKey))
+        if (seq === undefined) {
+            throw new UnboundDraftError(
+                `A block-removal draft's authored key matches no staged operation; bind cannot ` +
+                    `attach its allocated block ID (§6.1 step 7).`,
+            )
+        }
+        // Read back, never re-allocated — the same rule the compress branch above obeys, and
+        // for the same reason: two allocators over one counter is the drift §2.15 names.
+        const createdBlockId = prepared.candidate.removalBlockIdBySeq.get(seq)
+        if (createdBlockId === undefined) {
+            throw new UnboundDraftError(
+                `Staged block prune (seq ${seq}) has no allocated block ID; bind refuses to ` +
+                    `commit a record it cannot address or order (CJ-2).`,
+            )
+        }
+
+        const consumedBlocks: ConsumedBlockEvidence[] = []
+        for (const blockId of draft.blockIds) {
+            const producer = recordByBlockId.get(blockId)
+            if (!producer) {
+                throw new UnboundDraftError(
+                    `Staged block prune (seq ${seq}) removes block b${blockId}, which has no ` +
+                        `journal record; the commit graph would be unclosable (CJ-4.4).`,
+                )
+            }
+            consumedBlocks.push({
+                blockId,
+                producerKind: producer.kind,
+                anchorMessageId: producer.anchorMessageId,
+                storedSummaryFingerprint: computeStoredSummaryFingerprint(producer.storedSummary),
+            })
+        }
+
+        removalRecords.push({
+            kind: "block-removal",
+            authoredKey: draft.authoredKey,
+            createdBlockId,
+            consumedBlocks,
+            commit: commitBoundary,
+            // Filled after the bound fingerprint exists, exactly as above.
+            originProof: { kind: "bound-candidate", originBoundFingerprint: "" },
+            forkLineage: [],
+            recordIntegrityFingerprint: "",
+        })
+    }
+
     // --- (9) output revisions, in authored order --------------------------
     const outputRevisions: Array<{ callID: string; revision: ToolRevision }> = [
         ...outputDrafts.map((draft) => ({
@@ -764,7 +831,12 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // the renderer's own predicate: the candidate has to be renderable at the next
     // transform, and deciding "active" any other way here would answer a different question
     // than the one that will actually fail.
-    const candidateJournal: CompressJournal = [...baseJournal, ...compressRecords]
+    // CP-033 §4.5 — removals join the candidate graph so the SAME validator sees them. Array
+    // order is immaterial (replay and validation both sort by `createdBlockId`); what matters
+    // is that a removal's forward edge — `edge.blockId < record.createdBlockId` — is satisfied
+    // by monotonic allocation, and that a removal consuming a block another record in this same
+    // batch also consumes fails CJ-4.4 here rather than at the next load.
+    const candidateJournal: CompressJournal = [...baseJournal, ...compressRecords, ...removalRecords]
     validateCompressionGraph(candidateJournal, {
         nextCompressBlockId: prepared.candidate.nextCompressBlockId,
         // The subtrahend this bind actually used, with the commit it belongs to — the only
@@ -782,7 +854,12 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         rawIdentity: computeOrderedPartIdsFingerprint(raw.orderedMessageIds),
         commitBoundary,
         orderedIntentKeys,
-        allocatedIds: compressRecords.map((record) => record.createdBlockId),
+        // CP-033 §4.5 — removal IDs belong here too. They ARE allocated: a removal takes a real
+        // ID from the same monotonic counter, and a field named `allocatedIds` that omits
+        // allocated IDs is the quiet kind of false this file's notes keep having to correct.
+        // (The value is also carried inside `removals` below; a hash covering a datum twice is
+        // harmless, whereas a name that misdescribes its contents is not.)
+        allocatedIds: [...compressRecords, ...removalRecords].map((record) => record.createdBlockId),
         outputRevisions,
         // The topology projection, deliberately NOT the record objects: a record carries the
         // origin proof and integrity fingerprint that are DERIVED from this digest, so
@@ -799,12 +876,24 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             consumedBlocks: record.consumedBlocks,
             preserveEvidence: record.preserveEvidence,
         })),
+        // CP-033 §4.5 — removals as their OWN projection, for the reason `removalRecords` on
+        // `BoundCommitCandidate` records: folding them into the flat topology above would emit
+        // `undefined` for every exact-record field a removal does not carry.
+        removals: removalRecords.map((record) => ({
+            createdBlockId: record.createdBlockId,
+            authoredKey: record.authoredKey,
+            consumedBlocks: record.consumedBlocks,
+        })),
         exactSummaryBytes: compressRecords.map((record) => record.storedSummary),
         ordinaryEffects,
         overflowEffects,
     })
 
-    for (const record of compressRecords) {
+    // CP-033 §4.5 — removals seal here too. A record reaching `state.compressJournal` with the
+    // empty fingerprints its producer emits is the F-22 defect; the rest-destructuring below
+    // needs no change for the new kind, because `CurrentRecordTopology`'s third arm is defined
+    // by the same subtraction and `kind` keeps the three spaces from aliasing.
+    for (const record of [...compressRecords, ...removalRecords]) {
         record.originProof = { kind: "bound-candidate", originBoundFingerprint: boundFingerprint }
         // G-01 — the projection is taken by SUBTRACTION, never re-enumerated by hand. The
         // hand-written version omitted `authoredKey`, `marginallyNewlyOmittedMessageIds`,
@@ -835,6 +924,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         commitBoundary,
         outputRevisions,
         compressRecords,
+        removalRecords,
         ordinaryEffects,
         overflowEffects,
         boundFingerprint,
@@ -961,7 +1051,12 @@ function isAtOrBeforeReading(
         const index = raw.orderedMessageIds.indexOf(messageId)
         if (index >= 0) ordinals.push(index)
     }
-    if (op.tool === "prune") {
+    if (isBlockPrune(op)) {
+        // CP-033 §4.5 — the block's anchor is its position, exactly as in
+        // `targetMessageIndexes`. Both splits must place a block prune the same way, or one
+        // batch would be charged pre-reading in one currency and post-reading in the other.
+        for (const block of op.blocks) pushMessage(block.anchorMessageId)
+    } else if (op.tool === "prune") {
         for (const callID of op.callIDs) pushMessage(raw.toolsByCallId.get(callID)?.parentMessageId)
     } else if (op.tool === "extract-distill") {
         pushMessage(raw.toolsByCallId.get(op.callID)?.parentMessageId)

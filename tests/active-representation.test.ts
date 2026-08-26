@@ -223,6 +223,10 @@ describe("fingerprints", () => {
             { callID: "c1", revision: { representation: { kind: "prune" as const }, commit: survivingCommit } },
         ],
         completeCompressionTopology: { omitted: ["m2"] },
+        // CP-033 §4.5 — required, so every call site must say what it commits. Empty here
+        // because these cases pin the OTHER inputs; that removals actually discriminate is
+        // proven separately, with its own positive control, in compressed-block-management.
+        removals: [],
         exactSummaryBytes: ["[Compressed conversation b1]"],
         ordinaryEffects: { d: 1 },
         overflowEffects: { d: 2 },
@@ -240,6 +244,11 @@ describe("fingerprints", () => {
         a.allocatedIds = boundInput.allocatedIds
         a.outputRevisions = boundInput.outputRevisions
         a.completeCompressionTopology = boundInput.completeCompressionTopology
+        // CP-033 §4.5 — carried in both builders so this case still covers the WHOLE input
+        // shape. These objects are `as any` at the call, so the compiler cannot enforce it: a
+        // fixture that silently stopped mirroring the type would keep passing while testing
+        // less than its own name claims.
+        a.removals = boundInput.removals
         a.exactSummaryBytes = boundInput.exactSummaryBytes
         a.ordinaryEffects = boundInput.ordinaryEffects
         a.overflowEffects = boundInput.overflowEffects
@@ -248,6 +257,7 @@ describe("fingerprints", () => {
         b.overflowEffects = boundInput.overflowEffects
         b.ordinaryEffects = boundInput.ordinaryEffects
         b.exactSummaryBytes = boundInput.exactSummaryBytes
+        b.removals = boundInput.removals
         b.completeCompressionTopology = boundInput.completeCompressionTopology
         b.outputRevisions = boundInput.outputRevisions
         b.allocatedIds = boundInput.allocatedIds
@@ -322,7 +332,16 @@ describe("fingerprints", () => {
         // v2 → v3: the composedPlan sub-wave ADDED a payload key (`planGeneration`, true plan
         // identity per G-03). Same rule, stronger case — an added key moves the bytes at least
         // as surely as a rename. Still nothing persisted under either prior tag.
-        it("bound-v3", () => {
+        // v3 → v4: CP-033 §4.5 ADDS a payload key (`removals`). Same rule again, and this is
+        // the first hop taken while a real corpus exists — so it is also the hop that had to
+        // establish what "invalidates a corpus" actually requires. It requires that some stored
+        // value be RECOMPUTED and COMPARED, and a bound fingerprint never is: it has one
+        // production call site, and the only read of a stored one is `migration.ts` asserting it
+        // is a non-empty string. A pre-v4 record keeps its v3-derived string and a new record
+        // gets a v4-derived one; they never meet. Hence a tag move and no migration, with
+        // `PERSISTED_VERSION` untouched at 5. Full reasoning and its positive control sit at the
+        // constant in `fingerprints.ts`.
+        it("bound-v4", () => {
             assert.equal(
                 computeBoundFingerprint({
                     managementActivityGeneration: 1,
@@ -335,11 +354,12 @@ describe("fingerprints", () => {
                         { callID: "cA", revision: { representation: { kind: "prune" }, commit } },
                     ],
                     completeCompressionTopology: { omitted: ["m2"] },
+                    removals: [],
                     exactSummaryBytes: ["[Compressed conversation b1]"],
                     ordinaryEffects: { d: 1 },
                     overflowEffects: { d: 2 },
                 }),
-                "b34b25d27b0a15aeea433c1be25452fff9b9d6ff19c7d81bc047df29a8eae4a8",
+                "8887b2ef4b6f15a8ac3a84c5c2d794fc7a50a1de05b1470fd3abcf71a331e262",
             )
         })
 

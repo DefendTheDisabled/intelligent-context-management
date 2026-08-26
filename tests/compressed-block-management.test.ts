@@ -32,7 +32,11 @@ import {
     validateCompressionGraph,
     CompressionGraphError,
 } from "../lib/state/compress-journal.js"
-import { computeRecordIntegrityFingerprint, computeStoredSummaryFingerprint } from "../lib/state/fingerprints.js"
+import {
+    computeBoundFingerprint,
+    computeRecordIntegrityFingerprint,
+    computeStoredSummaryFingerprint,
+} from "../lib/state/fingerprints.js"
 import type { CurrentRecordTopology } from "../lib/state/fingerprints.js"
 import { validatePersistedV4 } from "../lib/state/migration.js"
 
@@ -645,6 +649,66 @@ describe("CP-033 §4.5 — the load validator (the cascade site the compiler can
         assert.throws(
             () => validatePersistedV4(persisted([broken]), 5, "ses", "f.json"),
             /anchorMessageId/,
+        )
+    })
+})
+
+describe("CP-033 §4.5 — the bound fingerprint covers block removals", () => {
+    const b3 = exactRecord(3, "m_c", "call_c")
+    const b4 = exactRecord(4, "m_d", "call_d")
+
+    /** A bound-candidate digest input that varies ONLY in what it removes. */
+    const boundInputRemoving = (removals: any[]): any => ({
+        managementActivityGeneration: 1,
+        planGeneration: 2,
+        rawIdentity: "raw-1",
+        commitBoundary: { kind: "legacy-unanchored" },
+        orderedIntentKeys: [],
+        // Held CONSTANT across every case here, the empty one included. In production a removal
+        // does allocate an ID, so `allocatedIds` would differ too — pinning it is what isolates
+        // `removals` as the sole varying input, and so what makes this a test of that field
+        // rather than an accidental test of the allocation list.
+        allocatedIds: [7],
+        outputRevisions: [],
+        completeCompressionTopology: [],
+        removals,
+        exactSummaryBytes: [],
+        ordinaryEffects: { d: 1 },
+        overflowEffects: { d: 2 },
+    })
+
+    const removalOf = (producer: any): any => ({
+        createdBlockId: 7,
+        authoredKey: authoredKey(7),
+        consumedBlocks: [edgeTo(producer)],
+    })
+
+    it("a candidate that removes a block does not digest as one that removes nothing", () => {
+        // The decision's own stated rationale: a bound fingerprint proves candidate IDENTITY,
+        // and a removal is part of the authored mutation, so leaving removals out of the digest
+        // would let these two materially different candidates collide.
+        assert.notEqual(
+            computeBoundFingerprint(boundInputRemoving([removalOf(b3)])),
+            computeBoundFingerprint(boundInputRemoving([])),
+        )
+    })
+
+    it("removing b3 does not digest as removing b4 — the TARGET is covered, not just the count", () => {
+        // The case `allocatedIds` alone CANNOT catch: both candidates allocate exactly one
+        // removal ID, so an identity covering only allocations would call these equal. This is
+        // precisely why `removals` carries the consumed EDGES rather than a count.
+        assert.notEqual(
+            computeBoundFingerprint(boundInputRemoving([removalOf(b3)])),
+            computeBoundFingerprint(boundInputRemoving([removalOf(b4)])),
+        )
+    })
+
+    it("POSITIVE CONTROL: identical removals digest identically", () => {
+        // Without this, both inequalities above would pass just as well against a digest that
+        // was simply unstable — which would prove nothing about coverage.
+        assert.equal(
+            computeBoundFingerprint(boundInputRemoving([removalOf(b3)])),
+            computeBoundFingerprint(boundInputRemoving([removalOf(b3)])),
         )
     })
 })

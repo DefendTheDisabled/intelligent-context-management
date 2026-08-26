@@ -123,6 +123,50 @@ export interface StagedPruneOperation extends StagedOperationBase {
     callIDs: string[]
 }
 
+/** A block a `prune bN` removes, with the raw message that positions it. */
+export interface PrunedBlockTarget {
+    blockId: number
+    /** The block's own `anchorMessageId` — its position in raw order. See below for why. */
+    anchorMessageId: string
+}
+
+/**
+ * CP-033 §4.5 — `prune bN`: the BLOCK-domain prune, under the same `tool: "prune"`.
+ *
+ * WHY IT SHARES `tool` WITH ITS SIBLING rather than taking a token of its own. `tool` is
+ * agent-facing wherever it is read: `icm-cmd queue-clear prune` filters on it,
+ * `formatGroupedExecutionLines` groups on it, and the plan's `displaySummaries` interpolate it
+ * verbatim. A fourth token would have to be mapped back to "prune" at every one of those, which
+ * mints an agent-facing noun this CP never approved and creates a set of sites one of which
+ * would eventually be missed — leaving `icm-cmd queue-clear prune` silently not clearing a
+ * queued prune. The agent staged a prune; every surface must say prune.
+ *
+ * WHY THE DISCRIMINANT IS THE PAYLOAD'S PRESENCE rather than a literal tag on both variants.
+ * A shared tag is the tidier shape and costs 62 existing construction sites, none of them this
+ * CP's subject — the Wave-2 signal exactly. Presence discriminates just as totally: neither
+ * variant is assignable to the other, so `op.tool === "prune"` narrows to the pair and every
+ * unqualified `op.callIDs` becomes a COMPILE ERROR. That is the enumeration, and it is what
+ * this shape is for — one of the 12 sites it surfaced (`compileQueue`'s output-revision branch)
+ * would otherwise have drafted nothing at all for a block prune and dropped the removal on the
+ * floor, with a green suite and an agent told the operation was queued. `isBlockPrune` is the
+ * single home for the test.
+ *
+ * WHY IT CARRIES ANCHORS and not bare IDs. Two accounting splits place an operation in the
+ * conversation by its targets' raw message indexes — `isPreAnchorOperation` (the ordinary
+ * pre/post-anchor split) and `isAtOrBeforeReading` (the overflow pre/post-reading split). A
+ * block is not a raw message, so with IDs alone both would find nothing and fall to their
+ * `false` branch: post-anchor and post-reading. That direction is CONSERVATIVE and would be
+ * defensible, but it is also systematically WRONG — a block sits where old history was and is
+ * therefore nearly always pre-anchor. The anchor is the block's position, it is in hand at
+ * stage time, and a block is immutable once created and its ID never reused, so this copy
+ * cannot drift from `compressSummaries`.
+ */
+export interface StagedBlockPruneOperation extends StagedOperationBase {
+    tool: "prune"
+    /** One entry per block removed. Non-empty and deduplicated by `normalizeDraft`. */
+    blocks: PrunedBlockTarget[]
+}
+
 export interface StagedExtractDistillOperation extends StagedOperationBase {
     tool: "extract-distill"
     callID: string
@@ -172,11 +216,13 @@ export interface StagedCompressOperation extends StagedOperationBase {
 
 export type StagedOperation =
     | StagedPruneOperation
+    | StagedBlockPruneOperation
     | StagedExtractDistillOperation
     | StagedCompressOperation
 
 export type StagedOperationDraft =
     | Omit<StagedPruneOperation, "seq">
+    | Omit<StagedBlockPruneOperation, "seq">
     | Omit<StagedExtractDistillOperation, "seq">
     | Omit<StagedCompressOperation, "seq">
 
@@ -1463,6 +1509,20 @@ export interface BoundaryFreeCompressDraft {
     preserveEvidence: PreserveEvidence[]
 }
 
+/**
+ * CP-033 §4.5 — one authored `prune bN` call. No commit boundary and no allocated ID, exactly
+ * as its compress sibling above: both arrive only at bind.
+ *
+ * ONE DRAFT PER CALL, carrying every block that call removed — never one draft per block. The
+ * authored unit is the operation the agent staged and undo is per record, so a `prune b1 b2`
+ * skipped at replay must restore both; splitting it would let a partial undo produce a state
+ * the agent never authored.
+ */
+export interface BoundaryFreeBlockRemovalDraft {
+    authoredKey: AuthoredMutationKey
+    blockIds: number[]
+}
+
 export interface BoundaryFreeCommitDraft {
     /**
      * Each draft carries BOTH its target `callID` and its `authoredKey`. Both are
@@ -1479,6 +1539,9 @@ export interface BoundaryFreeCommitDraft {
         source: "prune" | "extract-distill" | "compress-induced"
     }>
     compressBlockDrafts: BoundaryFreeCompressDraft[]
+    /** CP-033 §4.5. Required, not optional: a plan that cannot say "no removals" is a plan a
+     *  consumer can read as "removals unknown", and bind must be able to tell those apart. */
+    blockRemovalDrafts: BoundaryFreeBlockRemovalDraft[]
     derivedMarkDrafts?: { toolIds: string[]; messageIds: string[] }
     statsDrafts: { managedOutputTargetEvents: number; tokenCredit: number }
 }
@@ -1563,6 +1626,21 @@ export interface BoundCommitCandidate {
     /** Target-bearing: a bare `ToolRevision[]` cannot say which output it changed. */
     outputRevisions: Array<{ callID: string; revision: ToolRevision }>
     compressRecords: ExactCompressCommitRecord[]
+    /**
+     * CP-033 §4.5 — the block removals this commit writes, as their OWN collection.
+     *
+     * Separate from `compressRecords` rather than a widened member of it, and the reason is the
+     * projection at bind: `completeCompressionTopology` maps full exact-record topology, so a
+     * removal joining that collection would emit `undefined` for `anchorMessageId`,
+     * `selectedSourceMessageIds`, `storedSummary` and the rest. A projection that silently
+     * emits `undefined` is precisely what G-01's by-subtraction typing exists to prevent.
+     *
+     * (This is the OPPOSITE call from `CurrentRecordTopology`, where a third arm by subtraction
+     * was correct. The two digests differ in kind: that one is defined by subtraction, this one
+     * by explicit projection, and the honesty of a flat projection comes from mapping one
+     * record shape completely.)
+     */
+    removalRecords: BlockRemovalRecord[]
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
     /** Over generation/raw identity/intents/real IDs/topology/bytes/effects (§2.15). */

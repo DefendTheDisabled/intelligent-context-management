@@ -20,7 +20,7 @@ import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
-import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
+import { isBlockPrune, resolveAuthoredKey, stageOperation } from "../state/staged-queue"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
@@ -707,8 +707,17 @@ function buildStagedEstimateState(state: SessionState): SessionState {
     }
     const extractDistillReplacements = new Map(state.extractDistillReplacements)
 
+    // CP-033 §4.5 — a queued block prune must be visible to this speculative valuation, or a
+    // later compress would price a block the queue has already committed to removing and report
+    // a `consumedSummaryTokens` saving that cannot land. `computeLiveRemoved` reads
+    // `state.compressSummaries` on the state this builds, so the withholding belongs here.
+    const prunedBlockIds = new Set<number>()
     for (const op of state.stagedOps) {
-        if (op.tool === "prune") {
+        if (isBlockPrune(op)) {
+            for (const block of op.blocks) {
+                prunedBlockIds.add(block.blockId)
+            }
+        } else if (op.tool === "prune") {
             for (const callID of op.callIDs) {
                 manage.toolIds.add(callID)
             }
@@ -729,6 +738,12 @@ function buildStagedEstimateState(state: SessionState): SessionState {
         ...state,
         manage,
         extractDistillReplacements,
+        compressSummaries:
+            prunedBlockIds.size === 0
+                ? state.compressSummaries
+                : state.compressSummaries.filter(
+                      (summary) => !prunedBlockIds.has(summary.blockId),
+                  ),
     }
 }
 
