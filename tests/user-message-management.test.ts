@@ -823,6 +823,134 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
 })
 
 // ===========================================================================
+// CP-040 §4.1 — the apply-time guard is scoped to the class the regime governs
+// ===========================================================================
+
+describe("CP-040 §4.1 — the apply-time current-turn guard tests the same class as its stage-time sibling", () => {
+    /**
+     * THE ASYMMETRY. C-3's stage-time veto asks `protectedUserMessages && isUserAuthoredMessage(msg)
+     * && !promoted` (`compress.ts`). B-1's apply-time exclusion asked only "is this the message
+     * `getLastUserMessage` returns". Those are different questions about one regime, and the gap
+     * is reachable TODAY — narrowly, which is why it survived.
+     *
+     * `isUserAuthoredMessage` is NARROWER than `!isIgnoredUserMessage`, not its negation (see its
+     * docblock). A message mixing an ignored-non-synthetic part with a synthetic-non-ignored part
+     * is "not ignored", so `getLastUserMessage` selects it, while holding no live authored part.
+     * Stage time therefore admits it to the removal set — correctly, it carries no instruction —
+     * and apply time then stripped it back out.
+     *
+     * WHY IT MATTERS BEYOND THE NARROW CASE. CP-040 DR-1 rewrites `getLastUserMessage`'s class to
+     * the latest visible HOST user message, admitting all-synthetic async callbacks and host
+     * continuations. Today all-synthetic messages are skipped, so "last user message" and "message
+     * this regime governs" coincide; DR-1 removes that coincidence. Without the conjunct a
+     * promoted callback that is the live turn — the state right after delivery, which DD-2 makes
+     * intentional — would be silently stripped from its own compress while the tool reported
+     * success. That is CP-033 B-2's shape: one CP's apply-time rewrite falsifying another's
+     * stage-time precondition, invisible to either CP alone.
+     *
+     * WHAT THIS BLOCK IS MEASURED TO CATCH, stated no wider than it exercises. The change lives in
+     * `deriveEffectiveOps`, which B-1F established is the ONE seam feeding both the flat candidate
+     * and the authoritative record. So these tests enter at `prepareStagedQueue` and assert the
+     * DERIVATION. They do not re-prove propagation to the bound record or the rendered request —
+     * the B-1F blocks below own that, and they are also this block's calibrated negative control:
+     * removing the conjunct must leave them all green, while deleting the exclusion entirely must
+     * turn them red.
+     */
+    const ignoredPart = (text = "STALE ATTACHMENT ".repeat(20)): any => ({
+        type: "text",
+        text,
+        ignored: true,
+    })
+
+    /**
+     * Not ignored (a part is unignored) and not all-synthetic (a part is unsynthetic), so
+     * `getLastUserMessage` selects it — yet no part is BOTH unignored and unsynthetic, so it holds
+     * no live authored content and `isUserAuthoredMessage` is false.
+     */
+    const mixedMsg = (created = 100): any =>
+        userMsg("u_mixed", [ignoredPart(), syntheticPart("MACHINE CONTINUATION ".repeat(20))], created)
+
+    const deriveOver = (state: any, live: any[]): any =>
+        prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+
+    it("FIXTURE GUARD: the mixed message is current by ICM's proxy yet is not user-authored", () => {
+        const live = [mixedMsg(), asstMsg("a1", [{ type: "text", text: "REPLY ".repeat(60) }], 200)]
+        assert.equal(getLastUserMessage(live)?.info.id, "u_mixed", "selected as the current turn")
+        assert.equal(
+            isUserAuthoredMessage(live[0]),
+            false,
+            "but it holds no part that is neither ignored nor synthetic",
+        )
+    })
+
+    it("a live message the regime does NOT govern stays in the effective removal set", async () => {
+        const messages = [
+            mixedMsg(100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+            userMsg("u_B", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+        ]
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        // No promotion needed: the stage-time veto does not fire on a message that is not
+        // user-authored, so it stages as ordinary manageable content.
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.guardCurrentTurn, true, "FIXTURE GUARD: the guard regime is in force")
+        assert.equal(op.manageableMessageIds.includes("u_mixed"), true, "staged for removal")
+
+        // Revert cleanup drops u_B, so the mixed message becomes current by ICM's proxy.
+        const live = [messages[0], messages[1], messages[2]]
+        assert.equal(getLastUserMessage(live)?.info.id, "u_mixed", "FIXTURE GUARD: now current")
+
+        const prepared = deriveOver(state, live)
+        const effective = prepared.effectiveOps.find((o: any) => o.tool === "compress")
+        assert.ok(effective, "the operation survives derivation")
+        assert.equal(
+            effective.manageableMessageIds.includes("u_mixed"),
+            true,
+            "a message `protectedUserMessages` does not govern must not be withheld from its own compress",
+        )
+        // POSITIVE CONTROL: derivation really ran over a real operation, so the assertion above
+        // is the conjunct holding rather than an unbuilt or empty effective set.
+        assert.equal(effective.manageableMessageIds.includes("a1"), true, "the range is intact")
+        assert.equal(effective.manageableMessageIds.includes("a2"), true)
+    })
+
+    it("CONTROL: an AUTHORED live message is still withheld — B-1 is preserved, not weakened", async () => {
+        const messages = [
+            userMsg("u_A", [authoredPart("THE EARLIER INSTRUCTION ".repeat(30))], 100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+            userMsg("u_B", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+        ]
+        const state = stateFor(messages)
+        const config = makeConfig()
+        // Promotion is required here precisely BECAUSE the stage-time veto does govern this one.
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+        assert.equal(run.ok, true, run.error)
+        assert.equal(stagedCompress(state).manageableMessageIds.includes("u_A"), true, "staged")
+
+        const live = [messages[0], messages[1], messages[2]]
+        assert.equal(getLastUserMessage(live)?.info.id, "u_A", "FIXTURE GUARD: A is current")
+
+        const prepared = deriveOver(state, live)
+        const effective = prepared.effectiveOps.find((o: any) => o.tool === "compress")
+        assert.ok(effective, "the operation survives derivation")
+        assert.equal(
+            effective.manageableMessageIds.includes("u_A"),
+            false,
+            "the instruction being executed is still withheld — a PROMOTED message becoming current is exactly what B-1 exists for",
+        )
+        assert.equal(effective.manageableMessageIds.includes("a1"), true, "the rest still applies")
+    })
+})
+
+// ===========================================================================
 // B-1F — the exclusion must reach the AUTHORITATIVE representation and BOTH
 //        accounting currencies, on the PRODUCTION commit paths
 // ===========================================================================

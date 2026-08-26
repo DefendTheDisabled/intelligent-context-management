@@ -45,6 +45,9 @@ import {
 } from "./compress-journal"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
 import { getLastUserMessage } from "../shared-utils"
+// Value import into `lib/state/*` from `lib/messages/utils`, matching the established
+// direction at `post-management-baseline.ts:4`; no cycle is closed.
+import { isUserAuthoredMessage } from "../messages/utils"
 
 export interface SupersededTarget {
     callID: string
@@ -517,7 +520,33 @@ export function deriveEffectiveOps(
             continue
         }
         const live = resolveCurrentTurn()
-        if (!live || !op.manageableMessageIds.includes(live.info.id)) {
+        // CP-040 §4.1/§4.4 — the exclusion applies only to a message `protectedUserMessages`
+        // actually governs, which is the class its STAGE-TIME sibling already tests
+        // (`compress.ts`: `config.protectedUserMessages && isUserAuthoredMessage(msg) && …`).
+        // Without this conjunct the two halves ask different questions about the same regime.
+        //
+        // Reachable TODAY, narrowly: `isUserAuthoredMessage` is narrower than
+        // `!isIgnoredUserMessage`, not its negation (see its docblock). A message mixing an
+        // ignored-non-synthetic part with a synthetic-non-ignored part is "not ignored", so
+        // `getLastUserMessage` can select it, while holding no live authored part — so stage
+        // time admits it and apply time stripped it. That is the current inconsistency.
+        //
+        // Load-bearing under CP-040: DR-1 rewrites `getLastUserMessage`'s class to the latest
+        // visible HOST user message, which admits all-synthetic async callbacks and host
+        // continuations. Today all-synthetic messages are skipped, so "last user message" and
+        // "message this regime governs" coincide; DR-1 removes that coincidence. Without this
+        // conjunct a promoted callback that is the live turn — the state right after delivery,
+        // which DD-2 makes intentional — would be silently stripped from its own compress while
+        // the tool reported success, contradicting §4.6's foldable outcome. This is CP-033 B-2's
+        // shape: one CP's apply-time rewrite falsifying another's stage-time precondition.
+        //
+        // A `!promoted` conjunct was CONSIDERED AND REJECTED. B-1 exists precisely because a
+        // PROMOTED message can become current again (`types.ts` `guardCurrentTurn`: "an earlier
+        // promoted message becomes current by ICM's own proxy"), so stripping a promoted live
+        // message is the guard's purpose, not a defect in it. Narrowing by authorship keeps
+        // B-1 whole — an ICM-generated submission still leaves the earlier authored message
+        // live, and it is still stripped.
+        if (!live || !isUserAuthoredMessage(live) || !op.manageableMessageIds.includes(live.info.id)) {
             admit(op)
             continue
         }
