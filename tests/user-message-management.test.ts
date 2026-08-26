@@ -1334,6 +1334,265 @@ describe("CP-040 §4.1 — the apply-time guard RE-SELECTS the instruction being
 })
 
 // ===========================================================================
+// §4.1 — the DELIVERED TASK CALLBACK, at all three guards, in both directions
+// ===========================================================================
+
+describe("CP-040 §4.1 — a delivered task callback sitting LAST, at all three guards", () => {
+    /**
+     * THE CASE CP-040 EXISTS FOR, assembled once and asked of every guard.
+     *
+     * The blocks above establish the pieces separately: §3.1 that the callback class is admitted,
+     * §4.1 that the apply-time guard re-selects, B-1 that an earlier instruction survives a host
+     * continuation. None of them puts a callback in the position CP-040 actually creates — last,
+     * after a real instruction — and then asks BOTH questions of the SAME fixture at all three
+     * guards. Separately-true pieces are how a fail-open survives a green suite: each guard can
+     * be right about its own half while the pair is wrong.
+     *
+     * BOTH DIRECTIONS, because a guard has two ways to be wrong and they need opposite fixes:
+     *
+     *   - FAIL-OPEN — the callback displaces the instruction, the guards go inert, and the real
+     *     instruction becomes promotable and compressible. This is what a POSITIONAL selector
+     *     does the moment CP-040 delivers a return into the last user-role slot.
+     *   - OVER-PROTECTION — the guards treat the callback itself as the instruction, and CP-040's
+     *     whole capability is unreachable for the common case. This is what the rejected conjunct
+     *     shape did.
+     *
+     * A test asserting only one direction passes under the other defect. The user ruling of
+     * 2026-08-26 is exactly this pairing: a task return is "important, which is why [it is]
+     * protected and require[s] promotion, but [it is] not user direction/instruction" — protected
+     * by the protected-tool-output regime, NOT by the current-turn guard.
+     *
+     * KEYED BY ID THROUGHOUT. Every assertion below names `info.id`, never the `synthetic` flag.
+     * The flag is the proxy §3.1 removed; a suite that re-checked it would be asserting the
+     * mechanism the CP retired rather than the behaviour it bought.
+     */
+
+    /** An async task return as the host delivers it: a user-role message, all parts synthetic. */
+    const taskCallback = (id: string, created: number): any =>
+        userMsg(
+            id,
+            [syntheticPart(`<task_result>${"SUBAGENT RETURN ".repeat(20)}</task_result>`)],
+            created,
+        )
+
+    /**
+     * msg0000 u_earlier · msg0001 a1 · msg0002 a2 · msg0003 u_instruction · msg0004 a3 ·
+     * msg0005 u_callback
+     *
+     * Two authored messages, deliberately: with only one, "the instruction" and "any authored
+     * message" are the same message, and C-2 could not distinguish a guard that refuses the
+     * instruction from one that refuses user messages generally.
+     */
+    function callbackLast(): any[] {
+        return [
+            userMsg("u_earlier", [authoredPart("AN EARLIER INSTRUCTION ".repeat(30))], 100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+            userMsg("u_instruction", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+            asstMsg("a3", [{ type: "text", text: "SPAWNING THE TASK ".repeat(60) }], 500),
+            taskCallback("u_callback", 600),
+        ]
+    }
+
+    it("FIXTURE GUARD: the callback is the turn boundary, and the instruction is behind it", () => {
+        const messages = callbackLast()
+
+        // The DISAGREEMENT is the fixture. Without it every assertion below could pass because
+        // the two selectors happen to agree, which is the pre-CP-040 world.
+        assert.equal(
+            getLastUserMessage(messages)?.info.id,
+            "u_callback",
+            "the callback IS the turn boundary — DR-1 admits it, and that is intended",
+        )
+        assert.equal(
+            getInstructionBeingExecuted(messages)?.info.id,
+            "u_instruction",
+            "but the instruction is the authored message behind it",
+        )
+        assert.equal(
+            isVisibleHostUserMessage(messages[5]),
+            true,
+            "visible: the model pays for it, so ICM must be able to manage it",
+        )
+        assert.equal(
+            isUserAuthoredMessage(messages[5]),
+            false,
+            "not authored: there is no instruction in it to protect",
+        )
+    })
+
+    it("C-2: refuses the instruction, and does not mistake the callback for it", async () => {
+        const messages = callbackLast()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        // DIRECTION B — protection. Under a positional selector the callback would be "current",
+        // u_instruction would not match, and this promotion would SUCCEED: the fail-open.
+        const onInstruction = await handlePromote(cmdCtx(state, config, messages, ["msg0003"]))
+        assert.equal(onInstruction.success, false)
+        assert.match(onInstruction.message, /currently executing/)
+        assert.equal(state.promotedCallIds.has(messageGrantKey("u_instruction")), false)
+
+        // DIRECTION A — capability, twice over.
+        // (i) The guard has not over-reached to authored messages in general.
+        const onEarlier = await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        assert.equal(onEarlier.success, true, onEarlier.message)
+        assert.equal(state.promotedCallIds.has(messageGrantKey("u_earlier")), true)
+
+        // (ii) The callback is not refused AS the instruction. Whatever else promote says about
+        // a message carrying no promotable part, it must not be this guard's refusal — the
+        // callback's protection is the task-return regime, which promotion LIFTS rather than
+        // enforces.
+        const onCallback = await handlePromote(cmdCtx(state, config, messages, ["msg0005"]))
+        assert.doesNotMatch(
+            onCallback.message,
+            /currently executing/,
+            "the callback must not be adjudicated by the current-turn guard",
+        )
+    })
+
+    it("C-4 ordinary path: the instruction is retained while the callback is admitted", async () => {
+        const messages = callbackLast()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        // ONE range spanning both, so the two directions are properties of a single operation
+        // rather than of two differently-shaped ones.
+        const run = await runCompress(state, messages, config, "msg0000", "msg0005")
+        assert.equal(run.ok, true, run.error)
+
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+
+        // DIRECTION B — the instruction is not in the removal set. On this path that is C-3's
+        // VETO, not C-4's floor: the floor tests `manageableMessageIds.includes(instruction)`,
+        // and the veto has already removed an unpromoted authored message before it looks. The
+        // floor is therefore reachable only under `allPromoted` — asserted in the next test, and
+        // matching the existing "retains the current turn via the veto, WITHOUT firing the
+        // floor" case. Stated because a reader who assumed the floor fired here would draw the
+        // wrong conclusion about which guard is load-bearing on the ordinary path.
+        assert.equal(
+            op.manageableMessageIds.includes("u_instruction"),
+            false,
+            "the instruction being executed is retained even though a callback sits after it",
+        )
+        // DIRECTION A — the callback is not retained with it. This is the half that fails if the
+        // callback is treated as user-authored content, and CP-040's whole capability with it.
+        assert.equal(
+            op.manageableMessageIds.includes("u_callback"),
+            true,
+            "CP-040's capability: a delivered task callback is ordinary manageable host content",
+        )
+        assert.equal(op.guardCurrentTurn, true, "FIXTURE GUARD: the guard regime is in force")
+    })
+
+    it("allPromoted (reset): the floor refuses and NAMES the instruction, not the callback", async () => {
+        const messages = callbackLast()
+        const config = makeConfig()
+
+        // The reset path lifts the protected-user CLASS with no per-message act, so C-3's veto
+        // stands down and C-4's floor becomes the guard that is actually load-bearing. That
+        // makes this the ONE path where the floor is reachable, and therefore the one that
+        // discriminates the selector — in BOTH directions:
+        //
+        //   - A positional selector would resolve the instruction to `u_callback`, which is in
+        //     range and no longer vetoed, so it would still refuse — but name msg0005. The ref
+        //     assertion below is what separates "refused" from "refused for the right message".
+        //   - It would then refuse the msg0004-msg0005 range too, because the callback is the
+        //     only user message in it. The second half asserts that range STAGES, which is the
+        //     over-protection direction.
+        const refusing = stateFor(messages)
+        refusing.allPromoted = true
+        const covered = await runCompress(refusing, messages, config, "msg0000", "msg0005")
+        assert.equal(covered.ok, false, "allPromoted does not lift the current-turn floor")
+        assert.match(covered.error ?? "", /currently executing/)
+        assert.match(
+            covered.error ?? "",
+            /msg0003/,
+            "and it names the INSTRUCTION as the boundary to end before, not the callback",
+        )
+
+        const admitting = stateFor(messages)
+        admitting.allPromoted = true
+        const after = await runCompress(admitting, messages, config, "msg0004", "msg0005")
+        assert.equal(after.ok, true, after.error)
+        assert.equal(
+            stagedCompress(admitting)?.manageableMessageIds.includes("u_callback"),
+            true,
+            "and the callback remains reachable on the reset path",
+        )
+    })
+
+    it("B-1: on ONE operation, the instruction is withheld and the callback SURVIVES", async () => {
+        // The apply-time pairing, which no existing block reaches: the earlier B-1 tests never
+        // put a callback INSIDE the staged range, so they assert the protection half only.
+        //
+        // Stage-time order puts the callback mid-range and a later authored message current, so
+        // C-4 admits the range. Host revert cleanup then drops the instruction, the callback
+        // becomes positionally last, and the EARLIER message becomes the instruction — with both
+        // it and the callback already in one staged removal set.
+        const messages = [
+            userMsg("u_earlier", [authoredPart("THE EARLIER INSTRUCTION ".repeat(30))], 100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            taskCallback("u_callback", 300),
+            userMsg("u_instruction", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+        ]
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        // Promoted, or C-3's stage-time veto would keep the authored message out of the range
+        // and there would be nothing for B-1 to withhold.
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+        assert.equal(run.ok, true, run.error)
+
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_earlier"), true, "FIXTURE: both staged")
+        assert.equal(op.manageableMessageIds.includes("u_callback"), true)
+
+        const live = [messages[0], messages[1], messages[2]]
+        assert.equal(
+            getLastUserMessage(live)?.info.id,
+            "u_callback",
+            "FIXTURE GUARD: the callback is now positionally last",
+        )
+        assert.equal(
+            getInstructionBeingExecuted(live)?.info.id,
+            "u_earlier",
+            "FIXTURE GUARD: and the earlier authored message is now the instruction",
+        )
+
+        // `any`, matching the sibling block's `deriveOver`: `effectiveOps` is a discriminated
+        // union and `manageableMessageIds` lives only on the compress variant, which `.find()`
+        // does not narrow.
+        const prepared: any = prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state),
+        )
+        const effective = prepared.effectiveOps.find((o: any) => o.tool === "compress")
+        assert.ok(effective, "the operation survives derivation")
+
+        // DIRECTION B — the instruction is withheld, though it is NOT positionally last.
+        assert.equal(
+            effective.manageableMessageIds.includes("u_earlier"),
+            false,
+            "the instruction being executed is withheld from a queue staged before it became one",
+        )
+        // DIRECTION A — the callback is not withheld with it. This is the half a conjunct-shaped
+        // guard gets right and a whole-operation refusal gets wrong.
+        assert.equal(
+            effective.manageableMessageIds.includes("u_callback"),
+            true,
+            "the callback stays in its own compress — withholding is per-message, not per-operation",
+        )
+        assert.equal(effective.manageableMessageIds.includes("a1"), true, "the range is intact")
+    })
+})
+
+// ===========================================================================
 // B-1F — the exclusion must reach the AUTHORITATIVE representation and BOTH
 //        accounting currencies, on the PRODUCTION commit paths
 // ===========================================================================
