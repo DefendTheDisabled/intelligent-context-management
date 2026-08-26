@@ -894,7 +894,7 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
 
     it("POSITIVE CONTROL: a raw ordinary completed output is SUPPORTED, not rejected", async () => {
         const result = await prune(makeState(), conversation(toolPart({})))
-        assert.ok(result.startsWith("Queued prune for 1 tool output(s):"), result)
+        assert.ok(result.startsWith("Queued prune for 1 target(s):"), result)
     })
 
     it("POSITIVE CONTROL: prune still succeeds on every raw form the matrix supports", async () => {
@@ -911,7 +911,7 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
                 conversation(toolPart({ tool, status })),
             )
             assert.ok(
-                result.startsWith("Queued prune for 1 tool output(s):"),
+                result.startsWith("Queued prune for 1 target(s):"),
                 `${tool}/${status}: ${result}`,
             )
         }
@@ -977,7 +977,7 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
             "Prune",
         )) as string
 
-        assert.ok(result.startsWith("Queued prune for 1 tool output(s):"), result)
+        assert.ok(result.startsWith("Queued prune for 1 target(s):"), result)
         assert.ok(
             result.includes(
                 `Skipped: ${otherRef}: protected — run \`icm-cmd promote ${otherRef}\` first.`,

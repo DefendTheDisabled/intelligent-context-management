@@ -312,7 +312,7 @@ export async function executePruneOperation(
     const targets = toolOutputTargets(pruneToolIds)
     const targetList = formatInlineManagedTargets(targets, toolMetadata, workingDirectory)
     const resultLines = [
-        `Queued prune for ${targets.length} tool output(s): [${targetList}]`,
+        `Queued prune for ${targets.length} target(s): [${targetList}]`,
         `Planned reduction: ~${formatTokenCount(tokensSaved)}.`,
         ...buildQueuedProjectionLines(state, config),
         ...formatSupersessionNotes(staged.superseded, refsByCallID),
@@ -476,7 +476,7 @@ async function stageBlockPrune(
     const targets = blocks.map((block) => ({ kind: "block" as const, blockId: block.blockId }))
     const targetList = formatInlineManagedTargets(targets, new Map(), ctx.workingDirectory)
     const resultLines = [
-        `Queued prune for ${targets.length} tool output(s): [${targetList}]`,
+        `Queued prune for ${targets.length} target(s): [${targetList}]`,
         `Planned reduction: ~${formatTokenCount(plannedTokens)}.`,
         ...buildQueuedProjectionLines(state, config),
     ]

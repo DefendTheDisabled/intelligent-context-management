@@ -272,7 +272,7 @@ describe("prune tool staging", () => {
         assert.equal(state.phaseHadManagementTool, false)
         assert.equal(state.lastManagementSucceeded, true)
         assert.equal(state.managementActivityGeneration, 1)
-        assert.match(result, /^Queued prune for 1 tool output\(s\):/)
+        assert.match(result, /^Queued prune for 1 target\(s\):/)
         assert.match(result, /Queue: 1 operations, ~\d+ planned\./)
         assert.match(result, /Projected after execution:/)
         assert.doesNotMatch(result, /Pruned 1|tokens saved|Context management complete/)

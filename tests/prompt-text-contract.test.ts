@@ -40,7 +40,16 @@ const system = () => renderSystemPrompt(ALL_TOOLS)
 
 // --- 4.15-EXACT PROPOSED spans, byte-exact -------------------------------------------------
 
-const S7 = "Prune removes a tool output's content that carries no signal forward."
+// COMPOSED with CP-033 A.4.4, which rewrites this exact sentence to give prune its block reach
+// (`, or an eligible block, when it carries`). The pin FIRED when CP-033 landed, which is the
+// pin working rather than breaking: CP-038's own composition rule is that S-7's sentence must
+// stay immediately followed by S-1, and that is the property still asserted below. S-1 itself is
+// untouched and byte-exact — CP-033 A.4.4 is explicit that S-1 rewrites the LATER clauses of
+// this paragraph, is disjoint from both CP-033 spans, and must be carried byte-exact.
+// CP-040 edits neither span; if a later CP rewrites this sentence again, advance the constant
+// and keep the adjacency assertion, never the reverse.
+const S7 =
+    "Prune removes a tool output's content, or an eligible block, when it carries no signal forward."
 const S1 =
     "Compression flows *around* the whole message containing a protected task return by default \u2014 co-located reasoning and assistant text included. `preserve` extends that same whole-message retention to any output you name. To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
 
