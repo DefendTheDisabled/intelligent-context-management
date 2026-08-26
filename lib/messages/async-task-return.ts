@@ -64,7 +64,23 @@ export type AsyncCallbackState = (typeof ASYNC_CALLBACK_STATES)[number]
 
 /** The two body tags a TERMINAL callback can carry. `task_status` is `running` — a synchronous
  *  tool output that takes the ordinary compound-ref path (§3.2) and is never a callback. */
-export type AsyncCallbackRegionTag = "task_result" | "task_error"
+export const ASYNC_CALLBACK_REGION_TAGS = ["task_result", "task_error"] as const
+export type AsyncCallbackRegionTag = (typeof ASYNC_CALLBACK_REGION_TAGS)[number]
+
+/**
+ * THE EXPOSED SET — the region tags this class offers as compound-ref fragments (§3.2).
+ *
+ * It is deliberately NOT every element the envelope can carry. `task` is the envelope itself,
+ * `summary` never appears on a terminal callback, `task_status` belongs to a `running` render that
+ * already has a CallID-keyed address, and `task_prior_output`'s presence DECLINES the whole target.
+ * Exposure is a decision, so the set is written out rather than derived from the parse template —
+ * an implementation that derived it would expose all of them.
+ *
+ * CP-040 §3.2 attaches a NORMATIVE CONSTRAINT to this set: no member may match the CallID-fragment
+ * production `^[a-zA-Z0-9]{6,8}$`, or it would be silently read as a CallID fragment. The check is
+ * `exposedRegionTagsAreWellFormed` in `ref-grammar`, asserted over THIS constant.
+ */
+export const EXPOSED_ASYNC_REGION_TAGS: readonly string[] = ASYNC_CALLBACK_REGION_TAGS
 
 export const bodyTagForState = (state: AsyncCallbackState): AsyncCallbackRegionTag =>
     state === "completed" ? "task_result" : "task_error"

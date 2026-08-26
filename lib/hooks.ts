@@ -75,6 +75,7 @@ import {
     validateRestoredBaseline,
 } from "./state/post-management-baseline"
 import { assignMessageRefs, insertMessageIdContext } from "./message-ids"
+import { MESSAGE_REF_PATTERN_SOURCE } from "./ref-grammar"
 import { getLastUserMessage, getDisplayCeiling } from "./shared-utils"
 import { sendIgnoredMessage } from "./ui/notification"
 import {
@@ -1838,7 +1839,16 @@ export function createChatMessageTransformHandler(
     }
 }
 
-const ICM_MESSAGE_ID_TAG_REGEX = /<icm-id>(?:msg\d{4}|b\d+)<\/icm-id>/g
+/**
+ * CP-040 §3.2.1 — sourced from `ref-grammar`'s message-component production so a widened ref
+ * (`msg10000`) is stripped from user-facing text rather than surviving as visible `<icm-id>`
+ * markup. Built locally, not imported as a shared object: this carries `/g`, whose `lastIndex` is
+ * mutable state that must not be shared with `messages/utils.ts`'s sibling scanner.
+ */
+const ICM_MESSAGE_ID_TAG_REGEX = new RegExp(
+    `<icm-id>(?:${MESSAGE_REF_PATTERN_SOURCE}|b\\d+)</icm-id>`,
+    "g",
+)
 
 /**
  * Strip hallucinated ICM tags from the text displayed to the user.

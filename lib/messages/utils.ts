@@ -4,11 +4,26 @@ import { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
+import {
+    MESSAGE_REF_PATTERN_SOURCE,
+    classifyCompoundRefFragment,
+    isCanonicalMessageRef,
+    parseCompoundRef as parseCompoundRefGrammar,
+} from "../ref-grammar"
 
 export const COMPRESS_SUMMARY_PREFIX = "[Compressed conversation block]\n\n"
 
 const STABLE_ID_HASH_LENGTH = 16
-const ICM_MESSAGE_ID_TAG_REGEX = /<icm-id>(?:msg\d{4}|b\d+)<\/icm-id>/g
+/**
+ * CP-040 §3.2.1 — the message-component production is sourced from `ref-grammar` so a widened ref
+ * (`msg10000`) is stripped rather than left as visible `<icm-id>` markup in model-facing text. The
+ * RegExp is constructed locally rather than imported as a shared object: this one carries `/g`, and
+ * a shared `/g` instance would couple `lastIndex` across every module that scanned with it.
+ */
+const ICM_MESSAGE_ID_TAG_REGEX = new RegExp(
+    `<icm-id>(?:${MESSAGE_REF_PATTERN_SOURCE}|b\\d+)</icm-id>`,
+    "g",
+)
 
 export const generateStableId = (prefix: string, seed: string): string => {
     const hash = createHash("sha256").update(seed).digest("hex").slice(0, STABLE_ID_HASH_LENGTH)
@@ -512,20 +527,43 @@ export function extractFragment(callID: string, length: number = 6): string {
 }
 
 /**
- * Parse a compound ref into its components.
- * Format: msgNNNN-NNNNNN (message ref + hyphen + 6-8 char fragment)
+ * Parse a compound ref into its components: `msgNNNN-<fragment>`.
+ *
+ * CP-040 §3.2 — BOTH halves moved onto `ref-grammar`'s productions, and each move fixed a real
+ * mismatch rather than tidying one:
+ *
+ *  - the MESSAGE component was an independent `msg\d{4,5}`, broader than the `msg\d{4}` allocation
+ *    could ever produce and narrower than the widened scheme now allocates. It is now the canonical
+ *    grammar, so over-padded `msg00042` is rejected rather than silently resolving; and
+ *  - the FRAGMENT was `[a-zA-Z0-9]{6,8}`, which rejects BOTH exposed region tags — `task_result` is
+ *    eleven characters and `task_error` ten, each carrying an underscore, so each failed on two
+ *    independent counts. It is now one production holding two DISJOINT alternatives (a minted
+ *    CallID fragment, or a region tag), never one loosened character class: the disjointness is the
+ *    property, and merging the alternatives is what would destroy it.
  */
 export function parseCompoundRef(ref: string): { messageRef: string; fragment: string } | null {
-    const match = ref.match(/^(msg\d{4,5})-([a-zA-Z0-9]{6,8})$/)
-    if (!match) return null
-    return { messageRef: match[1], fragment: match[2] }
+    return parseCompoundRefGrammar(ref)
 }
 
 /**
  * Check if a string is a valid compound ref format.
  */
 export function isCompoundRef(ref: string): boolean {
-    return /^msg\d{4,5}-[a-zA-Z0-9]{6,8}$/.test(ref)
+    return parseCompoundRefGrammar(ref) !== null
+}
+
+/**
+ * Which alternative is this compound ref's fragment drawn from — a minted CallID fragment, or an
+ * exposed region tag naming an interior of the message's body (§3.2)?
+ *
+ * Returns null for a ref that is not a compound ref at all. Callers use this to DISPATCH, never to
+ * decide membership: that a fragment has the shape of a region tag says nothing about whether the
+ * named message exposes that region, which is resolution's job and produces its own distinct
+ * teaching rejection.
+ */
+export function compoundRefFragmentKind(ref: string): "call-id" | "region" | null {
+    const parsed = parseCompoundRefGrammar(ref)
+    return parsed === null ? null : classifyCompoundRefFragment(parsed.fragment)
 }
 
 /**
@@ -556,9 +594,14 @@ export function formatPositionHint(
 
 /**
  * Check if a string is a message-level ref (msgNNNN without fragment).
+ *
+ * CP-040 §3.2.1 — delegates to the canonical grammar. Two spellings change disposition, both
+ * deliberately: `msg100000` is now ACCEPTED (the width widens on crossing) and `msg00042` is now
+ * REJECTED (a non-canonical over-padded spelling of `msg0042`, refused rather than normalized so a
+ * malformed agent-supplied ref fails visibly instead of resolving to a message it did not name).
  */
 export function isMessageRef(ref: string): boolean {
-    return /^msg\d{4,5}$/.test(ref)
+    return isCanonicalMessageRef(ref)
 }
 
 /**
