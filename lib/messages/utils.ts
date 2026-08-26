@@ -244,6 +244,78 @@ export const isIgnoredUserMessage = (message: WithParts): boolean => {
     return allIgnored || allSynthetic
 }
 
+/**
+ * The ICM-generated message-ID prefix. Every ICM-built user message is minted by
+ * `createSyntheticUserMessage` above, whose ID is `generateStableId("msg_icm_summary", seed)`
+ * — the single prefix across all three producers: compress-summary carriers
+ * (`apply-management.ts`), U1 and U2 (`inject.ts`).
+ */
+const ICM_GENERATED_MESSAGE_ID_PREFIX = "msg_icm_summary"
+
+/**
+ * CP-037 §3.2 — is this a message ICM generated?
+ *
+ * Reads `info.id`, NOT parts, deliberately. Presentation parts carry `messageID: <the HOST's
+ * id>`, so a parts-based ownership test would mistake a tagged host message for an ICM-owned
+ * one, and an added tag could flip an all-synthetic callback's classification.
+ *
+ * A state-lookup form was rejected on a verified fact: U1/U2 are built per-transform and are
+ * never recorded in state, so a predicate reading ICM state would classify an ICM notice as
+ * user-authored — the exact failure that matters. The prefix is a generator convention, not a
+ * cryptographic guarantee; it is non-forgeable in practice because host message IDs use
+ * OpenCode's own scheme, and it is exactly as strong as the ID generation it reads.
+ */
+export const isIcmGeneratedMessage = (message: WithParts): boolean =>
+    typeof message.info?.id === "string" &&
+    message.info.id.startsWith(ICM_GENERATED_MESSAGE_ID_PREFIX)
+
+/**
+ * CP-037 §3.2 — the class CP-037 reaches: a user-role message carrying at least one part that
+ * is neither `.ignored` nor `.synthetic`. Stated POSITIVELY, so the class is defined by what it
+ * is rather than by what it is not.
+ *
+ * It is NARROWER than `!isIgnoredUserMessage(message)`, not its exact negation. That function
+ * asks whether EVERY part is ignored or EVERY part is synthetic; a message mixing
+ * ignored-but-not-synthetic parts with synthetic-but-not-ignored parts is "not ignored" there
+ * while failing here. The difference is deliberate: such a message carries no live authored
+ * part. (CP-037 §3.2 calls this the "precise negation"; it is not, and the narrower reading is
+ * the one implemented and pinned.)
+ *
+ * Residual error direction is OVER-inclusion — unflagged machine text scoring as authored —
+ * which for a protective class is the safe direction: the cost is one needless scrutiny
+ * decision, against silent erasure of an instruction in the other direction.
+ *
+ * It deliberately INCLUDES agent-authored delegation prompts in child sessions. That is
+ * correct, not incidental: in a child session the delegation prompt is the operative charter,
+ * and protecting it by default stops a subagent compressing away its own mandate.
+ */
+export const isUserAuthoredMessage = (message: WithParts): boolean => {
+    if (message.info.role !== "user") return false
+    if (isIcmGeneratedMessage(message)) return false
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    // `[].some()` is false, so an empty message needs no separate length guard.
+    return parts.some((part: any) => !part.ignored && !part.synthetic)
+}
+
+/**
+ * CP-037 §3.3 — the promotion grant's message-key variant.
+ *
+ * The grant is ONE datum (`state.promotedCallIds`; CP-038 RA-1 — "no second store, no parallel
+ * grant"). A message grant is a namespaced key INSIDE it, never a parallel set, so CP-037 adds
+ * no state field, no initialization, and no clear site: the four existing clear sites
+ * (`state.ts` resetSessionState, `phase-lifecycle.ts` exitManagementPhase, `reset.ts`
+ * handleReset, `state/utils.ts` resetOnCompaction) already clear it. Under one datum the
+ * "missed a clear site leaks promotion" defect class is unrepresentable.
+ *
+ * The namespace is free and the variant is inert at the grant's existing readers: no callID or
+ * message ID in this codebase begins with `msg:`, all four protected-tool bypass reads ask
+ * `.has(<a raw callID>)`, and nothing iterates the grant.
+ */
+const MESSAGE_GRANT_KEY_PREFIX = "msg:"
+
+export const messageGrantKey = (rawMessageId: string): string =>
+    `${MESSAGE_GRANT_KEY_PREFIX}${rawMessageId}`
+
 export const findMessageIndex = (messages: WithParts[], messageId: string): number => {
     return messages.findIndex((msg) => msg.info.id === messageId)
 }

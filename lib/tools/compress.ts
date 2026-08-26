@@ -8,7 +8,8 @@ import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
+import { isUserAuthoredMessage, messageGrantKey } from "../messages/utils"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
@@ -207,8 +208,24 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     manageableMessageIds.push(msgId)
                     continue
                 }
-                // Protected user messages: skip user-role messages from compression
-                if (ctx.config.protectedUserMessages && msg.info.role === "user") {
+                // CP-037 C-3 — the user-role veto now takes the shape its protected-tool
+                // sibling above already has: a protection test with a promotion escape.
+                //
+                // The class narrows from `role === "user"` to `isUserAuthoredMessage`, and the
+                // narrowing is smaller than it looks: `resolveRange` already drops every
+                // `isIgnoredUserMessage` message from `range.messageIds`, so ICM's own U1/U2,
+                // compress-summary carriers and all-synthetic async Task callbacks never reach
+                // this test at all. THAT range filter — not this predicate — is what keeps
+                // ICM-owned messages out of a compress range. The only messages this narrowing
+                // newly admits are those mixing ignored-but-not-synthetic with
+                // synthetic-but-not-ignored parts and holding no part that is neither: a
+                // message with no live authored part.
+                if (
+                    ctx.config.protectedUserMessages &&
+                    isUserAuthoredMessage(msg) &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(messageGrantKey(msg.info.id))
+                ) {
                     continue
                 }
                 const parts = Array.isArray(msg.parts) ? msg.parts : []
@@ -218,6 +235,33 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 )
                 if (!hasProtectedPart) {
                     manageableMessageIds.push(msgId)
+                }
+            }
+
+            // CP-037 C-4 — the current-turn re-check, REQUIRED and validation-time.
+            //
+            // This is the ONLY current-turn guard on the reset path. Under `allPromoted` the
+            // veto's `!state.allPromoted` conjunct short-circuits, so every user-authored
+            // message is selectable with NO per-message promotion act — which means C-2's
+            // promotion-time guard never runs there. This stands between the agent and
+            // compressing the instruction it is executing, on the path that sweeps widest.
+            //
+            // It rejects the WHOLE operation rather than dropping the message from the
+            // selection: a silent drop would leave the agent believing it had consolidated a
+            // range it had not, and §3.4 makes this the one guard that is not
+            // judgment-mediated.
+            //
+            // Scoped to `protectedUserMessages` deliberately. That key is what constitutes
+            // user messages as a protected class at all, and this guard is the innermost floor
+            // of that class's protection; an operator who turns it off has said to treat user
+            // messages as ordinary content, and T-10 requires that configuration to behave as
+            // it does today.
+            if (ctx.config.protectedUserMessages) {
+                const currentTurn = getLastUserMessage(rawMessages)
+                if (currentTurn && manageableMessageIds.includes(currentTurn.info.id)) {
+                    throw new Error(
+                        "Compress failed: the range covers the instruction you are currently executing, which cannot be compressed. No changes applied. End the range before that message.",
+                    )
                 }
             }
 

@@ -7,12 +7,17 @@
  *
  * Usage: icm-cmd promote <ref> [<ref> ...]
  *   - Compound ref (msgNNNN-NNNNNN): promote specific tool output
- *   - Message ref (msgNNNN): promote all protected tool parts in that message
+ *   - Message ref (msgNNNN): promote all protected tool parts in that message, OR — when the
+ *     message is user-authored (CP-037 §3.2) — the message itself. The two meanings cannot
+ *     collide: under any normal producer a user message carries no tool parts.
  *
  * Phase-scoped: promoted items return to protected on phase exit (§6.3).
  * Bridges both protection systems:
  *   - Extract-distill/prune: promoted callIDs added to manageableIdMap
  *   - Compress: promoted callIDs in promotedCallIds → treated as non-protected (§5.5)
+ *   - CP-037: a user-authored MESSAGE grant is a namespaced `msg:<rawId>` key in that same
+ *     single grant, read only by compress's user-role veto. It is compress-only, so it never
+ *     enters manageableIdMap.
  */
 
 import type { SessionState, WithParts, ToolParameterEntry } from "../state"
@@ -27,7 +32,11 @@ import {
     extractFragment,
     extractParameterKey,
     formatPositionHint,
+    isUserAuthoredMessage,
+    messageGrantKey,
 } from "../messages/utils"
+import { getLastUserMessage } from "../shared-utils"
+import { estimateTokensBatch } from "../token-utils"
 import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import type { ActiveOutput } from "../state/types"
@@ -359,11 +368,65 @@ function promoteCompoundRef(
 }
 
 /**
+ * CP-037 §3.2/§3.3/§3.4 — the message-level promotion branch.
+ *
+ * `icm-cmd promote msgNNNN` gains a second, non-conflicting meaning: when the referenced
+ * message is user-authored, promote the MESSAGE itself. The two meanings cannot collide —
+ * under any normal producer a message is either a user message (carrying no tool parts) or an
+ * assistant message (never subject to the user-role veto) — so there is no new ref grammar, no
+ * typed prefix, and no parser-order change.
+ *
+ * The grant is the single existing one, written as a namespaced `msg:<rawId>` key (§3.3): no
+ * second store, no new clear site. A promoted message is COMPRESS-ONLY — it never enters
+ * `manageableIdMap`, which is compound-ref-keyed, callID-valued, and built only from tool
+ * parameters (C-5), so extract-distill and prune cannot resolve it.
+ */
+function promoteUserAuthoredMessage(
+    msgRef: string,
+    msg: WithParts,
+    state: SessionState,
+    messages: WithParts[],
+): { successes: string[]; failures: string[] } {
+    // §3.4 — the instruction currently being executed can never be promoted. This is the one
+    // guard that is NOT judgment-mediated, because compressing the instruction being executed
+    // is incoherent rather than merely unwise. A direct comparison against the latest genuine
+    // user message in the current raw snapshot — no persisted frontier, no epoch counter, no
+    // capture-failure matrix.
+    //
+    // `getLastUserMessage` cannot return null on this path: it scans for a user-role message
+    // that is not `isIgnoredUserMessage`, and any message reaching here satisfies both by
+    // construction (a part that is neither ignored nor synthetic falsifies both `allIgnored`
+    // and `allSynthetic`). So the optional chain is type discipline, not a live branch.
+    const currentTurn = getLastUserMessage(messages)
+    if (currentTurn?.info.id === msg.info.id) {
+        return {
+            successes: [],
+            failures: [`${msgRef}: the instruction you are currently executing — not promotable.`],
+        }
+    }
+
+    const key = messageGrantKey(msg.info.id)
+    if (state.promotedCallIds.has(key)) {
+        return { successes: [], failures: [`${msgRef}: already eligible`] }
+    }
+    state.promotedCallIds.add(key)
+
+    const parts = Array.isArray(msg.parts) ? msg.parts : []
+    const tokens = estimateTokensBatch(
+        parts.map((part: any) => (typeof part.text === "string" ? part.text : "")),
+    )
+    const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+    return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }
+}
+
+/**
  * Promote all promotable tool parts in a message (DD-3): protected outputs (UNION of
  * settings + compress protection lists, A2/§6.3) AND extract-distilled outputs eligible
  * for re-refinement (§10.4). Normal unprotected/unmanaged parts are already eligible and
  * need no promotion. Builds a compound ref for each and delegates to promoteCompoundRef.
  * Handles 6-char fragment collisions by extending to 8 chars.
+ *
+ * CP-037: a user-authored message takes the message-level branch above instead (§3.2).
  */
 function promoteMessageRef(
     msgRef: string,
@@ -394,6 +457,14 @@ function promoteMessageRef(
     if (!msg) {
         failures.push(`${msgRef}: no message with that <icm-id> — check the tag.`)
         return { successes, failures }
+    }
+
+    // CP-037 C-2 — a user-authored message promotes as a WHOLE MESSAGE, not through its parts.
+    // Gated on the configuration that creates the protection: under `protectedUserMessages:
+    // false` a user message is already compressible with no promotion act, so a grant would
+    // buy nothing (T-10), and this falls through to the unchanged tool-part path.
+    if (config.protectedUserMessages && isUserAuthoredMessage(msg)) {
+        return promoteUserAuthoredMessage(msgRef, msg, state, messages)
     }
 
     const parts = Array.isArray(msg.parts) ? msg.parts : []

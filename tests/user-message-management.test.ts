@@ -1,0 +1,592 @@
+/**
+ * CP-037 — user-message management (Wave 3).
+ *
+ * Covers the CP's §8 specs: the class predicate (T-7, T-11), message-level promotion and the
+ * current-turn refusal (T-3, T-5), the single-grant fold and its lifetime (T-2, T-4, T-4b), the
+ * promotion-aware compress veto (T-1), `allPromoted`'s reach (T-8), the validation-time
+ * current-turn floor on the reset path (T-6b), the compress-only property (C-5), and the
+ * unchanged `protectedUserMessages: false` configuration (T-10).
+ *
+ * T-6 is NOT implemented: the CP marks it CONDITIONAL on a witness surviving the store fold,
+ * and none does. The transition it describes (promoted-then-became-current) had exactly one
+ * candidate during review, which ran through the withdrawn parallel store's compaction leak —
+ * unrepresentable under the fold, since there is no second datum to leak. C-4 is required
+ * regardless and is pinned by T-6b.
+ */
+import { describe, it, before, after } from "node:test"
+import assert from "node:assert/strict"
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { handlePromote } from "../lib/commands/promote.js"
+import { createCompressTool } from "../lib/tools/compress.js"
+import {
+    __setPhysicalWriteForTests,
+    snapshotPersistedSessionState,
+} from "../lib/state/persistence.js"
+import {
+    isIcmGeneratedMessage,
+    isIgnoredUserMessage,
+    isUserAuthoredMessage,
+    messageGrantKey,
+} from "../lib/messages/utils.js"
+import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
+import { resetOnCompaction } from "../lib/state/utils.js"
+
+const SES = "ses_cp037"
+
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return noopLogger
+    },
+}
+
+before(() => __setPhysicalWriteForTests(async () => {}))
+after(() => __setPhysicalWriteForTests(null))
+
+function makeConfig(overrides: any = {}): any {
+    return {
+        manageNotification: "detailed",
+        manageNotificationType: "chat",
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        compactionAuto: false,
+        contextAwareness: {
+            enabled: true,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
+            accumulationInterval: { cyclic: 0, optimize: 150_000 },
+            assessmentStepLimit: 6,
+            hardFloor: { enabled: true, retentionPct: 0.5 },
+            promotion: { enabled: true },
+            reset: { enabled: true, cyclicTriggerCount: 4 },
+            sunsetSteps: 6,
+            stepProtection: 0,
+            modeAutoThreshold: 300_000,
+            modelModes: {},
+            agentModes: {},
+            disabledAgents: [],
+        },
+        tools: {
+            settings: { protectedTools: ["task", "write", "edit", "question"] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            prune: { permission: "allow" },
+        },
+        stepProtection: { enabled: false, steps: 4 },
+        commands: { enabled: true, protectedTools: [] },
+        hostPermissions: { agentToolPermissions: new Map() },
+        ...overrides,
+    }
+}
+
+// --- message builders -------------------------------------------------------
+// Deliberately explicit about `.ignored` / `.synthetic`, because the whole class boundary is
+// defined by those two flags and a builder that hid them could not exercise it (check #3).
+
+const authoredPart = (text = "AUTHORED INSTRUCTION ".repeat(40)): any => ({ type: "text", text })
+const syntheticPart = (text = "MACHINE EXPANSION ".repeat(40)): any => ({
+    type: "text",
+    text,
+    synthetic: true,
+})
+const ignoredPart = (text = "DROPPED ".repeat(40)): any => ({ type: "text", text, ignored: true })
+
+function userMsg(id: string, parts: any[], created = 100): any {
+    return { info: { id, sessionID: SES, role: "user", time: { created } }, parts }
+}
+function asstMsg(id: string, parts: any[], created = 200): any {
+    return { info: { id, sessionID: SES, role: "assistant", time: { created } }, parts }
+}
+function taskPart(callID: string): any {
+    return {
+        type: "tool",
+        callID,
+        tool: "task",
+        state: { status: "completed", input: {}, output: "SUBAGENT RETURN ".repeat(80) },
+    }
+}
+
+/**
+ * Assigns `msgNNNN` refs positionally, mirroring what `assignMessageRefs` produces for a raw
+ * snapshot, so range resolution addresses the same messages the agent would.
+ */
+function stateFor(messages: any[], config: any = makeConfig()): any {
+    const state: any = createRawSessionState()
+    state.sessionId = SES
+    state.agentName = "test-agent"
+    state.contextAwareness.managementPhaseActive = true
+    state.contextAwareness.lastTokenCount = 8_000
+    state.contextAwareness.lastUsagePct = 80
+    state.contextAwareness.usableCapacity = 10_000
+    state.modelContextLimit = 10_000
+    state.modelInputLimit = 10_000
+    state.managementEntryTokenCount = 8_000
+    messages.forEach((m, i) => {
+        const ref = `msg${String(i).padStart(4, "0")}`
+        state.messageRefs.byRef.set(ref, m.info.id)
+        state.messageRefs.byRawId.set(m.info.id, ref)
+    })
+    void config
+    return state
+}
+
+const cmdCtx = (state: any, config: any, messages: any[], args: string[]): any => ({
+    client: {},
+    state,
+    config,
+    logger: noopLogger,
+    sessionId: SES,
+    messages,
+    args,
+})
+
+function makeClient(messages: any[]): any {
+    return {
+        session: {
+            messages: async () => ({ data: messages }),
+            prompt: async () => {},
+        },
+        tui: { showToast: async () => {} },
+    }
+}
+
+function toolCtx(state: any, messages: any[], config: any): any {
+    return {
+        client: makeClient(messages),
+        config,
+        workingDirectory: "",
+        logger: noopLogger,
+        getState: () => state,
+    }
+}
+
+async function runCompress(
+    state: any,
+    messages: any[],
+    config: any,
+    startId: string,
+    endId: string,
+): Promise<{ ok: boolean; error?: string; result?: string }> {
+    const tool = createCompressTool(toolCtx(state, messages, config)) as any
+    try {
+        const result = await tool.execute(
+            {
+                topic: "Range Summary",
+                content: { startId, endId, summary: "a short consolidated summary of the range" },
+            },
+            // The sessionID must MATCH `state.sessionId`. `ensureSessionInitialized` returns
+            // early only on a match; on a mismatch it calls `resetSessionState`, which clears
+            // `promotedCallIds` and `allPromoted` — silently erasing the very grant these tests
+            // exist to observe. Production always matches, so a mismatched fixture asserts
+            // against a state production never reaches.
+            { sessionID: SES as any, ask: async () => {} },
+        )
+        return { ok: true, result }
+    } catch (error: any) {
+        return { ok: false, error: error?.message ?? String(error) }
+    }
+}
+
+const stagedCompress = (state: any): any => state.stagedOps.find((op: any) => op.tool === "compress")
+
+/**
+ * The standing conversation for the compress tests.
+ *
+ * The shape is load-bearing, not incidental: an EARLIER user-authored message (the promotion
+ * target) and a LATER one (the turn being executed). A single-user-message fixture would make
+ * the target itself the current turn, so C-4 would refuse every case and the suite could not
+ * distinguish "veto worked" from "current-turn floor fired" (check #3 — a fixture that cannot
+ * exercise the capability it names).
+ */
+function conversation(): any[] {
+    return [
+        userMsg("u_first", [authoredPart()], 100),
+        asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+        asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+        userMsg("u_current", [authoredPart("THE LIVE INSTRUCTION ".repeat(40))], 400),
+    ]
+}
+// msg0000 = u_first · msg0001 = a1 · msg0002 = a2 · msg0003 = u_current
+
+// ===========================================================================
+// §3.2 — the class predicate
+// ===========================================================================
+
+describe("CP-037 §3.2 — isUserAuthoredMessage: the class boundary", () => {
+    it("T-11: TRUE for a mixed @file-bearing message carrying one authored part", () => {
+        const msg = userMsg("u_mixed", [
+            authoredPart("read this file please"),
+            syntheticPart("Called the Read tool with the following input: ..."),
+            { type: "file", filename: "x.md" },
+        ])
+        assert.equal(isUserAuthoredMessage(msg), true)
+    })
+
+    it("T-11: FALSE for an all-synthetic async Task callback", () => {
+        const callback = userMsg("u_task_cb", [
+            syntheticPart("<task_result>child finished</task_result>"),
+            syntheticPart("<summary>done</summary>"),
+        ])
+        assert.equal(isUserAuthoredMessage(callback), false)
+        // The guarantee the CP relies on is stronger than the predicate: such a message is
+        // already dropped from every compress range by `resolveRange`'s isIgnoredUserMessage
+        // filter, so it never reaches the veto at all.
+        assert.equal(isIgnoredUserMessage(callback), true)
+    })
+
+    it("T-7/T-11: FALSE for ICM-owned U1/U2 and compress-summary carriers", () => {
+        const u1 = userMsg("msg_icm_summary_aaaaaaaaaaaaaaaa", [syntheticPart("[context: ...]")])
+        assert.equal(isIcmGeneratedMessage(u1), true)
+        assert.equal(isUserAuthoredMessage(u1), false)
+    })
+
+    it("T-11: FALSE for an empty message and for an all-ignored one", () => {
+        assert.equal(isUserAuthoredMessage(userMsg("u_empty", [])), false)
+        assert.equal(isUserAuthoredMessage(userMsg("u_gone", [ignoredPart()])), false)
+    })
+
+    it("FALSE for an assistant message, whatever its parts", () => {
+        assert.equal(isUserAuthoredMessage(asstMsg("a_x", [authoredPart()])), false)
+    })
+
+    it("keys on info.id, NOT on parts — with a control proving the ID is what decided it", () => {
+        // An ICM-generated message whose part is NOT flagged synthetic still classifies as
+        // ICM-owned. This is the inversion hazard §3.2 names: presentation parts carry the
+        // HOST's messageID, so a parts-based ownership test would misread a tagged host
+        // message. Only an ID-keyed test gets this right.
+        const icmOwned = userMsg("msg_icm_summary_deadbeefdeadbeef", [authoredPart("block text")])
+        assert.equal(isUserAuthoredMessage(icmOwned), false, "ICM-owned despite an authored part")
+
+        // CONTROL (check #17 — the comparison must be able to fail): the SAME parts under a
+        // host ID do classify as authored, so the ID, not the part shape, is the discriminator.
+        const hostTwin = userMsg("msg_host_01", [authoredPart("block text")])
+        assert.equal(isUserAuthoredMessage(hostTwin), true, "same parts, host ID → authored")
+    })
+
+    it("is NARROWER than !isIgnoredUserMessage — the delta is deliberate and pinned", () => {
+        // §3.2 calls the predicate the "precise negation" of `allIgnored || allSynthetic`. It is
+        // not: this message is neither all-ignored nor all-synthetic, yet holds no part that is
+        // BOTH un-ignored and un-synthetic. The narrower reading is the one implemented — such a
+        // message carries no live authored part — and the divergence is pinned here so it can
+        // never become an accident.
+        const mixed = userMsg("u_no_live_part", [ignoredPart(), syntheticPart()])
+        assert.equal(isIgnoredUserMessage(mixed), false, "not all-ignored, not all-synthetic")
+        assert.equal(isUserAuthoredMessage(mixed), false, "yet no part is neither-flag")
+
+        // CONTROL: add one clean part and the two agree again.
+        const withLive = userMsg("u_live", [ignoredPart(), syntheticPart(), authoredPart()])
+        assert.equal(isIgnoredUserMessage(withLive), false)
+        assert.equal(isUserAuthoredMessage(withLive), true)
+    })
+})
+
+// ===========================================================================
+// C-2 — promotion
+// ===========================================================================
+
+describe("CP-037 C-2 — `promote msgNNNN` reaches a user-authored message", () => {
+    it("T-3: promotes the MESSAGE, writing the msg: key into the one existing grant", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        const result = await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+
+        assert.equal(result.success, true)
+        assert.match(result.message, /user-authored message/)
+        assert.equal(state.promotedCallIds.has(messageGrantKey("u_first")), true)
+        // §3.3 / C-1: no second store, and no new field to initialize or clear.
+        assert.equal(state.promotedCallIds.size, 1, "the grant is one datum")
+        assert.equal((state as any).promotedMessageIds, undefined, "no parallel store exists")
+    })
+
+    it("T-3: still promotes TOOL PARTS when the message is not user-authored", async () => {
+        // The callID must leave at least 6 characters after `extractFragment` strips the
+        // `toolu_` provider prefix, or the compound ref this path mints (`msgNNNN-<fragment>`)
+        // falls below the 6-8 char floor in `parseCompoundRef` and resolves to nothing.
+        // Fixture sizing is itself a claim (check #3).
+        const TASK_CALL = "toolu_task1abc"
+        const messages = [
+            userMsg("u_first", [authoredPart()], 100),
+            asstMsg("a_task", [taskPart(TASK_CALL)], 200),
+            userMsg("u_current", [authoredPart()], 400),
+        ]
+        const state = stateFor(messages)
+        state.toolParameters.set(TASK_CALL, {
+            tool: "task",
+            parameters: {},
+            status: "completed",
+            step: 0,
+            tokenCount: 300,
+        })
+        const config = makeConfig()
+
+        const result = await handlePromote(cmdCtx(state, config, messages, ["msg0001"]))
+
+        assert.equal(result.success, true, result.message)
+        assert.equal(state.promotedCallIds.has(TASK_CALL), true, "tool-part path unchanged")
+        assert.equal(state.promotedCallIds.has(messageGrantKey("a_task")), false, "no message key")
+    })
+
+    it("T-5: refuses the instruction currently being executed, and states the reason", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+
+        const result = await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0003"]))
+
+        assert.equal(result.success, false)
+        assert.match(result.message, /currently executing/)
+        assert.equal(state.promotedCallIds.has(messageGrantKey("u_current")), false)
+
+        // CONTROL: the refusal is about WHICH message, not about user messages in general —
+        // the earlier one promotes through the identical call.
+        const ok = await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0000"]))
+        assert.equal(ok.success, true, ok.message)
+    })
+
+    it("reports already-eligible on a repeat promotion", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        const again = await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+
+        assert.equal(again.success, false)
+        assert.match(again.message, /already eligible/)
+        assert.equal(state.promotedCallIds.size, 1, "no duplicate grant")
+    })
+
+    it("C-5: a promoted message never enters manageableIdMap — it is compress-only", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+
+        await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0000"]))
+
+        assert.equal(state.manageableIdMap.size, 0, "no message entry leaks into the map")
+        for (const key of state.manageableIdMap.keys()) {
+            assert.equal(String(key).startsWith("msg:"), false)
+        }
+    })
+
+    it("T-10: under protectedUserMessages:false, promotion falls through to today's behavior", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig({ protectedUserMessages: false })
+
+        const result = await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+
+        // Exactly as today: a user message carries no promotable tool parts, so the tool-part
+        // path reports that. No grant is written, because none would buy anything — the veto's
+        // first conjunct is already false.
+        assert.equal(result.success, false)
+        assert.match(result.message, /no promotable tool parts/)
+        assert.equal(state.promotedCallIds.size, 0)
+    })
+})
+
+// ===========================================================================
+// §3.3 — the single grant and its lifetime
+// ===========================================================================
+
+describe("CP-037 §3.3 — the message grant is a key INSIDE the one grant", () => {
+    it("T-2: both key variants coexist, and a msg: key is inert at the callID reads", async () => {
+        const messages = [
+            userMsg("u_first", [authoredPart()], 100),
+            asstMsg("a_task", [taskPart("toolu_protected")], 200),
+            asstMsg("a2", [{ type: "text", text: "REPLY ".repeat(60) }], 300),
+            userMsg("u_current", [authoredPart()], 400),
+        ]
+        const state = stateFor(messages)
+        state.toolParameters.set("toolu_protected", {
+            tool: "task",
+            parameters: {},
+            status: "completed",
+            step: 0,
+            tokenCount: 300,
+        })
+        const config = makeConfig()
+
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        state.promotedCallIds.add("toolu_other")
+
+        assert.equal(state.promotedCallIds.has(messageGrantKey("u_first")), true)
+        assert.equal(state.promotedCallIds.has("toolu_other"), true)
+        assert.equal(state.promotedCallIds.size, 2, "one set, two key variants")
+
+        // The behavioral half: the message grant must NOT promote the protected task return
+        // sharing the range. If a msg: key were read as a callID grant anywhere, the task would
+        // lose its protection here.
+        await runCompress(state, messages, config, "msg0000", "msg0002")
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(
+            op.manageableMessageIds.includes("a_task"),
+            false,
+            "the protected task return keeps its message — the msg: key did not reach it",
+        )
+    })
+
+    it("T-4: the msg: grant clears on management-phase exit", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0000"]))
+        assert.equal(state.promotedCallIds.size, 1)
+
+        exitManagementPhase(state)
+
+        assert.equal(state.promotedCallIds.size, 0, "phase-local, by construction")
+    })
+
+    it("T-4: the msg: grant is absent from persisted state", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0000"]))
+
+        const persisted = JSON.stringify(snapshotPersistedSessionState(state))
+
+        assert.equal(persisted.includes("msg:"), false, "no message grant reaches disk")
+        assert.equal(persisted.includes("u_first"), false)
+    })
+
+    it("T-4b: the msg: grant does not survive resetOnCompaction()", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        await handlePromote(cmdCtx(state, makeConfig(), messages, ["msg0000"]))
+        assert.equal(state.promotedCallIds.size, 1)
+
+        // The boundary the WITHDRAWN parallel store leaked across (§4.1). Under the fold it
+        // passes by construction — there is no second datum to forget — and this pins it.
+        resetOnCompaction(state, noopLogger)
+
+        assert.equal(state.promotedCallIds.size, 0)
+        assert.equal(state.allPromoted, false)
+    })
+})
+
+// ===========================================================================
+// C-3 / C-4 — the veto and the current-turn floor
+// ===========================================================================
+
+describe("CP-037 C-3/C-4 — the promotion-aware veto and the current-turn floor", () => {
+    it("T-1: an unpromoted user-authored message is skipped from the removal set", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_first"), false, "vetoed")
+        assert.deepEqual(op.manageableMessageIds, ["a1", "a2"])
+    })
+
+    it("T-1: a PROMOTED user-authored message is included", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_first"), true, "promotion lifts the veto")
+    })
+
+    it("T-8: allPromoted (reset) reaches user messages with no per-message act", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+        state.allPromoted = true
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_first"), true)
+        assert.equal(state.promotedCallIds.size, 0, "reach without any promotion act")
+    })
+
+    it("T-6b: under allPromoted, a range covering the CURRENT turn is rejected at validation", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+        state.allPromoted = true
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0003")
+
+        assert.equal(run.ok, false, "must refuse")
+        assert.match(run.error!, /currently executing/)
+        assert.equal(state.stagedOps.length, 0, "nothing staged — the whole operation is rejected")
+    })
+
+    it("T-6b CONTROL: the identical reset-path range STOPPING SHORT of the current turn is accepted", async () => {
+        // Without this the previous test cannot distinguish "the current-turn floor fired" from
+        // "compress rejects reset-path ranges" (check #11 — every negative claim needs a
+        // positive control through the same instrument).
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+        state.allPromoted = true
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+
+        assert.equal(run.ok, true, run.error)
+        assert.equal(state.stagedOps.length, 1)
+    })
+
+    it("T-6b: the floor also fires on the ordinary promotion path, not only under reset", async () => {
+        // C-2 refuses to GRANT the current turn, so the only way a range covers it on the
+        // ordinary path is by spanning it unpromoted — which the veto would skip. The floor is
+        // scoped to what compress actually selects, so a range spanning the current turn while
+        // it is still vetoed stages normally with the message retained.
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0003")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_current"), false, "retained, not removed")
+        assert.equal(op.manageableMessageIds.includes("u_first"), false, "retained, not removed")
+    })
+
+    it("T-10: under protectedUserMessages:false the veto is off, exactly as today", async () => {
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig({ protectedUserMessages: false })
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_first"), true, "ordinary content")
+    })
+
+    it("T-10: under protectedUserMessages:false the current-turn floor is scoped out too", async () => {
+        // The floor belongs to the protection regime the key constitutes: an operator who turns
+        // user-message protection off has said to treat these as ordinary content, and T-10
+        // requires that configuration to behave as it does today.
+        const messages = conversation()
+        const state = stateFor(messages)
+        const config = makeConfig({ protectedUserMessages: false })
+
+        const run = await runCompress(state, messages, config, "msg0000", "msg0003")
+
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_current"), true)
+    })
+})
