@@ -368,6 +368,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 newSummaryTokens,
                 liveRemoved,
                 plannedDelta,
+                // CP-037 B-1 — carry the guard REGIME to application. C-4 above validated the
+                // current turn as it stood at STAGE time; the current turn can change before
+                // this queue applies, so the property is re-evaluated at prepare. Config is
+                // init-only, so this value is the same one application would read.
+                guardCurrentTurn: ctx.config.protectedUserMessages,
                 origins: new Map(),
             })
             logger.debug("Operation staged", {

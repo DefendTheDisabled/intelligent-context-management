@@ -31,6 +31,8 @@ import {
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { renderSystemPrompt, loadPrompt } from "../lib/prompts/index.js"
+import { applyStagedQueue } from "../lib/state/staged-queue.js"
+import { getLastUserMessage } from "../lib/shared-utils.js"
 
 const SES = "ses_cp037"
 
@@ -641,6 +643,135 @@ describe("CP-037 C-3/C-4 — the promotion-aware veto and the current-turn floor
         const op = stagedCompress(state)
         assert.ok(op, "compress staged")
         assert.equal(op.manageableMessageIds.includes("u_current"), true)
+    })
+})
+
+// ===========================================================================
+// B-1 — APPLY-TIME current-turn revalidation (the T-6 witness)
+// ===========================================================================
+
+describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME current", () => {
+    /**
+     * The witness A-8 wrongly recorded as impossible. It composes two of this wave's own
+     * findings and needs no compaction:
+     *
+     *   1. A capacity-entered phase holds a grant and a staged compress for user message A,
+     *      staged while a later genuine user message B was current — so C-4 passed at stage time.
+     *   2. OpenCode revert cleanup removes B and the assistant calls after it WITHOUT invoking
+     *      compaction, so ICM's compaction clear never runs and both grant and queue survive.
+     *   3. The next ordinary prompt is an attachment-only all-synthetic submission — one of
+     *      F-4's verified host routes — which `getLastUserMessage` skips.
+     *   4. A is therefore current by ICM's own proxy, and the already-staged compression would
+     *      remove the instruction being executed.
+     *
+     * Stage-time validation cannot close this; the property has to be re-evaluated where the
+     * removal actually happens.
+     */
+    const stageThenTransition = async () => {
+        const messages = [
+            userMsg("u_A", [authoredPart("THE EARLIER INSTRUCTION ".repeat(30))], 100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+            userMsg("u_B", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+        ]
+        const state = stateFor(messages)
+        const config = makeConfig()
+
+        // A is promoted and a range ENDING BEFORE B is staged. C-4 passes: B is current.
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        const run = await runCompress(state, messages, config, "msg0000", "msg0002")
+        assert.equal(run.ok, true, run.error)
+        const op = stagedCompress(state)
+        assert.ok(op, "compress staged")
+        assert.equal(op.manageableMessageIds.includes("u_A"), true, "A is in the removal set")
+
+        // Host revert cleanup drops B and everything after it; the next prompt is
+        // attachment-only all-synthetic (MCP text resource: synthetic preamble + synthetic
+        // content, no file residual). No compaction occurs, so ICM clears nothing.
+        const afterCleanup = [
+            messages[0],
+            messages[1],
+            messages[2],
+            userMsg(
+                "u_mcp",
+                [
+                    syntheticPart("Called the Read tool with the following input: ..."),
+                    syntheticPart("RESOURCE BODY ".repeat(40)),
+                ],
+                500,
+            ),
+        ]
+        return { state, config, afterCleanup, op }
+    }
+
+    it("the transition is REAL: A becomes current, and grant plus queue survive", async () => {
+        const { state, afterCleanup } = await stageThenTransition()
+
+        // ICM's own proxy now points at A — this is the premise A-8 denied.
+        assert.equal(getLastUserMessage(afterCleanup)?.info.id, "u_A", "A is current by the proxy")
+        assert.equal(state.promotedCallIds.size, 1, "grant survived host cleanup")
+        assert.equal(state.stagedOps.length, 1, "queue survived host cleanup")
+    })
+
+    it("applying the queue does NOT remove the now-current message", async () => {
+        const { state, afterCleanup } = await stageThenTransition()
+
+        applyStagedQueue(state, afterCleanup, noopLogger)
+
+        assert.equal(
+            state.manage.messageIds.has("u_A"),
+            false,
+            "the instruction now being executed must not be removed by a queue staged earlier",
+        )
+        // CONTROL: the apply really did run and really does remove messages — so A's absence is
+        // the guard firing, not an inert application.
+        assert.equal(state.manage.messageIds.has("a1"), true, "the rest of the range applied")
+        assert.equal(state.manage.messageIds.has("a2"), true)
+    })
+
+    it("CONTROL: with no transition, the same queue DOES remove A", async () => {
+        // Proves the guard is keyed on the apply-time current turn rather than suppressing user
+        // messages generally: apply against the ORIGINAL snapshot, where B is still current and
+        // A is an ordinary promoted message, and A is removed as staged.
+        const messages = [
+            userMsg("u_A", [authoredPart("THE EARLIER INSTRUCTION ".repeat(30))], 100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+            userMsg("u_B", [authoredPart("THE LIVE INSTRUCTION ".repeat(30))], 400),
+        ]
+        const state = stateFor(messages)
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, ["msg0000"]))
+        await runCompress(state, messages, config, "msg0000", "msg0002")
+
+        applyStagedQueue(state, messages, noopLogger)
+
+        assert.equal(state.manage.messageIds.has("u_A"), true, "A removed when it is not current")
+    })
+
+    it("under protectedUserMessages:false the apply-time guard is scoped out too (T-10)", async () => {
+        // A-7's scoping holds at apply time as well: with protection off, C-4 never fired at
+        // stage time and the operation may legitimately cover the then-current turn, so
+        // revalidating here would re-break T-10.
+        const messages = [
+            userMsg("u_A", [authoredPart("EARLIER ".repeat(30))], 100),
+            asstMsg("a1", [{ type: "text", text: "FIRST REPLY ".repeat(60) }], 200),
+            asstMsg("a2", [{ type: "text", text: "SECOND REPLY ".repeat(60) }], 300),
+            userMsg("u_B", [authoredPart("LIVE ".repeat(30))], 400),
+        ]
+        const state = stateFor(messages)
+        const config = makeConfig({ protectedUserMessages: false })
+        await runCompress(state, messages, config, "msg0000", "msg0002")
+        const afterCleanup = [
+            messages[0],
+            messages[1],
+            messages[2],
+            userMsg("u_mcp", [syntheticPart("RESOURCE ".repeat(40))], 500),
+        ]
+
+        applyStagedQueue(state, afterCleanup, noopLogger)
+
+        assert.equal(state.manage.messageIds.has("u_A"), true, "unchanged under `false`")
     })
 })
 

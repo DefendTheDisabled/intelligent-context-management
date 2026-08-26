@@ -142,6 +142,27 @@ export interface StagedCompressOperation extends StagedOperationBase {
     preserveCallIds: string[]
     newSummaryTokens: number
     liveRemoved: number | null
+    /**
+     * CP-037 B-1 — was `protectedUserMessages` in force when this operation was staged?
+     *
+     * This records the guard REGIME, never the guarded property. C-4's current-turn refusal
+     * runs at stage time, but "which message is currently being executed" can CHANGE between
+     * staging and application: OpenCode revert cleanup can remove the then-current message
+     * without invoking compaction, and an attachment-only all-synthetic submission is skipped
+     * by `getLastUserMessage`, so an earlier promoted message becomes current by ICM's own
+     * proxy. A stage-time evaluation cannot satisfy a property that must hold at apply time.
+     *
+     * So the property is re-evaluated freshly against the apply-time snapshot in
+     * `computeQueueApplication`; only the regime rides on the operation. That is sound because
+     * ICM config is init-only — `protectedUserMessages` cannot change within a session — so
+     * capturing it here is equivalent to reading it at application, and it avoids threading
+     * config through a seam that 40 call sites reach.
+     *
+     * Scoped rather than unconditional for A-7's reason: under `protectedUserMessages: false`
+     * C-4 deliberately did not fire and the operation may legitimately cover the then-current
+     * turn, so revalidating there would re-break T-10.
+     */
+    guardCurrentTurn: boolean
 }
 
 export type StagedOperation =

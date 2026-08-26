@@ -42,6 +42,7 @@ import {
     sealLegacyRecord,
 } from "./compress-journal"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
+import { getLastUserMessage } from "../shared-utils"
 
 export interface SupersededTarget {
     callID: string
@@ -343,6 +344,7 @@ function computeQueueApplication(
     state: SessionState,
     ops: StagedOperation[],
     messages: WithParts[],
+    logger: Logger,
 ): QueueApplicationCandidate {
     const anchorIndex = findLastTokenizedAssistantIndex(messages)
     const perOpSummaries: AppliedStagedOperationSummary[] = []
@@ -462,7 +464,37 @@ function computeQueueApplication(
             for (const callID of op.manageableToolIds) {
                 manageToolIds.push(callID)
             }
+            // CP-037 B-1 — APPLY-TIME current-turn revalidation.
+            //
+            // C-4 refuses a range covering the current turn at STAGE time, but that is a
+            // stage-time evaluation of a property that must hold at APPLY time, and the two can
+            // diverge: OpenCode revert cleanup removes the then-current message without
+            // invoking compaction (so ICM's compaction clear never runs, and the grant and this
+            // queue both survive), and if the next ordinary prompt is an attachment-only
+            // all-synthetic submission, `getLastUserMessage` skips it — exposing an earlier,
+            // validly-staged user message as current by ICM's own proxy. The staged compression
+            // would then remove the instruction being executed.
+            //
+            // This is the ONE seam both application paths reach: explicit execute
+            // (`execute.ts` → `prepareStagedQueue`) and overflow preflight (`hooks.ts` →
+            // `prepareStagedQueue`). `messages` here is the apply-time snapshot, so the current
+            // turn is computed FRESHLY rather than trusted from staging.
+            //
+            // It EXCLUDES rather than throws, deliberately. Overflow applies this queue as its
+            // first recovery tier under transport pressure, so a throw here would defeat
+            // capacity recovery at the moment it is most needed. Excluding is also the
+            // established semantic for a protected user message inside a range: it passes
+            // through and is retained alongside the summary, exactly as the stage-time veto
+            // would have left it.
+            const liveCurrentTurn = op.guardCurrentTurn ? getLastUserMessage(messages) : null
             for (const messageId of op.manageableMessageIds) {
+                if (liveCurrentTurn && messageId === liveCurrentTurn.info.id) {
+                    logger.debug("Current-turn message withheld from queue application", {
+                        seq: op.seq,
+                        messageId,
+                    })
+                    continue
+                }
                 manageMessageIds.push(messageId)
             }
             perOpSummaries.push({
@@ -701,7 +733,7 @@ export function prepareStagedQueue(
     }
 
     try {
-        return { ops, candidate: computeQueueApplication(state, ops, messages) }
+        return { ops, candidate: computeQueueApplication(state, ops, messages, logger) }
     } catch (error) {
         settleFailedManagementAttempt(state, logger, {
             stage: "prepare",
