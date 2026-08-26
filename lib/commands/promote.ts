@@ -58,6 +58,7 @@ import {
     type CooperativePluginWitness,
 } from "../messages/async-task-return"
 import { estimateTokensBatch } from "../token-utils"
+import { isStepProtected, stepChronology } from "../state/utils"
 import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import type { ActiveOutput } from "../state/types"
@@ -111,9 +112,25 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
         return asyncCache
     }
 
+    // Lazy for the same reason the classifier is: both walk the WHOLE snapshot, so computing
+    // either per-ref would be quadratic in a batched promote, and a command naming only
+    // compound or block refs must not pay for either.
+    let stepCache: Map<string, number> | null = null
+    const deliverySteps = (): Map<string, number> => {
+        if (!stepCache) stepCache = stepChronology(state, messages).stepAtMessage
+        return stepCache
+    }
+
     for (const ref of args) {
         if (isMessageRef(ref)) {
-            const result = promoteMessageRef(ref, state, messages, config, asyncClassifications)
+            const result = promoteMessageRef(
+                ref,
+                state,
+                messages,
+                config,
+                asyncClassifications,
+                deliverySteps,
+            )
             successes.push(...result.successes)
             failures.push(...result.failures)
         } else if (isCompoundRef(ref)) {
@@ -567,8 +584,29 @@ function promoteAsyncCallbackMessage(
     witness: CooperativePluginWitness,
     state: SessionState,
     config: PluginConfig,
+    deliveryStep: number,
 ): { successes: string[]; failures: string[] } {
     const regionRef = `${msgRef}-${classification.regionTag}`
+
+    // §4.4 STEP PROTECTION — and it is checked FIRST, mirroring `syncToolCache`, where the step
+    // gate precedes the protected-tool determination entirely (a step-protected part never
+    // reaches the cache, so its protection status is never consulted). Recency is the more
+    // fundamental axis: `promote` grants eligibility over PROTECTION, never over RECENCY, so a
+    // callback delivered moments ago is not promotable whatever `task`'s protection says.
+    //
+    // The age is measured from CALLBACK DELIVERY, not from the earlier Task start — the
+    // distinction §4.4 draws, and the reason no source-Task pseudo-age is stored anywhere. A
+    // just-delivered callback has age 0 and is held; the hold clears on its own as the
+    // conversation advances, exactly as it does for a fresh tool output.
+    if (isStepProtected(state, config, deliveryStep)) {
+        const age = state.currentStep - deliveryStep
+        return {
+            successes: [],
+            failures: [
+                `${regionRef}: delivered too recently to manage (${age} step${age === 1 ? "" : "s"} ago). Step protection clears on its own — no action needed.`,
+            ],
+        }
+    }
 
     // §4.4 — logical Task-name protection. `promote` grants eligibility over PROTECTION; with
     // `task` in neither list the region is ordinary eligible content already and a grant buys
@@ -615,6 +653,7 @@ function promoteMessageRef(
     messages: WithParts[],
     config: PluginConfig,
     asyncClassifications: () => AsyncCallbackClassificationMap,
+    deliverySteps: () => Map<string, number>,
 ): { successes: string[]; failures: string[] } {
     const successes: string[] = []
     const failures: string[] = []
@@ -661,6 +700,10 @@ function promoteMessageRef(
             asyncOutcome.witness,
             state,
             config,
+            // Re-derived from the current snapshot every time, never stored (§4.4). A message
+            // absent from the chronology was compacted away, and 0 is the correct floor: the
+            // whole pre-compaction span is old, not recent.
+            deliverySteps().get(msg.info.id) ?? 0,
         )
     }
     if (asyncOutcome?.kind === "retryable") {

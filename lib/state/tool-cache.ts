@@ -3,6 +3,7 @@ import type { Logger } from "../logger"
 import { PluginConfig } from "../config"
 import { isMessageCompacted } from "../shared-utils"
 import { countToolTokens } from "../token-utils"
+import { isStepProtected } from "./utils"
 
 const MAX_TOOL_CACHE_SIZE = 1000
 
@@ -18,17 +19,19 @@ export function syncToolCache(
     try {
         logger.info("Syncing tool parameters from OpenCode messages")
 
+        // CP-040 §4.4 — the step-protection RULE now lives at one site (`isStepProtected`), so a
+        // tool output and an async callback age by the same rule rather than by two rules that
+        // happen to agree today. The wiring it replaced (v2 `contextAwareness.stepProtection`
+        // vs DCP-compat top-level `stepProtection {enabled, steps}`) moved verbatim.
+        //
+        // THIS COUNTER IS DELIBERATELY NOT REPLACED by the shared `stepChronology`. They index
+        // different things: this one advances mid-message, so a tool part following a
+        // `step-start` in the SAME assistant message takes the incremented value, while
+        // `stepAtMessage` records the count standing before a message's parts. Substituting it
+        // here would shift every tool output's age by one step — a silent behavioral change to
+        // an unrelated class. What is shared is the chronology's DEFINITION (non-compacted,
+        // `step-start`-keyed) and the protection predicate, not the index assignment.
         let stepCounter = 0
-
-        // Step protection wiring (§6.6):
-        // v2 (contextAwareness enabled): contextAwareness.stepProtection controls step count (0 = disabled)
-        // DCP compat (contextAwareness disabled): top-level stepProtection { enabled, steps }
-        const stepProtectionSteps = config.contextAwareness.enabled
-            ? config.contextAwareness.stepProtection
-            : config.stepProtection.steps
-        const stepProtectionEnabled = config.contextAwareness.enabled
-            ? config.contextAwareness.stepProtection > 0
-            : config.stepProtection.enabled
 
         for (const msg of messages) {
             if (isMessageCompacted(state, msg)) {
@@ -47,11 +50,7 @@ export function syncToolCache(
                 }
 
                 // §13.5.3: Step protection bypassed during reset — recent content must be manageable
-                const isProtectedByStep =
-                    !state.resetActive &&
-                    stepProtectionEnabled &&
-                    stepProtectionSteps > 0 &&
-                    state.currentStep - stepCounter < stepProtectionSteps
+                const isProtectedByStep = isStepProtected(state, config, stepCounter)
 
                 if (state.toolParameters.has(part.callID)) {
                     continue

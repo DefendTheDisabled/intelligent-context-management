@@ -1,5 +1,6 @@
 import type { SessionState, WithParts } from "./types"
 import type { Logger } from "../logger"
+import type { PluginConfig } from "../config"
 import { isMessageCompacted } from "../shared-utils"
 import { clearInitControlRecord } from "./init-control"
 
@@ -23,16 +24,32 @@ export function findLastCompactionTimestamp(messages: WithParts[]): number {
 }
 
 /**
- * Count steps (LLM API calls) in the message history.
- * Each step-start part represents one LLM API call. Multiple steps can occur
- * within a single user-message turn (agentic loop). Populates state.currentStep.
+ * CP-040 §4.4 — ONE non-compacted `step-start` chronology, and everything that ages reads it.
+ *
+ * The CP's constraint is stated as a prohibition: "Derive `deliveryStep` and `currentStep` from
+ * one shared non-compacted `step-start` chronology; do not compare a raw absolute count with a
+ * filtered/materialized count." Two independent walks that merely LOOK alike satisfy that today
+ * and diverge the moment one gains a filter — and the divergence would be silent, surfacing only
+ * as content protected for the wrong number of steps. So there is one walk; `countSteps` is a
+ * projection of it rather than a second implementation.
+ *
+ * `stepAtMessage` records, per message, the number of step-start parts strictly BEFORE that
+ * message's own parts. A user-role async callback carries no step-start of its own, so its
+ * delivery step is simply the count standing when it arrived — which yields **age 0 on first
+ * delivery** (`currentStep - deliveryStep === 0`) and is re-derived on every transform rather
+ * than stored as a pseudo-tool step (§4.4). Nothing persists a step index for a callback.
  */
-export function countSteps(state: SessionState, messages: WithParts[]): number {
+export function stepChronology(
+    state: SessionState,
+    messages: WithParts[],
+): { total: number; stepAtMessage: Map<string, number> } {
     let turnCount = 0
+    const stepAtMessage = new Map<string, number>()
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) {
             continue
         }
+        stepAtMessage.set(msg.info.id, turnCount)
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         for (const part of parts) {
             if (part.type === "step-start") {
@@ -40,7 +57,42 @@ export function countSteps(state: SessionState, messages: WithParts[]): number {
             }
         }
     }
-    return turnCount
+    return { total: turnCount, stepAtMessage }
+}
+
+/**
+ * Count steps (LLM API calls) in the message history.
+ * Each step-start part represents one LLM API call. Multiple steps can occur
+ * within a single user-message turn (agentic loop). Populates state.currentStep.
+ */
+export function countSteps(state: SessionState, messages: WithParts[]): number {
+    return stepChronology(state, messages).total
+}
+
+/**
+ * CP-040 §4.4 — the ONE step-protection predicate.
+ *
+ * Lifted verbatim out of `syncToolCache`, which is where it has always lived, so that a tool
+ * output and an async callback age by the same rule rather than by two rules that happen to
+ * agree. Reset bypasses it (§13.5.3): during a reset sweep recent content must be manageable.
+ *
+ * `step` is the entity's own index in the chronology above; the caller supplies it, because a
+ * tool part reads it from the cache while a callback derives it from its message position.
+ */
+export function isStepProtected(
+    state: SessionState,
+    config: PluginConfig,
+    step: number,
+): boolean {
+    // v2 (contextAwareness enabled): contextAwareness.stepProtection controls step count (0 = disabled)
+    // DCP compat (contextAwareness disabled): top-level stepProtection { enabled, steps }
+    const steps = config.contextAwareness.enabled
+        ? config.contextAwareness.stepProtection
+        : config.stepProtection.steps
+    const enabled = config.contextAwareness.enabled
+        ? config.contextAwareness.stepProtection > 0
+        : config.stepProtection.enabled
+    return !state.resetActive && enabled && steps > 0 && state.currentStep - step < steps
 }
 
 export function resetOnCompaction(state: SessionState, logger?: Logger): void {

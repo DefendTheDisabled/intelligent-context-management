@@ -28,6 +28,7 @@ import { createSessionState as createRawSessionState } from "../lib/state/state.
 import { handlePromote } from "../lib/commands/promote.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
+import { stepChronology, countSteps } from "../lib/state/utils.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import {
     getInstructionBeingExecuted,
@@ -85,6 +86,7 @@ const taskStartMessage = (over: { status?: string } = {}): any => ({
         time: { created: 1_756_000_050_000 },
     },
     parts: [
+        { id: partId(), type: "step-start" },
         {
             id: partId(),
             type: "tool",
@@ -129,6 +131,10 @@ function stateFor(messages: any[]): any {
         state.messageRefs.byRef.set(ref, m.info.id)
         state.messageRefs.byRawId.set(m.info.id, ref)
     })
+    // CP-040 §4.4 — production sets this from the same chronology the delivery age reads
+    // (`countSteps` is a projection of `stepChronology`). Leaving it at its 0 default made every
+    // callback look delivered-this-step regardless of how many steps the fixture contained.
+    state.currentStep = stepChronology(state, messages).total
     return state
 }
 
@@ -143,11 +149,15 @@ const cmdCtx = (state: any, config: any, messages: any[], args: string[]): any =
 })
 
 /** Build the standard three-message conversation: instruction, task start, callback. */
-const conversation = (callbackText: string, over: { status?: string; extraParts?: any[] } = {}) => {
+const conversation = (
+    callbackText: string,
+    over: { status?: string; extraParts?: any[]; ageSteps?: number } = {},
+) => {
     const messages = [
         humanMessage("THE ACTUAL INSTRUCTION"),
         taskStartMessage({ status: over.status }),
         callbackMessage(callbackText, { extraParts: over.extraParts }),
+        ...agingSteps(over.ageSteps ?? AGED),
     ]
     return { messages, state: stateFor(messages), callbackRef: "msg0002" }
 }
@@ -463,8 +473,23 @@ const asstText = (text: string): any => ({
         sessionID: PARENT,
         time: { created: 1_756_000_020_000 },
     },
-    parts: [{ id: partId(), type: "text", text }],
+    parts: [{ id: partId(), type: "step-start" }, { id: partId(), type: "text", text }],
 })
+
+/**
+ * CP-040 §4.4 — age a callback past step protection.
+ *
+ * Each assistant message opens a step, exactly as a real one does. Without these, every fixture
+ * modelled a callback delivered THIS step (age 0), which the delivery-age gate correctly
+ * refuses. The conversations were unfaithful in a way that only became visible once recency
+ * existed — production assistant messages carry `step-start`, these did not. Fixed here rather
+ * than by relaxing the gate; the exact thresholds are pinned by their own tests below.
+ */
+const agingSteps = (n: number): any[] =>
+    Array.from({ length: n }, (_, i) => asstText(`AGING STEP ${i}`))
+
+/** Comfortably past the default stepProtection (4). Boundaries get dedicated tests. */
+const AGED = 5
 
 /** An all-synthetic host user message that is NOT a task callback (§3.1.3 default). */
 const hostSynthetic = (text: string): any => ({
@@ -543,6 +568,8 @@ const compressConversation = (over: { extraParts?: any[]; trailing?: any[] } = {
         taskStartMessage(),
         callback,
         ...(over.trailing ?? []),
+        // Aged AFTER the range end, so the callback is manageable without enlarging the range.
+        ...agingSteps(AGED),
         humanMessage("THE INSTRUCTION BEING EXECUTED"),
     ]
     return {
@@ -657,5 +684,92 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
         assert.equal(r.ok, false, "must reject")
         assert.match(r.error ?? "", /msg0004/)
         assert.match(r.error ?? "", /No changes applied/)
+    })
+})
+
+// ===========================================================================
+// 6. DELIVERY AGE / STEP PROTECTION (4.4)
+//
+// "An async return's age begins at callback delivery, not at the earlier Task
+// start." These pin the boundary explicitly rather than relying on AGED, so a
+// change to the default cannot quietly move what is being asserted.
+// ===========================================================================
+
+describe("CP-040 4.4 - callback delivery age", () => {
+    const PROT = 4 // defaultConfig.contextAwareness.stepProtection
+
+    it("FIXTURE GUARD: the derived config's stepProtection is the boundary these tests assume", () => {
+        assert.equal(
+            makeConfig().contextAwareness.stepProtection,
+            PROT,
+            "if this moves, the boundary cases below are asserting the wrong number",
+        )
+    })
+
+    it("age 0 - a callback delivered this step is NOT promotable", async () => {
+        const { messages, state, callbackRef } = conversation(bytes("completed.plain"), {
+            ageSteps: 0,
+        })
+        const config = makeConfig()
+        const r: any = await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+        assert.match(r.message, /delivered too recently/)
+        assert.equal(state.promotedCallIds.size, 0, "no grant may be minted")
+    })
+
+    it("age stepProtection-1 - still held", async () => {
+        const { messages, state, callbackRef } = conversation(bytes("completed.plain"), {
+            ageSteps: PROT - 1,
+        })
+        const r: any = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
+        assert.match(r.message, /delivered too recently/)
+        assert.equal(state.promotedCallIds.size, 0)
+    })
+
+    it("age stepProtection - the hold clears and the region is promotable", async () => {
+        const { messages, state, callbackRef } = conversation(bytes("completed.plain"), {
+            ageSteps: PROT,
+        })
+        const r: any = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
+        assert.doesNotMatch(r.message, /delivered too recently/)
+        assert.equal(state.promotedCallIds.size, 1, "exactly one region grant")
+    })
+
+    it("the refusal is a HOLD, not a rejection - it says so, and mints nothing", async () => {
+        // Distinct from the out-of-class and decline causes: those are permanent for that
+        // target, this one clears by itself. An agent told "cannot" would re-issue or give up;
+        // one told "clears on its own" waits. The text is the whole difference.
+        const { messages, state, callbackRef } = conversation(bytes("completed.plain"), {
+            ageSteps: 0,
+        })
+        const r: any = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
+        assert.match(r.message, /clears on its own/)
+        assert.doesNotMatch(r.message, /exposes no promotable region/)
+    })
+
+    it("reset bypasses step protection (13.5.3), matching tool-output behaviour", async () => {
+        const { messages, state, callbackRef } = conversation(bytes("completed.plain"), {
+            ageSteps: 0,
+        })
+        state.resetActive = true
+        const r: any = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
+        assert.doesNotMatch(r.message, /delivered too recently/)
+        assert.equal(state.promotedCallIds.size, 1)
+    })
+
+    it("age is measured from DELIVERY, not from the earlier Task start", async () => {
+        // The Task start sits two messages before the callback and carries its own step. If the
+        // age were measured from it, this fixture would read one step older than it is - which
+        // at exactly the boundary is the difference between held and promotable. Aged to
+        // PROT-1 so a start-based measurement would read PROT and wrongly promote.
+        const { messages, state, callbackRef } = conversation(bytes("completed.plain"), {
+            ageSteps: PROT - 1,
+        })
+        const r: any = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
+        assert.match(r.message, /delivered too recently/, "a start-based age would have promoted")
+    })
+
+    it("one chronology: countSteps is exactly stepChronology.total", () => {
+        const { messages, state } = conversation(bytes("completed.plain"))
+        assert.equal(countSteps(state, messages), stepChronology(state, messages).total)
     })
 })
