@@ -22,6 +22,11 @@
  *   - CP-033: a compressed-BLOCK grant is a namespaced `block:<id>` key in that same single
  *     grant. Both namespaces are minted from one site beside each other in `messages/utils.ts`
  *     — see `blockGrantKey` for why that co-homing is load-bearing rather than tidy.
+ *   - CP-040: a classified async-callback REGION grant is a namespaced
+ *     `region:<msgId>:<partId>:<tag>` key in that same single grant, minted at the same site.
+ *     Promotion stays message-scale — `promote msgNNNN` grants the one region the classified
+ *     envelope exposes (§4.2) — while the ref the result names is the addressable COMPOUND
+ *     form, because that is the form a body tool takes.
  */
 
 import type { SessionState, WithParts, ToolParameterEntry } from "../state"
@@ -42,7 +47,16 @@ import {
     isBlockRef,
     parseBlockRef,
     blockGrantKey,
+    regionGrantKey,
 } from "../messages/utils"
+import {
+    classifyAsyncCallbacks,
+    isClassifiedAsyncCallback,
+    DECLINED_PRIOR_OUTPUT,
+    type AsyncCallbackClassificationMap,
+    type AsyncTaskReturnClassification,
+    type CooperativePluginWitness,
+} from "../messages/async-task-return"
 import { estimateTokensBatch } from "../token-utils"
 import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
@@ -87,9 +101,19 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     const successes: string[] = []
     const failures: string[] = []
 
+    // CP-040 §4.3 — classify ONCE per command, not once per ref. The classifier walks the whole
+    // snapshot and derives episode pairings across it, so calling it inside the loop would be
+    // quadratic in a batched promote. Lazy because a command naming only compound or block refs
+    // must not pay for it at all.
+    let asyncCache: AsyncCallbackClassificationMap | null = null
+    const asyncClassifications = (): AsyncCallbackClassificationMap => {
+        if (!asyncCache) asyncCache = classifyAsyncCallbacks(messages)
+        return asyncCache
+    }
+
     for (const ref of args) {
         if (isMessageRef(ref)) {
-            const result = promoteMessageRef(ref, state, messages, config)
+            const result = promoteMessageRef(ref, state, messages, config, asyncClassifications)
             successes.push(...result.successes)
             failures.push(...result.failures)
         } else if (isCompoundRef(ref)) {
@@ -506,6 +530,76 @@ function promoteBlockRef(
 }
 
 /**
+ * CP-040 §4.2/§4.4 — the async-callback promotion branch.
+ *
+ * `icm-cmd promote msgNNNN` on a classified callback grants THE ONE REGION the envelope
+ * exposes. Promotion stays message-scale because the deliberation it exists to force is about
+ * the message the agent is reaching into, not about which slice of it (§4.2); the result line
+ * nevertheless names the COMPOUND ref, because that is the form a body tool takes and naming it
+ * here is what teaches the addressable shape.
+ *
+ * THE C-2 INTERACTION RESOLVES TO NOTHING, AND THAT IS A RESULT RATHER THAN AN OVERSIGHT.
+ * CP-040 anticipated that widening message-ref promotion would make CP-037's current-turn guard
+ * reachable for a new class. It does not, because this class takes its own branch rather than
+ * being routed through `promoteUserAuthoredMessage` — and routing it there would be wrong on the
+ * merits: the user ruled 2026-08-26 that a delivered task return is NOT user direction or
+ * instruction, so it is governed by the protected-tool-output regime, a different regime from
+ * the current-turn guard. The structural fact underwriting this is CP-040 4a-close's authorship
+ * selector: `getInstructionBeingExecuted` returns the last `isUserAuthoredMessage`, which
+ * requires `parts.some(p => !p.ignored && !p.synthetic)`. A pure callback is all-synthetic, so
+ * it can never BE the instruction being executed — in either direction. It cannot be refused as
+ * one, and it cannot displace the real one. Pinned by test, because the safety here is a
+ * property of another function and would break silently if that function widened.
+ *
+ * A DECORATED CALLBACK GRANTS THE REGION ONLY, NEVER ALSO THE MESSAGE. When a callback is
+ * co-located with genuine typed user text the message is BOTH classified and user-authored. This
+ * branch runs first — matching §4.4's order, where step 3 (Task protection) precedes step 4
+ * (`protectedUserMessages`) — and returns having minted exactly one `region:` key. Minting a
+ * `msg:` key too would release the step-4 anchor, contradicting §4.6's required outcome that a
+ * non-synthetic co-part anchors the parent "regardless of promotion". The user's actual
+ * instruction therefore stays protected while the callback's returned content becomes reachable,
+ * which is precisely the separation the ruling draws.
+ */
+function promoteAsyncCallbackMessage(
+    msgRef: string,
+    msg: WithParts,
+    classification: AsyncTaskReturnClassification,
+    witness: CooperativePluginWitness,
+    state: SessionState,
+    config: PluginConfig,
+): { successes: string[]; failures: string[] } {
+    const regionRef = `${msgRef}-${classification.regionTag}`
+
+    // §4.4 — logical Task-name protection. `promote` grants eligibility over PROTECTION; with
+    // `task` in neither list the region is ordinary eligible content already and a grant buys
+    // nothing. Same shape as the `protectedUserMessages: false` fall-through (CP-037 T-10).
+    const taskProtected =
+        config.tools.settings.protectedTools.includes("task") ||
+        config.tools.compress.protectedTools.includes("task")
+    if (!taskProtected) {
+        return { successes: [], failures: [`${regionRef}: already eligible`] }
+    }
+
+    // Keyed over DURABLE host identity — never the rendered `msgNNNN` (§3.3). The witness
+    // carries the PartID that classification actually admitted, so the key cannot drift from
+    // the part the classifier validated.
+    const key = regionGrantKey(msg.info.id, witness.partId, classification.regionTag)
+    if (state.promotedCallIds.has(key)) {
+        return { successes: [], failures: [`${regionRef}: already eligible`] }
+    }
+    state.promotedCallIds.add(key)
+
+    // The region's OWN token count, not the whole part's: the envelope survives every body
+    // operation, so what a grant makes reachable is the interior between the validated offsets.
+    const parts = Array.isArray(msg.parts) ? msg.parts : []
+    const part = parts.find((p: any) => p.id === witness.partId)
+    const text: string = typeof (part as any)?.text === "string" ? (part as any).text : ""
+    const tokens = estimateTokensBatch([text.slice(classification.bodyStart, classification.bodyEnd)])
+    const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+    return { successes: [`${regionRef}: task return${tokenStr}`], failures: [] }
+}
+
+/**
  * Promote all promotable tool parts in a message (DD-3): protected outputs (UNION of
  * settings + compress protection lists, A2/§6.3) AND extract-distilled outputs eligible
  * for re-refinement (§10.4). Normal unprotected/unmanaged parts are already eligible and
@@ -513,12 +607,14 @@ function promoteBlockRef(
  * Handles 6-char fragment collisions by extending to 8 chars.
  *
  * CP-037: a user-authored message takes the message-level branch above instead (§3.2).
+ * CP-040: a classified async callback takes the region branch above instead (§4.2).
  */
 function promoteMessageRef(
     msgRef: string,
     state: SessionState,
     messages: WithParts[],
     config: PluginConfig,
+    asyncClassifications: () => AsyncCallbackClassificationMap,
 ): { successes: string[]; failures: string[] } {
     const successes: string[] = []
     const failures: string[] = []
@@ -543,6 +639,45 @@ function promoteMessageRef(
     if (!msg) {
         failures.push(`${msgRef}: no message with that <icm-id> — check the tag.`)
         return { successes, failures }
+    }
+
+    // CP-040 §4.4 — the async-callback region branch runs FIRST, because §4.4's protection
+    // order puts step 3 (logical Task protection) ahead of step 4 (`protectedUserMessages`).
+    // For a DECORATED callback — one co-located with genuine typed user text — both predicates
+    // hold, and this ordering is what makes the region promotable while leaving the user's own
+    // instruction anchored. See `promoteAsyncCallbackMessage` for why that is the required
+    // outcome rather than a convenient one.
+    //
+    // The three non-classified outcomes teach three different corrections and must stay
+    // textually distinct: a DECLINE is not a failure (§4.3 — the target keeps its <icm-id>, is
+    // accounted, and stays message-scale compressible), and a RETRYABLE is not a permanent
+    // "no" (the correlating Task start simply has not finalized yet in this snapshot).
+    const asyncOutcome = asyncClassifications().get(msg.info.id)
+    if (isClassifiedAsyncCallback(asyncOutcome)) {
+        return promoteAsyncCallbackMessage(
+            msgRef,
+            msg,
+            asyncOutcome.value,
+            asyncOutcome.witness,
+            state,
+            config,
+        )
+    }
+    if (asyncOutcome?.kind === "retryable") {
+        return {
+            successes: [],
+            failures: [
+                `${msgRef}: this task has not finalized yet — its return exposes no region until it does.`,
+            ],
+        }
+    }
+    if (asyncOutcome?.kind === "not-classified" && asyncOutcome.reason === DECLINED_PRIOR_OUTPUT) {
+        return {
+            successes: [],
+            failures: [
+                `${msgRef}: this task return carries prior output alongside its outcome — it exposes no region. It is still compressible as a whole message.`,
+            ],
+        }
     }
 
     // CP-037 C-2 — a user-authored message promotes as a WHOLE MESSAGE, not through its parts.
