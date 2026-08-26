@@ -364,11 +364,25 @@ export function verifyRemappedState(
     // actually protecting against — a HALF-forked journal read as authoritative — is preserved
     // by carrying no compression state at all rather than some of it.
     const sourceJournal = source.compressJournal ?? []
-    const exactCount = sourceJournal.filter((record) => record.kind === "exact-compress").length
-    if (exactCount > 0) {
+    // CP-033 §4.5 — counted as "NOT forkable-legacy" rather than as a list of kinds, and the
+    // direction is the point. `forkedCompressJournal` can express exactly one thing: a
+    // `legacy-compress` record whose anchor maps. It filters to that kind and drops everything
+    // else silently. Naming the complement makes any NEW record kind un-forkable by default —
+    // the safe direction — where an enumeration would let one through the first time someone
+    // forgot to extend it.
+    //
+    // Concretely for this CP: dropping a `block-removal` record while carrying the legacy record
+    // it removed would RESURRECT a block the agent had pruned, which is the silent-resurrection
+    // class the fork carry-forward fix closed in the other direction. Any carry note here makes
+    // the caller strip the whole compression history (`withoutCompressionHistory`), so the
+    // forked session renders full uncompressed history and nothing can come back wrongly.
+    const unforkable = sourceJournal.filter((record) => record.kind !== "legacy-compress")
+    if (unforkable.length > 0) {
+        const kinds = [...new Set(unforkable.map((record) => record.kind))].sort().join(", ")
         compressionCarry.push(
-            `source carries ${exactCount} exact-compress record(s); forking an exact topology ` +
-                `is the unbuilt half of §4.11, so no compression history is carried`,
+            `source carries ${unforkable.length} record(s) this fork cannot express (${kinds}); ` +
+                `forking a non-legacy topology is the unbuilt half of §4.11, so no compression ` +
+                `history is carried`,
         )
     }
     const forkableLegacy = sourceJournal.filter(

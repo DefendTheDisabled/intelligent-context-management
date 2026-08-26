@@ -27,6 +27,14 @@ import {
     injectBlockPlaceholders,
     parseBlockPlaceholders,
 } from "../lib/tools/compress-utils.js"
+import {
+    replayCompressionJournal,
+    validateCompressionGraph,
+    CompressionGraphError,
+} from "../lib/state/compress-journal.js"
+import { computeRecordIntegrityFingerprint, computeStoredSummaryFingerprint } from "../lib/state/fingerprints.js"
+import type { CurrentRecordTopology } from "../lib/state/fingerprints.js"
+import { validatePersistedV4 } from "../lib/state/migration.js"
 
 const SES = "ses_cp033_test"
 
@@ -385,7 +393,258 @@ describe("CP-033 §4.2 — consumption: carried expands, replaced does not", () 
 
         assert.match(result.expandedSummary, /BODY-1/)
         assert.equal(result.expandedSummary.includes("BODY-2"), false)
-        // Carried first, then replace-list order — stable and reproducible for the record.
+        // Carried first, then replace-list order - stable and reproducible for the record.
         assert.deepEqual(result.consumedBlockIds, [1, 2])
+    })
+})
+
+// ===========================================================================
+// §4.5 — the block-removal journal record (4b spine)
+//
+// The suite stayed green when the record union gained its third arm, and that green proves
+// only that nothing regressed: no removal record existed anywhere in the tree, so nothing
+// constructed one. These tests are what actually drives the arm.
+// ===========================================================================
+
+const authoredKey = (n: number): any => ({
+    messageOrdinal: n,
+    messageCreatedAt: 1000 + n,
+    messageId: `m${n}`,
+    partIndex: 0,
+    partId: `p${n}`,
+    callId: `c${n}`,
+})
+
+/** Mirrors `recomputeRecordIntegrity` exactly, so a fixture is sealed the way the loader checks. */
+function seal<T extends Record<string, any>>(record: T): T {
+    const { recordIntegrityFingerprint, originProof, forkLineage, commit, ...currentTopology } =
+        record
+    void recordIntegrityFingerprint
+    return {
+        ...record,
+        recordIntegrityFingerprint: computeRecordIntegrityFingerprint({
+            originProof,
+            // Production's `recomputeRecordIntegrity` takes a `CompressJournalRecord` and TS
+            // narrows the remainder for it. This helper is deliberately generic so one sealer
+            // serves all three fixture shapes, and a generic `Omit<T, ...>` cannot be proven to
+            // satisfy the union — hence the cast. It is a fixture-typing concession, not a
+            // production one: the VALUE computed is byte-identical to what the loader recomputes,
+            // which is the property these fixtures depend on.
+            currentTopology: currentTopology as unknown as CurrentRecordTopology,
+            currentCommit: commit,
+            forkLineage,
+        }),
+    }
+}
+
+const exactRecord = (blockId: number, sourceId: string, callId: string): any =>
+    seal({
+        kind: "exact-compress",
+        authoredKey: authoredKey(blockId),
+        selectedSourceMessageIds: [sourceId],
+        removableMessageIds: [sourceId],
+        omittedMessageIds: [sourceId],
+        retainedMessageIds: [],
+        marginallyNewlyOmittedMessageIds: [],
+        inducedOutputIds: [],
+        createdBlockId: blockId,
+        anchorMessageId: sourceId,
+        storedSummary: `summary b${blockId}`,
+        consumedBlocks: [],
+        preserveEvidence: [],
+        commit: { kind: "tool-call", messageId: `mc${blockId}`, partId: `pc${blockId}`, callId },
+        originProof: { kind: "bound-candidate", originBoundFingerprint: `fp${blockId}` },
+        forkLineage: [],
+        recordIntegrityFingerprint: "",
+    })
+
+/** An edge naming `producer`, with the fingerprint the graph validator recomputes. */
+const edgeTo = (producer: any): any => ({
+    blockId: producer.createdBlockId,
+    producerKind: producer.kind,
+    anchorMessageId: producer.anchorMessageId,
+    storedSummaryFingerprint: computeStoredSummaryFingerprint(producer.storedSummary),
+})
+
+const removalRecord = (blockId: number, producer: any, callId: string): any =>
+    seal({
+        kind: "block-removal",
+        authoredKey: authoredKey(blockId),
+        createdBlockId: blockId,
+        consumedBlocks: producer ? [edgeTo(producer)] : [],
+        commit: { kind: "tool-call", messageId: `mr${blockId}`, partId: `pr${blockId}`, callId },
+        originProof: { kind: "bound-candidate", originBoundFingerprint: `rp${blockId}` },
+        forkLineage: [],
+        recordIntegrityFingerprint: "",
+    })
+
+describe("CP-033 §4.5 — replay of a block-removal record", () => {
+    it("removes its target and creates no block of its own", () => {
+        const b1 = exactRecord(1, "m_a", "call_a")
+        const removal = removalRecord(2, b1, "call_r")
+
+        const result = replayCompressionJournal({
+            journal: [b1, removal],
+            legacyCompressedMessageIds: [],
+            commitSurvives: () => true,
+        })
+
+        assert.equal(result.activeBlocks.has(1), false, "b1 was removed")
+        assert.equal(result.activeBlocks.has(2), false, "the removal renders no block of its own")
+        assert.equal(result.activeBlocks.size, 0)
+
+        // POSITIVE CONTROL: without the removal, b1 is active — so the absence above is caused
+        // by the removal record, not by a fixture that could never have rendered.
+        const withoutRemoval = replayCompressionJournal({
+            journal: [b1],
+            legacyCompressedMessageIds: [],
+            commitSurvives: () => true,
+        })
+        assert.equal(withoutRemoval.activeBlocks.has(1), true)
+    })
+
+    it("UNDO: skipping the removal's commit brings the block back", () => {
+        const b1 = exactRecord(1, "m_a", "call_a")
+        const removal = removalRecord(2, b1, "call_r")
+
+        // The removal's commit does not survive; b1's does. The skip IS the undo — no inverse
+        // operation exists, because the consumed edge simply never applies.
+        const result = replayCompressionJournal({
+            journal: [b1, removal],
+            legacyCompressedMessageIds: [],
+            commitSurvives: (commit: any) => commit.callId !== "call_r",
+        })
+
+        assert.equal(result.activeBlocks.has(1), true, "b1 returns")
+        assert.deepEqual(result.skippedBlockIds, [2])
+    })
+
+    it("the removal's own omissions are none — it removes a summary, not source", () => {
+        const b1 = exactRecord(1, "m_a", "call_a")
+        const removal = removalRecord(2, b1, "call_r")
+
+        const result = replayCompressionJournal({
+            journal: [b1, removal],
+            legacyCompressedMessageIds: [],
+            commitSurvives: () => true,
+        })
+
+        // b1's omission stands: the source message stays compressed away even though the
+        // summary standing in for it is gone. Removing a block does not resurrect its source.
+        assert.deepEqual([...result.omittedMessageIds], ["m_a"])
+    })
+})
+
+describe("CP-033 §4.5 — graph validation of a block-removal record", () => {
+    it("accepts a well-formed removal", () => {
+        const b1 = exactRecord(1, "m_a", "call_a")
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([b1, removalRecord(2, b1, "call_r")], {
+                nextCompressBlockId: 3,
+            }),
+        )
+    })
+
+    it("rejects a removal that consumes nothing, so it records no effect", () => {
+        assert.throws(
+            () =>
+                validateCompressionGraph([removalRecord(2, null, "call_r")], {
+                    nextCompressBlockId: 3,
+                }),
+            /consumes nothing/,
+        )
+    })
+
+    it("rejects double consumption of one block within a single commit", () => {
+        // The CQ-4 extension: grouping now spans every kind carrying a real commit, so a
+        // removal and a compression in ONE commit cannot both claim the same producer.
+        //
+        // FIXTURE NOTE — this test previously PASSED FOR THE WRONG REASON, caught by mutation:
+        // reverting the extension left it green, because the graph was already rejected by two
+        // other defects. (1) The two records carried different `messageId`/`partId`, so
+        // `commitIdentityKey` never grouped them as siblings and the overlap rule was never
+        // reached at all. (2) The successor's `omittedMessageIds` did not inherit `m_a` from the
+        // block it consumes, so CJ-4.2's inheritance equality threw first. Both are fixed here
+        // so the ONLY defect left in this graph is the double consumption.
+        //
+        // The assertion also moved from the error CLASS to its MESSAGE. Matching
+        // `CompressionGraphError` is what let the wrong reason pass: every graph defect
+        // satisfies it, so the class tells you the graph was rejected and nothing about why.
+        const sharedCommit = {
+            kind: "tool-call" as const,
+            messageId: "m_commit",
+            partId: "p_commit",
+            callId: "call_shared",
+        }
+        const b1 = exactRecord(1, "m_a", "call_a")
+        const removal = seal({ ...removalRecord(2, b1, "unused"), commit: sharedCommit })
+        const successor = seal({
+            ...exactRecord(3, "m_b", "unused"),
+            commit: sharedCommit,
+            consumedBlocks: [edgeTo(b1)],
+            // CJ-4.2: omitted = removable ∪ omissions inherited from consumed exact producers.
+            omittedMessageIds: ["m_b", "m_a"],
+        })
+
+        assert.throws(
+            () => validateCompressionGraph([b1, removal, successor], { nextCompressBlockId: 4 }),
+            /also consumes/,
+        )
+    })
+
+    it("POSITIVE CONTROL: the same graph is valid when only one record consumes b1", () => {
+        // Isolates the cause: identical to the case above except the removal consumes a
+        // DIFFERENT block, so nothing overlaps and the graph must validate cleanly. Without
+        // this, "it threw" would again be consistent with a malformed fixture.
+        const sharedCommit = {
+            kind: "tool-call" as const,
+            messageId: "m_commit",
+            partId: "p_commit",
+            callId: "call_shared",
+        }
+        const b1 = exactRecord(1, "m_a", "call_a")
+        const b2 = exactRecord(2, "m_b", "call_b")
+        const removal = seal({ ...removalRecord(3, b2, "unused"), commit: sharedCommit })
+        const successor = seal({
+            ...exactRecord(4, "m_c", "unused"),
+            commit: sharedCommit,
+            consumedBlocks: [edgeTo(b1)],
+            omittedMessageIds: ["m_c", "m_a"],
+        })
+
+        assert.doesNotThrow(() =>
+            validateCompressionGraph([b1, b2, removal, successor], { nextCompressBlockId: 5 }),
+        )
+    })
+})
+
+describe("CP-033 §4.5 — the load validator (the cascade site the compiler cannot reach)", () => {
+    const persisted = (journal: any[]): any => ({
+        persistedVersion: 5,
+        compressJournal: journal,
+    })
+
+    it("loads a removal record, which anchors nothing and stores nothing", () => {
+        const b1 = exactRecord(1, "m_a", "call_a")
+        assert.doesNotThrow(() =>
+            validatePersistedV4(persisted([b1, removalRecord(2, b1, "call_r")]), 5, "ses", "f.json"),
+        )
+    })
+
+    it("refuses a removal that consumes nothing", () => {
+        assert.throws(
+            () => validatePersistedV4(persisted([removalRecord(2, null, "call_r")]), 5, "ses", "f.json"),
+            /consumes nothing/,
+        )
+    })
+
+    it("POSITIVE CONTROL: a block-CREATING record still must anchor", () => {
+        // Proves the branch narrowed the requirement rather than dropping it: the exact arm
+        // still demands `anchorMessageId`, so the removal arm's exemption is scoped.
+        const broken = seal({ ...exactRecord(1, "m_a", "call_a"), anchorMessageId: "" })
+        assert.throws(
+            () => validatePersistedV4(persisted([broken]), 5, "ses", "f.json"),
+            /anchorMessageId/,
+        )
     })
 })

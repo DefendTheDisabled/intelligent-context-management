@@ -8,6 +8,7 @@ import type {
     CompressJournalRecord,
     ConsumedBlockEvidence,
     ExactCompressCommitRecord,
+    BlockCreatingRecord,
     LegacyCompressRecord,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
@@ -33,6 +34,7 @@ import {
 import type { Logger } from "../logger"
 import {
     composeCompressionJournal,
+    createsBlock,
     legacyOmitFloor,
     replayCompressionJournal,
     sealLegacyRecord,
@@ -524,8 +526,13 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         commitSurvives: () => true,
     }).omittedMessageIds
 
-    const recordByBlockId = new Map<number, CompressJournalRecord>(
-        baseJournal.map((record) => [record.createdBlockId, record]),
+    // CP-033 §4.5 — narrowed to block-CREATING records. This map's only consumer builds
+    // `ConsumedBlockEvidence`, whose `producerKind` structurally excludes `block-removal`:
+    // a record that renders nothing cannot be consumed. Narrowing here makes that a type fact
+    // at the point of construction rather than a runtime assumption downstream, and it is why
+    // the evidence build below can read `anchorMessageId`/`storedSummary` unguarded.
+    const recordByBlockId = new Map<number, BlockCreatingRecord>(
+        baseJournal.filter(createsBlock).map((record) => [record.createdBlockId, record]),
     )
 
     // --- (9) recompute sets, and (11) build the records -------------------

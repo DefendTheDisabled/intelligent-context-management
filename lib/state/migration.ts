@@ -134,12 +134,24 @@ function validateJournalRecordShape(record: unknown, index: number): CompressJou
     }
     if (!record || typeof record !== "object") return fail("is not an object")
     const r = record as Record<string, unknown>
-    if (r.kind !== "exact-compress" && r.kind !== "legacy-compress") {
+    if (r.kind !== "exact-compress" && r.kind !== "legacy-compress" && r.kind !== "block-removal") {
         return fail(`has unknown kind ${JSON.stringify(r.kind)}`)
     }
     if (!isPositiveSafeInteger(r.createdBlockId)) return fail("has no usable createdBlockId")
-    if (!isNonEmptyString(r.anchorMessageId)) return fail("has no anchorMessageId")
-    if (typeof r.storedSummary !== "string") return fail("has no storedSummary")
+    // CP-033 §4.5 — the load validator is the ONE cascade site the compiler cannot reach,
+    // because it validates `unknown` arriving from a sidecar. A `block-removal` record anchors
+    // nothing and stores nothing, so requiring `anchorMessageId`/`storedSummary` of it would
+    // make a session fail to load state it had just written itself. Its own required shape is
+    // the consumed edges, checked here rather than left to the graph validator, so a malformed
+    // record is refused at the boundary where the bytes arrive.
+    if (r.kind === "block-removal") {
+        if (!Array.isArray(r.consumedBlocks) || r.consumedBlocks.length === 0) {
+            return fail("is a block-removal that consumes nothing, so it records no effect")
+        }
+    } else {
+        if (!isNonEmptyString(r.anchorMessageId)) return fail("has no anchorMessageId")
+        if (typeof r.storedSummary !== "string") return fail("has no storedSummary")
+    }
     const commit = r.commit as CommitBoundary | undefined
     if (!commit || typeof commit !== "object" || !KNOWN_COMMIT_KINDS.has(commit.kind)) {
         return fail("has an unknown commit boundary")

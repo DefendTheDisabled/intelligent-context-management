@@ -4,6 +4,7 @@ import type {
     AuthoredMutationKey,
     CommitBoundary,
     CompressionOriginProof,
+    BlockRemovalRecord,
     ExactCompressCommitRecord,
     ForkLineageHop,
     LegacyCompressRecord,
@@ -227,6 +228,15 @@ export type CurrentRecordTopology =
       >
     | Omit<
           LegacyCompressRecord,
+          "recordIntegrityFingerprint" | "originProof" | "forkLineage" | "commit"
+      >
+    // CP-033 §4.5 — the third kind, joining by the same subtraction. A removal record's whole
+    // topology is its allocated ID, its authored key and its consumed edges, and all three are
+    // inside the digest by construction rather than by a projection someone maintains. `kind`
+    // does the work the note above anticipated: it keeps three spaces from aliasing, so a
+    // removal record and a block-creating record with the same allocated ID cannot collide.
+    | Omit<
+          BlockRemovalRecord,
           "recordIntegrityFingerprint" | "originProof" | "forkLineage" | "commit"
       >
 

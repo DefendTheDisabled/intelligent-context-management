@@ -7,6 +7,8 @@ import type {
     DerivedCompressionView,
     ExactCompressCommitRecord,
     LegacyCompressRecord,
+    BlockRemovalRecord,
+    BlockCreatingRecord,
     RawMessageIndex,
     SessionState,
 } from "./types"
@@ -118,7 +120,37 @@ function isExact(record: CompressJournalRecord): record is ExactCompressCommitRe
     return record.kind === "exact-compress"
 }
 
-function toSummary(record: CompressJournalRecord): CompressSummary {
+/** CP-033 §4.5 — the non-creating arm: removes a block, renders none. */
+function isBlockRemoval(record: CompressJournalRecord): record is BlockRemovalRecord {
+    return record.kind === "block-removal"
+}
+
+/**
+ * CP-033 §4.5 — the records that produce a rendered block, i.e. the only ones that can be a
+ * CONSUMED PRODUCER.
+ *
+ * `ConsumedBlockEvidence.producerKind` already excludes `block-removal` structurally, and that
+ * is not an oversight to paper over: you cannot consume a record that renders nothing. This
+ * guard turns that into a type fact at the two sites that build consumption evidence, so the
+ * impossibility is enforced by the compiler rather than left as a runtime hope.
+ */
+export function createsBlock(record: CompressJournalRecord): record is BlockCreatingRecord {
+    return record.kind !== "block-removal"
+}
+
+/**
+ * A legacy record's commit is `legacy-unanchored`, which carries no proof to test (D-D), so it
+ * always survives. Everything else is survival-filtered.
+ *
+ * Stated as "is legacy" rather than as a list of the kinds that ARE filtered, deliberately: a
+ * future arm then defaults to being survival-filtered rather than to always-surviving, and
+ * always-surviving is the unsafe default — it would make that kind's effects un-undoable.
+ */
+function alwaysSurvives(record: CompressJournalRecord): boolean {
+    return record.kind === "legacy-compress"
+}
+
+function toSummary(record: BlockCreatingRecord): CompressSummary {
     return {
         blockId: record.createdBlockId,
         anchorMessageId: record.anchorMessageId,
@@ -255,6 +287,7 @@ export function validateCompressionGraph(
 
     for (const record of journal) {
         if (isExact(record)) validateExactRecordTopology(record, byBlockId, options.raw)
+        else if (isBlockRemoval(record)) validateRemovalRecordTopology(record)
     }
 
     validateCommitGroups(journal, options.preCommitOmittedMessageIds, options.bindingCommit)
@@ -320,9 +353,13 @@ function validateCommitGroups(
     preCommitOmittedMessageIds: ReadonlySet<string> | undefined,
     bindingCommit: CommitBoundary | undefined,
 ): void {
-    const groups = new Map<string, ExactCompressCommitRecord[]>()
+    // CP-033 §4.5 — grouped over EVERY kind that carries a real commit, not only exact records.
+    // A removal and a compression in the same commit can both name one block, and that is a
+    // genuine double-consumption: replay would delete it twice and undo could not say which
+    // record owned it. Stage-time checks reject the reachable route, but this validator is what
+    // the LOADER runs over a persisted graph it has never seen, so it has to be total.
+    const groups = new Map<string, CompressJournalRecord[]>()
     for (const record of journal) {
-        if (!isExact(record)) continue
         const key = commitIdentityKey(record.commit)
         if (key === null) continue
         const existing = groups.get(key)
@@ -335,7 +372,8 @@ function validateCommitGroups(
         const selectedOwner = new Map<string, number>()
         const consumedOwner = new Map<number, number>()
         for (const record of siblings) {
-            for (const messageId of record.selectedSourceMessageIds) {
+            // Selected-source overlap is exact-only: it is the only kind that selects raw.
+            for (const messageId of isExact(record) ? record.selectedSourceMessageIds : []) {
                 const owner = selectedOwner.get(messageId)
                 if (owner !== undefined) {
                     throw new CompressionGraphError(
@@ -345,7 +383,9 @@ function validateCommitGroups(
                 }
                 selectedOwner.set(messageId, record.createdBlockId)
             }
-            for (const edge of record.consumedBlocks) {
+            // Consumption overlap spans every kind: a legacy degrade record, an exact
+            // compression and a block removal all consume through the same edges.
+            for (const edge of record.consumedBlocks ?? []) {
                 const owner = consumedOwner.get(edge.blockId)
                 if (owner !== undefined) {
                     throw new CompressionGraphError(
@@ -362,7 +402,10 @@ function validateCommitGroups(
     const bindingKey = commitIdentityKey(bindingCommit)
     if (bindingKey === null) return
 
-    for (const record of groups.get(bindingKey) ?? []) {
+    // CJ-4.2's `marginal` equality is an EXACT-record property: only an exact record carries an
+    // omission set of its own. A removal omits nothing (it removes a summary, not source), and
+    // a degraded record's omissions ride in the flat floor.
+    for (const record of (groups.get(bindingKey) ?? []).filter(isExact)) {
         const expected = record.omittedMessageIds.filter(
             (messageId) => !preCommitOmittedMessageIds.has(messageId),
         )
@@ -412,6 +455,28 @@ function assertUniqueActiveAnchors(
             )
         }
         anchors.set(summary.anchorMessageId, blockId)
+    }
+}
+
+/**
+ * CP-033 §4.5 — a removal record's entire topology is its consumed edges.
+ *
+ * ONE RECORD PER AUTHORED PRUNE CALL, carrying an edge per block it removed — not one record
+ * per block. The authored unit is the operation the agent staged, and undo is per record, so a
+ * `prune` naming two blocks must restore both when skipped: that was one act, and splitting it
+ * into two records would let a partial undo produce a state the agent never authored. This
+ * mirrors compress, where one operation yields one record that may consume several blocks.
+ *
+ * Non-emptiness is the only record-local rule left. Each edge's producer resolution, kind,
+ * anchor and stored-summary fingerprint are already validated by the shared edge loop, which
+ * runs for every record carrying edges rather than only for exact ones.
+ */
+function validateRemovalRecordTopology(record: BlockRemovalRecord): void {
+    if ((record.consumedBlocks ?? []).length === 0) {
+        throw new CompressionGraphError(
+            `block-removal record consumes nothing, so it records no effect`,
+            record.createdBlockId,
+        )
     }
 }
 
@@ -763,7 +828,11 @@ export function degradedCompressRecords(input: {
         consumedBlockIds: readonly number[]
     }>
 }): LegacyCompressRecord[] {
-    const byBlockId = new Map(input.journal.map((record) => [record.createdBlockId, record]))
+    // Only a block-creating record can be a consumed producer (see `createsBlock`), so the
+    // lookup is narrowed rather than the evidence construction being made defensive.
+    const byBlockId = new Map<number, BlockCreatingRecord>(
+        input.journal.filter(createsBlock).map((record) => [record.createdBlockId, record]),
+    )
     return input.created.map((created) => {
         const consumedBlocks: ConsumedBlockEvidence[] = []
         for (const blockId of created.consumedBlockIds) {
@@ -825,16 +894,27 @@ export function replayCompressionJournal(input: ReplayInput): ReplayResult {
     const skippedBlockIds: number[] = []
 
     for (const record of ordered) {
-        // A legacy record carries no commit proof to test (D-D), so it always survives. An
-        // exact record is survival-filtered, and THE SKIP IS THE UNDO: no inverse operation
+        // A legacy record carries no commit proof to test (D-D), so it always survives.
+        // Everything else is survival-filtered, and THE SKIP IS THE UNDO: no inverse operation
         // exists or is needed, because the record's effects were never materialized in this
         // pass, so whatever it consumed simply stays active.
-        if (isExact(record) && !input.commitSurvives(record.commit)) {
+        //
+        // CP-033 §4.5 — that holds for a block REMOVAL exactly as it holds for a compression:
+        // skip the record, its consumed edge never applies, and the removed block returns. This
+        // is why removal needed no inverse and no tombstone.
+        if (!alwaysSurvives(record) && !input.commitSurvives(record.commit)) {
             skippedBlockIds.push(record.createdBlockId)
             continue
         }
 
         for (const edge of record.consumedBlocks ?? []) activeBlocks.delete(edge.blockId)
+
+        // A removal has done its entire job on the line above: it consumed its target and
+        // creates nothing. The branch is enforced by the COMPILER rather than remembered —
+        // `toSummary` accepts only `BlockCreatingRecord`, so the `set` below does not typecheck
+        // until this arm is excluded.
+        if (isBlockRemoval(record)) continue
+
         activeBlocks.set(record.createdBlockId, toSummary(record))
         // Only an exact record carries its own omission set. A degraded record's omissions
         // ride in the flat floor instead — `installQueueApplication` writes them to

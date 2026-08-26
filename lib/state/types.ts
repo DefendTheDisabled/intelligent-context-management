@@ -958,7 +958,62 @@ export interface LegacyCompressRecord extends CompressionRecordIntegrity {
     consumedBlocks?: ConsumedBlockEvidence[]
 }
 
-export type CompressJournalRecord = ExactCompressCommitRecord | LegacyCompressRecord
+/**
+ * CP-033 §4.5 — `prune bN`: a record that REMOVES a block and creates none.
+ *
+ * WHY IT CARRIES A `createdBlockId` AT ALL, since it names no rendered block. Replay is one
+ * ascending-`createdBlockId` pass (CJ-1 as landed by F-1), and every structural gate keys on
+ * that field: validation requires a positive, unique, below-high-water ID on every record; the
+ * forward-edge rule is `edge.blockId < createdBlockId`; migration fails a record without one.
+ * Allocating from the existing monotonic high-water therefore buys causal position, forward-edge
+ * validity and uniqueness from machinery that already exists, against one narrow replay branch.
+ *
+ * CP-038's DD-57(b) originally granted `authoredKey` as the replay position for a non-creating
+ * record. That mechanism does not exist: F-1's rewrite removed the authored-order walk it
+ * presupposed, `authoredKey` is consumed only at bind, and Wave 1 fenced this seam as UNDEFINED
+ * for CP-033's entry re-trace. Both documents are corrected; this is the resolved form.
+ *
+ * The allocated ID names nothing, and that is SAFE rather than novel: an allocated-but-never-
+ * rendered ID already occurs for every skipped (undone) record, because replay `continue`s
+ * before the `set`. Nothing in the tree assumes a bijection between allocated IDs and rendered
+ * blocks — `migration.ts` states the high-water is "the ceiling of everything ever allocated,
+ * not of what is active now".
+ *
+ * It deliberately carries NO `anchorMessageId` and NO `storedSummary`. It anchors nothing and
+ * stores nothing; §4.5's "no successor, no stub, no tombstone" is about the rendered view, and
+ * duplicating the predecessor's bytes here would mint a second copy that could drift from the
+ * predecessor's own append-only record.
+ *
+ * Undo is structurally identical to replacement's: the commit is real and survival-filtered, so
+ * skipping the record means its consumed edge never applies and the block returns.
+ */
+export interface BlockRemovalRecord extends CompressionRecordIntegrity {
+    kind: "block-removal"
+    authoredKey: AuthoredMutationKey
+    /** Allocated from the monotonic high-water. Names no rendered block — see above. */
+    createdBlockId: number
+    /** Exactly one edge: the block this record removes. */
+    consumedBlocks: ConsumedBlockEvidence[]
+    commit: CommitBoundary
+}
+
+export type CompressJournalRecord =
+    | ExactCompressCommitRecord
+    | LegacyCompressRecord
+    | BlockRemovalRecord
+
+/**
+ * The records that CREATE a rendered block — i.e. everything a `CompressSummary` can be built
+ * from.
+ *
+ * This exists to make the replay branch a COMPILE-TIME obligation rather than a discipline.
+ * `toSummary` accepts only this narrower type, so `activeBlocks.set(record.createdBlockId,
+ * toSummary(record))` does not typecheck until the caller has excluded the non-creating arm.
+ * A future fourth kind gets the same treatment for free: if it creates a block it joins this
+ * union, and if it does not, every `toSummary` call site fails to compile until it is handled.
+ */
+export type BlockCreatingRecord = ExactCompressCommitRecord | LegacyCompressRecord
+
 export type CompressJournal = CompressJournalRecord[]
 
 // --- §2.13 Total active-representation algebra ------------------------------
