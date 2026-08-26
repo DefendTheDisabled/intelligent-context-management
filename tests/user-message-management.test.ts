@@ -30,6 +30,7 @@ import {
 } from "../lib/messages/utils.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
+import { renderSystemPrompt, loadPrompt } from "../lib/prompts/index.js"
 
 const SES = "ses_cp037"
 
@@ -588,5 +589,86 @@ describe("CP-037 C-3/C-4 — the promotion-aware veto and the current-turn floor
         const op = stagedCompress(state)
         assert.ok(op, "compress staged")
         assert.equal(op.manageableMessageIds.includes("u_current"), true)
+    })
+})
+
+// ===========================================================================
+// C-6 / C-6.1 — the two prompt passages, gated by DIFFERENT means
+// ===========================================================================
+
+const renderWith = (protectedUserMessages: boolean): string =>
+    renderSystemPrompt({
+        distill: true,
+        compress: true,
+        prune: true,
+        executeManagement: true,
+        contextAwareness: true,
+        modeOptimize: true,
+        protectedUserMessages,
+    })
+
+describe("CP-037 C-6.1 — the protected-user-messages conditional", () => {
+    it("T-10: the system.md scrutiny passage renders when protection is ON", () => {
+        assert.match(renderWith(true), /\*\*User-authored messages are protected\.\*\*/)
+        assert.match(renderWith(true), /the work it governs is open/)
+        assert.match(renderWith(true), /reachable by compress alone/)
+    })
+
+    it("T-10: the passage is ABSENT from the rendered prompt when protection is OFF", () => {
+        const off = renderWith(false)
+        assert.equal(off.includes("User-authored messages are protected"), false)
+        // A categorical class declaration is not merely over-strong under `false`; it is pure
+        // noise, so the right behavior is removing it entirely rather than hedging it.
+        assert.equal(off.includes("warrants enhanced scrutiny"), false)
+    })
+
+    it("the conditional TAG never ships as literal text under either configuration", () => {
+        // The failure mode a new tag introduces: an unrecognized tag is left verbatim in the
+        // template and reaches the model as markup.
+        for (const flag of [true, false]) {
+            const rendered = renderWith(flag)
+            assert.equal(rendered.includes("<protected-user-messages>"), false, `flag=${flag}`)
+            assert.equal(rendered.includes("</protected-user-messages>"), false, `flag=${flag}`)
+        }
+    })
+
+    it("the generalized promotion clause renders under BOTH — it is grammar, not policy", () => {
+        // Clause 1 is deliberately NOT gated: it states the promotion GRAMMAR over every
+        // protected class, so enumerating or gating it would go stale the moment a new
+        // protected class lands.
+        for (const flag of [true, false]) {
+            assert.match(
+                renderWith(flag),
+                /promotes all protected content within that message, or the message itself if it is protected/,
+                `flag=${flag}`,
+            )
+        }
+    })
+
+    it("the shipped system.md edit is CLAUSE-1 ONLY — no unlanded sibling clause", () => {
+        // Shared span, three owners (Option C): CP-033 owns the `b3` clause and CP-040 the
+        // async clause, and each lands with its own CP. A shipped edit must never introduce a
+        // clause whose capability has not landed.
+        const rendered = renderWith(true)
+        assert.equal(rendered.includes("a block ref (`b3`) promotes that block"), false)
+        assert.equal(rendered.includes("async Task callback's message ref"), false)
+    })
+
+    it("T-10: compress.md's sentence is CONDITION-SCOPED, not gated — it renders either way", () => {
+        // The mechanism differs per surface and a test asserting both passages vanish under
+        // `false` would encode the wrong one. `compress.md` ships inside the compress TOOL
+        // DESCRIPTION, a module-level constant evaluated before config exists, so no gate can
+        // reach it (SAMS :1002). Condition-scoped prose is true under both configurations.
+        const spec = loadPrompt("compress-tool-spec")
+        assert.match(spec, /Where a user-authored message in a range is protected, it passes through/)
+        assert.match(spec, /makes it eligible, and your summary replaces it/)
+        assert.equal(spec.includes("<protected-user-messages>"), false, "no tag in a tool spec")
+    })
+
+    it("compress.md states the behavior directly, not by reference to task returns", () => {
+        // Decoupled deliberately: task-return protection does not own user-message protection,
+        // and coupling the two would make this guidance fragile to a change in the other.
+        const spec = loadPrompt("compress-tool-spec")
+        assert.equal(spec.includes("the same way a task return does"), false)
     })
 })

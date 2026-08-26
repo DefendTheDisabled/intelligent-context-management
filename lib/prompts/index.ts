@@ -16,6 +16,13 @@ export interface ToolFlags {
     contextAwareness?: boolean
     modeOptimize?: boolean
     modeCyclic?: boolean
+    /**
+     * CP-037 C-6.1 — the first NON-tool-availability conditional. Every other flag here answers
+     * "does this tool exist for this agent?"; this one carries a configuration value
+     * (`protectedUserMessages`) because the passage it gates is a categorical class
+     * declaration that is not merely over-strong under `false` but pure noise.
+     */
+    protectedUserMessages?: boolean
 }
 
 function processConditionals(template: string, flags: ToolFlags): string {
@@ -25,6 +32,7 @@ function processConditionals(template: string, flags: ToolFlags): string {
         "prune",
         "execute-management",
         "context-awareness",
+        "protected-user-messages",
     ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
@@ -33,6 +41,10 @@ function processConditionals(template: string, flags: ToolFlags): string {
         "execute-management":
             flags.executeManagement ?? (flags.distill || flags.compress || flags.prune),
         "context-awareness": flags.contextAwareness ?? true,
+        // `?? true` mirrors the CONFIG default (`protectedUserMessages: true`), so an omitted
+        // flag and the default configuration agree and the passage renders exactly where it is
+        // true. The one production supply site passes the resolved value explicitly.
+        "protected-user-messages": flags.protectedUserMessages ?? true,
     }
     let result = template
     // Strip comments: // ... //

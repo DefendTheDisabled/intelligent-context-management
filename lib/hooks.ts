@@ -1385,6 +1385,11 @@ export function createSystemPromptHandler(
             contextAwareness: config.contextAwareness.enabled,
             modeOptimize: resolvedMode === "optimize",
             modeCyclic: resolvedMode === "cyclic" || resolvedMode === "auto",
+            // CP-037 C-6.1 — the one supply site for the `protected-user-messages` conditional.
+            // This is the only render path that already sees config, which is why `system.md`
+            // can be gated while `compress.md` must condition-scope its sentence in prose: tool
+            // descriptions are module-level constants evaluated before config exists.
+            protectedUserMessages: config.protectedUserMessages,
         }
 
         // DELIBERATELY `anyStageTool`, not the resolver's `execute` term. This gates whether
