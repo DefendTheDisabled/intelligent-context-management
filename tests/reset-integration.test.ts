@@ -1120,8 +1120,17 @@ describe("CP-036 §7.2 — the E.12b manageable-list header", () => {
     // with zero direct test calls, and its new exact header had no literal assertion anywhere.
     // `insertManagementContext` invokes it indirectly, so it EXECUTES — but execution is not
     // assertion, and silence is not evidence.
+    // CP-037 §10.1(ii)/C-7 moved the trailing clause: `all other eligibility rules unchanged`
+    // was a universal non-lift claim, and `allPromoted` now also lifts the compress veto on
+    // user-authored messages. The claim is BOUNDED to this list rather than extended, because a
+    // reset-reached user message is compress-only and never appears here (C-5).
+    //
+    // The literal moves with the text; the assertion does not weaken. Byte-exactness is what
+    // this test exists for — the fidelity audit found this export executing with no literal
+    // assertion anywhere — so a loose regex here would reintroduce exactly that gap. This
+    // literal already moved once, in Wave 2, from "all context eligible, hard floor suspended".
     const RESET_HEADER =
-        "Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other eligibility rules unchanged."
+        "Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other rules governing this list are unchanged."
     const ORDINARY_HEADER =
         "Manageable outputs — extract-distill or prune by ref; compress targets message ranges (by icm-id), not listed here."
 

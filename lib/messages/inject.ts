@@ -183,11 +183,20 @@ export const wrapManageableItems = (
     if (inManagementCycle) {
         header =
             phaseReason === "in-session-reset"
-                ? // CP-036 §7.2 — byte-stable label. States only the tool-name and step lift:
-                  // at this baseline `allPromoted` has no user-message reach (that is CP-037's
-                  // content), so naming one would ship false. It also does not enumerate what
-                  // is NOT lifted, which is what lets CP-037 land without editing this line.
-                  `Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other eligibility rules unchanged.`
+                ? // CP-036 §7.2 — byte-stable label, corrected by CP-037 §10.1(ii)/C-7.
+                  //
+                  // CP-036 predicted this line would survive CP-037 unedited because it "does
+                  // not enumerate what is NOT lifted". The trailing clause did exactly that:
+                  // `all other eligibility rules unchanged` is a universal non-lift claim, and
+                  // `allPromoted` now also lifts the compress veto on user-authored messages.
+                  //
+                  // The fix BOUNDS the closure claim rather than naming the new lift, because
+                  // this is the header of the manageable-outputs LIST and the user-message lift
+                  // adds nothing to it: a promoted or reset-reached user message is
+                  // compress-only and never listed here (C-5). Naming it would send the agent
+                  // looking for entries that cannot appear. The reach itself single-homes in
+                  // `system.md` ("A promoted one is reachable by compress alone").
+                  `Manageable outputs — in-session reset: tool-name and step protection lifted, retention floor suspended; all other rules governing this list are unchanged.`
                 : `Manageable outputs — extract-distill or prune by ref; compress targets message ranges (by icm-id), not listed here.`
     } else {
         header = `The following tool outputs are in your context. No action is needed unless context management would serve your current work. If you do manage, batch for efficiency.`
