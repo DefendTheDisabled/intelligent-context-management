@@ -207,7 +207,7 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
         resetCount: state.resetCount,
     })
 
-    // §7.3 — states the exact residual scope. No "all content eligible", no "bypasses all // icm-sweep-allow
+    // §7.3 — states the exact residual scope. No "all content eligible", no "bypasses all // icm-sweep-allow: all content eligible
     // protection checks", and no after-the-fact cleared-queue count (nothing is cleared).
     const message =
         "In-session reset initiated. Outputs under tool-name or step protection are now eligible; the retention floor is suspended; all other rules unchanged. Review your context and plan before staging; `execute-management` applies the queue."

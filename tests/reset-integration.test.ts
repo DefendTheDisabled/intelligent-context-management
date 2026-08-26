@@ -1434,95 +1434,65 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
     ]
 
     // ================================================================
-    // P2-B1 / P2-B2 — corpus reach and exemption shape
+    // Exemption shape: PER-CLAIM in-source markers
     // ================================================================
     //
-    // TWO CHANGES, ONE ROOT. The pair-level allowance still licensed UNBOUNDED occurrences of an
-    // allowed claim in an allowed file, and the guard pointed only at `lib/` — while §7.6's own
-    // scope line names "SPEC passage, philosophy passage" explicitly. So the rule always reached
-    // the design corpus; only the guard did not. Two consecutive hand-sweeps missed live defects
-    // there, which is what turned widening from a hypothetical improvement into the demonstrated
-    // remedy.
+    // A marker names the ONE claim it exempts: `icm-sweep-allow: <claim>`. A bare marker
+    // exempts nothing.
     //
-    // EXEMPTION SHAPE: in-source markers, chosen over occurrence-counted `(file, claim, n)` pairs.
-    //   - Occurrence-blindness dissolves BY CONSTRUCTION: the unit is a line, and every line
-    //     carrying a claim must be individually marked. A second occurrence is a new unmarked
-    //     line, so it is caught with no counting.
-    //   - The exemption sits where a reviewer meets the claim, not in a distant test file, and
-    //     every new exemption is a visible diff at the site.
-    //   - Counts would be opaque ("why is this 3 now?") and, across ~5,000 lines of living design
-    //     prose, would churn on every edit.
-    // RESIDUAL, stated honestly: one marker exempts its whole line, so two occurrences of the
-    // same claim on ONE line share it. Narrow, and visible at the site — unlike the file-wide
-    // and pair-wide shapes it replaces.
+    // This closes the last of three successively narrower blind spots. The allowance was first
+    // whole-FILE (any claim in a listed file passed), then `(file, claim)` PAIRS (any number of
+    // occurrences of that claim passed), then a bare line marker — which still licensed a
+    // DIFFERENT claim appended to a marked line. Each shape looked airtight until a mutation
+    // found the gap, which is the argument for naming the claim rather than fencing a region:
+    // there is nothing left for the exemption to over-cover.
+    //
+    // SCOPE — `lib/` only, deliberately. Design-document coverage was tried and withdrawn (see
+    // CP §7.6.1): this matches a fixed list of ALREADY-ASSESSED strings and cannot assess
+    // truth, so it guards against regression of known phrasings, not against false claims in
+    // general. For a one-time corpus sweep, grep and `file_search` already do the job and need
+    // no exception encoding at all — the encoding exists only because the check is standing.
     const MARKER = "icm-sweep-allow"
 
     /**
-     * The design corpus §7.6 already governs. Resolved from the ICM repo root — which for a
-     * linked worktree lives behind a `.git` FILE, not a directory — so this works from both the
-     * canonical checkout and an agent worktree.
+     * The claims a line's marker actually names. The payload runs from the marker to the end of
+     * the comment, so a claim quoted BEFORE the marker (the usual case — the marker annotates a
+     * line that quotes a retired claim) cannot accidentally satisfy it.
      */
-    const designCorpus = (): string[] => {
-        const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-        let main = repo
-        const dotGit = path.join(repo, ".git")
-        try {
-            if (statSync(dotGit).isFile()) {
-                const m = readFileSync(dotGit, "utf8").match(/gitdir:\s*(.+)/)
-                if (m) main = path.resolve(m[1].trim(), "..", "..", "..")
-            }
-        } catch {
-            /* not a git checkout — fall through to the reachability assertion below */
-        }
-        const docs = path.resolve(main, "..", "Artifacts_Agents")
-        return [
-            path.join(docs, "SPEC-icm-v2-mode-optimize.md"),
-            path.join(docs, "research", "icm-consolidated-grounding.md"),
-            path.join(docs, "research", "icm-design-philosophy.md"),
-        ].filter((p) => {
-            try {
-                return statSync(p).isFile()
-            } catch {
-                return false
-            }
-        })
+    const markedClaims = (line: string): string[] => {
+        const at = line.indexOf(MARKER)
+        if (at < 0) return []
+        const rest = line.slice(at + MARKER.length)
+        const end = rest.indexOf("-->")
+        const payload = end >= 0 ? rest.slice(0, end) : rest
+        return FORBIDDEN.filter((c) => payload.includes(c))
     }
 
-    // SELF-CORRECTING RECORDS: prose that quotes a forbidden claim in order to retire it. This
-    // CP deliberately creates that class, so the sweep must tolerate it.
-    //
-    // D-02: the allowance is PER CLAIM, not per file. A file-wide allowlist made the scanner
-    // non-discriminating exactly where reset text lives — once `commands/reset.ts` was allowed,
-    // ANY forbidden claim in it passed, including a newly introduced live one. The closing delta
-    // audit demonstrated it: injecting `all context eligible` into that file produced no
-    // violation, while the identical mutation elsewhere was caught. That defeats the whole
-    // purpose of a standing regression. Each entry below names the ONE occurrence it excuses.
-    const rel = (p: string) =>
-        (p.startsWith(LIB) ? path.relative(LIB, p) : `design/${path.basename(p)}`)
-            .split(path.sep)
-            .join("/")
+    const rel = (p: string) => path.relative(LIB, p).split(path.sep).join("/")
 
     /**
-     * Line-scoped. `overrides` lets a test push mutated content through the SAME rule without
-     * touching disk — which is how the regression proves occurrence discrimination.
+     * Line-scoped, claim-scoped. `overrides` lets a test push mutated content through the SAME
+     * rule without touching disk — which is how the regressions below prove discrimination.
      */
     const sweep = (overrides: Record<string, string> = {}) => {
         const violations: string[] = []
         const allowed: string[] = []
         const marked: string[] = []
-        const files = [...walk(LIB), ...designCorpus()]
+        const files = walk(LIB)
         for (const file of files) {
             const r = rel(file)
             const text = overrides[r] ?? readFileSync(file, "utf8")
             const lines = text.split(/\r?\n/)
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i]
-                const isMarked = line.includes(MARKER)
-                if (isMarked) marked.push(`${r}:${i + 1}`)
+                const named = markedClaims(line)
+                if (line.includes(MARKER)) marked.push(`${r}:${i + 1}`)
                 for (const claim of FORBIDDEN) {
                     if (!line.includes(claim)) continue
                     const at = `${r}:${i + 1}: ${claim}`
-                    if (isMarked) allowed.push(at)
+                    // The marker must NAME this claim. A marker for a different claim, or a bare
+                    // marker, exempts nothing on this line.
+                    if (named.includes(claim)) allowed.push(at)
                     else violations.push(at)
                 }
             }
@@ -1530,26 +1500,11 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
         return { violations, allowed, marked, fileCount: files.length }
     }
 
-    const readCorpus = (r: string) =>
-        readFileSync(
-            r.startsWith("design/")
-                ? designCorpus().find((p) => path.basename(p) === r.slice(7))!
-                : path.join(LIB, ...r.split("/")),
-            "utf8",
-        )
+    const readLib = (r: string) => readFileSync(path.join(LIB, ...r.split("/")), "utf8")
 
-    it("no unmarked forbidden claim exists anywhere in the swept corpus", () => {
+    it("no unmarked forbidden claim exists anywhere in lib/", () => {
         const { violations } = sweep()
         assert.deepEqual(violations, [], "forbidden claims must not reappear")
-    })
-
-    it("CONTROL: the sweep reaches the DESIGN corpus, not just lib/", () => {
-        // The reach is the point of this change, and a clean result proves nothing if the design
-        // documents were never opened. Assert reachability directly rather than inferring it.
-        const docs = designCorpus()
-        assert.equal(docs.length, 3, `expected SPEC + grounding + philosophy; got ${docs.length}`)
-        const { fileCount } = sweep()
-        assert.ok(fileCount > docs.length, "lib/ must be swept alongside the design corpus")
     })
 
     it("CONTROL: the sweep actually reads and matches — it finds the marked records", () => {
@@ -1559,25 +1514,43 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
         assert.ok(allowed.length > 0, "the sweep must find the marked self-correcting records")
     })
 
-    it("no STALE markers — every marked line still carries a claim", () => {
-        // The exhaustiveness half. A marker left behind after its record is reworded would sit
-        // there licensing whatever later lands on that line.
+    it("no STALE markers — every marker still names a claim present on its line", () => {
+        // The exhaustiveness half, tightened: under per-claim marking a BARE marker names
+        // nothing, so it is stale by construction rather than a silent licence.
         const { marked, allowed } = sweep()
-        const claimBearing = new Set(allowed.map((a) => a.slice(0, a.lastIndexOf(": "))))
+        const covered = new Set(allowed.map((a) => a.slice(0, a.lastIndexOf(": "))))
         assert.deepEqual(
-            marked.filter((m) => !claimBearing.has(m)),
+            marked.filter((m) => !covered.has(m)),
             [],
-            "a marker whose line carries no forbidden claim is stale and must be removed",
+            "a marker naming no claim present on its line is stale and must be removed",
         )
     })
 
-    it("REGRESSION (P2-B1): a SECOND occurrence of an ALLOWED claim in the SAME file FAILS", () => {
-        // The blocker pass 2 demonstrated. Under the pair-level rule, `commands/reset.ts` was
-        // allowed for `all content eligible`, so a live second occurrence of that same phrase in
-        // that same file passed silently — precisely where the reset success/refusal text lives.
-        // Line-scoped marking makes the second occurrence a new unmarked line, caught with no
-        // counting.
-        const mutated = readCorpus("commands/reset.ts") + "\n// all content eligible\n"
+    it("REGRESSION: a DIFFERENT claim appended to a MARKED line FAILS", () => {
+        // The halt-class blocker pass 3 found. `isMarked = line.includes(MARKER)` licensed the
+        // whole LINE, so a different forbidden claim appended to a legitimately marked line
+        // passed silently — materially wider than the same-line residual I had stated. Naming
+        // the claim removes the region the exemption could over-cover.
+        // Inserted BEFORE the marker, so it is present on the line but NOT named by it. (Adding
+        // it after the marker would land inside the payload and read as named — which is the
+        // correct verdict there: naming a claim is how an author asserts they assessed it.)
+        const mutated = readLib("commands/reset.ts")
+            .split(/\r?\n/)
+            .map((l) => (l.includes(MARKER) ? l.replace(MARKER, `all context eligible ${MARKER}`) : l))
+            .join("\n")
+        const { violations } = sweep({ "commands/reset.ts": mutated })
+
+        assert.ok(
+            violations.some((v) => v.endsWith("all context eligible")),
+            `a different claim on a marked line must be reported; got ${JSON.stringify(violations)}`,
+        )
+    })
+
+    it("REGRESSION: a SECOND occurrence of an ALLOWED claim in the SAME file FAILS", () => {
+        // The pass-2 blocker, still pinned: the pair-level rule licensed unbounded occurrences
+        // of an allowed claim, so a live second occurrence passed — precisely where the reset
+        // command text lives. A second occurrence is a new unmarked line.
+        const mutated = readLib("commands/reset.ts") + "\n// all content eligible\n"
         const { violations } = sweep({ "commands/reset.ts": mutated })
 
         assert.ok(
@@ -1586,17 +1559,8 @@ describe("CP-036 §7.6 — no forbidden claim survives anywhere in lib/", () => 
         )
     })
 
-    it("REGRESSION: a second occurrence in a DESIGN document fails too", () => {
-        // The same property over the newly-reached corpus, so widening cannot be clean merely
-        // because the design documents are exempt in practice.
-        const mutated = readCorpus("design/icm-design-philosophy.md") + "\nSAMS indexes all of it.\n"
-        const { violations } = sweep({ "design/icm-design-philosophy.md": mutated })
-
-        assert.ok(violations.some((v) => v.endsWith("SAMS indexes")))
-    })
-
-    it("CONTROL: a different-claim mutation is still caught", () => {
-        const mutated = readCorpus("commands/reset.ts") + "\n// all context eligible\n"
+    it("CONTROL: a different-claim mutation on an UNMARKED line is still caught", () => {
+        const mutated = readLib("commands/reset.ts") + "\n// all context eligible\n"
         const { violations } = sweep({ "commands/reset.ts": mutated })
 
         assert.ok(violations.some((v) => v.endsWith("all context eligible")))
