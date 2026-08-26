@@ -1680,12 +1680,19 @@ describe("CP-037 C-6.1 — the protected-user-messages conditional", () => {
         }
     })
 
-    it("the shipped system.md edit is CLAUSE-1 ONLY — no unlanded sibling clause", () => {
-        // Shared span, three owners (Option C): CP-033 owns the `b3` clause and CP-040 the
-        // async clause, and each lands with its own CP. A shipped edit must never introduce a
-        // clause whose capability has not landed.
+    it("the shipped system.md edit carries CP-033's clause but not CP-040's unlanded one", () => {
+        // Shared span, three owners (Option C): CP-037's generalized clause 1, CP-033's `b3`
+        // clause, CP-040's async clause. Each lands with its own CP, and a shipped edit must
+        // never introduce a clause whose capability has not landed.
+        //
+        // CP-033 UPDATED this assertion rather than deleting it, and the direction is the whole
+        // point: the `b3` clause flipped absent -> PRESENT because the capability it describes
+        // landed with it (`icm-cmd promote bN`, and compress `replace`). CP-040's clause stays
+        // asserted-ABSENT, so this test still does the job it was built for — it will fail
+        // loudly and usefully when CP-040 lands, which is the signal to compose its clause in,
+        // not breakage to route around.
         const rendered = renderWith(true)
-        assert.equal(rendered.includes("a block ref (`b3`) promotes that block"), false)
+        assert.equal(rendered.includes("a block ref (`b3`) promotes that block"), true)
         assert.equal(rendered.includes("async Task callback's message ref"), false)
     })
 

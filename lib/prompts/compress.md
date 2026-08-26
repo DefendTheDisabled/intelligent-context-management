@@ -1,4 +1,4 @@
-The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing the messages in the range. Unlike `prune` and `extract-distill` which target individual tool outputs by compound ref, `compress` operates on conversation ranges identified by message or compressed-block IDs. Each message is tagged with `<icm-id>` — use these IDs to specify the start and end of the range you want to compress.
+The compress tool collapses a contiguous range of conversation into a ***comprehensive*, high-fidelity synthesis**, replacing the messages in the range. Unlike `prune` and `extract-distill` which target individual tool outputs by compound ref, `compress` operates on conversation ranges identified by message or compressed-block IDs. Each message is tagged with `<icm-id>` — use these IDs, or a block's `bN`, to specify the start and end of the range you want to compress.
 
 ## When to Compress
 
@@ -48,17 +48,17 @@ Task returns within any compress range are preserved by default (`compress.prote
 - **Block IDs**: `b1`, `b2`, etc. — assigned to compressed blocks (previous compress summaries). Use these to re-compress or extend prior compressions.
 - IDs are stable within a session — the same message always has the same ID.
 
-### Block Placeholders
+### Compressed Blocks
 
-When your compress range contains previously compressed blocks, you **must** reference them in your summary using `(bN)` placeholders. The system validates that all required block references are present and expands them to the stored summary text.
+When your compress range contains previously compressed blocks, you **must** reference them in your summary using `(bN)` placeholders, or name them in `replace`. The system validates that all required block references are present and expands them to the stored summary text.
 
-Example: If compressing a range that contains block `b3`, include `(b3)` in your summary where its text belongs. The system will expand `(b3)` to the stored summary.
+A block is already dense, deliberately curated text — while its text still serves, carry it: include `(bN)` where its text belongs. To replace one instead, make it eligible with `icm-cmd promote bN`; its text is not carried, so write what still serves into your summary.
 
 ### Recovery
 
 - **"Invalid ID"**: The ID doesn't match the expected format. Use `msgNNNN` or `bN`.
 - **"ID not found"**: The message or block doesn't exist in the current conversation. Verify the ID from the `<icm-id>` tags.
-- **"Missing block placeholders"**: Your summary doesn't reference compressed blocks within the range. Add `(bN)` references for each block.
+- **"Block not handled"**: A block in the range appears neither as `(bN)` in your summary nor in `replace`. Carry it or replace it.
 
 The `startId` boundary must resolve **at or before** the `endId` boundary. Compress supports hierarchical summarization: a range containing a previous summary can itself be compressed.
 
@@ -87,7 +87,8 @@ THE FORMAT OF COMPRESS
 `content`: Object containing:
   `startId`: Message or block ID marking the start of the range (e.g., `msg0003` or `b1`)
   `endId`: Message or block ID marking the end of the range (e.g., `msg0015` or `b2`)
-  `summary`: Your complete summary replacing the range's eligible messages. Include `(bN)` placeholders for any compressed blocks within the range.
+  `summary`: Your complete summary replacing the range's eligible messages. Include `(bN)` for any block whose text you carry.
+  `replace`: Optional array of eligible block IDs within the range (e.g., `["b3"]`) — their stored text is not carried into the summary.
   `preserve`: Optional array of compound refs (e.g., `["msg0005-01NFqK"]`). Tool outputs
   matching these refs survive alongside the summary in their containing messages. Adds to
   automatic protection — protected task returns pass through as anchors regardless. Use when a range is
