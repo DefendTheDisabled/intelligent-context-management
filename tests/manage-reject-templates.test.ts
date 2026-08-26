@@ -705,7 +705,12 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
             branch: "hard guard — user message",
             run: () =>
                 promote(promoteState(), promoteMessages(promotePart(), "user"), [PROMOTE_REF]),
-            expect: `${PROMOTE_REF}: user message — not promotable.`,
+            // CP-037 F-10: the guard is unchanged; its TEXT moved because "user message — not
+            // promotable" became false as a general statement once CP-037 made the message
+            // promotable, and it misled at exactly the surface CP-037 changes. The expectation
+            // moves with the text and does not weaken — still an exact full-string match, and
+            // it now also pins the redirect, which is the part an agent needs to act on.
+            expect: `${PROMOTE_REF}: a tool output inside a user message — not promotable. \`icm-cmd promote msg0001\` promotes the message itself.`,
         },
         {
             branch: "already eligible (kept verbatim)",

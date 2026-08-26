@@ -259,8 +259,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             if (ctx.config.protectedUserMessages) {
                 const currentTurn = getLastUserMessage(rawMessages)
                 if (currentTurn && manageableMessageIds.includes(currentTurn.info.id)) {
+                    // Interpolate the ref the agent needs to ACT on. A refusal arrives at a
+                    // moment of blocked action, and on a wide reset sweep the boundary is
+                    // exactly what must be re-issued — naming the constraint without the handle
+                    // makes the recipient re-derive it. The sibling `preserve` error two blocks
+                    // up already interpolates. No plumbing: the raw ID is in hand and
+                    // `messageRefs.byRawId` is the same state this function already reads.
+                    const ref = state.messageRefs.byRawId.get(currentTurn.info.id)
+                    const named = ref ? ` (${ref})` : ""
                     throw new Error(
-                        "Compress failed: the range covers the instruction you are currently executing, which cannot be compressed. No changes applied. End the range before that message.",
+                        `Compress failed: the range covers the instruction you are currently executing${named}, which cannot be compressed. No changes applied. End the range before that message.`,
                     )
                 }
             }

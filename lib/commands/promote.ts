@@ -322,7 +322,20 @@ function promoteCompoundRef(
         const rawId = parsed ? state.messageRefs.byRef.get(parsed.messageRef) : undefined
         const containing = rawId ? messages.find((m) => m.info.id === rawId) : undefined
         if (containing && containing.info.role === "user") {
-            return { success: false, error: `${ref}: user message — not promotable.` }
+            // CP-037 F-10: this guard is unchanged and correct — it protects a tool PART inside
+            // a user message, the class the other three `protectedUserMessages` guards own
+            // (`inject.ts`, `distill.ts`, `prune-shared.ts`, each testing `role === "user"`).
+            // But its old text — "user message — not promotable" — became false as a general
+            // statement the moment CP-037 made the MESSAGE promotable, and it misled at exactly
+            // the surface CP-037 changes. The redirect is the useful content.
+            const messageRef = parsed?.messageRef
+            const redirect = messageRef
+                ? ` \`icm-cmd promote ${messageRef}\` promotes the message itself.`
+                : ""
+            return {
+                success: false,
+                error: `${ref}: a tool output inside a user message — not promotable.${redirect}`,
+            }
         }
     }
 
