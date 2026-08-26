@@ -23,6 +23,7 @@ let migrateOutputRevisions: any
 let PersistedStateError: any
 let PERSISTED_VERSION: number
 let V4_CONVERSION_VERSION: number
+let RESET_SEMANTICS_VERSION: number
 let validatePersistedV4: any
 
 const noopLogger: any = {
@@ -38,9 +39,12 @@ const noopLogger: any = {
 before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
     await fs.mkdir(ICM_DIR, { recursive: true })
-    ;({ loadSessionState, snapshotPersistedSessionState, PERSISTED_VERSION } = await import(
-        "../lib/state/persistence.js"
-    ))
+    ;({
+        loadSessionState,
+        snapshotPersistedSessionState,
+        PERSISTED_VERSION,
+        RESET_SEMANTICS_VERSION,
+    } = await import("../lib/state/persistence.js"))
     ;({ restoreFromPersistence, createSessionState } = await import("../lib/state/state.js"))
     ;({
         migratePersistedStateToV4,
@@ -598,9 +602,54 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
     })
 
     // --- SEAM 3: CP-036's own reset-field rule --------------------------------
+    //
+    // CP-040 4e — THE FIXTURES BELOW NAME `RESET_SEMANTICS_VERSION`, NOT `PERSISTED_VERSION`.
+    //
+    // They formerly supplied `PERSISTED_VERSION` for "the repaired version" and
+    // `V4_CONVERSION_VERSION` for "below" it. That is a STRUCTURAL PROXY standing in for a
+    // semantic question — the same shape as the wave's other four — and it was sound only
+    // while the two constants coincided at 5. Each test's own name says it tests the
+    // *repaired-version* boundary; its fixture tested the *current* version.
+    //
+    // WHY IT MATTERS AT THE NEXT BUMP, which is the bump CP-040 owns. Take
+    // `PERSISTED_VERSION` to 6 with `RESET_SEMANTICS_VERSION` correctly left at 5, and the
+    // old fixtures probe 6 (above) and 4 (below). The boundary itself — 5, the version of
+    // every already-written session on disk — is then tested in NEITHER direction, while
+    // both tests stay green and appear to guard it.
+    //
+    // MEASURED, not argued (CP-040 4e, full suite 1918 tests):
+    //   - `RESET_SEMANTICS_VERSION` 5 -> 6 fails 4 tests. The constant is pinned, but only
+    //     RELATIONALLY: the fixtures derive from `PERSISTED_VERSION`, so the expectation
+    //     moves together with the bug the moment the bump moves it.
+    //   - Rewriting `state.ts`'s predicate to `>= PERSISTED_VERSION` — precisely the defect
+    //     CP-036 §8.1 minted this constant to prevent, and whose earlier instance destroyed
+    //     exact-compress records — fails NOTHING: 1917 pass, 0 fail. It is undetectable by
+    //     construction while the constants are equal, and becomes silent reset-state loss in
+    //     every existing session the instant they diverge.
+    //
+    // Keying the fixtures to the constant whose boundary they test is behaviour-identical
+    // today (both are 5) and stays a real boundary test at every future bump. The sidecar
+    // names are version-agnostic for the reason `fork.ts` records at its own version guard:
+    // a version-naming string acquires staleness silently at every bump.
+    it("CONTROL: the reset boundary is anchored, and coincidence is disclosed", () => {
+        // ABSOLUTE, deliberately not derived from PERSISTED_VERSION: an expectation computed
+        // from the constant under test tracks a bad edit instead of catching it.
+        assert.equal(RESET_SEMANTICS_VERSION, 5, "the repaired-semantics boundary must not move with a version bump")
+        if (PERSISTED_VERSION === RESET_SEMANTICS_VERSION) {
+            // Not a failure — the honest statement of what the two SEAM 3 tests can prove
+            // right now, mirroring this suite's V4_CONVERSION_VERSION control above.
+            assert.ok(true, "constants coincide: SEAM 3 cannot yet discriminate a PERSISTED_VERSION substitution")
+        } else {
+            assert.ok(
+                PERSISTED_VERSION > RESET_SEMANTICS_VERSION,
+                "the repaired boundary may only ever sit at or below the current version",
+            )
+        }
+    })
+
     it("SEAM 3: reset fields restore from a repaired-version snapshot", async () => {
-        const state = await restored("seam3-v5", {
-            persistedVersion: PERSISTED_VERSION,
+        const state = await restored("seam3-repaired", {
+            persistedVersion: RESET_SEMANTICS_VERSION,
             capacityManagementOccurred: true,
             resetNoticeShown: true,
         })
@@ -609,8 +658,8 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
     })
 
     it("SEAM 3: below the repaired version they initialize false, never inferred", async () => {
-        const state = await restored("seam3-v4", {
-            persistedVersion: V4_CONVERSION_VERSION,
+        const state = await restored("seam3-prerepair", {
+            persistedVersion: RESET_SEMANTICS_VERSION - 1,
             capacityManagementOccurred: true,
             resetNoticeShown: true,
             resetCount: 3,
@@ -625,8 +674,10 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
     })
 
     it("SEAM 3 / R-16: an orphaned latch normalizes to false", async () => {
+        // Same re-keying, same reason: this case needs a version at which the reset fields
+        // are restorable AT ALL, or it proves normalization by accident of the version gate.
         const state = await restored("seam3-orphan", {
-            persistedVersion: PERSISTED_VERSION,
+            persistedVersion: RESET_SEMANTICS_VERSION,
             capacityManagementOccurred: false,
             resetNoticeShown: true,
         })
