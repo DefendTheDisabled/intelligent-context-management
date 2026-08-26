@@ -649,6 +649,15 @@ function computeQueueApplication(
     // populated by something other than restore — a fork, a migration, or a direct seed. A
     // bare high-water would collide there; a bare `max(active)+1` reuses an undone ID, which
     // is the defect §2.15 records. `max` only ever allocates HIGHER, so it never decreases.
+    // CP-033 L-2 — CLOSED, not deferred, and recorded here because this is where the apparent
+    // defect is visible. The ceiling check below tests `nextBlockId`, while each allocation
+    // re-takes `Math.max(nextBlockId, maxActiveBlockId(...) + 1)`, which LOOKS able to advance
+    // past the checked bound if `maxActive + 1 > nextBlockId`. It cannot: graph validation
+    // enforces `maxActive + 1 <= nextBlockId`, so that term never decides an allocation and the
+    // `max` collapses to `nextBlockId`. The audit raised this as an inherited shape shared with
+    // the compress branch and then WITHDREW it on that stronger ground — the invariant, not the
+    // shape. Retained as the reason the `max` is safe rather than merely conventional: anyone
+    // "fixing" the preflight to the other base, or weakening that invariant, breaks it.
     let nextBlockId = Math.max(highWater, maxActiveBlockId(compressSummaries) + 1)
     // Compared by SUBTRACTION, never by addition. `nextBlockId + compressCount - 1 >
     // MAX_SAFE_INTEGER` looks equivalent and is not: at the ceiling, `MAX + 2` is not

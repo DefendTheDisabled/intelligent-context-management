@@ -188,14 +188,27 @@ export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
  * additionally raise an operator-facing warning through `noteCommitDegraded` below, because
  * a debug-gated signal reaches no one in the default configuration (F-6).
  *
- * Deliberately NOT in the agent-visible result text at any site — but the reason BRANCHES by
- * disposition, and stating one reason for both would be false at one of them:
- *   · at the two DEGRADE sites, the queue applied exactly as the agent asked, and the only
- *     consequence — those compressions are legacy-grade, hence not exact-undoable — is one
- *     the agent has no available action against;
+ * Deliberately NOT in the agent-visible result text at any site — but the reason BRANCHES, and
+ * one reason for all of them would now be false at one branch. It branches by RENDER AUTHORITY,
+ * the same axis the operator warning below distinguishes on:
+ *   · at the two DEGRADE sites, for TOOL OUTPUTS — the flat stores ARE render authority, so the
+ *     queue applied exactly as the agent asked. Its only consequence, that those compressions
+ *     are legacy-grade and hence not exact-undoable, is one the agent has no available action
+ *     against;
+ *   · at the two DEGRADE sites, for a BLOCK PRUNE — it applied NOTHING. The JOURNAL is render
+ *     authority for a block, so with no record there is nothing to apply, and CP-033 B-1
+ *     withholds the operation whole rather than letting the flat cache drift. Re-issuing the
+ *     prune IS an available action, so the former clause is false here. It is still not
+ *     surfaced at this site, and the ground is STRUCTURAL rather than hopeful: the withholding
+ *     leaves the block both rendered and addressable, so the condition is discoverable at the
+ *     agent's next assessment and reversible by simply re-issuing. The operator warning below
+ *     carries the disclosure;
  *   · at CB-4, nothing applied. The queue is retained whole and the agent may execute it
  *     later against a provable tail, so there is no loss to report and nothing to act on.
- * Either way, surfacing it would spend the agent's attention on something it cannot use.
+ *
+ * What this block no longer claims, because CP-033 falsified it: that the agent has nothing it
+ * could act on in every case. That was the former blanket justification, and a justification
+ * outliving its ground is how a stale comment re-licenses a decision nobody re-made.
  */
 export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
 
