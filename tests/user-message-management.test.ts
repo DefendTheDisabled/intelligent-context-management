@@ -53,6 +53,7 @@ import {
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import {
+    getInstructionBeingExecuted,
     isIcmGeneratedMessage,
     isIcmTurnBoundaryMessage,
     isIgnoredUserMessage,
@@ -916,6 +917,156 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
             )
             assert.equal((continuation.info as any).tools, undefined, "fixture guard: no tools")
             assert.equal(isIcmTurnBoundaryMessage(continuation), true, "still a turn boundary")
+        })
+    })
+})
+
+// ===========================================================================
+// CP-040 §4.1 — the guard-scoped authored selector, and the containment
+//               invariant that succeeds CP-037's A-10
+// ===========================================================================
+
+describe("CP-040 §4.1 — getInstructionBeingExecuted and the containment invariant", () => {
+    const ICM_ID = "msg_icm_summary_0123456789abcdef"
+    const bothFlags = (text = "BOTH FLAGS"): any => ({
+        type: "text",
+        text,
+        ignored: true,
+        synthetic: true,
+    })
+
+    describe("the containment invariant — isUserAuthoredMessage ⟹ isVisibleHostUserMessage", () => {
+        /**
+         * A-10's SUCCESSOR, and the reason the relation changed shape.
+         *
+         * CP-037 recorded an invariant that `getLastUserMessage` and `resolveRange` were "keyed
+         * identically", and warned that changing one alone would silently reopen a fail-open
+         * "with no test naming the relationship". That identity is ALREADY BROKEN at this tree:
+         * lane 4a routed `resolveRange`'s three sites to `!isVisibleHostUserMessage` while the
+         * shared selector stayed on `isIgnoredUserMessage`. Identity was the MECHANISM, not the
+         * goal.
+         *
+         * The goal is that a guard refusal be ACTIONABLE: the message a guard names as the
+         * instruction must be one `resolveRange` admits, so "end the range before that message"
+         * addresses a message the agent can actually name. That is CONTAINMENT, one direction
+         * only — and it is now a relationship someone can violate knowingly rather than by
+         * accident.
+         */
+        it("holds exhaustively over every part-flag combination, ID class and role", () => {
+            const alphabet: Array<[string, () => any]> = [
+                ["authored", () => authoredPart("A")],
+                ["syntheticOnly", () => syntheticPart("S")],
+                ["ignoredOnly", () => ignoredPart("I")],
+                ["bothFlags", () => bothFlags()],
+            ]
+            let authoredSeen = 0
+            let visibleNotAuthoredSeen = 0
+            let checked = 0
+
+            // Every subset of the 4-element part alphabet (16) x host/ICM id x user/assistant.
+            for (let mask = 0; mask < 16; mask++) {
+                const parts = alphabet.filter((_, bit) => mask & (1 << bit)).map(([, make]) => make())
+                for (const id of ["u_host", ICM_ID]) {
+                    for (const role of ["user", "assistant"]) {
+                        const msg: any =
+                            role === "user" ? userMsg(id, parts, 100) : asstMsg(id, parts, 100)
+                        const authored = isUserAuthoredMessage(msg)
+                        const visible = isVisibleHostUserMessage(msg)
+                        checked++
+                        if (authored) {
+                            authoredSeen++
+                            assert.equal(
+                                visible,
+                                true,
+                                `containment violated: mask=${mask} id=${id} role=${role}`,
+                            )
+                        } else if (visible) {
+                            visibleNotAuthoredSeen++
+                        }
+                    }
+                }
+            }
+
+            // The sweep must not be vacuous in EITHER direction, or it would pass against a
+            // predicate that always returns false and against one that returns true for
+            // everything. Both witnesses are asserted, not assumed.
+            assert.equal(checked, 64, "the sweep really enumerated the whole matrix")
+            assert.ok(authoredSeen > 0, "the antecedent is satisfiable — containment is not vacuous")
+            assert.ok(
+                visibleNotAuthoredSeen > 0,
+                "containment is PROPER, not equality — visible-but-unauthored exists",
+            )
+        })
+
+        it("the selector's own output is compress-reachable — the invariant in operational form", () => {
+            const live = [
+                userMsg("u_A", [authoredPart("THE INSTRUCTION")], 100),
+                asstMsg("a1", [{ type: "text", text: "reply" }], 200),
+                userMsg("u_cb", [syntheticPart("<task_result>done</task_result>")], 300),
+            ]
+            const selected = getInstructionBeingExecuted(live)
+            assert.equal(selected?.info.id, "u_A")
+            assert.equal(
+                isVisibleHostUserMessage(selected as any),
+                true,
+                "a message a guard can refuse over is a message resolveRange admits",
+            )
+        })
+    })
+
+    describe("the selector — authorship, not position", () => {
+        it("skips a host-synthetic callback sitting LAST and selects the authored instruction", () => {
+            const live = [
+                userMsg("u_A", [authoredPart("THE INSTRUCTION")], 100),
+                asstMsg("a1", [{ type: "text", text: "reply" }], 200),
+                userMsg("u_cb", [syntheticPart("<task_result>done</task_result>")], 300),
+            ]
+            // FIXTURE GUARD by ID, not by flag: the callback is HOST-shaped, so it is skipped
+            // for holding no authored part rather than for being ICM's own.
+            assert.equal(isIcmGeneratedMessage(live[2]), false, "host-shaped id")
+            assert.equal(isVisibleHostUserMessage(live[2]), true, "and the model pays for it")
+            assert.equal(getInstructionBeingExecuted(live)?.info.id, "u_A")
+        })
+
+        it("selects the LATEST authored message when several are present", () => {
+            const live = [
+                userMsg("u_A", [authoredPart("FIRST")], 100),
+                userMsg("u_B", [authoredPart("SECOND")], 200),
+            ]
+            assert.equal(getInstructionBeingExecuted(live)?.info.id, "u_B")
+        })
+
+        it("skips ICM's own message even when it carries a clean part", () => {
+            // The ownership half is not inherited from the flags: a summary carrier's body text
+            // is neither ignored nor synthetic in the general case.
+            const own = userMsg(ICM_ID, [authoredPart("[Compressed conversation block]")], 300)
+            const live = [userMsg("u_A", [authoredPart("THE INSTRUCTION")], 100), own]
+            assert.equal(isIcmGeneratedMessage(own), true, "fixture guard: ICM-owned by ID")
+            assert.equal(getInstructionBeingExecuted(live)?.info.id, "u_A")
+        })
+
+        it("returns null when no authored instruction is present — the guards stand down", () => {
+            const live = [
+                userMsg("u_cb", [syntheticPart("<task_result>done</task_result>")], 100),
+                asstMsg("a1", [{ type: "text", text: "reply" }], 200),
+            ]
+            assert.equal(getInstructionBeingExecuted(live), null)
+            assert.equal(getInstructionBeingExecuted([]), null)
+        })
+
+        it("DIVERGENCE FROM getLastUserMessage is the point, and is asserted directly", () => {
+            const mixed = userMsg("u_mixed", [ignoredPart(), syntheticPart("directive")], 300)
+            const live = [userMsg("u_A", [authoredPart("THE INSTRUCTION")], 100), mixed]
+            assert.equal(
+                getLastUserMessage(live)?.info.id,
+                "u_mixed",
+                "the turn selector takes the positionally-last visible host message",
+            )
+            assert.equal(
+                getInstructionBeingExecuted(live)?.info.id,
+                "u_A",
+                "the guard selector takes the last AUTHORED one — different question, different answer",
+            )
         })
     })
 })

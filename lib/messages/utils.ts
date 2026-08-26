@@ -365,6 +365,70 @@ export const isUserAuthoredMessage = (message: WithParts): boolean => {
 }
 
 /**
+ * CP-040 §4.1 — the GUARD-SCOPED selector: which message is *the instruction being executed*?
+ *
+ * NAMED FOR THE QUESTION IT ANSWERS, not for how it scans. "The last user message" is a
+ * different question with a different answer, and the whole defect this repairs came from one
+ * function being asked both. `getLastUserMessage` answers *"which host prompt may ICM treat as
+ * the current turn?"* — needed by its ~11 consumers for session/model/tokenizer selection, U1/U2
+ * and summary base capture, Tier-3 sunset timing and origin attribution, and widened under DR-1
+ * so a host continuation still yields a turn (the dormancy fix). This one answers *"where is the
+ * instruction the agent is executing right now?"*, which is what the CP-037 current-turn guards
+ * govern. The two coincided only while every host-synthetic class was skipped; CP-040 delivers
+ * async task returns into the last user-role POSITION and ends the coincidence.
+ *
+ * AUTHORSHIP IS THE GOVERNING PROPERTY; position was a coincidence. User ruling 2026-08-26: a
+ * delivered async task return is *"important, which is why [it is] protected and require[s]
+ * promotion, but [it is] not user direction/instruction."* Task returns take their protection
+ * from the protected-tool-output regime — protected by default, manageable by an explicit
+ * promotion act. That is a DIFFERENT regime from the current-turn guard, which protects the
+ * instruction being executed. Conflating the two is what produced the defect.
+ *
+ * This RESTORES CP-037 §3.4 rather than changing it. §3.4's contract is semantic — "the user
+ * message *being executed*" — and its "latest genuine user message" wording named a positional
+ * implementation of it. CP-040 falsifies the proxy, not the contract.
+ *
+ * CONTAINMENT, not identity, is the relation this must keep with compress's range filter:
+ *
+ *     isUserAuthoredMessage(m)  ⟹  isVisibleHostUserMessage(m)
+ *
+ * It holds by construction here — a part that is neither ignored nor synthetic is a part that is
+ * not ignored — and it is what makes a guard refusal actionable: anything this selects is a
+ * message `resolveRange` admits, so the range the agent is told to end before is a range it can
+ * name. CP-037's A-10 recorded the older relation ("`getLastUserMessage` and `resolveRange` keyed
+ * identically") and warned it could break "with no test naming the relationship"; it DID break
+ * when lane 4a routed `resolveRange` to `isVisibleHostUserMessage` alone. Identity was the
+ * mechanism, containment is the goal, and the invariant is now pinned by test rather than left
+ * implicit.
+ *
+ * WHY A SECOND SELECTOR RATHER THAN NARROWING THE SHARED ONE: narrowing `getLastUserMessage`
+ * globally would re-break the dormancy fix (§0.3), where a compacted view holding only a host
+ * continuation must still yield a turn. Precedent for a purpose-scoped selector is `sweep.ts`'s
+ * local `findLastUserMessageIndex`; this one is single-homed here instead of at a site because it
+ * has three consumers — `promote.ts` (C-2), `compress.ts` (C-4) and `staged-queue.ts` (B-1) — and
+ * it is homed beside its predicate deliberately: a selector defined away from the predicate it
+ * selects on is how the two drift apart.
+ *
+ * NULL means no authored instruction is present, and the guards correctly stand down: there is
+ * nothing to refuse on behalf of. That is reachable — a compacted view, or a child session
+ * opened by a host continuation — and it is not a degraded case.
+ *
+ * RESIDUAL, disclosed rather than designed around: a host producer emitting a genuine
+ * instruction with no clean part would not be selected. The only such class found is a persisted
+ * mixed-flag message (≥1 ignored non-synthetic part, ≥1 synthetic non-ignored directive part, no
+ * clean part) reachable on OpenCode's `experimentalPlanMode` branch — 0 instances in 28,848
+ * persisted user messages, against same-query positive controls of 1,461 all-synthetic and 8,741
+ * all-ignored. That class is already unprotected by C-3 and B-1, so aligning C-4 is a
+ * consistency gain. If one is ever observed in production, this gains an explicit disjunct.
+ */
+export const getInstructionBeingExecuted = (messages: WithParts[]): WithParts | null => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (isUserAuthoredMessage(messages[i])) return messages[i]
+    }
+    return null
+}
+
+/**
  * CP-037 §3.3 — the promotion grant's message-key variant.
  *
  * The grant is ONE datum (`state.promotedCallIds`; CP-038 RA-1 — "no second store, no parallel
