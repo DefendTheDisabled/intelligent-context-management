@@ -3,8 +3,8 @@
 You are in an in-session reset: one management phase for deep re-curation of your whole
 context. For this phase, tool-name and step protection are lifted — outputs those rules
 protected are eligible — and the per-cycle retention floor is suspended. Everything else
-is ordinary management, exactly as configured — the same tools, the same staged queue,
-the same conservation hierarchy, the same file-path and configured protections and
+about how you manage is ordinary and exactly as configured — the same tools, the same
+staged queue, the same conservation hierarchy, the same file-path protections and
 exclusions — and already-removed bodies do not return. ICM's own notices and these
 instructions are not management targets; they withdraw on their own when the phase ends.
 
