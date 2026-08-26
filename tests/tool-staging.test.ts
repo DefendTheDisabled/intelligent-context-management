@@ -1419,3 +1419,89 @@ describe("CP-033 §4.2 — the eligibility gate at the compress tool", () => {
         )
     })
 })
+
+describe("CP-033 §4.2 — staged block ownership is BIDIRECTIONAL and covers carry", () => {
+    // The gap both audit lenses found independently, and fidelity reproduced with a probe.
+    // `stageBlockPrune` checked both directions; `compress` checked only staged COMPRESS, and
+    // the carry path had no check at all — which made the omission the ordinary path, since
+    // carry is mandatory for any in-range block (§4.4). Ordering was the whole difference:
+    // compress → prune rejected cleanly, prune → compress staged BOTH, and the collision then
+    // surfaced at execute as a low-level `CompressionGraphError` far from its cause.
+    const withQueuedBlockPrune = async () => {
+        const { state, messages } = blockFixture()
+        state.promotedCallIds.add(blockGrantKey(1))
+        await runPrune(state, messages, makeConfig(), "b1")
+        assert.equal(state.stagedOps.length, 1, "the block prune is queued")
+        return { state, messages }
+    }
+
+    it("rejects a compress that CARRIES a block already queued for prune", async () => {
+        const { state, messages } = await withQueuedBlockPrune()
+
+        await assert.rejects(
+            () =>
+                runCompress(state, messages, makeConfig(), {
+                    topic: "Carry",
+                    content: { startId: "b1", endId: "b1", summary: "(b1) plus new synthesis" },
+                }),
+            /b1 is already targeted by a queued prune operation/,
+        )
+        assert.equal(state.stagedOps.length, 1, "the compress did not stage")
+    })
+
+    it("rejects a compress that REPLACES a block already queued for prune", async () => {
+        const { state, messages } = await withQueuedBlockPrune()
+
+        await assert.rejects(
+            () =>
+                runCompress(state, messages, makeConfig(), {
+                    topic: "Replace",
+                    content: { startId: "b1", endId: "b1", summary: "superseding text" },
+                    replace: ["b1"],
+                }),
+            /b1 is already targeted by a queued prune operation/,
+        )
+        assert.equal(state.stagedOps.length, 1, "the compress did not stage")
+    })
+
+    it("the opposite direction still rejects — compress queued, then prune bN", async () => {
+        // The direction that already worked. Paired here so a regression in EITHER is caught,
+        // and so the asymmetry that caused this defect cannot silently return.
+        const { state, messages } = blockFixture()
+        state.promotedCallIds.add(blockGrantKey(1))
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a1",
+            expandedSummary: "queued",
+            consumedBlockIds: [1],
+            manageableToolIds: [],
+            manageableMessageIds: ["a-other"],
+            preserveCallIds: [],
+            guardCurrentTurn: true,
+            newSummaryTokens: 5,
+            liveRemoved: 10,
+            plannedDelta: 5,
+            origins: new Map(),
+        })
+
+        await assert.rejects(
+            () => runPrune(state, messages, makeConfig(), "b1"),
+            /already targeted by a queued compress operation/,
+        )
+        assert.equal(state.stagedOps.length, 1, "the prune did not stage")
+    })
+
+    it("POSITIVE CONTROL: with nothing queued, the same carrying compress stages", async () => {
+        // Without this the three rejections above would pass equally against a guard that
+        // refused every compress touching a block.
+        const { state, messages } = blockFixture()
+
+        const { result } = await runCompress(state, messages, makeConfig(), {
+            topic: "Carry",
+            content: { startId: "b1", endId: "b1", summary: "(b1) plus new synthesis" },
+        })
+
+        assert.equal(state.stagedOps.length, 1, result)
+        assert.deepEqual((state.stagedOps[0] as any).consumedBlockIds, [1])
+    })
+})

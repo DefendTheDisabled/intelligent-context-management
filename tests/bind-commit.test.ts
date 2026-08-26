@@ -582,3 +582,153 @@ describe("§6.1 steps 10-11 — validation and fingerprints", () => {
         assert.equal(bound.managementActivityGeneration, state.managementActivityGeneration)
     })
 })
+
+// ===========================================================================
+// CP-033 §4.5 — bound removal records, and the anchor-driven placement splits
+// ===========================================================================
+
+/** A state whose blocks are journaled, so `recordByBlockId` can resolve each producer. */
+function stateWithJournaledBlocks(ids: number[]): SessionState {
+    const state = createSessionState()
+    state.compressSummaries = ids.map((id) => ({
+        blockId: id,
+        anchorMessageId: `m${id - 1}`,
+        summary: `S${id}`,
+    }))
+    state.compressJournal = ids.map((id) => ({
+        kind: "legacy-compress",
+        createdBlockId: id,
+        anchorMessageId: `m${id - 1}`,
+        storedSummary: `S${id}`,
+        commit: { kind: "legacy-unanchored" },
+        originProof: { kind: "legacy-migration", originMigrationFingerprint: "" },
+        forkLineage: [],
+        recordIntegrityFingerprint: "",
+    })) as any
+    return state
+}
+
+const blockPruneDraft = (
+    blocks: Array<{ blockId: number; anchorMessageId: string }>,
+    over: Record<string, unknown> = {},
+): StagedOperationDraft =>
+    ({
+        tool: "prune",
+        blocks,
+        plannedDelta: 120,
+        origins: new Map(),
+        authoredKey: key(3, 0, "prn"),
+        ...over,
+    }) as unknown as StagedOperationDraft
+
+describe("CP-033 §4.5 — bind constructs the removal record", () => {
+    it("ONE record per authored call, with one edge per block removed", () => {
+        // The multi-block topology `types.ts` documents: `prune b1 b2` is a single authored act,
+        // so it yields ONE record with TWO edges — not two records. Undo is per record, so
+        // splitting it would let a partial undo produce a state the agent never authored.
+        const state = stateWithJournaledBlocks([1, 2])
+        const { bound } = bindFrom(state, [
+            blockPruneDraft([
+                { blockId: 1, anchorMessageId: "m0" },
+                { blockId: 2, anchorMessageId: "m1" },
+            ]),
+        ])
+
+        assert.equal(bound.removalRecords.length, 1, "one record per authored call")
+        const record = bound.removalRecords[0]
+        assert.equal(record.kind, "block-removal")
+        assert.deepEqual(
+            record.consumedBlocks.map((edge) => edge.blockId).sort(),
+            [1, 2],
+            "one edge per block removed",
+        )
+        // Allocated from the monotonic high-water, above every edge it consumes so the
+        // forward-edge rule holds.
+        assert.ok(record.createdBlockId > 2, "allocated above its consumed edges")
+        // Sealed: an unsealed record reaching the journal is the F-22 defect.
+        assert.notEqual(record.recordIntegrityFingerprint, "")
+        assert.equal(record.originProof.kind, "bound-candidate")
+        assert.notEqual((record.originProof as any).originBoundFingerprint, "")
+        // It creates no block, so it contributes nothing to the compress records.
+        assert.equal(bound.compressRecords.length, 0)
+    })
+
+    it("POSITIVE CONTROL: a single-block call yields one record with one edge", () => {
+        const state = stateWithJournaledBlocks([1])
+        const { bound } = bindFrom(state, [blockPruneDraft([{ blockId: 1, anchorMessageId: "m0" }])])
+
+        assert.equal(bound.removalRecords.length, 1)
+        assert.deepEqual(bound.removalRecords[0].consumedBlocks.map((e) => e.blockId), [1])
+    })
+
+    it("refuses to bind a removal whose target has no journal record (CJ-4.4)", () => {
+        // Fail-closed: the graph would be unclosable, so this must throw at bind rather than
+        // produce a record naming a producer replay cannot find.
+        const state = stateWithJournaledBlocks([1])
+        assert.throws(
+            () => bindFrom(state, [blockPruneDraft([{ blockId: 9, anchorMessageId: "m0" }])]),
+            /has no .*journal record|CJ-4\.4/,
+        )
+    })
+})
+
+describe("CP-033 §4.5 (M-1) — a block prune is placed by its ANCHOR in both splits", () => {
+    // Source-correct but previously unpinned. A regression deleting either branch would be
+    // SILENT under a green suite, because the fallback is `false` — the conservative direction,
+    // which breaks no assertion. Both splits must agree, or one batch would be charged
+    // pre-reading in one currency and post-reading in the other.
+    /**
+     * `baseMessages()` carries NO token usage, so `findLastTokenizedAssistantIndex` returns -1
+     * and `isPreAnchorOperation` short-circuits to `false` for every operation. A pair built on
+     * it would have "passed" while discriminating nothing — the trap this program keeps paying
+     * for. These messages give m2 real usage, so the anchor index is 2 and position decides.
+     */
+    function anchoredMessages(): WithParts[] {
+        const messages = baseMessages()
+        ;(messages[2].info as any).tokens = { input: 10, output: 5, reasoning: 0, cache: {} }
+        return messages
+    }
+
+    it("ordinary split: an anchor at or before the tokenized anchor is charged pre-anchor", () => {
+        const state = stateWithJournaledBlocks([1])
+        stageOperation(state, blockPruneDraft([{ blockId: 1, anchorMessageId: "m0" }]))
+        const prepared = prepareStagedQueue(state, anchoredMessages(), noopLogger)
+
+        assert.equal(prepared.candidate.preAnchorDelta, 120, "placed by its anchor, m0")
+        assert.equal(prepared.candidate.postAnchorDelta, 0)
+    })
+
+    it("POSITIVE CONTROL: an anchor after the tokenized anchor is charged post-anchor", () => {
+        // Discriminates on POSITION, against the same fixture — so the pair cannot both pass
+        // by the anchor being unresolvable.
+        const state = stateWithJournaledBlocks([1])
+        stageOperation(state, blockPruneDraft([{ blockId: 1, anchorMessageId: "m3" }]))
+        const prepared = prepareStagedQueue(state, anchoredMessages(), noopLogger)
+
+        assert.equal(prepared.candidate.preAnchorDelta, 0)
+        assert.equal(prepared.candidate.postAnchorDelta, 120)
+    })
+
+    it("overflow split: the anchor decides pre/post-reading too", () => {
+        const state = stateWithJournaledBlocks([1])
+        const { bound } = bindFrom(state, [blockPruneDraft([{ blockId: 1, anchorMessageId: "m0" }])], {
+            reading: READING,
+        })
+        const entry = Object.values(bound.overflowEffects.perIntent)[0]
+
+        // m0 precedes the reading's message m1, so the removal reduces the ESTABLISHED base.
+        assert.equal(entry.preReading, 120, "placed by its anchor in the overflow currency")
+        assert.equal(entry.postReading, 0)
+    })
+
+    it("POSITIVE CONTROL: an anchor after the reading is charged post-reading", () => {
+        const state = stateWithJournaledBlocks([1])
+        const { bound } = bindFrom(state, [blockPruneDraft([{ blockId: 1, anchorMessageId: "m3" }])], {
+            reading: READING,
+        })
+        const entry = Object.values(bound.overflowEffects.perIntent)[0]
+
+        assert.equal(entry.preReading, 0)
+        assert.equal(entry.postReading, 120)
+    })
+})

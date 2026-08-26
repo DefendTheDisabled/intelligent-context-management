@@ -480,14 +480,45 @@ export function deriveEffectiveOps(
     }
 
     const effective: StagedOperation[] = []
+    /**
+     * CP-033 §4.7's APPLY-TIME half — the authoritative one.
+     *
+     * Routed through every admission rather than only the rewritten path, deliberately: §4.7
+     * requires the guard where the view is authoritative, and a check that ran only on the
+     * branch that happens to rewrite would be one more thing to remember. On an unrewritten
+     * operation it is a no-op, because the stage-time conjunction already rejected the
+     * degenerate case.
+     *
+     * THE CROSS-CP INTERACTION THIS EXISTS FOR: the exclusion performed just below is CP-037's,
+     * and it can strip a compress's raw-message relief while leaving the block anchor and the
+     * block set untouched. A compress that legitimately staged — one carried block PLUS real
+     * conversation to consolidate — then arrives here as exactly the identity-only re-wrap §4.7
+     * forbids, allocating a successor ID and consuming the predecessor's identity while
+     * removing nothing. Neither CP could see this alone: CP-033 reasons about the block set,
+     * CP-037 about user-message protection, and the interaction is that one CP's exclusion
+     * falsifies the other's precondition.
+     *
+     * DROPPED rather than thrown, matching the sibling disposition immediately below: the queue
+     * still clears, so a dropped operation cannot re-drop forever.
+     */
+    const admit = (candidate: StagedOperation): void => {
+        if (candidate.tool === "compress" && degeneratesToIdentityRewrap(candidate)) {
+            logger.debug("Staged compress dropped at application — identity-only re-wrap", {
+                seq: candidate.seq,
+                carriedBlockIds: candidate.consumedBlockIds,
+            })
+            return
+        }
+        effective.push(candidate)
+    }
     for (const op of ops) {
         if (op.tool !== "compress" || !op.guardCurrentTurn) {
-            effective.push(op)
+            admit(op)
             continue
         }
         const live = resolveCurrentTurn()
         if (!live || !op.manageableMessageIds.includes(live.info.id)) {
-            effective.push(op)
+            admit(op)
             continue
         }
 
@@ -523,9 +554,44 @@ export function deriveEffectiveOps(
             valued: measureMessageTokens !== undefined,
         })
 
-        effective.push({ ...op, manageableMessageIds: surviving, liveRemoved, plannedDelta })
+        admit({ ...op, manageableMessageIds: surviving, liveRemoved, plannedDelta })
     }
     return effective
+}
+
+/**
+ * CP-033 §4.7 — has this compress degenerated into a pure re-wrap of one carried block?
+ *
+ * The same conjunction the stage-time guard applies, re-asked against the operation as it will
+ * ACTUALLY apply. The three stage-time-static terms travel on `semanticGuard`; the two that can
+ * change between staging and application — the manageable tool and message sets — are read from
+ * the operation itself, which is the whole point.
+ *
+ * DELIBERATELY NOT A TOKEN TEST, exactly as at stage time. ICM optimizes capability, not token
+ * reduction: a stale 2,000-token block replaced by a sharper 2,100-token synthesis is a GOOD
+ * operation. What is rejected is the operation that removes nothing and merely re-wraps a
+ * block's own bytes under a new ID.
+ *
+ * Absent evidence ⇒ false: the guard does not fire, which is the incumbent behavior and the
+ * conservative direction (DD-5's "claim nothing" rung).
+ */
+function degeneratesToIdentityRewrap(op: StagedCompressOperation): boolean {
+    const evidence = op.semanticGuard
+    if (evidence === undefined) return false
+    if (
+        evidence.inRangeBlockCount !== 1 ||
+        evidence.carriedBlockCount !== 1 ||
+        evidence.replacedAny ||
+        !evidence.authoredBodyEmpty
+    ) {
+        return false
+    }
+    // Any tool relief at all means real content leaves; not an identity re-wrap.
+    if (op.manageableToolIds.length > 0) return false
+    // Raw relief is the selected messages MINUS the in-range block anchors. `every` over an
+    // empty set is true, which is correct: nothing selected is nothing removed.
+    const anchors = new Set(evidence.inRangeBlockAnchors)
+    return op.manageableMessageIds.every((messageId) => anchors.has(messageId))
 }
 
 /**

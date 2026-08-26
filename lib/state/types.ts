@@ -212,6 +212,44 @@ export interface StagedCompressOperation extends StagedOperationBase {
      * turn, so revalidating there would re-break T-10.
      */
     guardCurrentTurn: boolean
+    /**
+     * CP-033 §4.7 — the evidence that lets the identity-only guard re-run at APPLY time.
+     *
+     * §4.7 requires the guard at bind, *"which is authoritative"*, and the stage-time half alone
+     * is not enough. The deferral this replaces argued that degeneration needs the BLOCK SET to
+     * change, which the staged-overlap check already prevents. That is false, and the route runs
+     * through another CP: **CP-037's apply-time current-turn exclusion can strip a compress's
+     * raw-message relief while leaving the block anchor and the block set untouched**
+     * (`deriveEffectiveOps`). A compress that legitimately staged — one carried block PLUS real
+     * conversation to consolidate — then degenerates into exactly the identity-only re-wrap
+     * §4.7 forbids: it would allocate a successor ID and consume the predecessor's identity
+     * while removing nothing.
+     *
+     * Neither CP could see this alone. CP-033 §4.7 reasons about the block set; CP-037 reasons
+     * about user-message protection; the interaction is that one CP's exclusion falsifies the
+     * other CP's precondition. Recorded here and at `deriveEffectiveOps`, the two places a
+     * reader of either CP will meet it.
+     *
+     * Carried as EVIDENCE rather than recomputed at apply because it cannot be recovered there:
+     * `expandedSummary` already has its placeholders injected, so whether the author wrote
+     * anything beyond the marker is unrecoverable after staging.
+     *
+     * OPTIONAL, and absence means "no evidence recorded" — the guard then does not fire, which
+     * is the incumbent behavior and the conservative direction. Same DD-5 rung as
+     * `measureMessageTokens`: claim nothing rather than claim wrong. The production path in
+     * `compress.ts` always supplies it.
+     */
+    semanticGuard?: {
+        /** Blocks in range (`requiredBlockIds`). */
+        inRangeBlockCount: number
+        /** Of those, how many are CARRIED as `(bN)` rather than replaced. */
+        carriedBlockCount: number
+        replacedAny: boolean
+        /** Anchors of every in-range block — raw relief is `manageableMessageIds` minus these. */
+        inRangeBlockAnchors: string[]
+        /** True when the authored summary is nothing but placeholders. */
+        authoredBodyEmpty: boolean
+    }
 }
 
 export type StagedOperation =
@@ -1038,7 +1076,12 @@ export interface BlockRemovalRecord extends CompressionRecordIntegrity {
     authoredKey: AuthoredMutationKey
     /** Allocated from the monotonic high-water. Names no rendered block — see above. */
     createdBlockId: number
-    /** Exactly one edge: the block this record removes. */
+    /**
+     * One edge per block removed by the authored prune call — NOT one edge, and not one record
+     * per block. `prune b1 b2` is a single authored act, so it yields a single record carrying
+     * two edges; undo is per record, and splitting it would let a partial undo produce a state
+     * the agent never authored. Non-empty is the record-local rule graph validation enforces.
+     */
     consumedBlocks: ConsumedBlockEvidence[]
     commit: CommitBoundary
 }

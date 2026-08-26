@@ -321,18 +321,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                         `Compress failed: b${blockId} is not eligible for management. Make it eligible with \`icm-cmd promote b${blockId}\`, or carry its text with (b${blockId}) instead. No changes applied.`,
                     )
                 }
-                // A block already consumed by a queued compress cannot be targeted again. Bind
-                // would otherwise emit two records consuming one producer, which CJ-4.4 rejects
-                // as a graph defect — a hard failure far from its cause, and after the agent
-                // believed both operations were accepted.
-                const stagedOwner = state.stagedOps.find(
-                    (op) => op.tool === "compress" && op.consumedBlockIds.includes(blockId),
-                )
-                if (stagedOwner) {
-                    throw new Error(
-                        `Compress failed: b${blockId} is already targeted by a queued compress operation. Execute the queue first, or run \`icm-cmd queue-clear compress\` and re-queue. No changes applied.`,
-                    )
-                }
+                // Staged-ownership is NOT checked here. It moved to one check over every
+                // CONSUMED block, after injection — see `assertNotAlreadyStaged` below. Checking
+                // it here reached only `replace` and missed the carry path entirely, which is
+                // the ordinary one.
                 replaceBlockIds.push(blockId)
             }
 
@@ -352,6 +344,40 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 searchContext.summaryByBlockId,
                 replaceBlockIds,
             )
+
+            // CP-033 §4.2's *"block already targeted by another staged operation"* — ONE check
+            // over every block this operation CONSUMES, in BOTH directions.
+            //
+            // Sited here rather than in the `replace` loop, and driven off
+            // `injected.consumedBlockIds`, because that set is the authoritative union of
+            // carried placeholders and replaced blocks (§4.6: at the journal level the two are
+            // IDENTICAL — both consume the block). The former check reached `replace` only, so
+            // the CARRY path had no check at all — and carry is MANDATORY for any in-range
+            // block (§4.4's explicit-disposition rule), which made the gap the ordinary path
+            // rather than an exotic one.
+            //
+            // Bidirectional for the same reason. `stageBlockPrune` already refuses a block owned
+            // by a queued compress, so `compress` → `prune bN` rejected cleanly while
+            // `prune bN` → `compress` staged BOTH. At execute, two records would then carry a
+            // consumed edge on the same block under one commit boundary, and
+            // `validateCommitGroups`' `consumedOwner` map throws `CompressionGraphError` —
+            // fail-closed, so not data loss, but precisely the *"hard failure far from its
+            // cause, and after the agent believed both operations were accepted"* this guard
+            // exists to prevent.
+            for (const blockId of injected.consumedBlockIds) {
+                const owner = state.stagedOps.find(
+                    (op) =>
+                        (op.tool === "compress" && op.consumedBlockIds.includes(blockId)) ||
+                        (isBlockPrune(op) && op.blocks.some((b) => b.blockId === blockId)),
+                )
+                if (!owner) continue
+                // Name the tool whose queue must be cleared, so the guidance is actionable
+                // rather than generic.
+                const queued = isBlockPrune(owner) ? "prune" : "compress"
+                throw new Error(
+                    `Compress failed: b${blockId} is already targeted by a queued ${queued} operation. Execute the queue first, or run \`icm-cmd queue-clear ${queued}\` and re-queue. No changes applied.`,
+                )
+            }
 
             // CP-033 §4.7 — semantic effect guard, restored from the inherited §6.7.
             //
@@ -471,6 +497,22 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // this queue applies, so the property is re-evaluated at prepare. Config is
                 // init-only, so this value is the same one application would read.
                 guardCurrentTurn: ctx.config.protectedUserMessages,
+                // CP-033 §4.7 — the evidence the APPLY-time half of this guard needs. Every
+                // value is the one the stage-time conjunction above just used, captured rather
+                // than recomputed so the two halves cannot drift into asking different
+                // questions. `authoredBodyEmpty` in particular is unrecoverable after staging:
+                // `expandedSummary` already carries its placeholders injected.
+                semanticGuard: {
+                    inRangeBlockCount: range.requiredBlockIds.length,
+                    carriedBlockCount: carriedBlockIds.size,
+                    replacedAny: replaceBlockIds.length > 0,
+                    inRangeBlockAnchors: [...inRangeBlockAnchors],
+                    authoredBodyEmpty:
+                        authoredBodyWithoutPlaceholders(
+                            compressArgs.content.summary,
+                            parsedPlaceholders,
+                        ).length === 0,
+                },
                 origins: new Map(),
             })
             logger.debug("Operation staged", {

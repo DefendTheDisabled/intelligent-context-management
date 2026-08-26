@@ -39,6 +39,7 @@ import {
 } from "../lib/state/fingerprints.js"
 import {
     compileQueue,
+    deriveEffectiveOps,
     installStagedQueue,
     isBlockPrune,
     prepareStagedQueue,
@@ -903,6 +904,67 @@ describe("CP-033 §4.5 — the inline result line renders a block", () => {
 // ===========================================================================
 // B-1 — a degraded block prune must be a true no-op, not a silent non-effect
 // ===========================================================================
+
+describe("CP-033 §4.7 (B-2) — the identity-only guard runs at APPLY time", () => {
+    const guardEvidence = {
+        inRangeBlockCount: 1,
+        carriedBlockCount: 1,
+        replacedAny: false,
+        inRangeBlockAnchors: ["m_a"],
+        authoredBodyEmpty: true,
+    }
+    const stagedCompress = (over: any = {}): any => ({
+        seq: 1,
+        tool: "compress",
+        anchorMessageId: "m_a",
+        expandedSummary: "(carried body)",
+        consumedBlockIds: [1],
+        manageableToolIds: [],
+        // Legitimately staged: the carried block's anchor PLUS real conversation to consolidate.
+        manageableMessageIds: ["m_a", "m_live"],
+        preserveCallIds: [],
+        newSummaryTokens: 10,
+        liveRemoved: 100,
+        plannedDelta: 90,
+        origins: new Map(),
+        guardCurrentTurn: true,
+        authoredKey: authoredKey(1),
+        semanticGuard: guardEvidence,
+        ...over,
+    })
+    const userMsg = (id: string): any => ({
+        info: { id, role: "user" },
+        parts: [{ id: `p_${id}`, type: "text", text: "x" }],
+    })
+    // `m_live` is the message that BECAME the current turn; `m_a` is the block's anchor.
+    const messages = [userMsg("m_a"), userMsg("m_live")]
+    const derive = (op: any) => deriveEffectiveOps([op], messages, noopLogger as any, () => 50)
+
+    it("drops a compress that CP-037's exclusion degenerated into a pure re-wrap", () => {
+        // THE TRANSITION, not a static fixture. The operation was valid at stage time; CP-037's
+        // apply-time current-turn exclusion strips `m_live`, leaving only the block's own
+        // anchor — so it now removes nothing and merely re-wraps the carried block under a new
+        // ID, which is exactly what §4.7 forbids.
+        assert.equal(derive(stagedCompress()).length, 0, "it must not reach bind")
+    })
+
+    it("POSITIVE CONTROL: real raw relief surviving the exclusion is kept", () => {
+        // Without this the drop above would pass equally against a guard that rejected every
+        // compress carrying a block.
+        const effective = derive(stagedCompress({ manageableMessageIds: ["m_a", "m_live", "m_x"] }))
+        assert.equal(effective.length, 1, "consolidating real conversation is not a re-wrap")
+        assert.deepEqual((effective[0] as any).manageableMessageIds, ["m_a", "m_x"])
+    })
+
+    it("POSITIVE CONTROL: absent evidence does not fire the guard", () => {
+        assert.equal(derive(stagedCompress({ semanticGuard: undefined })).length, 1)
+    })
+
+    it("a REPLACED block is never an identity re-wrap", () => {
+        const op = stagedCompress({ semanticGuard: { ...guardEvidence, replacedAny: true } })
+        assert.equal(derive(op).length, 1)
+    })
+})
 
 describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
     /** One block that is BOTH journaled (so replay renders it) and in the flat cache. */

@@ -356,8 +356,22 @@ function validateCommitGroups(
     // CP-033 §4.5 — grouped over EVERY kind that carries a real commit, not only exact records.
     // A removal and a compression in the same commit can both name one block, and that is a
     // genuine double-consumption: replay would delete it twice and undo could not say which
-    // record owned it. Stage-time checks reject the reachable route, but this validator is what
-    // the LOADER runs over a persisted graph it has never seen, so it has to be total.
+    // record owned it.
+    //
+    // This used to add *"Stage-time checks reject the reachable route, but this validator is
+    // what the LOADER runs over a persisted graph it has never seen"*. The first clause was
+    // FALSE when written and is corrected rather than quietly deleted, because it was doing
+    // work: it licensed treating this function as loader-only. `compress.ts` checked staged
+    // ownership only on the `replace` path, so `prune bN` followed by a compress CARRYING the
+    // same block staged both, and this validator was the thing that actually caught it — in
+    // PRODUCTION, at execute, as a low-level graph error far from its cause. That gap is now
+    // closed at `compress.ts`'s post-injection ownership check, over every consumed block and in
+    // both directions.
+    //
+    // The standing rule, which the episode is evidence for: stage-time checks are a first line,
+    // never a guarantee this validator may lean on. It runs on both sides — binder and loader —
+    // and has to be total on its own terms, because a graph that could be written but not read
+    // is exactly the failure mode running one function on both sides prevents.
     const groups = new Map<string, CompressJournalRecord[]>()
     for (const record of journal) {
         const key = commitIdentityKey(record.commit)
