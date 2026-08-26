@@ -16,15 +16,58 @@ export type PrimaryQueueTool = "prune" | "extract-distill"
 const STAGED_COMPRESS_OVERLAP_GUIDANCE =
     "Overlaps a queued compress range. Execute the queue first and compress the combined region referencing (bN), or re-queue one compress covering the union; to correct a staged compress, run `icm-cmd queue-clear compress` then re-queue."
 
+/**
+ * A target a management operation succeeded on, for the inline result line.
+ *
+ * DISCRIMINATED because the collection is no longer callID-only (CP-033 §4.5). A block has no
+ * callID and no `toolMetadata` entry, so a `string[]` could not carry one at all: passing
+ * `pruneToolIds` for a block prune rendered `Queued prune for 0 target(s): []` — a true count
+ * of the wrong collection. Widening the NOUN without widening the collection behind it was the
+ * half-fix this type exists to prevent.
+ *
+ * Built to be COMPOSED ONTO: CP-040 cites this span. Its region refs (`msg0042-task_result`)
+ * ARE compound refs and resolve through the same path, so they belong on the `tool-output` side
+ * as further members rather than as a third kind — the domain boundary §4.5 draws separates
+ * compound refs from block IDs, not three ways.
+ */
+export type ManagedTarget =
+    | { kind: "tool-output"; callID: string }
+    | { kind: "block"; blockId: number }
+
+/** Convenience for the common all-tool-output case, so callers do not hand-map at each site. */
+export function toolOutputTargets(callIDs: readonly string[]): ManagedTarget[] {
+    return callIDs.map((callID) => ({ kind: "tool-output", callID }))
+}
+
 export function formatInlineManagedTargets(
-    callIDs: string[],
+    targets: readonly ManagedTarget[],
     toolMetadata: Map<string, ToolParameterEntry>,
     workingDirectory?: string,
 ): string {
-    const items = formatManagedItemsList(callIDs, toolMetadata, workingDirectory).map((line) =>
-        line.replace(/^->\s*/, "").replace(/^→\s*/, ""),
-    )
-    return items.length > 0 ? items.join(", ") : "none"
+    // The tool-output side goes through `formatManagedItemsList` as ONE batch, deliberately:
+    // that function is NOT per-item — it folds every metadata-less target into a single
+    // trailing "(N tools with unknown metadata)" line — so calling it per target would turn one
+    // aggregate line into N.
+    const callIDs: string[] = []
+    const blockRefs: string[] = []
+    for (const target of targets) {
+        if (target.kind === "block") blockRefs.push(`b${target.blockId}`)
+        else callIDs.push(target.callID)
+    }
+
+    const items =
+        callIDs.length === 0
+            ? []
+            : formatManagedItemsList(callIDs, toolMetadata, workingDirectory).map((line) =>
+                  line.replace(/^->\s*/, "").replace(/^→\s*/, ""),
+              )
+
+    // Rendered by GROUP rather than in authored order. Unobservable today and stated rather
+    // than engineered around: §4.5's domain-homogeneity rule makes one call all tool refs or
+    // all block refs, so exactly one of these two lists is ever non-empty per call. A block
+    // renders as its canonical `bN` — the one form the agent reads and types.
+    const all = [...items, ...blockRefs]
+    return all.length > 0 ? all.join(", ") : "none"
 }
 
 export function formatSupersessionNotes(

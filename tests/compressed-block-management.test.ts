@@ -37,6 +37,17 @@ import {
     computeRecordIntegrityFingerprint,
     computeStoredSummaryFingerprint,
 } from "../lib/state/fingerprints.js"
+import {
+    compileQueue,
+    isBlockPrune,
+    prepareStagedQueue,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
+import {
+    formatInlineManagedTargets,
+    toolOutputTargets,
+} from "../lib/tools/queue-result.js"
+import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import type { CurrentRecordTopology } from "../lib/state/fingerprints.js"
 import { validatePersistedV4 } from "../lib/state/migration.js"
 
@@ -710,5 +721,173 @@ describe("CP-033 §4.5 — the bound fingerprint covers block removals", () => {
             computeBoundFingerprint(boundInputRemoving([removalOf(b3)])),
             computeBoundFingerprint(boundInputRemoving([removalOf(b3)])),
         )
+    })
+})
+
+// ===========================================================================
+// §4.5 — the staged block prune: shape, domain rule, removal, and the result line
+// ===========================================================================
+
+const stageBlocks = (state: any, blocks: Array<{ blockId: number; anchorMessageId: string }>) =>
+    stageOperation(state, {
+        tool: "prune",
+        blocks,
+        plannedDelta: 100,
+        origins: new Map(),
+        authoredKey: authoredKey(1),
+    } as any)
+
+describe("CP-033 §4.5 — the staged block-prune shape", () => {
+    it("is a prune to every surface that reads `tool`, and a block prune to `isBlockPrune`", () => {
+        // The whole point of sharing `tool: "prune"`: `icm-cmd queue-clear prune` filters on it,
+        // the execution lines group on it, and the plan preview interpolates it verbatim. A
+        // fourth token would have had to be mapped back at each of those.
+        const state = stateWithBlocks([3])
+        const staged = stageBlocks(state, [{ blockId: 3, anchorMessageId: "m_anchor_3" }])
+
+        assert.equal(staged.operation.tool, "prune", "every `tool`-reading surface still sees prune")
+        assert.equal(isBlockPrune(staged.operation), true)
+    })
+
+    it("POSITIVE CONTROL: a tool-output prune is NOT a block prune", () => {
+        // Without this, `isBlockPrune` returning true above would prove nothing — a predicate
+        // that answered true for everything would pass the assertion just as well.
+        const state = stateWithBlocks([3])
+        const staged = stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call_x"],
+            plannedDelta: 10,
+            origins: new Map(),
+        } as any)
+        assert.equal(isBlockPrune(staged.operation), false)
+    })
+
+    it("deduplicates blocks and refuses an empty operation", () => {
+        const state = stateWithBlocks([3])
+        const staged = stageBlocks(state, [
+            { blockId: 3, anchorMessageId: "m_anchor_3" },
+            { blockId: 3, anchorMessageId: "m_anchor_3" },
+        ])
+        assert.equal((staged.operation as any).blocks.length, 1, "one block, not two edges for it")
+
+        assert.throws(
+            () => stageBlocks(stateWithBlocks([3]), []),
+            /no blocks/,
+            "an operation with nothing to remove must not stage",
+        )
+    })
+})
+
+describe("CP-033 §4.5 — applying a staged block prune", () => {
+    it("removes the block from the flat cache and allocates a record ID for it", async () => {
+        const state = stateWithBlocks([3, 4])
+        state.nextCompressBlockId = 5
+        const staged = stageBlocks(state, [{ blockId: 3, anchorMessageId: "m_anchor_3" }])
+
+        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
+
+        assert.deepEqual(
+            prepared.candidate.compressSummaries.map((s: any) => s.blockId),
+            [4],
+            "b3 leaves the flat cache; b4 is untouched",
+        )
+        // The removal takes a REAL id from the monotonic high-water, because replay is one
+        // ascending-`createdBlockId` pass and every structural gate keys on that field.
+        assert.equal(prepared.candidate.removalBlockIdBySeq.get(staged.operation.seq), 5)
+        assert.equal(prepared.candidate.nextCompressBlockId, 6, "the counter only moves forward")
+    })
+
+    it("drafts a REMOVAL, not an output revision — the silent-drop site", () => {
+        // The defect the staged shape exists to make impossible: a block prune falling into
+        // `compileQueue`'s output-revision branch drafts nothing at all (its callID target list
+        // is correctly empty), so bind writes no record, replay never retires the block, and the
+        // agent is told the prune was queued.
+        const state = stateWithBlocks([3])
+        state.nextCompressBlockId = 4
+        stageBlocks(state, [{ blockId: 3, anchorMessageId: "m_anchor_3" }])
+
+        // Driving `compileQueue` directly rather than reading `state.composedPlan`: staging does
+        // not populate that field — `recomposeStagedPlan` does, and only the tools call it — so
+        // reading it here would have tested a field this fixture never filled. This also drives
+        // the exact producer whose branch is under test.
+        const compiled: any = compileQueue([] as any, new Map() as any, state.stagedOps, {
+            ordinaryCounterId: "oc",
+            reading: { messageId: "m1", tokens: 0 },
+            overflowCounterId: "fc",
+            provider: "p",
+            model: "m",
+            tokenizer: "t",
+        } as any)
+        assert.equal(compiled?.valid, true, "the queue compiled")
+        assert.equal(compiled.plan.commitDraft.blockRemovalDrafts.length, 1)
+        assert.deepEqual(compiled.plan.commitDraft.blockRemovalDrafts[0].blockIds, [3])
+        assert.equal(
+            compiled.plan.commitDraft.outputRevisionDrafts.length,
+            0,
+            "a block has no ToolRevision to draft",
+        )
+    })
+})
+
+describe("CP-033 §4.5 — one call is domain-homogeneous", () => {
+    /** Reaches the domain check, which runs BEFORE any message fetch — so the client is a trap. */
+    const pruneCtx = (state: any): any => ({
+        client: {
+            session: {
+                messages: async () => {
+                    throw new Error("the domain check must reject before any I/O")
+                },
+            },
+        },
+        config: makeConfig(),
+        workingDirectory: "/w",
+        logger: { forSession: () => noopLogger },
+        getState: () => state,
+    })
+
+    it("rejects a call mixing compound refs and block IDs, before staging", async () => {
+        const state = stateWithBlocks([3])
+        await assert.rejects(
+            () =>
+                executePruneOperation(
+                    pruneCtx(state),
+                    { sessionID: SES, messageID: "m1" },
+                    ["msg0005-01NFqK", "b3"],
+                    "noise" as any,
+                    "Prune",
+                ),
+            /not both/,
+        )
+        assert.equal(state.stagedOps.length, 0, "nothing staged")
+    })
+})
+
+describe("CP-033 §4.5 — the inline result line renders a block", () => {
+    it("counts and renders a block as its canonical bN", () => {
+        // The CP's named behavioral obligation. Before the collection was discriminated, both
+        // interpolations were driven by a callID list a block could not enter, so a block prune
+        // rendered `Queued prune for 0 target(s): []` — a true count of the wrong collection.
+        const targets = [
+            { kind: "block" as const, blockId: 3 },
+            { kind: "block" as const, blockId: 12 },
+        ]
+        assert.equal(targets.length, 2, "the count is the collection's length")
+        assert.equal(formatInlineManagedTargets(targets, new Map()), "b3, b12")
+    })
+
+    it("POSITIVE CONTROL: tool outputs still render through their metadata, unchanged", () => {
+        // Proves the generalization preserved the incumbent rendering rather than flattening
+        // every target to a bare ref.
+        const metadata = new Map<string, any>([
+            ["call_a", { tool: "read", parameters: { filePath: "/w/lib/a.ts" } }],
+        ])
+        assert.equal(
+            formatInlineManagedTargets(toolOutputTargets(["call_a"]), metadata, "/w"),
+            "read: lib/a.ts",
+        )
+    })
+
+    it("renders `none` for an empty collection", () => {
+        assert.equal(formatInlineManagedTargets([], new Map()), "none")
     })
 })
