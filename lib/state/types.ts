@@ -153,7 +153,12 @@ export interface StagedCompressOperation extends StagedOperationBase {
      * proxy. A stage-time evaluation cannot satisfy a property that must hold at apply time.
      *
      * So the property is re-evaluated freshly against the apply-time snapshot in
-     * `computeQueueApplication`; only the regime rides on the operation. That is sound because
+     * `deriveEffectiveOps`, called from `prepareStagedQueue` — the one seam both the explicit
+     * and overflow application paths reach. (B-1 first did this in `computeQueueApplication`,
+     * which reaches only the flat candidate; B-1F moved it upstream so the exclusion also
+     * reaches the exact compression record replay treats as authority, and
+     * `computeQueueApplication` now performs no exclusion at all.) Only the regime rides on the
+     * operation. That is sound because
      * ICM config is init-only — `protectedUserMessages` cannot change within a session — so
      * capturing it here is equivalent to reading it at application, and it avoids threading
      * config through a seam that 40 call sites reach.

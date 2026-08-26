@@ -19,9 +19,22 @@
  * Excluding the message from the flat candidate is not enough: bind recompiles the staged
  * operation into the exact compression record that replay treats as authority, so the exclusion
  * has to happen once, upstream, and flow into every representation AND both accounting
- * currencies. The final section drives the PRODUCTION commit paths for exactly that reason —
- * a test that calls `applyStagedQueue` cannot see any of it, which is why the original
- * four-test witness passed while both production paths were still broken.
+ * currencies.
+ *
+ * The last two sections cover that in TWO DIFFERENT REFERENCE CLASSES, and the labels are exact
+ * because loose ones are what went wrong twice here:
+ *
+ *   - `B-1F — exclusion reaches the journal record...` enters at the SHARED PRODUCTION CORE:
+ *     `prepareStagedQueue`, `bindPreparedQueue`, `installStagedQueue`, `projectPostInstallState`,
+ *     and `applyManagement` for rendered consequences. That is the machinery both callers run,
+ *     and it is where a test calling `applyStagedQueue` — a wrapper with no production caller —
+ *     could see nothing, which is how the original four-test witness passed while both real
+ *     paths were still broken.
+ *
+ *   - `B-1F — the exported production CALLERS...` enters at `createExecuteTool` and
+ *     `applyQueueOnOverflowPreflight` themselves. "Shared core used by production" is NOT
+ *     "production caller exercised", and the caller-to-core edge is unguarded by the section
+ *     above; each block states what it is measured to catch.
  */
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
@@ -52,7 +65,11 @@ import {
     applyStagedQueue,
     installStagedQueue,
     prepareStagedQueue,
+    resolveAuthoredKey,
+    stageOperation,
 } from "../lib/state/staged-queue.js"
+import { createExecuteTool } from "../lib/tools/execute.js"
+import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 
 const SES = "ses_cp037"
@@ -1199,6 +1216,334 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             qualifiesForCapacityEvidence(capturePreApplyEvidence(state, 90, "explicit"), applied.opCount),
             false,
             "and a no-op apply records no capacity evidence",
+        )
+    })
+})
+
+// ===========================================================================
+// B-1F CALLER GUARDS — the caller-to-core edge
+// ===========================================================================
+
+describe("CP-037 B-1F — the exported production CALLERS preserve the now-current message", () => {
+    /**
+     * WHY THIS EXISTS SEPARATELY, and why the distinction is not pedantic.
+     *
+     * The section above enters at `prepareStagedQueue` / `bindPreparedQueue` /
+     * `installStagedQueue` — the shared production CORE. That is genuinely stronger than B-1's
+     * witness, which sat on `applyStagedQueue`, a wrapper with no production caller at all. But
+     * "shared core used by production" is still not "production caller exercised", and
+     * collapsing those two is the error this wave has now made twice.
+     *
+     * B-1F hid in exactly this seam — the caller-to-core wiring. So these three drive the
+     * exported `createExecuteTool` and `applyQueueOnOverflowPreflight` themselves.
+     *
+     * WHAT THEY ARE MEASURED TO CATCH, stated as narrowly as the evidence supports — because an
+     * evidence claim wider than what is exercised is the defect that produced this section.
+     * Mutating each caller to drop `measureMessageTokensFor(state)` on its way to
+     * `prepareStagedQueue` is caught HERE and by nothing else: the explicit mutation fails only
+     * the explicit guard, the overflow mutation only the overflow guard, and all eight core
+     * tests above survive both, because each of them passes its own measurer and so cannot
+     * observe what a caller supplies. That is the caller-to-core edge, pinned.
+     *
+     * WHAT THEY ARE MEASURED **NOT** TO CATCH, recorded so no one infers wider cover: swapping
+     * `prepared.effectiveOps` for `prepared.ops` at the live-install `withBoundEffects` call
+     * survives every test here. That is not a hole in the guards — `withBoundEffects` reconciles
+     * through `intentDispositions`, which reads tools and call IDs rather than the message set
+     * or valuation, so for a single compress with nothing subsumed the two arrays are
+     * genuinely interchangeable. The effective-set read at that site is deliberate defence
+     * against a later change making it matter, not behaviour these tests can pin today.
+     */
+    const callerToolPart = (callID: string, tool = "read"): any => ({
+        type: "tool",
+        id: `p-${callID}`,
+        callID,
+        tool,
+        state: {
+            status: "completed",
+            input: { filePath: `${callID}.txt` },
+            output: "TOOL OUTPUT ".repeat(200),
+        },
+    })
+
+    /**
+     * The apply-time snapshot both callers receive. `u_A` is promoted and already staged for
+     * removal; the attachment-only all-synthetic `u_mcp` is skipped by `getLastUserMessage`, so
+     * `u_A` is CURRENT. `a2` carries the `compress` part the authored key resolves from and the
+     * `execute-management` part CB-3 resolves from `messageID`, and the `step-finish` parts plus
+     * `a1`'s `tokens` give the overflow caller a provable request tail.
+     */
+    function callerMessages(): any[] {
+        return [
+            {
+                info: { id: "u_A", sessionID: SES, role: "user", time: { created: 100 } },
+                parts: [
+                    {
+                        type: "text",
+                        text: "THE EARLIER INSTRUCTION ".repeat(40),
+                        id: "u_Ap",
+                        messageID: "u_A",
+                        sessionID: SES,
+                    },
+                ],
+            },
+            {
+                info: {
+                    id: "a1",
+                    sessionID: SES,
+                    role: "assistant",
+                    time: { created: 200 },
+                    tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+                parts: [
+                    callerToolPart("c1"),
+                    { type: "step-finish", id: "sf1", messageID: "a1", sessionID: SES },
+                ],
+            },
+            {
+                info: { id: "u_mcp", sessionID: SES, role: "user", time: { created: 300 } },
+                parts: [
+                    {
+                        type: "text",
+                        text: "RESOURCE BODY ".repeat(40),
+                        synthetic: true,
+                        id: "u_mcpp",
+                        messageID: "u_mcp",
+                        sessionID: SES,
+                    },
+                ],
+            },
+            {
+                info: { id: "a2", sessionID: SES, role: "assistant", time: { created: 400 } },
+                parts: [
+                    callerToolPart("c2"),
+                    {
+                        type: "tool",
+                        id: "p-cmp",
+                        callID: "c-cmp",
+                        tool: "compress",
+                        state: { status: "completed", input: {}, output: "" },
+                    },
+                    {
+                        type: "tool",
+                        id: "p-exec",
+                        callID: "c-exec",
+                        tool: "execute-management",
+                        state: { status: "completed", input: {}, output: "" },
+                    },
+                    { type: "step-finish", id: "sf2", messageID: "a2", sessionID: SES },
+                ],
+            },
+        ]
+    }
+
+    /**
+     * Overflow geometry copied from the shipping reset-integration fixture rather than invented:
+     * boundary 250,000 minus safetyMargin 60,000 puts the trigger at 190,000, and a count of
+     * 200,000 sits above it, so the preflight actually auto-applies. Each overflow test asserts
+     * that precondition, so a fixture that stopped triggering fails loudly instead of passing
+     * by never reaching the state it exists to exercise.
+     */
+    function callerConfig(): any {
+        const config = makeConfig()
+        config.contextAwareness.overflowProtection = {
+            enabled: true,
+            safetyMargin: 60_000,
+            operationalRoom: 12_000,
+            deprioritizeBelowTokens: 100,
+            maxWithheldOutputs: 16,
+            reRunSafeTools: ["read", "grep", "glob", "list"],
+            excludedTools: [],
+        }
+        return config
+    }
+
+    function callerState(msgs: any[], config: any): any {
+        const state = stateFor(msgs, config)
+        state.modelContextLimit = 250_000
+        state.modelInputLimit = 0
+        state.contextAwareness.usableCapacity = 218_000
+        state.contextAwareness.lastTokenCount = 200_000
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.resolvedMode = "optimize"
+        state.promotedCallIds.add(messageGrantKey("u_A"))
+        return state
+    }
+
+    /** Stages the compress the way production would, WITH a real authored key so bind compiles. */
+    function stageCompress(state: any, msgs: any[], messageIds: string[], toolIds: string[]): void {
+        const authoredKey = resolveAuthoredKey(msgs, "a2", "compress")
+        assert.ok(
+            authoredKey,
+            "FIXTURE GUARD: the authored key must resolve, or compile fails closed and bind degrades to null",
+        )
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "a1",
+            expandedSummary: "CONSOLIDATED SUMMARY ".repeat(20),
+            consumedBlockIds: [],
+            manageableToolIds: toolIds,
+            manageableMessageIds: messageIds,
+            preserveCallIds: [],
+            newSummaryTokens: 120,
+            liveRemoved: 4_000,
+            plannedDelta: 3_880,
+            guardCurrentTurn: true,
+            authoredKey,
+            origins: new Map(),
+        } as any)
+    }
+
+    /** The explicit caller. `messageID: "a2"` resolves CB-3 to the `execute-management` part. */
+    async function runExplicitCaller(state: any, msgs: any[], config: any): Promise<string> {
+        const tool = createExecuteTool({
+            client: makeClient(msgs),
+            config,
+            workingDirectory: "",
+            logger: noopLogger,
+            getState: () => state,
+        } as any) as any
+        return tool.execute({}, { sessionID: SES as any, messageID: "a2", ask: async () => {} })
+    }
+
+    /** Captures the persist-BEFORE-install sidecar bytes the explicit caller writes. */
+    async function capturingPersist<T>(run: () => Promise<T>): Promise<{ out: T; persisted: any }> {
+        let captured: string | null = null
+        __setPhysicalWriteForTests(async (_tmp, _file, content) => {
+            captured = content
+        })
+        try {
+            const out = await run()
+            assert.ok(captured, "FIXTURE GUARD: the caller must have persisted a candidate")
+            return { out, persisted: JSON.parse(captured as unknown as string) }
+        } finally {
+            __setPhysicalWriteForTests(async () => {})
+        }
+    }
+
+    const exactRecords = (journal: any[]): any[] =>
+        (journal ?? []).filter((r: any) => r.kind === "exact-compress")
+
+    it("CALLER createExecuteTool: live AND persisted exact records both spare the current message", async () => {
+        const msgs = callerMessages()
+        const config = callerConfig()
+        const state = callerState(msgs, config)
+        stageCompress(state, msgs, ["u_A", "a1"], ["c1"])
+
+        const { persisted } = await capturingPersist(() => runExplicitCaller(state, msgs, config))
+
+        const live = exactRecords(state.compressJournal)
+        assert.equal(live.length, 1, "FIXTURE GUARD: the caller must have bound an exact record")
+        assert.equal(
+            live[0].omittedMessageIds.includes("u_A"),
+            false,
+            "the LIVE record must not omit the instruction being executed",
+        )
+        assert.equal(live[0].omittedMessageIds.includes("a1"), true, "POSITIVE CONTROL: the range IS omitted")
+
+        // The persisted candidate is written BEFORE the live mutation, so a defect here survives
+        // a restart even when live state is correct. Only the caller reaches this ordering.
+        const saved = exactRecords(persisted.compressJournal)
+        assert.equal(saved.length, 1, "FIXTURE GUARD: the sidecar must carry the exact record")
+        assert.equal(
+            saved[0].omittedMessageIds.includes("u_A"),
+            false,
+            "the PERSISTED record must not omit it either",
+        )
+        assert.equal(saved[0].omittedMessageIds.includes("a1"), true)
+
+        // THE CALLER-SUPPLIED MEASURER, pinned two-sidedly. The staged operation planned a
+        // 3,880 delta over three targets; withholding u_A must restate that DOWNWARD by the
+        // message's measured weight, and the measurer reaches the core only because this caller
+        // passes it. A caller that dropped it would take the DD-5 rung and claim ZERO (upper
+        // bound catches that); a caller that inherited the staged figure would claim the full
+        // 3,880 (lower bound catches that). Asserting only topology would miss both.
+        const baseline = state.contextAwareness.postManagementBaseline
+        assert.equal(baseline?.active, true, "a real apply arms the baseline")
+        assert.ok(
+            baseline.baselineCount < 200_000,
+            "a reduction WAS claimed, so the caller supplied the measurer rather than taking the DD-5 rung",
+        )
+        assert.ok(
+            baseline.baselineCount > 200_000 - 3_880,
+            "and it is SMALLER than the staged delta, so the valuation was restated rather than inherited",
+        )
+    })
+
+    it("CALLER applyQueueOnOverflowPreflight: the bound record and the same-transform render both spare it", async () => {
+        const msgs = callerMessages()
+        const config = callerConfig()
+        const state = callerState(msgs, config)
+        stageCompress(state, msgs, ["u_A", "a1"], ["c1"])
+
+        const applied = applyQueueOnOverflowPreflight(state, config, noopLogger, msgs)
+
+        assert.ok(applied, "PRECONDITION: the projection was over trigger, so the queue auto-applied")
+        assert.equal(applied.opCount, 1, "one operation applied")
+        const records = exactRecords(state.compressJournal)
+        assert.equal(records.length, 1, "FIXTURE GUARD: overflow must have bound an exact record")
+        assert.equal(
+            records[0].omittedMessageIds.includes("u_A"),
+            false,
+            "overflow's record must not omit the instruction being executed",
+        )
+
+        // Overflow removes LATER IN THE SAME TRANSFORM, so the rendered consequence is immediate.
+        const rendered = msgs.map((m: any) => ({ ...m, parts: [...m.parts] }))
+        applyManagement(state, noopLogger, config, rendered)
+        assert.ok(
+            rendered.some((m: any) => m.info.id === "u_A"),
+            "and the rendered request still carries it",
+        )
+        assert.equal(
+            rendered.some((m: any) => m.info.id === "a1"),
+            false,
+            "POSITIVE CONTROL: the rest of the range really was compressed",
+        )
+
+        // The same two-sided measurer pin as the explicit guard, on the path where a bad
+        // valuation does the most damage: overflow reports its post-apply count from these
+        // deltas, so crediting a message that is still present under-reports the request.
+        assert.ok(
+            applied.totalDelta > 0,
+            "a reduction WAS claimed, so this caller supplied the measurer rather than taking the DD-5 rung",
+        )
+        assert.ok(
+            applied.totalDelta < 3_880,
+            "and it is SMALLER than the staged delta, so the valuation was restated rather than inherited",
+        )
+    })
+
+    it("CALLER createExecuteTool, ALL targets excluded: reports zero and arms no baseline, live or persisted", async () => {
+        const msgs = callerMessages()
+        const config = callerConfig()
+        const state = callerState(msgs, config)
+        // Only the message that is current, and no tool targets — nothing survives exclusion.
+        stageCompress(state, msgs, ["u_A"], [])
+
+        const { out, persisted } = await capturingPersist(() =>
+            runExplicitCaller(state, msgs, config),
+        )
+
+        assert.match(String(out), /\b0 operations?\b/, "the agent is told zero operations applied")
+        assert.equal(exactRecords(state.compressJournal).length, 0, "no exact record was written")
+        assert.equal(state.compressJournal.length, 0, "and no degraded record either")
+        assert.equal(state.stagedOps.length, 0, "the queue still clears")
+        // NEGATIVE CLAIMS ON A CALIBRATED PATH. An earlier draft of these two read
+        // `state.postManagementBaseline` — one level too shallow, where the value is always
+        // `undefined`, so `?? false` made both assertions pass no matter what the code did.
+        // They are the exact defect class this wave keeps meeting: a check that cannot fail.
+        // The path below is the one the explicit-caller guard above asserts is ACTIVE after a
+        // real apply, so that test is the positive control for this one's absence claim.
+        assert.equal(
+            state.contextAwareness.postManagementBaseline?.active ?? false,
+            false,
+            "no LIVE baseline is armed for an apply that removed nothing",
+        )
+        assert.equal(
+            persisted.contextAwareness?.postManagementBaseline?.active ?? false,
+            false,
+            "and none is persisted either — the two sites must agree",
         )
     })
 })
