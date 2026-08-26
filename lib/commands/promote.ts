@@ -10,6 +10,7 @@
  *   - Message ref (msgNNNN): promote all protected tool parts in that message, OR — when the
  *     message is user-authored (CP-037 §3.2) — the message itself. The two meanings cannot
  *     collide: under any normal producer a user message carries no tool parts.
+ *   - Block ref (bN): promote an active compressed block (CP-033 §4.1).
  *
  * Phase-scoped: promoted items return to protected on phase exit (§6.3).
  * Bridges both protection systems:
@@ -18,6 +19,9 @@
  *   - CP-037: a user-authored MESSAGE grant is a namespaced `msg:<rawId>` key in that same
  *     single grant, read only by compress's user-role veto. It is compress-only, so it never
  *     enters manageableIdMap.
+ *   - CP-033: a compressed-BLOCK grant is a namespaced `block:<id>` key in that same single
+ *     grant. Both namespaces are minted from one site beside each other in `messages/utils.ts`
+ *     — see `blockGrantKey` for why that co-homing is load-bearing rather than tidy.
  */
 
 import type { SessionState, WithParts, ToolParameterEntry } from "../state"
@@ -34,6 +38,9 @@ import {
     formatPositionHint,
     isUserAuthoredMessage,
     messageGrantKey,
+    isBlockRef,
+    parseBlockRef,
+    blockGrantKey,
 } from "../messages/utils"
 import { getLastUserMessage } from "../shared-utils"
 import { estimateTokensBatch } from "../token-utils"
@@ -87,6 +94,13 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
             failures.push(...result.failures)
         } else if (isCompoundRef(ref)) {
             const result = promoteCompoundRef(ref, state, messages, config)
+            if (result.success) {
+                successes.push(result.line!)
+            } else {
+                failures.push(result.error!)
+            }
+        } else if (isBlockRef(ref)) {
+            const result = promoteBlockRef(ref, state)
             if (result.success) {
                 successes.push(result.line!)
             } else {
@@ -430,6 +444,58 @@ function promoteUserAuthoredMessage(
     )
     const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
     return { successes: [`${msgRef}: user-authored message${tokenStr}`], failures: [] }
+}
+
+/**
+ * CP-033 §4.1 — the compressed-block promotion branch.
+ *
+ * `icm-cmd promote bN` makes an active block eligible for the current management phase through
+ * the SAME protected->eligible grant that governs tool outputs. The inherited design's
+ * `promotedBlockIds` — a separate store with its own expiry — is RETIRED, not implemented: it
+ * violated CP-038 RA-1 ("no second store, no parallel grant, no conditional eligibility"), and
+ * under one datum the "missed a clear site leaks promotion" defect class is unrepresentable.
+ * The four existing clear sites already clear this key with everything else.
+ *
+ * `promoteCompoundRef` is deliberately NOT reused. It hard-gates on `state.toolParameters`, so
+ * a block — which has no callID and no tool parameters — could never resolve through it; it
+ * needs its own resolution, its own already-eligible and not-found errors, and its own result
+ * line.
+ *
+ * RESOLUTION SOURCE, stated because a more authoritative option exists and is the wrong one
+ * here. This resolves against `state.compressSummaries`, which is exactly what
+ * `buildSearchContext` builds `summaryByBlockId` from (`compress-utils.ts:104-107`). Matching
+ * that source is the property that matters: a block this command grants is precisely a block
+ * `compress` can name. Resolving against the derived replay view instead would be more
+ * authoritative in the abstract and less correct in effect — it could grant on a block the
+ * very next compress call rejects as unknown, which is a worse failure than the one it avoids.
+ *
+ * `allPromoted` needs no branch here and gets none: it already means "every promotable
+ * occurrence is promoted" (`state/types.ts` on the field), so a block enters its reach by
+ * becoming promotable, not by a carve-out.
+ */
+function promoteBlockRef(
+    ref: string,
+    state: SessionState,
+): { success: boolean; line?: string; error?: string } {
+    const blockId = parseBlockRef(ref)
+    if (blockId === null) {
+        return { success: false, error: `${ref}: invalid ref format` }
+    }
+
+    const summary = (state.compressSummaries || []).find((s) => s.blockId === blockId)
+    if (!summary) {
+        return { success: false, error: `${ref}: no active compressed block with that ID.` }
+    }
+
+    const key = blockGrantKey(blockId)
+    if (state.promotedCallIds.has(key)) {
+        return { success: false, error: `${ref}: already eligible` }
+    }
+    state.promotedCallIds.add(key)
+
+    const tokens = estimateTokensBatch([summary.summary])
+    const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+    return { success: true, line: `${ref}: compressed block${tokenStr}` }
 }
 
 /**

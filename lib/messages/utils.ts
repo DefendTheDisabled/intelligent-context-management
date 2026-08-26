@@ -316,6 +316,29 @@ const MESSAGE_GRANT_KEY_PREFIX = "msg:"
 export const messageGrantKey = (rawMessageId: string): string =>
     `${MESSAGE_GRANT_KEY_PREFIX}${rawMessageId}`
 
+/**
+ * CP-033 §4.1 — the promotion grant's compressed-block variant.
+ *
+ * Co-homed with `messageGrantKey` deliberately: that adjacency IS the design, not tidiness
+ * (SAMS `context-management:1019`). The grant is ONE datum, so every key class inside it must
+ * be minted from ONE site. Two independently-authored prefixes in a shared `Set<string>` is
+ * how a collision becomes creatable, and nothing downstream could detect one: the protected
+ * bypass reads all ask `.has(<a raw callID>)` and NOTHING iterates the grant, so a colliding
+ * key is silently indistinguishable from a legitimate one. Whichever class is added next
+ * belongs here too.
+ *
+ * The namespace is free, verified the same way CP-037 verified `msg:`: `block:` occurs nowhere
+ * in this codebase as a string VALUE — every textual hit is prose or a `block: ActivityBlock`
+ * property name — so the variant is inert at the grant's existing readers.
+ *
+ * A promoted block never enters `manageableIdMap`, which is compound-ref-keyed and built only
+ * from tool parameters, so extract-distill cannot resolve one. That is not an omission: a
+ * block has no extract-distill reach to grant (§2.3).
+ */
+const BLOCK_GRANT_KEY_PREFIX = "block:"
+
+export const blockGrantKey = (blockId: number): string => `${BLOCK_GRANT_KEY_PREFIX}${blockId}`
+
 export const findMessageIndex = (messages: WithParts[], messageId: string): number => {
     return messages.findIndex((msg) => msg.info.id === messageId)
 }
@@ -385,6 +408,35 @@ export function formatPositionHint(
  */
 export function isMessageRef(ref: string): boolean {
     return /^msg\d{4,5}$/.test(ref)
+}
+
+/**
+ * CP-033 §4.1 — a canonical compressed-block ref: lower-case `b`, a positive integer, no
+ * leading zero.
+ *
+ * `B3`, `b03`, `b0` and `b3x` are REJECTED rather than normalized, and that is deliberate.
+ * The agent already reads exactly one block form — `(bN)` in compress summaries — so the form
+ * it types as an argument should be that same one form. Accepting variants would mint a second
+ * spelling for one object, which is what the addressing model rejected `aN` for (CP-040).
+ *
+ * `bN` cannot collide with `msgNNNN` or a compound ref, so this adds no parser-order
+ * constraint to the promote dispatch.
+ */
+export function isBlockRef(ref: string): boolean {
+    return /^b[1-9]\d*$/.test(ref)
+}
+
+/**
+ * Parse a canonical block ref to its numeric ID, or null.
+ *
+ * The safe-integer guard is not redundant with `isBlockRef`: `b99999999999999999999` passes
+ * the shape test and yields 1e20, which cannot address a record and would fail as a Map key
+ * far from here, if at all. Same disposition `assignLegacyBlockIds` takes on an unusable ID.
+ */
+export function parseBlockRef(ref: string): number | null {
+    if (!isBlockRef(ref)) return null
+    const id = Number(ref.slice(1))
+    return Number.isSafeInteger(id) ? id : null
 }
 
 /**
