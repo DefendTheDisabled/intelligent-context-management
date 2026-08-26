@@ -5,6 +5,7 @@ import { compileQueue, stageOperation } from "../lib/state/staged-queue.js"
 import { withBoundEffects } from "../lib/tools/execute.js"
 import { applyQueueOnOverflowPreflight, createChatMessageTransformHandler } from "../lib/hooks.js"
 import { COMMIT_BOUNDARY_UNRESOLVED, COMMIT_DEGRADED_USER_WARNING } from "../lib/state/bind.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import type { SessionState } from "../lib/state/types.js"
 
 /**
@@ -65,23 +66,51 @@ function capturingLogger() {
  * fixture thin enough to pass one path and throw on another is unfaithful to production in
  * exactly the way that makes a test prove something other than what it claims, so the shape
  * is widened once here rather than patched at the one call site that noticed.
+ *
+ * CP-040 lane 4a-close — the base is now `deepCloneConfig(defaultConfig)` instead of a
+ * hand-listed literal, because the hand-listed literal proved this docblock's own point against
+ * it TWICE in one sitting. Making the F-6 transcript a turn boundary (DR-1 fixture faithfulness)
+ * drove the transform down the whole tail for the first time, and it threw at
+ * `resolveEnrolledContextAwarenessPolicy` reading `contextAwareness.thresholds.advisory`; adding
+ * just that moved the throw to `resolveManagementCapabilities` reading
+ * `hostPermissions.agentToolPermissions`. Two different sections, one cause — a fixture that
+ * enumerates production's shape by hand falls behind it, one reached path at a time.
+ *
+ * Neither unguarded read is a lib defect, and that was established before this fixture was
+ * touched rather than assumed. `thresholds`/`accumulationInterval` are declared non-optional on
+ * `ContextAwarenessConfig` (`config.ts:121-122`), and `getConfig` has ONE return: it starts from
+ * `deepCloneConfig(defaultConfig)`, reassigns only through `mergeContextAwareness` — which
+ * rebuilds all three threshold keys and both intervals field-by-field with `?? base`
+ * (`config.ts:2055-2072`) — and its parse-error and missing-file paths never reassign at all.
+ * `hostPermissions` is carried through every merge block and then assigned unconditionally at
+ * `config.ts:2451`. The neighbouring `agentOverrides`/`agentModes`/`modelModes` ARE guarded in
+ * that resolver precisely because they are untrusted dynamic JSONC maps (`config.ts:2039`); a
+ * fixed struct the loader totalizes is a different case, so the asymmetry is principled.
+ *
+ * Cloned per call, so a mutating test cannot corrupt the real defaults for the rest of the
+ * process. Everything assigned below is what these cases are tuned against and is unchanged in
+ * value — in particular the thin `overflowProtection`, whose numeric production defaults would
+ * otherwise move the arithmetic the preflight budgets assume. The tool settings are assigned
+ * ONTO the production objects rather than replacing them, so `tools` keeps its full shape too.
  */
 function makeConfig(): any {
-    return {
-        compactionAuto: false,
-        contextAwareness: {
-            enabled: true,
-            overflowProtection: { enabled: true },
-            hardFloor: { enabled: true, retentionPct: 0.5 },
-            stepProtection: 0,
-        },
-        tools: {
-            settings: { protectedTools: ["task"] },
-            distill: { permission: "allow", showDistillation: false },
-            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
-            prune: { permission: "allow" },
-        },
-    }
+    const config: any = deepCloneConfig(defaultConfig)
+    config.compactionAuto = false
+
+    config.contextAwareness.enabled = true
+    config.contextAwareness.overflowProtection = { enabled: true }
+    config.contextAwareness.hardFloor = { enabled: true, retentionPct: 0.5 }
+    config.contextAwareness.stepProtection = 0
+
+    config.tools.settings.protectedTools = ["task"]
+    config.tools.distill.permission = "allow"
+    config.tools.distill.showDistillation = false
+    config.tools.compress.permission = "ask"
+    config.tools.compress.showCompression = false
+    config.tools.compress.protectedTools = ["task"]
+    config.tools.prune.permission = "allow"
+
+    return config
 }
 
 const AUTHORED_KEY = {
@@ -279,14 +308,17 @@ describe("F-6: the transform drains pending degrades into the operator channel",
                     sessionID: "ses_drain",
                     role: "user",
                     time: { created: 100 },
-                    // CP-040 DR-1 fixture faithfulness. The flat providerID/modelID below are
-                    // NOT the stored shape — OpenCode nests them under `info.model`, and
-                    // `isIcmTurnBoundaryMessage` reads them there alongside `agent`. Kept as
-                    // well as, not instead of, because nothing here asserts their absence.
+                    // CP-040 DR-1 fixture faithfulness: the turn selector now asks
+                    // `isIcmTurnBoundaryMessage`, which requires sessionID + agent + a NESTED
+                    // model. Without them this message is not a turn boundary, the transform
+                    // short-circuits, and the drain these cases assert never runs.
+                    //
+                    // A duplicate FLAT providerID/modelID pair was carried here briefly and is
+                    // now dropped: OpenCode nests them on a user message, and nothing on the
+                    // user path reads the flat form — the only flat reads in `lib/` are
+                    // `sync.ts:657-658`, on ASSISTANT info, where the flat shape is real.
                     agent: "build",
                     model: { providerID: "anthropic", modelID: "claude" },
-                    providerID: "anthropic",
-                    modelID: "claude",
                 },
                 parts: [{ type: "text", text: "go" }],
             },
