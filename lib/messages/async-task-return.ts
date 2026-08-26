@@ -1,0 +1,682 @@
+/**
+ * CP-040 §3.1.1 / §4.3 — the positive async Task-return classifier.
+ *
+ * ICM cannot see async Task callbacks today because they arrive as all-synthetic user messages
+ * and every ICM selector treated "all-synthetic" as "ICM's own". CP-040 §0.2 repaired the
+ * VISIBILITY half (lane 4a, `isVisibleHostUserMessage`). This module supplies the second half:
+ * deciding, positively, that a given visible host user part IS an async Task return — which is
+ * what lets ICM account it as a tool output and, at Tier B, expose its body as an operative
+ * region.
+ *
+ * THE ORDERING IS THE DESIGN, and it is encoded in the signatures below (§4.3): no step takes as
+ * a parameter anything a later step produces. An earlier revision of the CP was circular —
+ * candidates lacking producer evidence were discarded BEFORE pairing, while under DD-10B the
+ * pairing IS half the evidence. The three steps break that circle:
+ *
+ *   1. `admitStructuralCandidate` — decidable from the candidate ALONE. Consults no correlation
+ *      and no producer evidence, and never asks who produced anything.
+ *   2. `deriveAsyncTaskEpisodePairings` — correlation over the raw host snapshot, consuming
+ *      step 1's admitted set. One-to-one, fail-closed on zero or many.
+ *   3. `classifyAsyncTaskReturnPart` — CONSTRUCTS the witness as the derived conjunction of 1
+ *      and 2. `CooperativePluginWitness` appears in the return type, never in a parameter.
+ *
+ * TRUST BOUNDARY (DD-10B, §3.1.1). The conjunction is an ADMISSION WITNESS, not proof of origin.
+ * A cooperative-chain actor — another plugin, ACP, or a public prompt caller with session access
+ * — that reproduces the envelope bytes exactly AND coincides with a real unmatched Task start
+ * WILL be admitted, and will consume that pairing; the genuine later callback then finds zero
+ * unmatched starts and fails closed. That residual is accepted and single-homed at CP-040
+ * §3.1.1. Nothing here — no name, no comment, no test — may imply origin-proven, nonforgeable,
+ * or exact-origin authority. What this module actually enforces is structural and testable.
+ *
+ * ALL BYTE-LEVEL CLAIMS IN THIS FILE WERE BUILT FROM REAL RENDERED BYTES (§13.2), captured by
+ * executing OpenCode's own `session/task-return.ts` render path at baseline `d8c23abcb`, not from
+ * strings transcribed into the CP. The capture is committed at
+ * `tests/fixtures/opencode-task-return-envelopes.json` and is the golden the tests assert
+ * against. A template-vs-template comparison passes while both are wrong together — which is
+ * exactly how the pre-Revision-8 classifier came to match nothing.
+ */
+
+import { createHash } from "node:crypto"
+import type { WithParts } from "../state"
+
+/* ------------------------------------------------------------------------------------------ *
+ * Envelope grammar — read off the render path, never grepped.
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * `renderOutput` assembles a line array and `join("\n")`s it
+ * (`opencode_main/packages/opencode/src/session/task-return.ts:240-248`):
+ *
+ *   `<task id="…" state="…">`                      always
+ *   `<summary>…</summary>`                          only when a `summary` argument is passed,
+ *                                                   which NO terminal caller does (`:242`)
+ *   `<task_prior_output>` / interior / `</…>`       three lines, only when `priorOutput !==
+ *                                                   undefined` AND state ∈ {error, cancelled}
+ *   `<tag>` / text / `</tag>` / `</task>`
+ *
+ * The body tag is computed at `:235`: `running` → `task_status`, `completed` → `task_result`,
+ * EVERYTHING ELSE → `task_error`. So state → tag is NOT a bijection: `error` and `cancelled`
+ * share `task_error`, which is why the STATE literal rather than the TAG is what discriminates
+ * the three terminal templates.
+ */
+export const ASYNC_CALLBACK_STATES = ["completed", "error", "cancelled"] as const
+export type AsyncCallbackState = (typeof ASYNC_CALLBACK_STATES)[number]
+
+/** The two body tags a TERMINAL callback can carry. `task_status` is `running` — a synchronous
+ *  tool output that takes the ordinary compound-ref path (§3.2) and is never a callback. */
+export type AsyncCallbackRegionTag = "task_result" | "task_error"
+
+export const bodyTagForState = (state: AsyncCallbackState): AsyncCallbackRegionTag =>
+    state === "completed" ? "task_result" : "task_error"
+
+/**
+ * The three terminal templates (§4.3), MUTUALLY EXCLUSIVE BY CONSTRUCTION. The `state="…"`
+ * literal differs across all three, so they partition the space with no precedence rule.
+ *
+ * `childSessionId` is a CORRELATED TRUSTED FIELD wherever authority depends on it: step 3
+ * re-derives the region using the id read from the SOURCE TASK PART's metadata (§3.1.1 step 2),
+ * never the id the candidate claims. Step 1 necessarily parses the candidate's own claimed id —
+ * it has nothing else — but that claim is load-bearing for NOTHING: step 2 requires it to equal
+ * the trusted metadata id, and step 3 rebuilds the template from the trusted value.
+ */
+export const callbackEnvelopePrefix = (childSessionId: string, state: AsyncCallbackState): string =>
+    `<task id="${childSessionId}" state="${state}">\n<${bodyTagForState(state)}>\n`
+
+export const callbackEnvelopeSuffix = (state: AsyncCallbackState): string =>
+    `\n</${bodyTagForState(state)}>\n</task>`
+
+/**
+ * The DECLINE discriminator (§4.3, user-ratified 2026-08-19) — a prefix test, deliberately not a
+ * parse.
+ *
+ * When a prior output is present the envelope carries TWO variable-length holes separated by a
+ * delimiter the first hole can itself contain: `task_prior_output`'s interior is a COMPLETE
+ * nested `<task …>…</task>` envelope, to unbounded depth. A two-hole end-anchored template is not
+ * self-disambiguating — greedy and lazy matching split it differently and neither is correct in
+ * general. A mis-parse here is a WRONG BYTE RANGE FOR A MUTATION (§12.2 `[F-9]`), not a silent
+ * no-op, so CP-040 declines the shape rather than parsing it.
+ *
+ * Only `error` and `cancelled` can carry prior output (`task-return.ts:236-239`). A `completed`
+ * envelope with `<task_prior_output>` is not producible by the render path, so it is an ordinary
+ * fail-closed REJECT rather than a decline.
+ */
+export const declinedPriorOutputPrefix = (
+    childSessionId: string,
+    state: Extract<AsyncCallbackState, "error" | "cancelled">,
+): string => `<task id="${childSessionId}" state="${state}">\n<task_prior_output>\n`
+
+/** The one-line stub a NOTIFICATION-OWNING Task start renders (§3.1.1 step 2). `background.extend()`
+ *  returns the same child/background metadata but an `Async task updated` stub and does NOT own the
+ *  original notifier, so the summary literal is the discriminator. */
+export const taskStartStubPrefix = (childSessionId: string): string =>
+    `<task id="${childSessionId}" state="running">\n<summary>Async task started</summary>\n`
+
+/* ------------------------------------------------------------------------------------------ *
+ * Step 1 — structural admission
+ * ------------------------------------------------------------------------------------------ */
+
+export type ParsedCallbackEnvelope = {
+    /** The id the CANDIDATE claims. Authoritative for nothing; step 2 requires it to equal the
+     *  source Task part's trusted metadata id, and step 3 rebuilds from that trusted value. */
+    readonly claimedChildSessionId: string
+    readonly state: AsyncCallbackState
+    readonly bodyTag: AsyncCallbackRegionTag
+    /** Body slice offsets within the raw candidate text, fixed BY THE TEMPLATE — never searched
+     *  for. An implementation that instead scanned the validated body for a region's tag would
+     *  reintroduce exactly the vector this construction closes (§4.3). */
+    readonly bodyStart: number
+    readonly bodyEnd: number
+}
+
+/** Stable reject reasons. `DECLINED_PRIOR_OUTPUT` is the DECLINE — a third outcome that is
+ *  neither a positive nor an ordinary negative (§10.3). It rides the `rejected` arm's `reason`
+ *  field, which is what keeps §4.3's two-arm signature exactly as specified while leaving the
+ *  decline distinguishable: §4.3 states a declined callback "classifies as `not-classified` for
+ *  BODY purposes only", and §6.6.2's decline reject keys on this constant rather than emitting a
+ *  bare not-found. A declined callback is NOT a failed one — it keeps its `<icm-id>`, is visible,
+ *  is correctly accounted, and stays message-scale compressible. */
+export const DECLINED_PRIOR_OUTPUT = "declined-prior-output"
+
+export type StructuralAdmission =
+    | { kind: "admitted"; envelope: ParsedCallbackEnvelope }
+    | { kind: "rejected"; reason: string }
+
+const HEADER_ID_OPEN = '<task id="'
+const HEADER_STATE_OPEN = '" state="'
+const HEADER_CLOSE = '">'
+
+const isTerminalState = (value: string): value is AsyncCallbackState =>
+    (ASYNC_CALLBACK_STATES as readonly string[]).includes(value)
+
+/**
+ * Structural-only PartID check. "Well-formed, NOT durable" (§3.1.1 step 1): durability cannot be
+ * decided from the candidate, and an ID-shaped field is not persistence evidence. §3.1.2 rule 2
+ * makes persistence-membership a SEPARATE gate that runs before actionable addressability is
+ * granted — never a precondition of this step. OpenCode mints part IDs as `prt` + descending
+ * identifier (`opencode/src/id/id.ts:10`).
+ */
+const hasWellFormedPartId = (value: unknown): value is string =>
+    typeof value === "string" && value.startsWith("prt_") && value.length > "prt_".length
+
+/**
+ * Match a candidate's whole text against ONE template, END-ANCHORED, and return the single body
+ * hole. Returns `null` when it does not match.
+ *
+ * THE LENGTH GUARD IS LOAD-BEARING, and it closes a case the render path cannot produce but an
+ * adversarial or truncated input can. `<task id="X" state="completed">\n<task_result>\n</task_result>\n</task>`
+ * — a callback whose body line is MISSING entirely — satisfies `startsWith(prefix)` and
+ * `endsWith(suffix)` while the two OVERLAP by one byte (the single `\n` serves both). Without the
+ * guard the slice would silently yield an empty body for a malformed envelope. With it, the
+ * candidate fails closed, which is the §10.3 "truncated tags" negative.
+ */
+export const matchCallbackEnvelope = (
+    text: string,
+    childSessionId: string,
+    state: AsyncCallbackState,
+): { bodyStart: number; bodyEnd: number } | null => {
+    const prefix = callbackEnvelopePrefix(childSessionId, state)
+    const suffix = callbackEnvelopeSuffix(state)
+    if (text.length < prefix.length + suffix.length) return null
+    if (!text.startsWith(prefix)) return null
+    if (!text.endsWith(suffix)) return null
+    return { bodyStart: prefix.length, bodyEnd: text.length - suffix.length }
+}
+
+/**
+ * Step 1 (§3.1.1, §4.3). Every check here is decidable FROM THE CANDIDATE ALONE — that property
+ * is what makes the three-step ordering acyclic.
+ */
+export const admitStructuralCandidate = (message: WithParts, part: any): StructuralAdmission => {
+    if (message?.info?.role !== "user") return { kind: "rejected", reason: "not-user-role" }
+
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    // FIRST-PART CONSTRAINT, and it is AUTHORITY-CRITICAL (§4.3). Text/plain expansion inserts a
+    // fixed synthetic Read wrapper BEFORE its bare synthetic `result.output`
+    // (`session/prompt.ts:905-926`), so attached file content that is byte-identical to a real
+    // callback envelope cannot acquire body-mutation authority. Requiring merely the "last part"
+    // would NOT close that vector — the bare expansion output is later than its wrapper.
+    if (parts.length === 0 || parts[0] !== part) return { kind: "rejected", reason: "not-first-part" }
+
+    if (part?.type !== "text") return { kind: "rejected", reason: "not-text-part" }
+    if (!hasWellFormedPartId(part.id)) return { kind: "rejected", reason: "malformed-part-id" }
+    if (part.synthetic !== true) return { kind: "rejected", reason: "not-synthetic" }
+    if (part.ignored) return { kind: "rejected", reason: "ignored-part" }
+
+    const text = typeof part.text === "string" ? part.text : ""
+    const firstNewline = text.indexOf("\n")
+    if (firstNewline < 0) return { kind: "rejected", reason: "no-envelope-header" }
+
+    // Parse the HEADER LINE ONLY, by explicit slicing. Deliberately not a regex over the whole
+    // text: `renderOutput()` interpolates the child text without escaping it, so the body can
+    // contain tag-looking text and a first-match scan is steerable by body content (§4.3).
+    const header = text.slice(0, firstNewline)
+    if (!header.startsWith(HEADER_ID_OPEN)) return { kind: "rejected", reason: "no-envelope-header" }
+    if (!header.endsWith(HEADER_CLOSE)) return { kind: "rejected", reason: "no-envelope-header" }
+
+    const stateOpenAt = header.indexOf(HEADER_STATE_OPEN, HEADER_ID_OPEN.length)
+    if (stateOpenAt < 0) return { kind: "rejected", reason: "no-envelope-header" }
+
+    const claimedChildSessionId = header.slice(HEADER_ID_OPEN.length, stateOpenAt)
+    const rawState = header.slice(stateOpenAt + HEADER_STATE_OPEN.length, header.length - HEADER_CLOSE.length)
+    // A quote in either extracted field means the header is not the single unambiguous
+    // `<task id="X" state="S">` shape the render path emits. Host session IDs are minted
+    // alphanumerically so this is unreachable on the real path; it closes the ambiguity anyway,
+    // and step 2's equality against trusted metadata closes it a second time.
+    if (claimedChildSessionId.length === 0 || claimedChildSessionId.includes('"')) {
+        return { kind: "rejected", reason: "malformed-session-id" }
+    }
+    if (rawState.includes('"')) return { kind: "rejected", reason: "malformed-state" }
+
+    // `running` lands here and is rejected: a `<task_status>` body is a SYNCHRONOUS tool output
+    // and takes the ordinary compound-ref path (§3.2), never the callback path.
+    if (!isTerminalState(rawState)) return { kind: "rejected", reason: "non-terminal-state" }
+
+    // The DECLINE, before the template test. Only error/cancelled can carry prior output; a
+    // `completed` envelope carrying it is not producible and falls through to an ordinary reject.
+    if (rawState === "error" || rawState === "cancelled") {
+        if (text.startsWith(declinedPriorOutputPrefix(claimedChildSessionId, rawState))) {
+            return { kind: "rejected", reason: DECLINED_PRIOR_OUTPUT }
+        }
+    }
+
+    // With the prior-output shapes declined, EXACTLY ONE variable hole remains — so this stays
+    // unambiguous even when the body itself contains `<task_result>`, `</task_result>`,
+    // `<task_error>`, a `task_evidence=` line, a `<task_warning>` element, newlines, or a
+    // complete lookalike envelope. A state/tag mismatch (a `cancelled` carrying `<task_result>`,
+    // a `completed` carrying `<task_error>`) fails here, because the expected tag is DERIVED from
+    // the parsed state rather than read from the text.
+    const matched = matchCallbackEnvelope(text, claimedChildSessionId, rawState)
+    if (!matched) return { kind: "rejected", reason: "envelope-mismatch" }
+
+    return {
+        kind: "admitted",
+        envelope: {
+            claimedChildSessionId,
+            state: rawState,
+            bodyTag: bodyTagForState(rawState),
+            bodyStart: matched.bodyStart,
+            bodyEnd: matched.bodyEnd,
+        },
+    }
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Step 2 — correlation over the raw host snapshot
+ * ------------------------------------------------------------------------------------------ */
+
+export type RawBackgroundTaskStart = {
+    readonly callId: string
+    readonly childSessionId: string
+    readonly parentSessionId: string
+    /** The source Task's own `state.input.description`. Retained as diagnostic provenance. It is
+     *  NOT a correlation conjunct — see `deriveAsyncTaskEpisodePairings`. */
+    readonly description: string
+    /** Position in the supplied snapshot: message index, then part index. */
+    readonly position: number
+}
+
+/**
+ * Candidate source parts that are chronologically plausible for a child session but have NOT
+ * reached the finalized notification-owning form. Their only role is the fast-callback race
+ * (§4.3): they distinguish `retryable` from a permanent negative.
+ */
+export type RawUnfinalizedTaskSource = {
+    readonly callId: string
+    readonly childSessionId: string
+    readonly position: number
+}
+
+export type RawBackgroundTaskIndex = {
+    readonly startsByChildSessionId: ReadonlyMap<string, readonly RawBackgroundTaskStart[]>
+    readonly unfinalizedByChildSessionId: ReadonlyMap<string, readonly RawUnfinalizedTaskSource[]>
+}
+
+const positionOf = (messageIndex: number, partIndex: number): number => messageIndex * 100000 + partIndex
+
+/**
+ * Build the step-2 correlation index over a RAW host snapshot.
+ *
+ * Scan the pre-management host snapshot, not the already-filtered/model-presented view (§4.3,
+ * *Correlation fallback*). ICM's transforms do not remove OpenCode raw history, so an
+ * ICM-compressed prior Task remains available for correlation. Where a caller can only supply the
+ * presented view, an absent notification owner yields `not-classified` — fail-closed, and the
+ * cost is missed relief on one target rather than an unaudited mutation.
+ *
+ * This deliberately builds NO type named for producer evidence. `ProducerEvidenceIndex` is
+ * DELETED, not redefined (§3.1.1): it was a parameter that encoded the circular ordering, and its
+ * name asserted the origin claim DD-10B disclaims. Names are schema — a type called
+ * `ProducerEvidenceIndex` reads as an oracle no matter what its definition says.
+ */
+export const buildRawBackgroundTaskIndex = (messages: readonly WithParts[]): RawBackgroundTaskIndex => {
+    const starts = new Map<string, RawBackgroundTaskStart[]>()
+    const unfinalized = new Map<string, RawUnfinalizedTaskSource[]>()
+
+    messages.forEach((message, messageIndex) => {
+        const parentSessionId = (message?.info as any)?.sessionID
+        const parts = Array.isArray(message?.parts) ? message.parts : []
+        parts.forEach((part: any, partIndex: number) => {
+            if (part?.type !== "tool" || part?.tool !== "task") return
+            const state = part.state
+            const metadata = state?.metadata
+            const position = positionOf(messageIndex, partIndex)
+            const sessionId = metadata?.sessionId
+            const jobId = metadata?.jobId
+
+            // A NOTIFICATION-OWNING source (§3.1.1 step 2). Every conjunct is read from the SOURCE
+            // part, never from the candidate — which is what defeats a metadata-only forgery.
+            const finalized =
+                state?.status === "completed" &&
+                metadata?.background === true &&
+                typeof sessionId === "string" &&
+                sessionId.length > 0 &&
+                typeof jobId === "string" &&
+                // `metadata.sessionId === metadata.jobId` is ESTABLISHED at this baseline, not
+                // assumed: Task calls `background.start({id: nextSession.id})`, `BackgroundJob.start()`
+                // uses the supplied `input.id` verbatim as `info.id`, and `backgroundResult()` writes
+                // `jobId: info.id` while Task metadata writes `sessionId: nextSession.id`
+                // (`tool/task.ts:574-576,625-627,1073-1088`).
+                sessionId === jobId &&
+                typeof metadata?.parentSessionId === "string" &&
+                metadata.parentSessionId === parentSessionId &&
+                typeof state?.output === "string" &&
+                // The started/promote stub, NOT `Async task updated`. `background.extend()` returns
+                // the same child/background metadata but an updated stub and does not own the
+                // original notifier (`tool/task.ts:597-623`). Anchored at the head of the output so
+                // the summary literal is what discriminates.
+                state.output.startsWith(taskStartStubPrefix(sessionId))
+
+            if (finalized) {
+                const list = starts.get(sessionId) ?? []
+                list.push({
+                    callId: typeof part.callID === "string" ? part.callID : "",
+                    childSessionId: sessionId,
+                    parentSessionId,
+                    description: typeof state?.input?.description === "string" ? state.input.description : "",
+                    position,
+                })
+                starts.set(sessionId, list)
+                return
+            }
+
+            // FAST-CALLBACK RACE (§4.3). A Task part whose metadata already names this child
+            // session but whose STATUS IS STILL NONTERMINAL. `ctx.metadata()` records
+            // `parentSessionId`/`sessionId` early (`tool/task.ts:574-585`), well before `jobId`
+            // and the started stub land together with the tool result, so an in-flight part
+            // naming this child session is exactly the shape the race produces.
+            //
+            // NARROW DELIBERATELY, and this is the distinction that matters: "not yet finalized"
+            // is NOT the same as "finalized and disqualified." A COMPLETED start carrying
+            // `background: false`, an `Async task updated` stub, a `sessionId !== jobId`
+            // disagreement, or a foreign `parentSessionId` is a DECIDED negative — it has
+            // finalized, and it finalized wrong. §4.3 says so directly: a source that "finalizes
+            // inconsistently, disappears, or leaves zero/multiple owners" transitions to ordinary
+            // fail-closed. An earlier draft of this predicate admitted every non-qualifying part
+            // as "unfinalized", which converted eight §10.3 fail-closed negatives into permanent
+            // `retryable` — a candidate that would never resolve, reported as one that might.
+            const status = state?.status
+            const inFlight = status === undefined || status === "pending" || status === "running"
+            if (!inFlight) return
+            // A part whose metadata already names a DIFFERENT parent session is out of scope
+            // entirely, in flight or not.
+            if (typeof metadata?.parentSessionId === "string" && metadata.parentSessionId !== parentSessionId) return
+            const claimed = typeof sessionId === "string" && sessionId.length > 0 ? sessionId : jobId
+            if (typeof claimed !== "string" || claimed.length === 0) return
+            const pending = unfinalized.get(claimed) ?? []
+            pending.push({
+                callId: typeof part.callID === "string" ? part.callID : "",
+                childSessionId: claimed,
+                position,
+            })
+            unfinalized.set(claimed, pending)
+        })
+    })
+
+    return { startsByChildSessionId: starts, unfinalizedByChildSessionId: unfinalized }
+}
+
+export type DerivedAsyncEpisodePairing =
+    | {
+          kind: "paired"
+          sourceTaskCallId: string
+          childSessionId: string
+          parentSessionId: string
+      }
+    | { kind: "retryable"; reason: "source-task-not-finalized" }
+    | { kind: "unpaired"; reason: "none" | "ambiguous" }
+
+/** A step-1 admission carried into step 2, with the snapshot position that orders it. */
+export type AdmittedCallback = {
+    readonly partId: string
+    readonly messageId: string
+    readonly parentSessionId: string
+    readonly position: number
+    readonly envelope: ParsedCallbackEnvelope
+}
+
+/**
+ * Step 2 (§3.1.1, §4.3) — ONE-TO-ONE EPISODE PAIRING.
+ *
+ * Process admitted callbacks in raw chronology. Between the previous derived callback for that
+ * child session (or session start) and the current callback, require EXACTLY ONE unmatched
+ * notification-owning start; pair it and consume that source. Zero or two-or-more FAIL CLOSED.
+ *
+ * ── CP DEFECT, corrected here and recorded in the CP (Rev 12) ──────────────────────────────
+ * CP-040 §3.1.1 step 2 and §4.3 both make `part.state.input.description` "an exact string equal
+ * to THE CALLBACK DESCRIPTION" a required conjunct, and §4.3 keys the pairing on
+ * `(childSessionId, description)`. **A callback carries no description.** Verified at OpenCode
+ * `d8c23abcb`: `injectBackgroundResult` submits `parts: [{type:"text", synthetic:true, text}]`
+ * with no title, metadata or description (`tool/task.ts:740-758`), the `TextPart` schema has no
+ * such field, and the `UserMessage` schema has none either (`schema/src/v1/session.ts:383-405`).
+ * The conjunct is therefore not merely undecidable — it is unsatisfiable by absence, and a
+ * literal implementation would classify NOTHING. That is the silent-inertness signature (§12.2)
+ * and precisely the class of failure that made the pre-Revision-8 templates match nothing.
+ *
+ * The correction is to key on `childSessionId` alone. It is STRICTLY MORE FAIL-CLOSED than the
+ * stated rule, not looser: where two same-child starts differ only by description, the
+ * description key would have paired one and this rule sees two and fails closed. Every negative
+ * §10.3 states is preserved, and the description is still captured on the start for diagnostics.
+ * ───────────────────────────────────────────────────────────────────────────────────────────
+ *
+ * Tier A persists NO pairing registry. A durable Tier-B record may retain `sourceTaskCallId` as
+ * integrity evidence, but replay accepts it only when it equals the freshly derived pairing.
+ */
+export const deriveAsyncTaskEpisodePairings = (
+    _messages: readonly WithParts[],
+    admitted: ReadonlyMap<string, AdmittedCallback>,
+    priorTasks: RawBackgroundTaskIndex,
+): ReadonlyMap<string, DerivedAsyncEpisodePairing> => {
+    const result = new Map<string, DerivedAsyncEpisodePairing>()
+
+    const ordered = Array.from(admitted.values()).sort((a, b) => a.position - b.position)
+    const consumed = new Set<string>()
+    /** Per child session: the position of the previous derived callback, which opens the window
+     *  the next callback's source must fall inside. */
+    const windowStart = new Map<string, number>()
+
+    for (const callback of ordered) {
+        const childSessionId = callback.envelope.claimedChildSessionId
+        const from = windowStart.get(childSessionId) ?? -1
+        const candidates = (priorTasks.startsByChildSessionId.get(childSessionId) ?? []).filter(
+            (start) =>
+                start.position > from &&
+                // "it precedes the callback"
+                start.position < callback.position &&
+                start.parentSessionId === callback.parentSessionId &&
+                !consumed.has(start.callId || `@${start.position}`),
+        )
+
+        if (candidates.length === 1) {
+            const source = candidates[0]
+            consumed.add(source.callId || `@${source.position}`)
+            windowStart.set(childSessionId, callback.position)
+            result.set(callback.partId, {
+                kind: "paired",
+                sourceTaskCallId: source.callId,
+                childSessionId,
+                parentSessionId: source.parentSessionId,
+            })
+            continue
+        }
+
+        if (candidates.length > 1) {
+            // Two or more eligible owners: ambiguous, and PERMANENT for this snapshot.
+            result.set(callback.partId, { kind: "unpaired", reason: "ambiguous" })
+            continue
+        }
+
+        // Zero finalized owners. Before calling it permanent, check the race: exactly one
+        // chronologically plausible preceding source that has not finalized yet.
+        const pending = (priorTasks.unfinalizedByChildSessionId.get(childSessionId) ?? []).filter(
+            (source) => source.position > from && source.position < callback.position,
+        )
+        if (pending.length === 1) {
+            // NOT a permanent negative. No authority is granted, no Tier-B record is persisted,
+            // and a later fresh snapshot may classify. If the source finalizes inconsistently,
+            // disappears, or leaves zero/multiple owners, it becomes ordinary fail-closed.
+            result.set(callback.partId, { kind: "retryable", reason: "source-task-not-finalized" })
+            continue
+        }
+
+        result.set(callback.partId, { kind: "unpaired", reason: "none" })
+    }
+
+    return result
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Step 3 — classification, which CONSTRUCTS the witness
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * The derived conjunction of steps 1 and 2. Constructed AFTER both succeed and never an input to
+ * either — that placement is the whole reason the ordering is acyclic (§3.1.1 step 3).
+ *
+ * `trustBoundary` is a LITERAL, not a variable: there is one boundary and the field records which.
+ */
+export type CooperativePluginWitness = {
+    readonly parentSessionId: string
+    readonly parentMessageId: string
+    readonly partId: string
+    readonly childSessionId: string
+    readonly sourceTaskCallId: string
+    readonly canonicalTextSha256: string
+    readonly pairing: "one-to-one"
+    readonly trustBoundary: "cooperative-plugin"
+}
+
+export type AsyncTaskReturnClassification = {
+    readonly kind: "async-task-return"
+    readonly state: AsyncCallbackState
+    /** The single exposed region's tag — `task_result` for `completed`, `task_error` for both
+     *  `error` and `cancelled`. ONE MATCH, ONE REGION: with the two-hole prior-output shapes
+     *  declined, every callback CP-040 classifies has exactly one addressable region. */
+    readonly regionTag: AsyncCallbackRegionTag
+    readonly childSessionId: string
+    readonly sourceTaskCallId: string
+    /** Body offsets read off the validated parse — fixed by the template, never searched for. */
+    readonly bodyStart: number
+    readonly bodyEnd: number
+}
+
+export type AsyncTaskReturnClassificationResult =
+    | { kind: "classified"; value: AsyncTaskReturnClassification; witness: CooperativePluginWitness }
+    | { kind: "retryable"; reason: "source-task-not-finalized" }
+    | { kind: "not-classified"; reason: string }
+
+/**
+ * `canonicalTextSha256`'s DOMAIN IS PINNED, AND THE PIN IS LOAD-BEARING (§3.1.1 step 3).
+ *
+ * The hash is taken over the RAW structurally-admitted callback bytes — precisely what step 1
+ * admitted from the fresh raw snapshot — and NEVER over a managed canonical body, whose text is
+ * the ACTIVE REPRESENTATION and therefore changes whenever ICM itself prunes or extract-distills
+ * it. Hashing the managed representation would make every legitimate ICM body edit look like
+ * external drift and self-trigger quarantine, disabling the capability on first use.
+ *
+ * WHAT THE HASH IS FOR, stated exactly because three earlier statements drifted apart: steps 1-2
+ * re-run on every transform and the witness is ALWAYS re-derived from scratch. The hash is not an
+ * optimization that avoids re-derivation. It is the COMPARISON BASIS AGAINST A DURABLE RECORD —
+ * it answers whether the raw bytes a stored revision was authored against are still the raw bytes
+ * present now (§5.4). Consuming that comparison, and the quarantine it drives, is Tier B's.
+ */
+export const canonicalCallbackTextSha256 = (rawText: string): string =>
+    createHash("sha256").update(rawText, "utf8").digest("hex")
+
+/**
+ * Step 3 (§3.1.1, §4.3). `CooperativePluginWitness` appears in the RETURN TYPE, never in the
+ * parameters — the earlier signature took it as an input, which was the circularity.
+ */
+export const classifyAsyncTaskReturnPart = (
+    message: WithParts,
+    part: any,
+    derivedPairings: ReadonlyMap<string, DerivedAsyncEpisodePairing>,
+): AsyncTaskReturnClassificationResult => {
+    const admission = admitStructuralCandidate(message, part)
+    if (admission.kind === "rejected") return { kind: "not-classified", reason: admission.reason }
+
+    // A second part that INDEPENDENTLY satisfies the full callback conjunction is ambiguous and
+    // fails the message closed (§4.3). Nonmatching co-parts — appended reminders, expansion
+    // wrappers — remain byte-preserved and independently governed, so only a genuine second
+    // admission counts here.
+    const parts = Array.isArray(message.parts) ? message.parts : []
+    for (let i = 1; i < parts.length; i++) {
+        if (admitStructuralCandidate({ ...message, parts: [parts[i]] } as WithParts, parts[i]).kind === "admitted") {
+            return { kind: "not-classified", reason: "second-callback-part" }
+        }
+    }
+
+    const pairing = derivedPairings.get(part.id)
+    if (!pairing) return { kind: "not-classified", reason: "no-derived-pairing" }
+    if (pairing.kind === "retryable") return { kind: "retryable", reason: pairing.reason }
+    if (pairing.kind === "unpaired") return { kind: "not-classified", reason: `unpaired-${pairing.reason}` }
+
+    // RE-DERIVE THE REGION FROM THE CORRELATED TRUSTED FIELD. §4.3 requires the expected prefix be
+    // built from correlated trusted fields rather than read from the candidate; step 1 could only
+    // parse the candidate's own claim. Step 2 already required the two to be equal, so this
+    // re-validation cannot fail on the real path — which is exactly why it is safe to make the
+    // TRUSTED value the one the exposed offsets are derived from.
+    const rawText: string = typeof part.text === "string" ? part.text : ""
+    const matched = matchCallbackEnvelope(rawText, pairing.childSessionId, admission.envelope.state)
+    if (!matched) return { kind: "not-classified", reason: "trusted-id-envelope-mismatch" }
+
+    return {
+        kind: "classified",
+        value: {
+            kind: "async-task-return",
+            state: admission.envelope.state,
+            regionTag: admission.envelope.bodyTag,
+            childSessionId: pairing.childSessionId,
+            sourceTaskCallId: pairing.sourceTaskCallId,
+            bodyStart: matched.bodyStart,
+            bodyEnd: matched.bodyEnd,
+        },
+        witness: {
+            parentSessionId: pairing.parentSessionId,
+            parentMessageId: message.info.id,
+            partId: part.id,
+            childSessionId: pairing.childSessionId,
+            sourceTaskCallId: pairing.sourceTaskCallId,
+            canonicalTextSha256: canonicalCallbackTextSha256(rawText),
+            pairing: "one-to-one",
+            trustBoundary: "cooperative-plugin",
+        },
+    }
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Whole-snapshot convenience
+ * ------------------------------------------------------------------------------------------ */
+
+export type AsyncCallbackClassificationMap = ReadonlyMap<string, AsyncTaskReturnClassificationResult>
+
+/**
+ * Run all three steps over a snapshot and return, per candidate MESSAGE ID, the outcome for its
+ * first part. Consumers key on message ID because a genuine callback is one message carrying
+ * exactly one callback text part at index 0 (§1.4) — N terminal async Tasks yield N distinct
+ * MessageIDs, never one message with N callback parts.
+ *
+ * Only messages that reach step 1 appear in the map at all, so an ordinary host user message is
+ * absent rather than present-and-negative. Declines and fail-closed negatives ARE present, with
+ * their reason, because §10.3 requires those outcomes to be distinguishable from a not-found.
+ */
+export const classifyAsyncCallbacks = (messages: readonly WithParts[]): AsyncCallbackClassificationMap => {
+    const admitted = new Map<string, AdmittedCallback>()
+    const outcomes = new Map<string, AsyncTaskReturnClassificationResult>()
+    const candidates: Array<{ message: WithParts; part: any }> = []
+
+    messages.forEach((message, messageIndex) => {
+        const parts = Array.isArray(message?.parts) ? message.parts : []
+        const first = parts[0]
+        if (!first) return
+        const admission = admitStructuralCandidate(message, first)
+        if (admission.kind === "rejected") {
+            // Surface only the DECLINE. An ordinary structural reject is just "not a callback"
+            // and would flood the map with every host user message in the session.
+            if (admission.reason === DECLINED_PRIOR_OUTPUT) {
+                outcomes.set(message.info.id, { kind: "not-classified", reason: DECLINED_PRIOR_OUTPUT })
+            }
+            return
+        }
+        candidates.push({ message, part: first })
+        admitted.set(first.id, {
+            partId: first.id,
+            messageId: message.info.id,
+            parentSessionId: (message.info as any).sessionID,
+            position: positionOf(messageIndex, 0),
+            envelope: admission.envelope,
+        })
+    })
+
+    if (candidates.length === 0) return outcomes
+
+    const pairings = deriveAsyncTaskEpisodePairings(messages, admitted, buildRawBackgroundTaskIndex(messages))
+    for (const { message, part } of candidates) {
+        outcomes.set(message.info.id, classifyAsyncTaskReturnPart(message, part, pairings))
+    }
+    return outcomes
+}
+
+/** Convenience predicate for consumers that only need the boolean (accounting, list building). */
+export const isClassifiedAsyncCallback = (
+    outcome: AsyncTaskReturnClassificationResult | undefined,
+): outcome is Extract<AsyncTaskReturnClassificationResult, { kind: "classified" }> =>
+    outcome?.kind === "classified"
