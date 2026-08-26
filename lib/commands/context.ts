@@ -70,7 +70,14 @@ interface TokenBreakdown {
     total: number
 }
 
-function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdown {
+/**
+ * Exported for direct assertion (CP-040 §4.8, lane 4d). The DR-8 accounting claims are
+ * per-category token values; asserting them through `formatContextMessage`'s rendered bars would
+ * round every figure through `formatTokenCount`, so a routing error small enough to survive the
+ * rounding would render identically and the test would pass on a wrong split. Pure function of
+ * `(state, messages)` — exporting it changes no behavior.
+ */
+export function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdown {
     const breakdown: TokenBreakdown = {
         system: 0,
         user: 0,
@@ -148,7 +155,24 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
         // continuations, command summaries and shell wrappers are NOT reclassified: they are
         // genuine user-role request content with no tool operation behind them, and only the
         // Task callback has an operation whose output it is.
-        const isTaskOutputMessage = isClassifiedAsyncCallback(asyncCallbacks.get(msg.info.id))
+        //
+        // TWO DIFFERENT QUESTIONS, so two flags (CP-040 §4.8, corrected in lane 4d).
+        // Message-level: is this message a delivered tool result rather than the opening prompt?
+        // Part-level:    is THIS PART the callback whose bytes are the operation's output?
+        // Lane 4b answered both with the message-level flag and routed every non-ignored text part
+        // to Tools. DR-8 bullet 3 requires the opposite for co-parts — "any non-ignored,
+        // model-visible co-located reminder/other host text keeps its ordinary User-category
+        // bytes while present" — and the same split is fixed at three further sites: the §0.9
+        // matrix row (`callback bytes → Tools; co-part bytes → User while present ... Callback
+        // first part only`), §3.1.1 (`Nonmatching co-parts remain byte-preserved and
+        // independently governed`), and the FMEA row whose named failure is `co-content loses
+        // independent protection/accounting`. The classifier already resolves the exact part, so
+        // the correction is to consume the `partId` it returns instead of discarding it.
+        const callbackOutcome = asyncCallbacks.get(msg.info.id)
+        const callbackPartId = isClassifiedAsyncCallback(callbackOutcome)
+            ? callbackOutcome.witness.partId
+            : null
+        const isTaskOutputMessage = callbackPartId !== null
 
         for (const part of parts) {
             if (part.type === "tool") {
@@ -188,12 +212,12 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
             ) {
                 const textPart = part as TextPart
                 const text = textPart.text || ""
-                if (isTaskOutputMessage) {
+                if (callbackPartId !== null && (part as any).id === callbackPartId) {
                     // §4.8 — Tools, not User. This DISCHARGES lane 4a's interim category; the
-                    // total was already right, and the category now is too. It deliberately
-                    // routes every non-ignored text part of the classified message, not only
-                    // the callback part at index 0: an appended reminder co-part rides the same
-                    // Task-delivered message and is not a user instruction either.
+                    // total was already right, and the category now is too. Scoped to the ONE
+                    // part the classifier admitted: a co-part riding the same Task-delivered
+                    // message is not this operation's output, and DR-8 bullet 3 keeps its bytes
+                    // in User while it is present.
                     toolOutputParts.push(text)
                 } else {
                     userTextParts.push(text)
