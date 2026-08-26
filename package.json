@@ -7,7 +7,7 @@
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "scripts": {
-        "clean": "rm -rf dist",
+        "clean": "node scripts/clean.mjs",
         "generate:prompts": "tsx scripts/generate-prompts.ts",
         "prebuild": "npm run generate:prompts",
         "build": "npm run clean && tsc",
