@@ -736,7 +736,111 @@ describe("CP-040 4b — the accepted residual (DD-10B cooperative-plugin trust b
 })
 
 // ================================================================================
-// 8. Population-level signal — the silent-inertness guard (§13.2, §12.2).
+// 8. §4.8 accounting — DISCHARGING lane 4a's interim category.
+//
+// Driven through handleContextCommand, the production entry point, rather than an
+// exported internal: "core used by production" is not "caller exercised" (check #18).
+// ================================================================================
+describe("CP-040 4b — §4.8 category: a classified callback's bytes are Tools, not User", () => {
+    const BIG = "Z".repeat(40_000)
+    const bigCallback = () =>
+        callbackEnvelopePrefix(CHILD, "completed") + BIG + callbackEnvelopeSuffix("completed")
+
+    const assistantWithUsage = (): any => ({
+        info: {
+            id: `msg_assistant${String(++partSeq).padStart(17, "0")}`,
+            role: "assistant",
+            sessionID: PARENT,
+            time: { created: 1_756_000_200_000 },
+            tokens: { input: 50_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+        parts: [{ id: partId(), type: "text", text: "ack" }],
+    })
+
+    const render = async (messages: any[]): Promise<string> => {
+        const captured: string[] = []
+        const client = {
+            session: {
+                prompt: async (req: any) => {
+                    captured.push(JSON.stringify(req))
+                    return {}
+                },
+            },
+        }
+        const state: any = {
+            stats: { totalManageTokens: 0 },
+            manage: { toolIds: new Set<string>(), messageIds: new Set<string>() },
+            compaction: undefined,
+        }
+        const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
+        const { handleContextCommand } = await import("../lib/commands/context.js")
+        await handleContextCommand({ client, state, logger, sessionId: PARENT, messages })
+        assert.equal(captured.length, 1, "handleContextCommand must emit exactly one report")
+        return JSON.parse(captured[0]!).body.parts.map((p: any) => p.text ?? "").join("\n")
+    }
+
+    const pct = (report: string, label: "User" | "Tools") => {
+        const re = label === "User" ? /^User\s+([\d.]+)%/m : /^Tools \(\d+\)\s+([\d.]+)%/m
+        const m = report.match(re)
+        assert.ok(m, `could not read the ${label} line from the report`)
+        return Number(m![1])
+    }
+
+    it("a CORRELATED callback lands in Tools; the SAME bytes UNCORRELATED fall back to User", async () => {
+        // The two runs differ in exactly one thing: whether the notification-owning Task start
+        // precedes the callback. That single difference is the classifier, so any movement
+        // between the categories is attributable to it and to nothing else.
+        const cb = callbackMessage(bigCallback())
+        const withStart = await render([
+            ordinaryUserMessage("kick it off"),
+            taskStartMessage({ callId: "toolu_A" }),
+            cb,
+            assistantWithUsage(),
+        ])
+        const withoutStart = await render([ordinaryUserMessage("kick it off"), cb, assistantWithUsage()])
+
+        // Correlated → Tools carries the mass, User does not.
+        assert.ok(pct(withStart, "Tools") > 15, `expected Tools to carry the callback, got ${pct(withStart, "Tools")}%`)
+        assert.ok(pct(withStart, "User") < 1, `expected User to be near-empty, got ${pct(withStart, "User")}%`)
+
+        // Uncorrelated → fails closed to User. This is the POSITIVE CONTROL: without it, a
+        // routing that silently dropped the bytes entirely would also show Tools≈0/User≈0 here
+        // and the assertions above would still pass.
+        assert.ok(
+            pct(withoutStart, "User") > 15,
+            `expected the uncorrelated callback under User, got ${pct(withoutStart, "User")}%`,
+        )
+        assert.ok(pct(withoutStart, "Tools") < 1)
+
+        // And the mass is CONSERVED across the two categories rather than created or lost.
+        const massWith = pct(withStart, "Tools") + pct(withStart, "User")
+        const massWithout = pct(withoutStart, "Tools") + pct(withoutStart, "User")
+        assert.ok(Math.abs(massWith - massWithout) < 1.0, `mass moved, not conserved: ${massWith} vs ${massWithout}`)
+    })
+
+    it("a DECLINED callback stays under User — the decline withholds body reach, not accounting", async () => {
+        const declined = callbackMessage(
+            declinedPriorOutputPrefix(CHILD, "cancelled") + BIG + "\n</task_prior_output>\n<task_error>\nx\n</task_error>\n</task>",
+        )
+        const report = await render([
+            ordinaryUserMessage("kick it off"),
+            taskStartMessage({ callId: "toolu_A" }),
+            declined,
+            assistantWithUsage(),
+        ])
+        assert.ok(pct(report, "User") > 15, "a declined callback is still visible and correctly accounted")
+        assert.ok(pct(report, "Tools") < 1)
+    })
+
+    it("an ordinary human turn is untouched by the classifier", async () => {
+        const report = await render([ordinaryUserMessage("H".repeat(40_000)), assistantWithUsage()])
+        assert.ok(pct(report, "User") > 15)
+        assert.ok(pct(report, "Tools") < 1)
+    })
+})
+
+// ================================================================================
+// 9. Population-level signal — the silent-inertness guard (§13.2, §12.2).
 // ================================================================================
 describe("CP-040 4b — population signal", () => {
     it("on a session containing known callbacks the classification rate is NON-ZERO", () => {

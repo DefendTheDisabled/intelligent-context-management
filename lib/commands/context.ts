@@ -46,6 +46,7 @@ import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageCompacted } from "../shared-utils"
 import { isVisibleHostUserMessage } from "../messages/utils"
+import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { countTokens, getCurrentParams, hasTokenizedAssistantUsage } from "../token-utils"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
@@ -121,6 +122,19 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
     let foundFirstUser = false
     const foundToolIds = new Set<string>()
 
+    // CP-040 §4.8 (lane 4b) — a classified async Task callback is the OUTPUT OF ITS TASK
+    // OPERATION, so its bytes are Tools, not User. Derived once per invocation: the classifier
+    // re-derives its witness from scratch on every call (§3.1.1) and holds no cached state, so
+    // there is nothing here that a later step could falsify.
+    //
+    // SCOPE, stated because it bounds what this can claim: the classifier is given the message
+    // array this command holds. §4.3's correlation fallback prefers the pre-management host
+    // snapshot, and where a source Task start is absent from the supplied view the callback
+    // fails closed to `not-classified` and its bytes stay under User — the same interim
+    // direction lane 4a accepted, now confined to the case where correlation genuinely cannot
+    // be established rather than applying to every callback.
+    const asyncCallbacks = classifyAsyncCallbacks(messages)
+
     for (const msg of messages) {
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         const isCompacted = isMessageCompacted(state, msg)
@@ -128,15 +142,13 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
         // skipped every all-synthetic host message, so async Task callbacks, compaction
         // continuations and command summaries contributed bytes to the request that this
         // breakdown never counted: the reported total was understated by exactly that mass.
-        //
-        // KNOWN INTERIM CATEGORY (§4.8, lane 4b/4d): a classified callback's bytes belong in
-        // TOOLS, not User, because the callback is the output of its Task operation. The
-        // classifier does not exist yet, so until it lands those bytes are counted here under
-        // User. The TOTAL is now right and the CATEGORY is not — which is the correct direction
-        // to be wrong in for a context-accounting diagnostic, and it is strictly better than
-        // omitting them. §4.9 permits exactly this: corrected visibility applies to every
-        // host-synthetic producer, while Task-category accounting waits on classification.
         const isHiddenUser = msg.info.role === "user" && !isVisibleHostUserMessage(msg)
+        // A classified callback is VISIBLE host content — `isHiddenUser` is false for it — so
+        // the category split needs its own flag rather than reusing that one. Compaction
+        // continuations, command summaries and shell wrappers are NOT reclassified: they are
+        // genuine user-role request content with no tool operation behind them, and only the
+        // Task callback has an operation whose output it is.
+        const isTaskOutputMessage = isClassifiedAsyncCallback(asyncCallbacks.get(msg.info.id))
 
         for (const part of parts) {
             if (part.type === "tool") {
@@ -176,14 +188,26 @@ function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdo
             ) {
                 const textPart = part as TextPart
                 const text = textPart.text || ""
-                userTextParts.push(text)
-                if (!foundFirstUser) {
-                    firstUserText += text
+                if (isTaskOutputMessage) {
+                    // §4.8 — Tools, not User. This DISCHARGES lane 4a's interim category; the
+                    // total was already right, and the category now is too. It deliberately
+                    // routes every non-ignored text part of the classified message, not only
+                    // the callback part at index 0: an appended reminder co-part rides the same
+                    // Task-delivered message and is not a user instruction either.
+                    toolOutputParts.push(text)
+                } else {
+                    userTextParts.push(text)
+                    if (!foundFirstUser) {
+                        firstUserText += text
+                    }
                 }
             }
         }
 
-        if (msg.info.role === "user" && !isHiddenUser && !foundFirstUser) {
+        // A classified callback is not the session's first USER message under any reading — it
+        // is a delivered tool result. Excluding it here keeps `firstUserText` the real opening
+        // prompt, which is what the SYSTEM subtraction below depends on being.
+        if (msg.info.role === "user" && !isHiddenUser && !isTaskOutputMessage && !foundFirstUser) {
             foundFirstUser = true
         }
     }
