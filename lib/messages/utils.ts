@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { isCompleteClosurePair } from "./closure-record"
 import { isMessageCompacted } from "../shared-utils"
 import { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
@@ -337,17 +338,44 @@ export const isVisibleHostUserMessage = (message: WithParts): boolean => {
  * A STRUCTURAL rule, deliberately carrying no persistence qualifier: visibility plus the
  * session/agent/model fields OpenCode stores on a message that drives a prompt.
  *
- * VERIFIED AT SOURCE rather than inferred (OpenCode `d8c23abcb`). Five sites construct a stored
- * `SessionV1.User`: the ordinary prompt (`session/prompt.ts:1218`), the task-summary
- * continuation (`:938`), the "tool executed by the user" wrapper (`:997`), the plan-exit
- * acceptance (`tool/plan.ts:53`), and the frozen-pair reconstruction
- * (`session/closure/record.ts:105`). `agent` and `model` are the fields common to ALL FIVE;
- * `tools`, `system` and `format` appear only on the ordinary-prompt record.
+ * VERIFIED AT SOURCE rather than inferred (OpenCode `d8c23abcb`). **TEN** sites persist a
+ * `SessionV1.User` — an earlier revision of this docblock said five, and undercounting them is
+ * what let the closure-record defect below hide. Eight ORIGINATE a field-set in-tree: the
+ * ordinary prompt (`session/prompt.ts:1218`), the task-summary continuation (`:938`), the "tool
+ * executed by the user" wrapper (`:997`), the plan-exit acceptance (`tool/plan.ts:53`), the
+ * frozen-pair reconstruction (`session/closure/record.ts:105`), and three compaction records
+ * (`session/compaction.ts:518-528,567-574,614-621`). Two are INGRESSES that write a field-set
+ * decided elsewhere: fork replication (`session/session.ts:982-987`, which spreads `...msg.info`
+ * and so mints no literal `role`) and session import (`cli/cmd/import.ts:202-205,231-258`, a
+ * decoded external payload inserted straight into the table). A constructor-shaped search finds
+ * neither ingress, which is precisely how a census drawn that way comes up short.
  *
- * That is why this tests agent/model and NOT tools/system/format: the latter would exclude four
- * of the five constructions — exactly the host-synthetic continuations DD-7 exists to admit, and
- * the ones whose absence produced the dormancy bug (§0.3), where a compacted view holding only a
- * host continuation left ICM with no current turn and it exited before doing anything.
+ * THE FOUR-FIELD REQUIREMENT ITSELF RETIRES POSITIVELY, so only the comment was ever wrong: no
+ * producer omits any of the four fields, measured across the persisted corpus at 28,891/28,891
+ * user messages passing with zero failures, with per-field counts run as same-query positive
+ * controls (CP-040 DD-7 carries the query and its provenance). The enumeration is context; the
+ * measurement is the warrant.
+ *
+ * That is why this tests agent/model and NOT tools/system/format: the latter would exclude nine
+ * of the ten — exactly the host-synthetic continuations DD-7 exists to admit, and the ones whose
+ * absence produced the dormancy bug (§0.3), where a compacted view holding only a host
+ * continuation left ICM with no current turn and it exited before doing anything.
+ *
+ * EXCLUDES A COMPLETE BRANCH-CLOSURE RECORD, and the host says why. A closure record supplies all
+ * four fields, carries an ordinary host message ID, and holds a synthetic-but-not-ignored part,
+ * so it passes visibility and the field test in full — yet it is not an operational turn: the
+ * closure writer publishes a frozen message/part pair and never starts a provider turn.
+ * `MessageV2.latest()` excludes it from the host's OWN notion of the latest user message
+ * (`session/message-v2.ts:709`), and so does every other host site that selects a latest/current
+ * user message — `revert.ts:63`, `prompt.ts:1156`, `compaction.ts:282,401`,
+ * `cli/cmd/run/session.shared.ts:137`, `handlers/session.ts:333` (which does exactly what this
+ * function does: findLast a user message, not a closure pair, then read `.info.agent`), and
+ * `tui/util/closure-record.ts:12`. `filterCompacted` retains closure records in the request view,
+ * so they are present here to be selected. Before DR-1 this was unreachable: the old
+ * `!isIgnoredUserMessage` selector rejected all-synthetic messages, and a complete pair is
+ * all-synthetic BY CONSTRUCTION (the host requires `parts.length === 1` and `synthetic === true`),
+ * so widening to visibility is what exposed it. The gate is replicated, not imported, and matches
+ * the host's strictness exactly — see `closure-record.ts` for both reasons.
  *
  * Corroboration that this is the host's own marker, not a convention invented here:
  * `tool/plan.ts:49` finds the last real user message with
@@ -360,6 +388,10 @@ export const isVisibleHostUserMessage = (message: WithParts): boolean => {
  */
 export const isIcmTurnBoundaryMessage = (message: WithParts): boolean => {
     if (!isVisibleHostUserMessage(message)) return false
+    // Ambient closure evidence, not an operational turn. Placed HERE and nowhere else:
+    // `isVisibleHostUserMessage` must keep admitting the record, because the model pays for its
+    // bytes and it has to stay reachable for accounting and compress ranges.
+    if (isCompleteClosurePair(message)) return false
     const info = message.info as any
     const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0
     return (

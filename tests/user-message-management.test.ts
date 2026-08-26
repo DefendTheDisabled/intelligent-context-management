@@ -982,6 +982,102 @@ describe("CP-040 §3.1 — isVisibleHostUserMessage and isIcmTurnBoundaryMessage
             assert.equal((continuation.info as any).tools, undefined, "fixture guard: no tools")
             assert.equal(isIcmTurnBoundaryMessage(continuation), true, "still a turn boundary")
         })
+
+        describe("EXCLUDES a complete branch-closure record — the DD-7 defect repair", () => {
+            /**
+             * A complete closure pair as the host writes one. The metadata key and the closure
+             * sentence are spelled as LITERALS rather than imported from
+             * `lib/messages/closure-record.ts`: this fixture has to be able to disagree with ICM's
+             * copy, which is the only way it can catch the copy drifting from the host.
+             */
+            const closureRecord = (id = "u_closure"): any => ({
+                info: { id, sessionID: SES, role: "user", time: { created: 300 }, ...PROMPT_FIELDS },
+                parts: [
+                    {
+                        id: `prt_${id}`,
+                        sessionID: SES,
+                        messageID: id,
+                        type: "text",
+                        synthetic: true,
+                        text: "[Branch closure] This Session's prior Task execution: The tracked execution completed before cancellation took effect.",
+                        metadata: {
+                            "acf.branch_closure": {
+                                version: 1,
+                                freeze_owner_operation_id: "op_freeze_1",
+                                generation: 1,
+                                fact_key: "fk_1",
+                                identity_source: "session_identity",
+                                record_kind: "self",
+                                subject_session_id: SES,
+                                terminal_outcome: "completed",
+                            },
+                        },
+                    },
+                ],
+            })
+
+            it("is visible and carries all four fields — and is still NOT the current turn", () => {
+                const rec = closureRecord()
+                assert.equal(
+                    isVisibleHostUserMessage(rec),
+                    true,
+                    "the model PAYS for it, so it must stay visible",
+                )
+                assert.equal(rec.info.agent, "build", "fixture guard: the field test WOULD pass")
+                assert.ok(
+                    rec.info.model?.providerID && rec.info.model?.modelID,
+                    "fixture guard: the model record is complete",
+                )
+                assert.equal(isIcmTurnBoundaryMessage(rec), false, "but it is not an operational turn")
+
+                // POSITIVE CONTROL: drop ONLY the closure metadata, and the same message — still
+                // all-synthetic, still visible, same fields — becomes a turn boundary again. The
+                // refusal above is therefore the closure gate, not the field test and not
+                // visibility.
+                const continuation = closureRecord("u_cont2")
+                delete continuation.parts[0].metadata
+                assert.equal(isIcmTurnBoundaryMessage(continuation), true)
+            })
+
+            it("getLastUserMessage skips it and selects the real prior turn", () => {
+                // Asserted AT THE CONSUMER, not only at the predicate. Every consequence of the
+                // defect — accumulation attribution, Tier-3 sunset timing, session/agent/model and
+                // tokenizer backfill — arrives through this selector, and a predicate-only
+                // assertion would not have shown the rendering of it.
+                const live = [
+                    userMsg("u_real", [authoredPart()], 100),
+                    asstMsg("a1", [{ type: "text", text: "working" }], 200),
+                    closureRecord("u_closure"),
+                ]
+                assert.equal(getLastUserMessage(live)?.info.id, "u_real")
+            })
+
+            it("a MALFORMED lookalike IS still a turn boundary — the dormancy direction", () => {
+                // The asymmetry the strict gate exists for. The host calls a partial or malformed
+                // lookalike "ordinary synthetic transcript data", and ordinary host-synthetic
+                // content is exactly what DR-1 widened this predicate to admit. Over-excluding
+                // here is the dormancy bug (§0.3) returning by a new route, so this test fails if
+                // ICM's replication is ever loosened to a key-only check.
+                const malformed = closureRecord("u_bad")
+                malformed.parts[0].metadata["acf.branch_closure"].version = 2
+                assert.equal(isIcmTurnBoundaryMessage(malformed), true)
+            })
+
+            it("isUserAuthoredMessage already refused it, so the guard selector needed no change", () => {
+                // CONFIRMED here rather than assumed. A complete pair's only part is synthetic and
+                // this predicate requires a part that is neither ignored NOR synthetic, so
+                // `getInstructionBeingExecuted` was never exposed to the defect — which is why
+                // this lane changes nothing on the CP-037 current-turn guards.
+                const rec = closureRecord()
+                assert.equal(isUserAuthoredMessage(rec), false)
+                const live = [userMsg("u_real", [authoredPart()], 100), rec]
+                assert.equal(
+                    getInstructionBeingExecuted(live)?.info.id,
+                    "u_real",
+                    "the authored instruction, not the closure record",
+                )
+            })
+        })
     })
 })
 
