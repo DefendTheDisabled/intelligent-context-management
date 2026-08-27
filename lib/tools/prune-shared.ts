@@ -32,8 +32,11 @@ import {
     activeOutputFor,
     buildAsyncRegionContext,
     buildManagementActiveView,
+    exposedRegionForMessage,
     materializeRegionRef,
 } from "../messages/target-classification"
+import type { AsyncRegionContext } from "../messages/target-classification"
+import { parseMessageRef } from "../ref-grammar"
 import {
     authorityReject,
     identityReject,
@@ -42,6 +45,7 @@ import {
     regionAuthorityReject,
     regionAbsenceReject,
     regionMatrixReject,
+    scaleMismatchReject,
     userMessageReject,
 } from "./manage-rejects"
 import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../messages/utils"
@@ -180,8 +184,30 @@ export async function executePruneOperation(
             .filter((callId): callId is string => typeof callId === "string"),
     )
 
+    // Built at most ONCE per call and only on demand — by a region ref, or by a bare message ref
+    // that needs a sharpened rejection. An ordinary tool-output prune pays nothing for it.
+    let regionContext: AsyncRegionContext | null = null
+    const regionContextFor = (): AsyncRegionContext =>
+        (regionContext ??= buildAsyncRegionContext(state, messages))
+
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of toolRefs) {
+        // §3.2's SCALE-MISMATCH cause. A bare `msgNNNN` is not a missing tool output, and the
+        // generic identity cause below would send the agent to check <manageable-outputs> for a
+        // form that can never appear there — the misdirection shape the wave-end audit repaired.
+        // What it did wrong is structural and one keystroke from correct, so the cause says so.
+        if (parseMessageRef(ref) !== null) {
+            const rawId = state.messageRefs.byRef.get(ref)
+            skipped.push({
+                ref,
+                message: scaleMismatchReject(
+                    ref,
+                    exposedRegionForMessage(regionContextFor(), rawId) ?? undefined,
+                ),
+            })
+            continue
+        }
+
         const callId = manageableIdMap.get(ref)
 
         if (!callId) {
@@ -276,7 +302,10 @@ export async function executePruneOperation(
     // CP-040 §3.5.2 — the region half of the same call, resolved against its own domain. Runs
     // AFTER the tool-output loop so that `skipped` accumulates in one collection and the
     // all-failed check below sees the whole call rather than either half of it.
-    const regions = resolveRegionPruneTargets(state, messages, regionRefs, skipped, logger)
+    const regions =
+        regionRefs.length === 0
+            ? []
+            : resolveRegionPruneTargets(state, regionContextFor(), regionRefs, skipped, logger)
 
     if (validCallIds.length === 0 && regions.length === 0) {
         // Header borrowed from extract-distill's existing all-failed line with the tool name
@@ -453,18 +482,16 @@ export async function executePruneOperation(
  */
 function resolveRegionPruneTargets(
     state: SessionState,
-    messages: WithParts[],
+    // AM-7: ONE context for the whole call, never a per-target rescan — and now shared with the
+    // scale-mismatch branch above, so a mixed call builds it once. It is assembled from the
+    // array the caller obtained from `client.session.messages`, a storage read, which is what
+    // makes the addressability gate inside it real rather than vacuous (see
+    // `membershipFromPersistedMessages`).
+    context: AsyncRegionContext,
     regionRefs: string[],
     skipped: Array<{ ref: string; message: string }>,
     logger: { debug: (msg: string, meta?: unknown) => void; error: (msg: string, meta?: unknown) => void },
 ): StagedRegionTarget[] {
-    if (regionRefs.length === 0) return []
-
-    // AM-7: one context for the whole call, never a per-target rescan. Built from `messages`,
-    // which the caller obtained from `client.session.messages` — a storage read, which is what
-    // makes the addressability gate inside it real rather than vacuous (see
-    // `membershipFromPersistedMessages`).
-    const context = buildAsyncRegionContext(state, messages)
     const targets: StagedRegionTarget[] = []
 
     for (const ref of regionRefs) {
@@ -485,7 +512,12 @@ function resolveRegionPruneTargets(
         if (resolution.kind === "absent") {
             skipped.push({
                 ref,
-                message: regionAbsenceReject(ref, resolution.reason, resolution.detail),
+                message: regionAbsenceReject(
+                    ref,
+                    resolution.reason,
+                    resolution.detail,
+                    resolution.exposedRegion,
+                ),
             })
             continue
         }

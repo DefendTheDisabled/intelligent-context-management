@@ -17,6 +17,7 @@ import type {
 } from "./async-task-return"
 import {
     classifyAsyncCallbacks,
+    isClassifiedAsyncCallback,
     materializeActiveAsyncRegion,
     resolveAsyncRegion,
 } from "./async-task-return"
@@ -261,6 +262,21 @@ export function buildAsyncRegionContext(
 }
 
 const EMPTY_REGION_KEYS: ReadonlySet<AsyncRegionKey> = new Set<AsyncRegionKey>()
+
+/**
+ * The region tag the message at `rawMessageId` exposes, or `null` if it is not a classified
+ * callback. Used only to sharpen a rejection (§3.2): a bare `msgNNNN` at a body tool gets the
+ * region ref that WOULD have worked when the message is a callback, and the general
+ * compound-ref teaching when it is anything else.
+ */
+export function exposedRegionForMessage(
+    context: AsyncRegionContext,
+    rawMessageId: string | undefined,
+): AsyncCallbackRegionTag | null {
+    if (rawMessageId === undefined) return null
+    const outcome = context.classifications.get(rawMessageId)
+    return isClassifiedAsyncCallback(outcome) ? outcome.value.regionTag : null
+}
 
 /**
  * Resolve one region compound ref against a prepared context and materialize its active form.

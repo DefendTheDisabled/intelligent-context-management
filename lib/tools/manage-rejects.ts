@@ -105,6 +105,7 @@ export function regionAbsenceReject(
     ref: string,
     reason: AsyncRegionAbsenceReason,
     detail?: string,
+    exposedRegion?: string,
 ): string {
     // The DECLINE first: §10.3 requires it be distinguishable from an ordinary negative, and it
     // rides `detail` rather than its own reason arm so the union stays the size §3.5.1 sets.
@@ -116,10 +117,21 @@ export function regionAbsenceReject(
     }
 
     switch (reason) {
-        case "missing-target":
-            return detail === "region-not-exposed"
-                ? `${ref}: this task return exposes no ${ref.slice(ref.indexOf("-") + 1)} region — check the region named in its promote result.`
-                : `${ref}: no message with that ref — check it against the \`<icm-id>\` tags.`
+        case "missing-target": {
+            if (detail !== "region-not-exposed") {
+                return `${ref}: no message with that ref — check it against the \`<icm-id>\` tags.`
+            }
+            // §3.2's second cause: the scale was right and the TAG was wrong. It names the ref
+            // that would have worked, because the resolver was holding it — a rejection that
+            // withholds an address it already has teaches less than it could, at exactly the
+            // moment the agent needs it. The prior wording deferred to "check its promote
+            // result", which is a lookup this sentence can simply answer.
+            const messageRef = ref.slice(0, ref.indexOf("-"))
+            const named = ref.slice(ref.indexOf("-") + 1)
+            return exposedRegion
+                ? `${ref}: this callback exposes no region named "${named}" — its one region is ${messageRef}-${exposedRegion}.`
+                : `${ref}: this callback exposes no region named "${named}".`
+        }
         case "missing-parent":
             return `${ref}: that message is no longer in this session's history.`
         case "missing-part":
@@ -142,6 +154,30 @@ export function regionAbsenceReject(
             return check(reason)
     }
 }
+
+/**
+ * §3.2's FIRST cause: the agent addressed the right message at the wrong SCALE.
+ *
+ * A bare `msgNNNN` at a body tool is not a missing tool output, and saying so sends the agent to
+ * check `<manageable-outputs>` for a ref that could never appear there in that form — the same
+ * misdirection shape the wave-end audit repaired at the promotion surface. What it did wrong is
+ * structural and correctable in one step, so the cause names the step.
+ *
+ * The two branches teach different corrections, which is why this is not one sentence:
+ *
+ *  - a CLASSIFIED CALLBACK gets §3.2's exact teaching, naming the region ref that reaches its
+ *    returned content — the agent is one keystroke from success and the cause supplies it;
+ *  - any other message gets the general form, because the compound ref it needs is built from a
+ *    CallID it must read off the list, and inventing a specific address here would be guessing.
+ *
+ * This is the counterpart of `regionAuthorityReject`'s asymmetry, from the other direction:
+ * promotion takes the message ref, body tools take the compound ref, and each rejection names
+ * the form ITS surface accepts rather than the one the agent happened to type.
+ */
+export const scaleMismatchReject = (ref: string, exposedRegion?: string): string =>
+    exposedRegion
+        ? `${ref}: names a message. Body tools take a region ref — ${ref}-${exposedRegion} reaches this callback's returned content.`
+        : `${ref}: names a message. Body tools take a compound ref naming an output inside it — see <manageable-outputs>. Compress is what takes a message ref.`
 
 /**
  * Promotion is MESSAGE-scale while management is region-scale (§6.1 S40-2), so this names the

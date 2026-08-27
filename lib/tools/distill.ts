@@ -23,12 +23,19 @@ import {
     activeOutputFor,
     buildAsyncRegionContext,
     buildManagementActiveView,
+    exposedRegionForMessage,
     materializeRegionRef,
 } from "../messages/target-classification"
 import type { AsyncRegionContext } from "../messages/target-classification"
 import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../messages/utils"
+import { parseMessageRef } from "../ref-grammar"
 import { getManageableRegionBody } from "../messages/async-task-return"
-import { regionAbsenceReject, regionAuthorityReject, regionMatrixReject } from "./manage-rejects"
+import {
+    regionAbsenceReject,
+    regionAuthorityReject,
+    regionMatrixReject,
+    scaleMismatchReject,
+} from "./manage-rejects"
 import type { StagedRegionTarget } from "../state/types"
 import { getManageableBody } from "../messages/active-representation"
 import {
@@ -226,7 +233,15 @@ function resolveRegionDistillTarget(
 
     const { resolution, active } = resolved
     if (resolution.kind === "absent") {
-        return { ok: false, message: regionAbsenceReject(ref, resolution.reason, resolution.detail) }
+        return {
+            ok: false,
+            message: regionAbsenceReject(
+                ref,
+                resolution.reason,
+                resolution.detail,
+                resolution.exposedRegion,
+            ),
+        }
     }
 
     const { target } = resolution
@@ -459,6 +474,22 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         description: outcome.success.description,
                         beforeTokens: outcome.success.target.beforeTokens,
                         afterTokens: outcome.success.target.afterTokens,
+                    })
+                    continue
+                }
+
+                // §3.2's SCALE-MISMATCH cause, the sibling of the region dispatch above. A bare
+                // `msgNNNN` is not a missing tool output; the generic identity cause below would
+                // send the agent to <manageable-outputs> for a form that can never appear there.
+                if (parseMessageRef(ref) !== null) {
+                    if (!regionContext) regionContext = buildAsyncRegionContext(state, messages)
+                    const rawId = state.messageRefs.byRef.get(ref)
+                    failures.push({
+                        ref,
+                        message: scaleMismatchReject(
+                            ref,
+                            exposedRegionForMessage(regionContext, rawId) ?? undefined,
+                        ),
                     })
                     continue
                 }

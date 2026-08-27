@@ -473,6 +473,76 @@ describe("CP-040 B2b — extract-distill matches the region interior, never the 
 })
 
 /* ------------------------------------------------------------------------------------------ *
+ * 4b. §3.2's rejection pair — the two causes must teach OPPOSITE corrections
+ * ------------------------------------------------------------------------------------------ */
+
+describe("CP-040 §3.2 — body-tool rejections teach two different things", () => {
+    it("a bare message ref naming a callback is told the region ref that reaches it", async () => {
+        // Cause 1: right message, WRONG SCALE. Before this, `prune msg0002` fell through to the
+        // tool-output path and returned "no matching tool output — check the compound ref
+        // against <manageable-outputs>", which is wrong advice twice over: the agent's ref was
+        // not a mistyped compound ref, and no bare message ref can ever appear in that list.
+        const s = scenario()
+        const message = await prune(s.state, s.messages, ["msg0002"])
+
+        assert.match(message, /msg0002: names a message/, message)
+        assert.match(message, /msg0002-task_result reaches this callback's returned content/, message)
+        assert.ok(
+            !message.includes("no matching tool output"),
+            `a message ref is not a missing tool output: ${message}`,
+        )
+    })
+
+    it("a bare message ref naming an ordinary message gets the general form, not an invented address", async () => {
+        // DISCRIMINATING CONTROL. The branch above names a specific region because the resolver
+        // knows one; here there is none to name, and guessing an address would be worse than the
+        // general teaching. Both halves must exist or the first is just a hardcoded string.
+        const s = scenario({ withToolOutput: true })
+        const message = await prune(s.state, s.messages, ["msg0003"])
+
+        assert.match(message, /msg0003: names a message/, message)
+        assert.match(message, /compound ref naming an output inside it/, message)
+        assert.doesNotMatch(message, /task_result/, "must not invent a region this message lacks")
+    })
+
+    it("a WRONG-TAG ref is told the scale was right and names the region that would have worked", async () => {
+        // Cause 2, the opposite correction: the scale was right and the TAG was wrong. It must
+        // read differently from cause 1 — an agent that confuses "wrong scale" with "wrong tag"
+        // makes the opposite fix and fails again.
+        const s = scenario()
+        const message = await prune(s.state, s.messages, ["msg0002-task_error"])
+
+        assert.match(message, /exposes no region named "task_error"/, message)
+        assert.match(message, /its one region is msg0002-task_result/, message)
+        assert.ok(
+            !message.includes("names a message"),
+            `must not be confusable with the scale-mismatch cause: ${message}`,
+        )
+    })
+
+    it("the two causes are textually distinct", async () => {
+        // The load-bearing assertion, in the shape `manage-reject-templates.test.ts` established:
+        // before that file's change `distill.ts` already HAD a string at every site — the defect
+        // was that they were the SAME string. Presence proves nothing; distinctness does.
+        const s = scenario()
+        const scaleMismatch = await prune(s.state, s.messages, ["msg0002"])
+        const wrongTag = await prune(scenario().state, s.messages, ["msg0002-task_error"])
+
+        assert.notEqual(scaleMismatch, wrongTag)
+    })
+
+    it("extract-distill gives the same pair, so one tool cannot drift from the other", async () => {
+        const s = scenario()
+        const message = await distill(s.state, s.messages, [
+            { id: "msg0002", distillation: "core" },
+        ])
+
+        assert.match(message, /msg0002: names a message/, message)
+        assert.match(message, /msg0002-task_result reaches this callback's returned content/, message)
+    })
+})
+
+/* ------------------------------------------------------------------------------------------ *
  * 5. Supersession across the two body tools
  * ------------------------------------------------------------------------------------------ */
 

@@ -961,6 +961,17 @@ export type AsyncRegionResolution =
            * classifier outcome.
            */
           detail?: string
+          /**
+           * The tag this envelope ACTUALLY exposes, when the ref named a different one.
+           *
+           * A separate field rather than more `detail`, because it is a different KIND of thing:
+           * `detail` explains why the answer is no, this supplies the address that would have
+           * been yes. §3.2's rejection pair requires the wrong-tag cause to read *"The one region
+           * it exposes is msg0042-task_result"* — naming the correct ref, not merely denying the
+           * wrong one — and a rejection that withholds an address it is holding teaches less
+           * than it could at exactly the moment the agent needs it.
+           */
+          exposedRegion?: AsyncCallbackRegionTag
       }
 
 export type AsyncRegionResolutionInput = {
@@ -983,7 +994,14 @@ const absent = (
     request: AsyncRegionRequest,
     reason: AsyncRegionAbsenceReason,
     detail?: string,
-): AsyncRegionResolution => (detail === undefined ? { kind: "absent", request, reason } : { kind: "absent", request, reason, detail })
+    exposedRegion?: AsyncCallbackRegionTag,
+): AsyncRegionResolution => {
+    const base = { kind: "absent" as const, request, reason }
+    if (detail === undefined && exposedRegion === undefined) return base
+    if (exposedRegion === undefined) return { ...base, detail }
+    if (detail === undefined) return { ...base, exposedRegion }
+    return { ...base, detail, exposedRegion }
+}
 
 /**
  * SHAPE DISPATCH NEVER ESTABLISHES MEMBERSHIP, and this function is where that separation is
@@ -1032,7 +1050,12 @@ export const resolveAsyncRegion = (input: AsyncRegionResolutionInput): AsyncRegi
     // REGION MEMBERSHIP, proved separately from dispatch. The exposed set is what classification
     // reports, never what the ref claims and never a scan of the body for the tag — a scan is the
     // exact vector the correlated single-match construction closes.
-    if (classification.regionTag !== request.region) return absent(request, "missing-target", "region-not-exposed")
+    // The tag this envelope exposes rides along, so the rejection can name the ref that WOULD
+    // have worked (§3.2). Carried here rather than re-derived by the caller because the
+    // classification is in hand at exactly this point and nowhere later.
+    if (classification.regionTag !== request.region) {
+        return absent(request, "missing-target", "region-not-exposed", classification.regionTag)
+    }
 
     const parts = Array.isArray(rawParent.parts) ? rawParent.parts : []
     const rawPart = parts[0] as DeepReadonly<TextPart> | undefined
