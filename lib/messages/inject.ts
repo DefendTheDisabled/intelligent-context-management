@@ -350,7 +350,11 @@ function isManageableEligible(
     // Protected file paths
     const filePaths = getFilePathsFromParameters(entry.tool, entry.parameters)
     if (isProtected(filePaths, config.protectedFilePatterns)) return false
-    // Not in current toolIdList (step protection already applied)
+    // PRESENCE, not recency: is this callID still a live tool part in the current array?
+    // `buildToolIdList` (`messages/utils.ts`) applies NO step filter — step protection is applied
+    // upstream in `syncToolCache`, where `isStepProtected` skips the part before it ever enters
+    // `toolParameters`, the collection this predicate iterates. The prior comment credited the
+    // filtering to this line, which would send anyone hunting a recency bug to the wrong gate.
     if (!state.toolIdList.includes(callID)) return false
     // M5 fix: skip user-message tool outputs at list construction, not just execution
     if (config.protectedUserMessages) {
