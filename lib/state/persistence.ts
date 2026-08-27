@@ -241,28 +241,61 @@ export const RESET_SEMANTICS_VERSION = 5
 // reason that constant's own docblock records: this module imports that one for the loader's
 // fail-closed, so the reverse import would close a cycle.
 
-const STORAGE_BASE = join(
-    process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
-    "opencode",
-    "storage",
-    "plugin",
-)
-const STORAGE_DIR = join(STORAGE_BASE, "icm")
+/**
+ * RESOLVED PER CALL, NOT AT MODULE EVAL — and the difference is a correctness property of the
+ * test suite rather than a style preference.
+ *
+ * These three were `const`s computed when this module first evaluated. Production never notices:
+ * `XDG_DATA_HOME` is fixed by the launcher before the process starts and never changes. A TEST
+ * notices sharply. ES imports hoist, so a test file that statically imports anything reaching
+ * this module has already frozen the base by the time its `before()` hook can set
+ * `process.env.XDG_DATA_HOME` — and every write then lands in the operator's REAL deployed
+ * corpus at `<XDG_DATA_HOME>/opencode/storage/plugin/icm`.
+ *
+ * That is not hypothetical. `context-accounting-bootstrap.test.ts` wrote `ses_bootstrap.json`
+ * into the live 3,244-file corpus on every suite run, and the v6 bump made the consequence worse
+ * in kind: the file it leaves is stamped at a version the DEPLOYED v3 build hard-refuses. The
+ * four test files that dodged it did so only because their paths happen not to reach a write, so
+ * they were one added assertion away from the same behaviour.
+ *
+ * FOUR EXISTING TEST FILES ALREADY CARRY A COMMENT ABOUT THE HOISTING HAZARD and pay for it with
+ * dynamic `await import()` in `before()`. That workaround is what this removes: with the base
+ * resolved at call time, setting the env var in `before()` is sufficient however the module was
+ * imported. Fixing the coupling is strictly better than five more files repeating the workaround
+ * — it also covers the test nobody has written yet.
+ *
+ * Cost is one `join()` per persistence call, on a path that touches the filesystem anyway.
+ *
+ * ⚠ A TEST THAT SETS THIS ENV MUST NOT RESTORE IT, and the reason is structural rather than
+ * stylistic — "restore what you changed" is the reflex, and here it re-opens the corpus.
+ * `saveSessionState` awaits `ensureStorageDir()` and only THEN resolves `getSessionFilePath()`
+ * (see both call sites below), and saves are fire-and-forget through the DD-6 write queue. So a
+ * test that restores the env in an `after()` hook hands the live path back precisely during that
+ * await: the temp tree gets created, the yield lets the hook run, and the write lands in the
+ * operator's real corpus anyway. Measured, not theorised — the first form of this fix restored
+ * the env and `ses_bootstrap.json` still appeared live, with the temp dir created and empty.
+ * Each test file runs in its own child process under `node --test`, so there is nothing for a
+ * restore to protect.
+ */
+const storageBase = (): string =>
+    join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "storage", "plugin")
+const storageDir = (): string => join(storageBase(), "icm")
 // Migration fallback: legacy DCP storage directory for existing sessions
-const LEGACY_STORAGE_DIR = join(STORAGE_BASE, "dcp")
+const legacyStorageDir = (): string => join(storageBase(), "dcp")
 
 async function ensureStorageDir(): Promise<void> {
-    if (!existsSync(STORAGE_DIR)) {
-        await fs.mkdir(STORAGE_DIR, { recursive: true })
+    const dir = storageDir()
+    if (!existsSync(dir)) {
+        await fs.mkdir(dir, { recursive: true })
     }
 }
 
 export function getSessionFilePath(sessionId: string): string {
-    return join(STORAGE_DIR, `${sessionId}.json`)
+    return join(storageDir(), `${sessionId}.json`)
 }
 
 function getLegacySessionFilePath(sessionId: string): string {
-    return join(LEGACY_STORAGE_DIR, `${sessionId}.json`)
+    return join(legacyStorageDir(), `${sessionId}.json`)
 }
 
 // Per-session write queue (DD-6): chains each session's saves so an older
@@ -501,7 +534,7 @@ export async function savePersistedSessionState(
 export async function deleteSessionState(sessionId: string, logger: Logger): Promise<boolean> {
     const primaryPath = getSessionFilePath(sessionId)
     const legacyPath = getLegacySessionFilePath(sessionId)
-    if (dirname(primaryPath) !== STORAGE_DIR || dirname(legacyPath) !== LEGACY_STORAGE_DIR) {
+    if (dirname(primaryPath) !== storageDir() || dirname(legacyPath) !== legacyStorageDir()) {
         logger.warn("Refusing to delete ICM state for a non-path-safe session ID", { sessionId })
         return false
     }
@@ -816,7 +849,7 @@ export async function loadAllSessionStats(logger: Logger): Promise<AggregatedSta
     }
 
     // Scan both ICM and legacy DCP storage directories
-    const dirsToScan = [STORAGE_DIR, LEGACY_STORAGE_DIR]
+    const dirsToScan = [storageDir(), legacyStorageDir()]
     const seenFiles = new Set<string>()
 
     try {

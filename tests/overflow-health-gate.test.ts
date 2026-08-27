@@ -1,11 +1,27 @@
-import { describe, it } from "node:test"
+import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
+import { rm } from "node:fs/promises"
+import { tmpdir } from "os"
+import { join } from "node:path"
 import { createSessionState } from "../lib/state/state.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { flushPendingPersistence, markPersistPending } from "../lib/state/persistence.js"
 import type { SessionState } from "../lib/state/types.js"
+
+// STORAGE ISOLATION — this suite calls `flushPendingPersistence` directly. Its current cases
+// dodge a write only because they null the sessionId, which is one added assertion away from
+// landing in the operator's live deployed corpus. Rationale and the per-call resolution that
+// makes a top-level assignment sufficient: `persistence.ts`, `storageBase()`.
+const TEST_XDG = join(tmpdir(), `icm-ovfhealth-${process.pid}-${Date.now()}`)
+// DELIBERATELY NOT RESTORED in the hook — see `storageBase()`. A restore hands the live path
+// back during `saveSessionState`'s await, and the fire-and-forget write lands in the real corpus
+// anyway.
+process.env.XDG_DATA_HOME = TEST_XDG
+after(async () => {
+    await rm(TEST_XDG, { recursive: true, force: true })
+})
 
 /**
  * CP-038 §9 rule 7 — "overflow persistence failure → do not autoapply; withhold."

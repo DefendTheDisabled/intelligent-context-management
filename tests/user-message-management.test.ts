@@ -75,6 +75,24 @@ import { createExecuteTool } from "../lib/tools/execute.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
+import { rm } from "node:fs/promises"
+import { tmpdir } from "os"
+import { join } from "node:path"
+
+// STORAGE ISOLATION — DEFENCE IN DEPTH here, not a repair. This file was already isolated by a
+// stronger mechanism: `__setPhysicalWriteForTests` stubs the writer itself (below), so nothing
+// reaches the filesystem at all. The env is set anyway so that a path which bypasses the injected
+// writer — a direct `deleteSessionState`, a directory creation, a read — cannot reach the
+// operator's live deployed corpus either. Rationale and the per-call resolution that makes a
+// top-level assignment sufficient: `persistence.ts`, `storageBase()`.
+const TEST_XDG = join(tmpdir(), `icm-usermsg-${process.pid}-${Date.now()}`)
+// DELIBERATELY NOT RESTORED in the hook — see `storageBase()`. A restore hands the live path
+// back during `saveSessionState`'s await, and the fire-and-forget write lands in the real corpus
+// anyway.
+process.env.XDG_DATA_HOME = TEST_XDG
+after(async () => {
+    await rm(TEST_XDG, { recursive: true, force: true })
+})
 
 const SES = "ses_cp037"
 

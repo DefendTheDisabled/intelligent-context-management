@@ -1,5 +1,8 @@
-import { describe, it } from "node:test"
+import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
+import { rm } from "node:fs/promises"
+import { tmpdir } from "os"
+import { join } from "node:path"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { replayCompressionJournal } from "../lib/state/compress-journal.js"
@@ -22,6 +25,18 @@ import {
     flushPendingPersistence,
 } from "../lib/state/persistence.js"
 import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
+
+// STORAGE ISOLATION — this suite imports `persistence.js` and drives queue application, so a
+// write must never reach the operator's live deployed corpus. Rationale and the per-call
+// resolution that makes a top-level assignment sufficient: `persistence.ts`, `storageBase()`.
+const TEST_XDG = join(tmpdir(), `icm-stagedq-${process.pid}-${Date.now()}`)
+// DELIBERATELY NOT RESTORED in the hook — see `storageBase()`. A restore hands the live path
+// back during `saveSessionState`'s await, and the fire-and-forget write lands in the real corpus
+// anyway.
+process.env.XDG_DATA_HOME = TEST_XDG
+after(async () => {
+    await rm(TEST_XDG, { recursive: true, force: true })
+})
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const noConfig = {} as any

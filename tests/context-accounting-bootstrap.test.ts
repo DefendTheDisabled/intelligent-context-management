@@ -1,6 +1,8 @@
-import { describe, it } from "node:test"
+import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { rm } from "node:fs/promises"
+import { tmpdir } from "os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
@@ -10,6 +12,19 @@ import {
     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 } from "../lib/hooks.js"
 import { createSessionState } from "../lib/state/state.js"
+
+// STORAGE ISOLATION — this suite reaches ICM persistence, and before this block it wrote
+// `ses_bootstrap.json` into the operator's live deployed corpus on every run. Rationale and the
+// per-call resolution that makes a top-level assignment sufficient: `persistence.ts`,
+// `storageBase()`. Set here rather than in a hook so it precedes every `describe` body.
+const TEST_XDG = join(tmpdir(), `icm-ctxboot-${process.pid}-${Date.now()}`)
+// DELIBERATELY NOT RESTORED in the hook — see `storageBase()`. A restore hands the live path
+// back during `saveSessionState`'s await and the fire-and-forget write lands in the real corpus
+// anyway; that is measured, and it is how the first form of this fix failed.
+process.env.XDG_DATA_HOME = TEST_XDG
+after(async () => {
+    await rm(TEST_XDG, { recursive: true, force: true })
+})
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
