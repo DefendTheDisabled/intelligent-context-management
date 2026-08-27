@@ -1,5 +1,5 @@
 Use this tool to extract and distill tool outputs — retaining high-priority content verbatim
-while distilling the remainder into concentrated knowledge. The originals are replaced
+while distilling the remainder into concentrated knowledge. The targeted content is replaced
 in-place with your managed output, tagged `[extract-distill output]`.
 
 ## When Extract-Distill Fits

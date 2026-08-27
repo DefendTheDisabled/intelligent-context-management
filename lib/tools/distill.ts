@@ -329,7 +329,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         id: tool.schema
                             .string()
                             .describe(
-                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK")',
+                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or of a region of a promoted asynchronous Task callback (e.g., "msg0042-task_result")',
                             ),
                         extractions: tool.schema
                             .array(

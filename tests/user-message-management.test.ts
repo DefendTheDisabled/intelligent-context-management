@@ -2628,20 +2628,26 @@ describe("CP-037 C-6.1 — the protected-user-messages conditional", () => {
         }
     })
 
-    it("the shipped system.md edit carries CP-033's clause but not CP-040's unlanded one", () => {
+    it("the shipped system.md edit carries all three owners' clauses", () => {
         // Shared span, three owners (Option C): CP-037's generalized clause 1, CP-033's `b3`
         // clause, CP-040's async clause. Each lands with its own CP, and a shipped edit must
         // never introduce a clause whose capability has not landed.
         //
-        // CP-033 UPDATED this assertion rather than deleting it, and the direction is the whole
-        // point: the `b3` clause flipped absent -> PRESENT because the capability it describes
-        // landed with it (`icm-cmd promote bN`, and compress `replace`). CP-040's clause stays
-        // asserted-ABSENT, so this test still does the job it was built for — it will fail
-        // loudly and usefully when CP-040 lands, which is the signal to compose its clause in,
-        // not breakage to route around.
+        // This assertion has now flipped TWICE, and the direction is the whole point both times.
+        // CP-033 UPDATED rather than deleted it when the `b3` clause went absent -> PRESENT,
+        // because the capability it describes landed with it (`icm-cmd promote bN`, and compress
+        // `replace`). CP-040 lane B8 flips the async clause the same way: S40-2 composed clause 3
+        // onto the shipped span only once region addressing, message-ref promotion and the body
+        // tools were live.
+        //
+        // The predecessor predicted this exactly — "it will fail loudly and usefully when CP-040
+        // lands, which is the signal to compose its clause in, not breakage to route around."
+        // It did, and it was. The test kept doing its job right up to the moment it was satisfied,
+        // which is why the flip is recorded here rather than the assertion quietly relaxed.
         const rendered = renderWith(true)
+        assert.equal(rendered.includes("promotes all protected content within that message"), true)
         assert.equal(rendered.includes("a block ref (`b3`) promotes that block"), true)
-        assert.equal(rendered.includes("async Task callback's message ref"), false)
+        assert.equal(rendered.includes("async Task callback's message ref"), true)
     })
 
     it("T-10: compress.md's sentence is CONDITION-SCOPED, not gated — it renders either way", () => {
