@@ -57,6 +57,10 @@ import {
 import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
 import { migratePersistedStateToV4 } from "./state/migration"
 import {
+    classifyAsyncCallbacks,
+    reconcileRestoredRegionEvidence,
+} from "./messages/async-task-return"
+import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
     COMMIT_DEGRADED_USER_WARNING,
@@ -1617,6 +1621,41 @@ export function createChatMessageTransformHandler(
                     sessionID,
                     duplicateBlockIds: summary.duplicateBlockIds,
                 })
+            }
+        }
+
+        // CP-040 §5.4 (lane B4) — re-derive every restored region witness against fresh raw.
+        //
+        // Placed here for the reasons the block above records, and they transfer exactly: the
+        // loader has no message array, `checkSession` has already retired a compacted session's
+        // state, and every consumer downstream reads the stores this pass corrects. A persisted
+        // witness is never trusted as a claim (§5.4), and this is the one place with the raw
+        // bytes needed to test it.
+        //
+        // NOT fail-closed, and the asymmetry with the v4 conversion is deliberate. That
+        // migration half-applied leaves a session §4.12 refuses to load, so it must throw. This
+        // pass only REMOVES state that no longer corroborates; its worst outcome is a region
+        // rendering raw, which is the conservative direction. Throwing here would take a whole
+        // session offline over one uncorroborated callback.
+        if (state.regionReconciliationPending) {
+            state.regionReconciliationPending = false
+            const reconciled = reconcileRestoredRegionEvidence(
+                state.manage.regionEvidence,
+                state.manage.regionRevisions,
+                classifyAsyncCallbacks(output.messages),
+            )
+            state.manage.regionEvidence = reconciled.evidence
+            state.manage.regionRevisions = reconciled.revisions
+            if (reconciled.dropped.length > 0 || reconciled.quarantined.length > 0) {
+                // Two counts, never one total: a drop is the ordinary consequence of compaction
+                // or deletion, while a quarantine means durable evidence disagreed with the raw
+                // bytes it names. Summing them would hide the second inside the first.
+                slog.warn("Reconciled restored async regions against fresh raw", {
+                    sessionID,
+                    droppedSourceAbsent: reconciled.dropped.length,
+                    quarantinedEvidenceMismatch: reconciled.quarantined.length,
+                })
+                markPersistPending(state, "region-resume-reconciliation")
             }
         }
 

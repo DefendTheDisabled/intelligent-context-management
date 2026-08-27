@@ -1144,6 +1144,90 @@ export const regionEvidenceMatches = (
     stored.witness.sourceTaskCallId === fresh.sourceTaskCallId &&
     stored.witness.canonicalTextSha256 === fresh.canonicalTextSha256
 
+/**
+ * CP-040 §5.4 (lane B4) — resume reconciliation: re-derive every restored target's witness from
+ * fresh raw, and refuse to replay anything that no longer corroborates.
+ *
+ * WHY THIS EXISTS AT ALL, stated precisely because the gap is invisible from either side.
+ * `materializeActiveAsyncRegion` selects a stored revision on `commitSurvives` ALONE — whether
+ * the authoring save-point still exists — which is a question about the AUTHORING act, not about
+ * the target. Nothing in that path asks whether the raw callback bytes a revision was authored
+ * against are still the bytes present now. Without this pass a restored journal entry replays
+ * over whatever text now occupies that message and part, which is how a managed body silently
+ * migrates onto a different callback.
+ *
+ * THE TWO NEGATIVE OUTCOMES ARE DIFFERENT FACTS AND ARE REPORTED SEPARATELY (§11's "calibrated
+ * corruption/legitimate-drop diagnostics"). Collapsing them would make the ordinary case and the
+ * alarming case indistinguishable in a log, and the ordinary case is common:
+ *
+ *   - `dropped` — the raw source is GONE or no longer classifies. Expected after native
+ *     compaction, deletion, or an episode that never finalized. §5.2 row 5: the target becomes
+ *     inactive; it is never rebound to whatever message now carries the old label.
+ *   - `quarantined` — the raw source is PRESENT and still classifies, but the freshly derived
+ *     witness disagrees with the stored evidence. That means the bytes, the correlated episode,
+ *     or the child session changed under a durable record. §5.4: quarantine the target rather
+ *     than preferring the stored value.
+ *
+ * BOTH DROP THE JOURNAL ENTRY TOO, and that is not tidiness — it is the whole safety property.
+ * Retiring the evidence while leaving the revisions would leave exactly the state this pass
+ * exists to prevent: a stored body that still replays with nothing left to check it against.
+ *
+ * THE CONSERVATIVE DIRECTION IS DELIBERATE. A retired region renders RAW, so the failure mode is
+ * showing the agent more than it last chose to keep — never presenting a stale managed body as
+ * though it were current. A persisted witness is never trusted as a claim (§5.4).
+ */
+export type RestoredRegionReconciliation = {
+    readonly evidence: AsyncRegionTargetEvidenceStore
+    readonly revisions: AsyncRegionJournal
+    readonly dropped: readonly AsyncRegionKey[]
+    readonly quarantined: readonly AsyncRegionKey[]
+}
+
+export const reconcileRestoredRegionEvidence = (
+    storedEvidence: AsyncRegionTargetEvidenceStore,
+    storedRevisions: AsyncRegionJournal,
+    classifications: AsyncCallbackClassificationMap,
+): RestoredRegionReconciliation => {
+    const evidence: AsyncRegionTargetEvidenceStore = {}
+    const revisions: AsyncRegionJournal = {}
+    const dropped: AsyncRegionKey[] = []
+    const quarantined: AsyncRegionKey[] = []
+
+    for (const rawKey of Object.keys(storedEvidence ?? {})) {
+        const key = rawKey as AsyncRegionKey
+        const record = storedEvidence[key]
+        if (!record?.target) {
+            dropped.push(key)
+            continue
+        }
+
+        const outcome = classifications.get(record.target.parentMessageId)
+        // Not classified NOW covers every legitimate disappearance in one predicate: the message
+        // is gone, its part is gone, it never was a callback, or its episode is unfinalized.
+        if (!isClassifiedAsyncCallback(outcome)) {
+            dropped.push(key)
+            continue
+        }
+
+        // Present but different. Each of these is a genuine disagreement about WHICH occurrence
+        // this durable record addresses, so none may fall through to the stored value.
+        if (
+            outcome.witness.partId !== record.target.partId ||
+            outcome.value.regionTag !== record.target.region ||
+            !regionEvidenceMatches(record, outcome.witness)
+        ) {
+            quarantined.push(key)
+            continue
+        }
+
+        evidence[key] = record
+        const carried = storedRevisions?.[key]
+        if (Array.isArray(carried) && carried.length > 0) revisions[key] = carried
+    }
+
+    return { evidence, revisions, dropped, quarantined }
+}
+
 /* ============================================================================================ *
  * MATERIALIZER — the complete canonical callback part (CP-040 §3.5.1)
  * ============================================================================================ */

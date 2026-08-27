@@ -32,6 +32,7 @@ let PersistedStateError: any
 let remapForkedState: any
 let asyncRegionKey: any
 let classifyAsyncCallbacks: any
+let reconcileRestoredRegionEvidence: any
 let PERSISTED_VERSION: number
 let RESET_SEMANTICS_VERSION: number
 let REGION_STATE_VERSION: number
@@ -57,7 +58,9 @@ before(async () => {
     ;({ validatePersistedV4, PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } =
         await import("../lib/state/migration.js"))
     ;({ remapForkedState } = await import("../lib/fork.js"))
-    ;({ asyncRegionKey, classifyAsyncCallbacks } = await import("../lib/messages/async-task-return.js"))
+    ;({ asyncRegionKey, classifyAsyncCallbacks, reconcileRestoredRegionEvidence } = await import(
+        "../lib/messages/async-task-return.js"
+    ))
 })
 
 after(async () => {
@@ -646,5 +649,142 @@ describe("CP-040 §5.5 — forking the region graph", () => {
         const s = forkScenario()
         const forked = remapForkedState(s.source, s.input, s.targetMessages)
         validatePersistedV4(forked, PERSISTED_VERSION, "ses_forked", "f.json")
+    })
+})
+
+// =============================================================================================
+// RESUME RECONCILIATION — §5.4: a persisted witness is never trusted as a claim
+// =============================================================================================
+describe("CP-040 §5.4 — re-deriving restored witnesses against fresh raw", () => {
+    function restoredGraph() {
+        const messageId = nextId("msg_cb")
+        const partId = nextId("prt_cb")
+        const authorCallId = nextId("toolu_auth")
+        const messages = [taskStartMessage(nextId("toolu_")), callbackMessage(messageId, partId)]
+        const { key, record } = evidenceFromClassifier(messages, messageId, partId)
+        const evidence = { [key]: record }
+        const revisions = { [key]: [revision(authorCallId, nextId("msg_a"), nextId("prt_a"))] }
+        return { messages, key, record, evidence, revisions, messageId, partId }
+    }
+
+    it("CONTROL: a corroborating target survives, with its journal intact", () => {
+        const g = restoredGraph()
+        const out = reconcileRestoredRegionEvidence(
+            g.evidence,
+            g.revisions,
+            classifyAsyncCallbacks(g.messages),
+        )
+        assert.deepEqual(out.dropped, [])
+        assert.deepEqual(out.quarantined, [])
+        assert.ok(out.evidence[g.key], "the corroborated target must survive")
+        assert.equal(out.revisions[g.key].length, 1, "its journal must survive with it")
+    })
+
+    it("DROPS a target whose raw callback is gone — the legitimate case", () => {
+        const g = restoredGraph()
+        // Reconciled against a snapshot that no longer holds the callback: compaction, deletion,
+        // or an episode that never finalized. Expected, not alarming.
+        const out = reconcileRestoredRegionEvidence(g.evidence, g.revisions, classifyAsyncCallbacks([]))
+        assert.deepEqual(out.dropped, [g.key])
+        assert.deepEqual(out.quarantined, [], "an absent source is NOT corruption")
+        assert.deepEqual(out.evidence, {})
+    })
+
+    it("QUARANTINES a present target whose stored hash no longer matches the raw bytes", () => {
+        // THE DEFECT THIS EXISTS TO STOP: the callback still classifies, so `commitSurvives`
+        // alone would happily replay the stored body over bytes it was never authored against.
+        const g = restoredGraph()
+        const tampered = {
+            [g.key]: {
+                ...g.record,
+                witness: { ...g.record.witness, canonicalTextSha256: "f".repeat(64) },
+            },
+        }
+        const out = reconcileRestoredRegionEvidence(
+            tampered,
+            g.revisions,
+            classifyAsyncCallbacks(g.messages),
+        )
+        assert.deepEqual(out.quarantined, [g.key])
+        assert.deepEqual(out.dropped, [], "a present-but-disagreeing source is NOT a legitimate drop")
+    })
+
+    it("QUARANTINES a target whose stored episode correlation no longer matches", () => {
+        const g = restoredGraph()
+        const tampered = {
+            [g.key]: {
+                ...g.record,
+                witness: { ...g.record.witness, sourceTaskCallId: "toolu_someone_else" },
+            },
+        }
+        const out = reconcileRestoredRegionEvidence(
+            tampered,
+            g.revisions,
+            classifyAsyncCallbacks(g.messages),
+        )
+        assert.deepEqual(out.quarantined, [g.key])
+    })
+
+    it("THE JOURNAL DIES WITH ITS EVIDENCE — the whole safety property", () => {
+        // Retiring the evidence while leaving the revisions would leave exactly the state this
+        // pass exists to prevent: a stored body that still replays with nothing left to check it
+        // against. `materializeActiveAsyncRegion` reads the journal and never the evidence, so an
+        // orphaned revision is not inert — it is the live defect.
+        const g = restoredGraph()
+        for (const [label, stored] of [
+            ["dropped", classifyAsyncCallbacks([])],
+            [
+                "quarantined",
+                classifyAsyncCallbacks(g.messages),
+            ],
+        ] as const) {
+            const evidence =
+                label === "quarantined"
+                    ? {
+                          [g.key]: {
+                              ...g.record,
+                              witness: { ...g.record.witness, canonicalTextSha256: "a".repeat(64) },
+                          },
+                      }
+                    : g.evidence
+            const out = reconcileRestoredRegionEvidence(evidence, g.revisions, stored)
+            assert.equal(
+                out.revisions[g.key],
+                undefined,
+                `a ${label} target must leave no replayable revision behind`,
+            )
+        }
+    })
+
+    it("arms the resume pass only for a NON-EMPTY restored graph", async () => {
+        // The ordinary session must pay nothing: an empty graph has no witness to check, and
+        // arming there would run a classification pass to answer a question with no subject.
+        const emptyId = "ses_armempty"
+        const state = createSessionState()
+        await fs.writeFile(
+            join(ICM_DIR, `${emptyId}.json`),
+            JSON.stringify(snapshotPersistedSessionState(state)),
+            "utf-8",
+        )
+        const restoredEmpty = createSessionState()
+        restoredEmpty.sessionId = emptyId
+        await restoreFromPersistence(restoredEmpty, emptyId, noopLogger)
+        assert.equal(restoredEmpty.regionReconciliationPending, false)
+
+        // POSITIVE CONTROL: a non-empty graph DOES arm it, so the negative above is
+        // discrimination rather than a flag that never sets.
+        const g = restoredGraph()
+        const loaded = createSessionState()
+        loaded.manage.regionEvidence = g.evidence
+        const fullId = "ses_armfull"
+        await fs.writeFile(
+            join(ICM_DIR, `${fullId}.json`),
+            JSON.stringify(snapshotPersistedSessionState(loaded)),
+            "utf-8",
+        )
+        const restoredFull = createSessionState()
+        restoredFull.sessionId = fullId
+        await restoreFromPersistence(restoredFull, fullId, noopLogger)
+        assert.equal(restoredFull.regionReconciliationPending, true)
     })
 })

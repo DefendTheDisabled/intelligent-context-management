@@ -169,6 +169,7 @@ export function createSessionState(): SessionState {
         accumulationAnchorNeedsReset: false,
         postManagementBaselineNeedsValidation: false,
         legacyPersistedMigrationPending: false,
+        regionReconciliationPending: false,
         persistedStateUnreadable: null,
         persistedStateUnreadableShown: false,
         // CP-ICM-cache-injection-gating transients (NOT persisted)
@@ -424,6 +425,12 @@ export async function restoreFromPersistence(
               }
             : { regionRevisions: {}, regionEvidence: {} }),
     }
+    // CP-040 §5.4 — arm the witness re-derivation, but ONLY for a graph that has something to
+    // re-derive. Gated on non-emptiness rather than on the version so the ordinary session (and
+    // every session until B5's writer lands) pays nothing: an empty graph has no witness to
+    // check, and arming it there would run a classification pass over every message to answer a
+    // question with no subject.
+    state.regionReconciliationPending = Object.keys(state.manage.regionEvidence).length > 0
     state.compressSummaries = persisted.compressSummaries || []
     state.compressJournal = [...(persisted.compressJournal ?? [])]
     state.legacyCompressedMessageIds = [...(persisted.legacyCompressedMessageIds ?? [])]

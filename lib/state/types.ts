@@ -938,6 +938,22 @@ export interface SessionState {
      */
     legacyPersistedMigrationPending: boolean
     /**
+     * CP-040 §5.4 (lane B4): a v6 sidecar carrying region evidence was restored and its
+     * witnesses have not yet been re-derived against fresh raw.
+     *
+     * Set by `restoreFromPersistence` ONLY when the restored graph is non-empty, and consumed
+     * once in the transform head where `output.messages` exists — the same shape, and the same
+     * reason, as `legacyPersistedMigrationPending` above: the loader has no message array, and
+     * a witness may never be trusted as a stored claim (§5.4). Per-resume transient, NOT
+     * persisted; a fresh session and an empty graph both leave it false, so the ordinary path
+     * pays nothing.
+     *
+     * Unlike the v4 flag this one gates NO version stamp. Reconciliation removes state that no
+     * longer corroborates; it never produces a shape a later load must recognise, so a resume
+     * that ends before it runs is simply a resume that reconciles next time.
+     */
+    regionReconciliationPending: boolean
+    /**
      * CP-038 §4.12 row 4: the persisted sidecar was malformed or written by a newer ICM, so
      * it was REFUSED rather than loaded. Holds the user-visible recovery message.
      *
