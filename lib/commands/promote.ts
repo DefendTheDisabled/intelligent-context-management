@@ -648,9 +648,24 @@ function promoteAsyncCallbackMessage(
     const text: string = typeof (part as any)?.text === "string" ? (part as any).text : ""
     const tokens = estimateTokensBatch([text.slice(classification.bodyStart, classification.bodyEnd)])
     const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+    // CP-040 lane B2 — THE ADDRESS RETURNS, because it is now usable.
+    //
+    // Wave-end fix 3 withdrew the compound form from these lines and said exactly why: it was
+    // "a handle no body tool can resolve", and "what is withdrawn is only the part that was
+    // never usable: the address." That condition has ended — prune and extract-distill now
+    // dispatch region refs to the sibling domain — so the withdrawal's own stated reason no
+    // longer holds and the address comes back.
+    //
+    // `not body-addressable` had to go regardless: this lane makes it FALSE, and a success line
+    // that denies a reach the agent has just been granted is worse than silence.
+    //
+    // THIS LINE IS WHERE THE SCALE ASYMMETRY IS TAUGHT CONCRETELY (§6.1 S40-2). Promotion is
+    // message-scale and management is region-scale, so the agent types `msg0042` to grant and
+    // `msg0042-task_result` to manage. S40-2 states that asymmetry in standing prose; here it is
+    // shown with the two real refs, at the moment the agent needs the second one.
     return {
         successes: [
-            `${msgRef}: task return, ${region}${tokenStr} — foldable by compress; not body-addressable.`,
+            `${msgRef}: task return, ${region}${tokenStr} — manage it as \`${msgRef}-${classification.regionTag}\`; compress folds the whole message.`,
         ],
         failures: [],
     }

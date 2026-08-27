@@ -216,26 +216,39 @@ describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one reg
         assert.equal(state.promotedCallIds.has(messageGrantKey(callback.info.id)), false)
     })
 
-    it("reports the region WITHOUT minting a handle no tool can resolve", async () => {
-        // THIS TEST'S PREDECESSOR ASSERTED THE DEFECT. It read "names the addressable COMPOUND
-        // ref in its result, because that is the form a body tool takes" — and no body tool
-        // takes that form. A region has no callID, so `msg0002-task_result` is absent from
-        // `manageableIdMap` and every body tool denies it. Promotion succeeded while handing
-        // back an address that fails everywhere, under a header saying it was promoted.
+    it("reports the region AND the address that now resolves", async () => {
+        // THIS TEST HAS TRACKED ONE CONDITION THROUGH THREE STATES, and the condition — not the
+        // string — is what it exists to assert: the result must name an address that WORKS.
         //
-        // Lane 4c's intent survives: the agent must still learn the region exists, because the
-        // manageable-outputs region line is Tier-B-blocked. So the tag, the size and the reach
-        // are all still named — keyed on the ref the agent typed.
+        //   1. Lane 4c named `msg0002-task_result`. That was a DEFECT: a region has no callID,
+        //      so the ref was absent from `manageableIdMap` and every body tool denied it.
+        //      Promotion succeeded while handing back an address that failed everywhere.
+        //   2. Wave-end fix 3 withdrew the address and pointed at compress instead — correct
+        //      then, and explicit that "what is withdrawn is only the part that was never
+        //      usable: the address."
+        //   3. Lane B2 routes region refs through prune and extract-distill, so that address now
+        //      resolves. The withdrawal's own stated reason has ended, and the address returns.
+        //
+        // So the assertion inverts deliberately rather than being relaxed: what was once a
+        // handle no tool could resolve is now the exact form the agent must type to manage it.
         const { messages, state, callbackRef } = conversation(bytes("completed.plain"))
         const result = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
 
         assert.match(result.message, /msg0002: task return, its task_result region/)
-        assert.match(result.message, /foldable by compress/, "the reach it DOES have")
-        assert.doesNotMatch(
+        // THE SCALE ASYMMETRY, shown with both real refs (§6.1 S40-2): `msg0002` grants,
+        // `msg0002-task_result` manages. Nothing else in the corpus states that promotion and
+        // management take different address scales for one object, and an agent assuming
+        // symmetry types the wrong form at one of the two steps.
+        assert.match(
             result.message,
-            /msg0002-task_result/,
-            "must not hand back a body-tool-shaped ref for a region",
+            /manage it as `msg0002-task_result`/,
+            "the address a body tool now resolves",
         )
+        assert.match(result.message, /compress folds the whole message/, "the message-scale reach")
+        // The grant itself stays message-scale and durably keyed — asserted here too, because
+        // handing back a compound ref must not tempt a future change into keying the GRANT on
+        // one. That is the half of fix 3's concern which does NOT expire.
+        assert.equal(state.promotedCallIds.has(`${callbackRef}-task_result`), false)
     })
 
     it("a second promote of the same callback reports already eligible and adds nothing", async () => {

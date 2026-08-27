@@ -1008,7 +1008,26 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
 describe("CP-040 — a region ref earns an accurate cause, not a misdirection", () => {
     const REGION_REF = "msg0001-task_result"
 
-    it("prune on a region ref names the reach it has, not the list it is absent from", async () => {
+    // REWRITTEN BY LANE B2, and what changed is the CONTRACT, not the intent.
+    //
+    // Fix 3 gave `identityReject` a region branch whose text said a region "is not addressable
+    // by a body tool" and pointed at compress. That was true when written and this lane makes it
+    // FALSE: prune and extract-distill now route region refs to the sibling domain. The branch
+    // is retired, so the two tests that pinned its string are re-pointed at what replaced it.
+    //
+    // The enduring half — never send the agent to a list that cannot contain the answer — is
+    // asserted below exactly as before, because it outlives the mechanism that satisfied it.
+    //
+    // The EXPOSED-vs-region-SHAPED discrimination fix 3 also guarded is not lost, and is now
+    // tested better than it was here: `async-region-domain.test.ts` drives `msg0002-foo_bar` and
+    // a wrong-tag ref through `resolveAsyncRegion` against a REAL classified callback and pins
+    // `region-not-exposed` on each. That answers from the classifier's own evidence rather than
+    // from a hardcoded tag list, which is why the branch could be retired rather than reworded.
+    // At THIS fixture the message ref does not resolve at all, so resolution fails before any
+    // tag is consulted — the discrimination is genuinely unobservable here, and a test claiming
+    // to make it would be asserting its own fixture.
+
+    it("prune on a region ref gets a region cause, never the tool-output misdirection", async () => {
         const message = await prune(
             makeState({ mapped: false }),
             conversation(toolPart({})),
@@ -1017,14 +1036,20 @@ describe("CP-040 — a region ref earns an accurate cause, not a misdirection", 
         )
         assert.ok(
             message.includes(
-                `${REGION_REF}: an async task return's region is not addressable by a body tool.`,
+                `${REGION_REF}: no message with that ref — check it against the \`<icm-id>\` tags.`,
             ),
             message,
         )
-        assert.ok(message.includes("compress"), `must name the instrument that DOES reach it: ${message}`)
+        // THE ENDURING ASSERTION. `<manageable-outputs>` enumerates tool outputs and can never
+        // contain a region, so directing the agent there reads as a typo for a ref it typed
+        // correctly. Dispatch now prevents this structurally rather than by a special case.
         assert.ok(
             !message.includes("<manageable-outputs>"),
             `must not send the agent to a list that cannot contain it: ${message}`,
+        )
+        assert.ok(
+            !message.includes("no matching tool output"),
+            `a region is not a tool output and must not be described as a missing one: ${message}`,
         )
     })
 
@@ -1040,17 +1065,17 @@ describe("CP-040 — a region ref earns an accurate cause, not a misdirection", 
         )
     })
 
-    it("gated on the EXPOSED set, not on the region production", async () => {
-        // `msg0001-foo_bar` is region-SHAPED by the grammar, but no such region exists, so
-        // telling the agent about a region's reach would be inventing one. The honest answer
-        // for it is the unresolved-ref cause.
+    it("dispatch is on the ref's GRAMMAR, so a region-shaped ref never lands in the tool domain", async () => {
+        // `msg0001-foo_bar` is region-SHAPED but names no region any envelope exposes. It still
+        // routes to the sibling domain, because grammar decides DISPATCH and evidence decides
+        // MEMBERSHIP (§3.4) — so it must not come back described as a missing tool output.
         const message = await prune(
             makeState({ mapped: false }),
             conversation(toolPart({})),
             makeConfig(),
             "msg0001-foo_bar",
         )
-        assert.ok(message.includes("no matching tool output"), message)
-        assert.ok(!message.includes("async task return"), message)
+        assert.ok(!message.includes("no matching tool output"), message)
+        assert.ok(!message.includes("<manageable-outputs>"), message)
     })
 })

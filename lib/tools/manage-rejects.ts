@@ -1,7 +1,14 @@
 import type { ActiveOutput, MatrixOperation } from "../state/types"
 import { classifyOperation } from "../messages/active-representation"
-import { parseCompoundRef } from "../ref-grammar"
-import { EXPOSED_ASYNC_REGION_TAGS } from "../messages/async-task-return"
+import type {
+    ActiveAsyncRegion,
+    AsyncRegionAbsenceReason,
+    AsyncRegionBodylessReason,
+} from "../messages/async-task-return"
+import {
+    classifyAsyncRegionOperation,
+    DECLINED_PRIOR_OUTPUT,
+} from "../messages/async-task-return"
 
 /**
  * CP-038 §4.15.6 — the per-ref reject strings for `extract-distill` and `prune`.
@@ -54,36 +61,141 @@ const check = (_: never): never => _
 // action that failed there.
 
 /**
- * CP-040 wave-end fix 3 — an exposed region ref earns its own cause, because the generic one
- * misdirects for this class specifically.
+ * CP-040 §3.5.2 — RETIRED: the `isExposedRegionRef` special case that used to live here.
  *
- * `msg0042-task_result` is compound-SHAPED but is not a compound ref. It names a region inside
- * an async task return: a SIBLING occurrence domain with no callID and therefore no
- * `manageableIdMap` entry, so it reaches identity resolution and fails it. The generic string
- * below then tells the agent to "check the compound ref against <manageable-outputs>" — a list
- * that can never contain a region, because the list enumerates tool outputs. An agent that took
- * that advice would re-read the list, not find it, and conclude it had mistyped a ref it typed
- * correctly. A cause that sends the reader somewhere the answer cannot be is worse than a bare
- * refusal.
+ * The wave-end audit (fix 3) added a region branch to `identityReject` because a region ref fell
+ * through to the generic string below, which tells the agent to "check the compound ref against
+ * <manageable-outputs>" — a list that could never contain a region. A cause that sends the
+ * reader somewhere the answer cannot be is worse than a bare refusal.
  *
- * GATED ON THE EXPOSED SET, not on the region PRODUCTION. `classifyCompoundRefFragment` answers
- * "region-shaped", which `msg0042-foo_bar` also satisfies — and there is no such region, so the
- * honest answer for it is the unresolved-ref one. Only a tag the envelope actually exposes gets
- * told about a reach it actually has. This is the same discipline `exposedRegionTagCollides`
- * applies: assert over the exposed set rather than over the grammar that admits it.
+ * THAT INTENT IS PRESERVED AND STRENGTHENED, not reversed. The misdirection is now prevented by
+ * DISPATCH rather than by a special-cased string: both body tools split their refs on
+ * `compoundRefFragmentKind(ref) === "region"` BEFORE identity resolution, so a region-shaped ref
+ * never reaches `identityReject` at all and instead earns one of the region causes below. That
+ * is strictly better — the old branch could only describe a reach the region did not have, while
+ * dispatch gives it the reach and then reports truthfully on the outcome.
  *
- * Single-homed here because every body-tool path funnels identity failure through
- * `identityReject` — prune's loop, extract-distill's sites, and the matrix's `absent` cell.
+ * AND THE BRANCH HAD TO GO, not merely become redundant: its text asserted an async task
+ * return's region "is not addressable by a body tool", which this lane makes FALSE. A dead
+ * branch stating a false capability is a trap for the next reader, and the type system cannot
+ * flag it.
+ *
+ * The gating distinction the retired branch drew — exposed tag versus merely region-SHAPED — is
+ * not lost either. It moved to where it can be answered properly: `resolveAsyncRegion` compares
+ * the requested tag against the tag CLASSIFICATION actually reports, so `msg0042-foo_bar` earns
+ * `region-not-exposed` from evidence rather than from a hardcoded list.
  */
-const isExposedRegionRef = (ref: string): boolean => {
-    const parsed = parseCompoundRef(ref)
-    return parsed !== null && EXPOSED_ASYNC_REGION_TAGS.includes(parsed.fragment)
+export const identityReject = (ref: string): string =>
+    `${ref}: no matching tool output — check the compound ref against <manageable-outputs>.`
+
+/* --- CP-040 §3.5.5 — async-callback region causes ------------------------------------------ *
+ *
+ * Authored by RECOMBINING the vocabulary `promote` already uses for this class rather than
+ * minting a second one for the same facts — the same "restore-the-sibling" move this file's
+ * header describes. An agent that promoted a callback and then pruned its region should meet one
+ * vocabulary, not two descriptions of one envelope.
+ */
+
+/**
+ * A region ref that resolved to no actionable target. One cause per outcome, because these are
+ * answers the agent must tell apart: "you named a region this envelope does not expose" and "this
+ * task has not finalized yet" call for different next moves, and a shared string would hide that.
+ */
+export function regionAbsenceReject(
+    ref: string,
+    reason: AsyncRegionAbsenceReason,
+    detail?: string,
+): string {
+    // The DECLINE first: §10.3 requires it be distinguishable from an ordinary negative, and it
+    // rides `detail` rather than its own reason arm so the union stays the size §3.5.1 sets.
+    if (detail === DECLINED_PRIOR_OUTPUT) {
+        return `${ref}: this task return carries prior output alongside its outcome — it exposes no region. It is still compressible as a whole message.`
+    }
+    if (detail === "source-task-not-finalized") {
+        return `${ref}: this task has not finalized yet — its return exposes no region until it does.`
+    }
+
+    switch (reason) {
+        case "missing-target":
+            return detail === "region-not-exposed"
+                ? `${ref}: this task return exposes no ${ref.slice(ref.indexOf("-") + 1)} region — check the region named in its promote result.`
+                : `${ref}: no message with that ref — check it against the \`<icm-id>\` tags.`
+        case "missing-parent":
+            return `${ref}: that message is no longer in this session's history.`
+        case "missing-part":
+            return `${ref}: that message's first part is not the classified callback part.`
+        case "not-host-recorded":
+            // §3.1.2 rule 2. Visible and counted, deliberately not addressable — so the agent is
+            // told what it CAN do rather than left to retry an address that will never resolve.
+            return `${ref}: this content is visible but not recorded in session history, so it cannot be targeted. Compress can still fold its message.`
+        case "uncorrelated":
+            return `${ref}: this message is not a recognized async task return.`
+        case "ambiguous":
+            return `${ref}: this task return could not be matched to exactly one task, so no region is addressable. It is still compressible as a whole message.`
+        case "malformed":
+            return `${ref}: this message is not a well-formed async task return.`
+        case "integrity-mismatch":
+            return `${ref}: this task return's stored record no longer matches its content — it has been quarantined.`
+        case "fork-filtered":
+            return `${ref}: this task return does not belong to the current session lineage.`
+        default:
+            return check(reason)
+    }
 }
 
-export const identityReject = (ref: string): string =>
-    isExposedRegionRef(ref)
-        ? `${ref}: an async task return's region is not addressable by a body tool. Promote its message and compress folds the region with it.`
-        : `${ref}: no matching tool output — check the compound ref against <manageable-outputs>.`
+/**
+ * Promotion is MESSAGE-scale while management is region-scale (§6.1 S40-2), so this names the
+ * message ref — `icm-cmd promote msg0042`, never `promote msg0042-task_result`. Telling the
+ * agent to promote the address it just used would be a command that fails, at the exact moment
+ * it is trying to recover.
+ */
+export const regionAuthorityReject = (ref: string, messageRef: string): string =>
+    `${ref}: protected — run \`icm-cmd promote ${messageRef}\` first.`
+
+/** The §3.5.5 matrix's per-form cause, or `null` when the operation is `supported`. */
+export function regionMatrixReject(
+    ref: string,
+    active: ActiveAsyncRegion,
+    op: MatrixOperation,
+): string | null {
+    const classification = classifyAsyncRegionOperation(active, op)
+    if (classification.kind === "supported") return null
+
+    switch (active.kind) {
+        case "absent":
+            return regionAbsenceReject(ref, active.reason, active.detail)
+        case "bodyless": {
+            // Bound to a standalone value before switching. Exhausting the four reasons narrows
+            // `active` ITSELF to `never` in the default arm, so `check(active.reason)` fails on
+            // the property access rather than on the exhaustiveness it is there to assert.
+            const reason: AsyncRegionBodylessReason = active.reason
+            switch (reason) {
+                case "overflow-withheld":
+                    return `${ref}: no live body to ${op === "prune" ? "prune" : "distill"} (its return was withheld to keep the request sendable).`
+                case "storage-only":
+                    return `${ref}: no live body to ${op === "prune" ? "prune" : "distill"} (its return is in storage only).`
+                case "callback-parent-omitted":
+                    return `${ref}: this task return's message is already folded into a compressed block — its region is no longer live.`
+                case "native-compacted":
+                    return `${ref}: this task return was removed by native compaction — its region is no longer live.`
+                default:
+                    return check(reason)
+            }
+        }
+        case "journal-prune":
+            // `idempotent` for prune, `no-body` for extract-distill. Both borrow the tool-output
+            // stub wording verbatim, verb swapped — one meaning, one sentence.
+            return op === "prune"
+                ? `${ref}: already a stub — nothing to prune.`
+                : `${ref}: already a stub — nothing to distill.`
+        case "raw":
+        case "journal-body":
+            // §3.5.5 rows 1-2: supported. `regionMatrixReject` returns before reaching here.
+            return null
+        default:
+            return check(active)
+    }
+}
 
 export const authorityReject = (ref: string): string =>
     `${ref}: protected — run \`icm-cmd promote ${ref}\` first.`

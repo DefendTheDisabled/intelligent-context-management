@@ -5,6 +5,24 @@ import {
     materializeActiveOutput,
     resolveTargetIdentity,
 } from "./active-representation"
+import type {
+    ActiveAsyncRegion,
+    AsyncCallbackClassificationMap,
+    AsyncCallbackRegionTag,
+    AsyncRegionJournal,
+    AsyncRegionKey,
+    AsyncRegionResolution,
+    AsyncRegionWithholdingView,
+    PersistenceMembershipEvidence,
+} from "./async-task-return"
+import {
+    classifyAsyncCallbacks,
+    materializeActiveAsyncRegion,
+    resolveAsyncRegion,
+} from "./async-task-return"
+import type { DerivedCompressionView } from "../state"
+import { classifyCompoundRefFragment } from "../ref-grammar"
+import { parseCompoundRef } from "./utils"
 import {
     composeCompressionJournal,
     deriveCompressionView,
@@ -108,6 +126,178 @@ export function buildManagementActiveView(
 }
 
 const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
+
+/**
+ * CP-040 §3.5.1 — the addressability gate's evidence, and where its discriminating power
+ * actually comes from.
+ *
+ * §3.1.2 rule 2 requires POSITIVE evidence that the host recorded a candidate's MessageID and
+ * PartID before ICM offers to mutate it, and ends *"This document states the requirement; it
+ * does not design the storage API that satisfies it."* B1 therefore made the evidence a required
+ * resolver parameter and warned that satisfying it with `() => true` would be a vacuous gate.
+ *
+ * THE EVIDENCE IS THE ARRAY'S PROVENANCE, NOT THIS FUNCTION'S BODY. Every management tool
+ * obtains its messages from `client.session.messages({ path: { id: sessionId } })`. That is a
+ * DATABASE READ, verified at source rather than assumed: the HTTP handler calls
+ * `SessionError.mapStorageNotFound(session.messages(...))`, and `Session.messages` pages
+ * `MessageV2.page(...).pipe(Effect.provideService(Database.Service, database))`
+ * (`opencode_main/packages/opencode/src/session/session.ts:1097-1119`). A message in that array
+ * is host-recorded BY CONSTRUCTION — it was just read back out of storage by ID. A request-only
+ * message another plugin appended during transform, and ICM's own never-persisted U1/U2, are
+ * absent from it.
+ *
+ * SO BE PRECISE ABOUT WHAT THIS IS. Passed a persisted-source index it is a real predicate that
+ * really returns false for an unrecorded message or part — but at a body tool it cannot reject
+ * anything `resolveAsyncRegion` has not already rejected, because that resolver looks the parent
+ * and part up in this same index first. It is a guard whose safety property is carried by its
+ * INPUT. That is why the parameter name says `persisted` and why this is not `() => true`: the
+ * distinction between "I checked a persisted source" and "I asserted true" is the whole gate.
+ *
+ * WHERE THE GATE BECOMES LOAD-BEARING, named because the next lane to need it will meet it: a
+ * consumer working from the TRANSFORM view rather than a storage read — the manageable-outputs
+ * list built in `inject.ts`, and overflow's candidate scan. There the array genuinely does
+ * contain request-only messages, ICM's own included, and passing that array here would produce
+ * exactly the vacuous gate B1 warned about, because every visible message would satisfy it.
+ * Such a consumer needs evidence acquired at classification time from a storage read and cached
+ * for the session, which is what rule 2 specifies and what no lane has built yet. Do not reuse
+ * this factory there.
+ */
+export function membershipFromPersistedMessages(
+    persistedRaw: ReturnType<typeof buildRawMessageIndex>,
+): PersistenceMembershipEvidence {
+    return {
+        hostRecorded: (messageId: string, partId: string): boolean => {
+            const message = persistedRaw.messagesById.get(messageId)
+            if (!message) return false
+            const parts = Array.isArray(message.parts) ? message.parts : []
+            return parts.some((part) => part.id === partId)
+        },
+    }
+}
+
+/**
+ * The prepared views one tool call resolves every region ref against — assembled once (AM-7),
+ * then handed to the class home's resolver and materializer unchanged.
+ */
+export type AsyncRegionContext = {
+    readonly raw: ReturnType<typeof buildRawMessageIndex>
+    readonly classifications: AsyncCallbackClassificationMap
+    readonly membership: PersistenceMembershipEvidence
+    readonly journal: AsyncRegionJournal | undefined
+    readonly compressionView: Pick<DerivedCompressionView, "omittedMessageIds">
+    readonly withholding: AsyncRegionWithholdingView
+    readonly nativeCompactedMessageIds: ReadonlySet<string>
+    readonly fingerprintOrderedPartIds: (partIds: readonly string[]) => string
+}
+
+/**
+ * CP-040 §3.5.1 — the async-region sibling of `buildManagementActiveView`.
+ *
+ * HOMED HERE, beside its tool-output sibling, and that placement follows the precedent above
+ * rather than departing from it: `buildManagementActiveView` assembles views for the tool-output
+ * class while `materializeActiveOutput` — the actual raw inspection, identity resolution and
+ * materialization — lives in `active-representation.ts`. The region split is identical: this
+ * assembles, and `async-task-return.ts` materializes. AM-6's single-authority-per-occurrence-class
+ * rule governs the resolver/materializer/matrix, not the gathering of views a caller hands them,
+ * so this is not a second class home.
+ *
+ * Each view's source and completeness, on the same terms the sibling states them:
+ *
+ * - `raw`, `classifications` — COMPLETE. One fresh index and one classification pass per tool
+ *   call (AM-7), never a per-target rescan.
+ * - `membership`            — COMPLETE, and see the factory above for where its authority comes
+ *                             from. Callers MUST pass a storage-read array.
+ * - `compressionView`       — COMPLETE. The identical journal replay the sibling uses.
+ * - `nativeCompactedMessageIds` — COMPLETE by this codebase's own definition of native
+ *                             compaction. Message-keyed rather than callID-keyed because a
+ *                             callback's equivalent of `compactedCallIds` is that same
+ *                             predicate applied to the callback's own message (§3.5.1).
+ * - `withholding`           — **EMPTY. No source exists until lane B7.** Safe in one direction
+ *                             only, exactly as the sibling's `storageOnlyCallIds` is: an empty
+ *                             set can only ever UNDER-report `bodyless`, never fabricate a
+ *                             reject. No agent is told something false; at worst one is not told
+ *                             something true.
+ * - `journal`               — **EMPTY, and at this lane the gap is unreachable rather than
+ *                             merely safe.** No region revision can exist yet, because
+ *                             `compileQueue` refuses to draft one (B2a's fail-closed arm), so
+ *                             there is nothing for a journal to hold. THIS CHANGES THE MOMENT
+ *                             B3 LANDS: once revisions install, a still-empty journal here would
+ *                             make the materializer report a pruned region as `raw` — silently
+ *                             re-offering a body the agent already removed, and mis-valuing it.
+ *                             B3/B4 own the store; whichever lands it must wire it here.
+ */
+export function buildAsyncRegionContext(
+    state: SessionState,
+    persistedMessages: WithParts[],
+): AsyncRegionContext {
+    const raw = buildRawMessageIndex(persistedMessages)
+
+    const compressionView = deriveCompressionView({
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: legacyOmitFloor(state),
+        raw,
+        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
+        enforceRenderability: false,
+    })
+
+    const nativeCompactedMessageIds = new Set<string>()
+    for (const message of persistedMessages) {
+        if (isMessageCompacted(state, message)) nativeCompactedMessageIds.add(message.info.id)
+    }
+
+    return {
+        raw,
+        classifications: classifyAsyncCallbacks(persistedMessages),
+        membership: membershipFromPersistedMessages(raw),
+        journal: undefined,
+        compressionView,
+        withholding: {
+            withheldRegionKeys: EMPTY_REGION_KEYS,
+            storageOnlyRegionKeys: EMPTY_REGION_KEYS,
+        },
+        nativeCompactedMessageIds,
+        fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
+    }
+}
+
+const EMPTY_REGION_KEYS: ReadonlySet<AsyncRegionKey> = new Set<AsyncRegionKey>()
+
+/**
+ * Resolve one region compound ref against a prepared context and materialize its active form.
+ *
+ * Returns `null` only when the ref is not region-SHAPED at all — a dispatch answer, never a
+ * membership one. Every other outcome, including "this message exposes no such region", arrives
+ * as a resolved `absent`/`bodyless` form carrying its own reason, because those are answers the
+ * agent needs told apart (§3.4).
+ */
+export function materializeRegionRef(
+    context: AsyncRegionContext,
+    ref: string,
+    rawMessageId: string | undefined,
+): { resolution: AsyncRegionResolution; active: ActiveAsyncRegion } | null {
+    const parsed = parseCompoundRef(ref)
+    if (!parsed || classifyCompoundRefFragment(parsed.fragment) !== "region") return null
+
+    const resolution = resolveAsyncRegion({
+        request: { compoundRef: ref, region: parsed.fragment as AsyncCallbackRegionTag },
+        rawMessageId,
+        raw: context.raw,
+        classifications: context.classifications,
+        membership: context.membership,
+    })
+
+    const active = materializeActiveAsyncRegion({
+        resolution,
+        journal: resolution.kind === "present" ? context.journal?.[resolution.key] : undefined,
+        raw: context.raw,
+        compressionView: context.compressionView,
+        withholding: context.withholding,
+        nativeCompactedMessageIds: context.nativeCompactedMessageIds,
+        fingerprintOrderedPartIds: context.fingerprintOrderedPartIds,
+    })
+
+    return { resolution, active }
+}
 
 /**
  * Total accessor: a callID the view was not built for resolves `absent` rather than

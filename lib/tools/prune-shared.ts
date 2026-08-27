@@ -4,7 +4,9 @@ import type {
     ManageOrigin,
     ManageOriginSource,
     PrunedBlockTarget,
+    SessionState,
 } from "../state"
+import type { SupersededTarget } from "../state/staged-queue"
 import { blockGrantKey, isBlockRef, parseBlockRef } from "../messages/utils"
 import { estimateTokensBatch } from "../token-utils"
 import type { ManageToolContext } from "./types"
@@ -26,14 +28,28 @@ import {
     formatSupersessionNotes,
     toolOutputTargets,
 } from "./queue-result"
-import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
+import {
+    activeOutputFor,
+    buildAsyncRegionContext,
+    buildManagementActiveView,
+    materializeRegionRef,
+} from "../messages/target-classification"
 import {
     authorityReject,
     identityReject,
     matrixReject,
     protectedFileReject,
+    regionAuthorityReject,
+    regionAbsenceReject,
+    regionMatrixReject,
     userMessageReject,
 } from "./manage-rejects"
+import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../messages/utils"
+import { getActiveRegionPartText } from "../messages/async-task-return"
+import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../messages/active-representation"
+import { countTokens } from "../token-utils"
+import type { StagedRegionTarget } from "../state/types"
+import { asyncRegionTargets } from "./queue-result"
 
 // Shared logic for executing prune operations.
 export async function executePruneOperation(
@@ -127,6 +143,19 @@ export async function executePruneOperation(
         return await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages)
     }
 
+    // CP-040 §3.5.2 — REGION REFS SPLIT OUT HERE, INSIDE the body-tool path rather than beside
+    // it. This is deliberately NOT the block domain's shape: `§4.5` makes one prune call all
+    // block refs or none, but one call MAY carry ordinary compound refs and region refs
+    // together, because both are body operations on occurrences in the same conversation and
+    // forcing the agent to split them would buy nothing.
+    //
+    // Dispatch is on the ref's GRAMMAR, never on a producer registry, and grammar never settles
+    // membership: `msg0042-foo_bar` is region-SHAPED and routes here, then earns
+    // `region-not-exposed` from the classifier's own answer rather than from a hardcoded tag
+    // list (§3.4).
+    const regionRefs = outputRefs.filter((ref) => compoundRefFragmentKind(ref) === "region")
+    const toolRefs = outputRefs.filter((ref) => compoundRefFragmentKind(ref) !== "region")
+
     const currentParams = getCurrentParams(state, messages, logger)
 
     const manageableIdMap = state.manageableIdMap
@@ -146,13 +175,13 @@ export async function executePruneOperation(
     const activeView = buildManagementActiveView(
         state,
         messages,
-        validRefs
+        toolRefs
             .map((ref) => manageableIdMap.get(ref))
             .filter((callId): callId is string => typeof callId === "string"),
     )
 
     // Validate and filter IDs — compound refs resolved via Map lookup
-    for (const ref of validRefs) {
+    for (const ref of toolRefs) {
         const callId = manageableIdMap.get(ref)
 
         if (!callId) {
@@ -244,7 +273,12 @@ export async function executePruneOperation(
         }
     }
 
-    if (validCallIds.length === 0) {
+    // CP-040 §3.5.2 — the region half of the same call, resolved against its own domain. Runs
+    // AFTER the tool-output loop so that `skipped` accumulates in one collection and the
+    // all-failed check below sees the whole call rather than either half of it.
+    const regions = resolveRegionPruneTargets(state, messages, regionRefs, skipped, logger)
+
+    if (validCallIds.length === 0 && regions.length === 0) {
         // Header borrowed from extract-distill's existing all-failed line with the tool name
         // swapped — the same restore-the-sibling move §4.15.6 uses for `hard-guarded`, rather
         // than a second shape for one situation. The per-ref reasons follow it verbatim.
@@ -280,50 +314,103 @@ export async function executePruneOperation(
         }
     }
 
-    const tokensSaved = calculateTokensSaved(state, messages, pruneToolIds)
-    const staged = stageOperation(state, {
-        tool: "prune",
-        callIDs: pruneToolIds,
-        plannedDelta: tokensSaved,
-        origins,
-        // §2.14 authored position, captured at stage time (Strain-1: optional here,
-        // required at bind). Null on an absent authoring message or 0/≥2 matching parts.
-        authoredKey: resolveAuthoredKey(messages, toolCtx.messageID, "prune") ?? undefined,
-    })
-    // §5.3 row 1 — staging (and any supersession it performed) revises the plan.
-    recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
-    logger.debug("Operation staged", {
-        tool: "prune",
-        seq: staged.operation.seq,
-        targets: pruneToolIds.length,
-        plannedTokens: tokensSaved,
-        superseded: staged.superseded.length,
-    })
+    // §2.14 authored position, captured at stage time (Strain-1: optional here, required at
+    // bind). Null on an absent authoring message or 0/≥2 matching parts. Resolved ONCE and
+    // shared by both records: it describes the AUTHORING act — this prune tool call — not the
+    // target, and one call authoring several records is already the norm (a multi-target
+    // extract-distill stages one record per target under one authored key).
+    const authoredKey = resolveAuthoredKey(messages, toolCtx.messageID, "prune") ?? undefined
 
-    await sendPruneNotification(
-        client,
-        logger,
-        config,
-        state,
-        sessionId,
-        pruneToolIds,
-        toolMetadata,
-        tokensSaved,
-        reason,
-        currentParams,
-        workingDirectory,
-        distillation,
-    )
+    // CP-040 §3.5.2 — TWO RECORDS, NOT ONE MIXED RECORD. The payloads are
+    // presence-discriminated precisely so neither is assignable to the other, so a mixed call
+    // stages one record per domain. Each then reaches every consumer already knowing which kind
+    // it holds, instead of every consumer asking.
+    const superseded: SupersededTarget[] = []
+    let tokensSaved = 0
+    let regionPlanned = 0
+
+    if (pruneToolIds.length > 0) {
+        tokensSaved = calculateTokensSaved(state, messages, pruneToolIds)
+        const staged = stageOperation(state, {
+            tool: "prune",
+            callIDs: pruneToolIds,
+            plannedDelta: tokensSaved,
+            origins,
+            authoredKey,
+        })
+        superseded.push(...staged.superseded)
+        logger.debug("Operation staged", {
+            tool: "prune",
+            seq: staged.operation.seq,
+            targets: pruneToolIds.length,
+            plannedTokens: tokensSaved,
+            superseded: staged.superseded.length,
+        })
+    }
+
+    if (regions.length > 0) {
+        // Derived from the carried per-target pair rather than measured separately, so the
+        // operation's total and its members can never disagree — and so partial supersession
+        // recomputes it correctly (`removeSupersededRegion`).
+        regionPlanned = regions.reduce(
+            (sum, target) => sum + (target.beforeTokens - target.afterTokens),
+            0,
+        )
+        const stagedRegions = stageOperation(state, {
+            tool: "prune",
+            regions,
+            plannedDelta: regionPlanned,
+            // A region has no callID and `ManageOrigin` is keyed by one. Empty rather than
+            // fabricated — the same ruling the block prune records.
+            origins: new Map(),
+            authoredKey,
+        })
+        superseded.push(...stagedRegions.superseded)
+        logger.debug("Operation staged", {
+            tool: "prune",
+            seq: stagedRegions.operation.seq,
+            targets: regions.length,
+            plannedTokens: regionPlanned,
+            superseded: stagedRegions.superseded.length,
+        })
+    }
+
+    // §5.3 row 1 — staging (and any supersession it performed) revises the plan. Recomposed ONCE
+    // after both records are staged, never per record: the plan is a property of the whole
+    // queue, and recomposing between them would price an intermediate state that never renders.
+    recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
+
+    // Skipped for a region-only call, and that is a determination rather than an omission —
+    // the same one `stageBlockPrune` records. `sendPruneNotification` reports tool outputs
+    // through `toolMetadata`, a region has no entry there, and its own guard returns false on an
+    // empty target list. The tool's return — which the agent actually reads — carries the
+    // outcome for both domains.
+    if (pruneToolIds.length > 0) {
+        await sendPruneNotification(
+            client,
+            logger,
+            config,
+            state,
+            sessionId,
+            pruneToolIds,
+            toolMetadata,
+            tokensSaved,
+            reason,
+            currentParams,
+            workingDirectory,
+            distillation,
+        )
+    }
 
     state.contextAwareness.lastManagementTimestamp = Date.now()
 
-    const targets = toolOutputTargets(pruneToolIds)
+    const targets = [...toolOutputTargets(pruneToolIds), ...asyncRegionTargets(regions)]
     const targetList = formatInlineManagedTargets(targets, toolMetadata, workingDirectory)
     const resultLines = [
         `Queued prune for ${targets.length} target(s): [${targetList}]`,
-        `Planned reduction: ~${formatTokenCount(tokensSaved)}.`,
+        `Planned reduction: ~${formatTokenCount(tokensSaved + regionPlanned)}.`,
         ...buildQueuedProjectionLines(state, config),
-        ...formatSupersessionNotes(staged.superseded, refsByCallID),
+        ...formatSupersessionNotes(superseded, refsByCallID),
         ...formatQueuedCompressSubsumptionNotes(
             state,
             pruneToolIds.map((callID) => ({ ref: refsByCallID.get(callID) ?? callID, callID })),
@@ -350,6 +437,110 @@ export async function executePruneOperation(
     }
 
     return result
+}
+
+/**
+ * CP-040 §3.5.5 — resolve one prune call's region refs to staged targets.
+ *
+ * Mirrors the tool-output loop's guard ORDER deliberately: identity → authority → matrix. The
+ * sibling checks protection before asking §2.11 whether the form permits the operation, and the
+ * reason is the same here — a protected region's form is none of the agent's business until the
+ * grant exists, and reporting "already a stub" for something it may not touch would leak the
+ * occurrence's state past an authority boundary.
+ *
+ * Appends to the CALLER'S `skipped` collection rather than returning its own, so the all-failed
+ * check and the result's `Skipped:` lines see one call rather than two halves of one.
+ */
+function resolveRegionPruneTargets(
+    state: SessionState,
+    messages: WithParts[],
+    regionRefs: string[],
+    skipped: Array<{ ref: string; message: string }>,
+    logger: { debug: (msg: string, meta?: unknown) => void; error: (msg: string, meta?: unknown) => void },
+): StagedRegionTarget[] {
+    if (regionRefs.length === 0) return []
+
+    // AM-7: one context for the whole call, never a per-target rescan. Built from `messages`,
+    // which the caller obtained from `client.session.messages` — a storage read, which is what
+    // makes the addressability gate inside it real rather than vacuous (see
+    // `membershipFromPersistedMessages`).
+    const context = buildAsyncRegionContext(state, messages)
+    const targets: StagedRegionTarget[] = []
+
+    for (const ref of regionRefs) {
+        const parsed = parseCompoundRef(ref)
+        const messageRef = parsed?.messageRef ?? ref
+        const rawMessageId = parsed ? state.messageRefs.byRef.get(parsed.messageRef) : undefined
+
+        const resolved = materializeRegionRef(context, ref, rawMessageId)
+        if (!resolved) {
+            // Not region-shaped after all — a grammar answer, so the generic cause is the honest
+            // one. Unreachable from here (the caller dispatched on the same predicate) and kept
+            // because `materializeRegionRef` is total and this is its other arm.
+            skipped.push({ ref, message: identityReject(ref) })
+            continue
+        }
+
+        const { resolution, active } = resolved
+        if (resolution.kind === "absent") {
+            skipped.push({
+                ref,
+                message: regionAbsenceReject(ref, resolution.reason, resolution.detail),
+            })
+            continue
+        }
+
+        const { target } = resolution
+
+        // THE ONE GRANT (CP-038 RA-1). `allPromoted` needs no branch and gets none: it already
+        // means every promotable occurrence is promoted, so a region enters its reach by being
+        // promotable rather than by a carve-out — the same property CP-033 relied on for blocks.
+        const grantKey = regionGrantKey(target.parentMessageId, target.partId, target.region)
+        if (!state.allPromoted && !state.promotedCallIds.has(grantKey)) {
+            skipped.push({ ref, message: regionAuthorityReject(ref, messageRef) })
+            continue
+        }
+
+        const rejection = regionMatrixReject(ref, active, "prune")
+        if (rejection !== null) {
+            skipped.push({ ref, message: rejection })
+            continue
+        }
+
+        if (active.kind !== "raw" && active.kind !== "journal-body") {
+            // Unreachable by construction: `classifyAsyncRegionOperation` reports `supported`
+            // only for those two forms, and both carry `canonicalPartText`. Narrowed rather than
+            // asserted so the token pair below has no null case to swallow — a `?? ""` here
+            // would compute a confident, wrong saving.
+            logger.error("Region matrix reported supported for a form with no part text", {
+                ref,
+                kind: active.kind,
+            })
+            skipped.push({ ref, message: `${ref}: could not be resolved to a live region.` })
+            continue
+        }
+
+        // A repeat within THIS call is not an error — `normalizeDraft` deduplicates by key
+        // anyway — but it must not be counted twice in the planned reduction.
+        if (targets.some((existing) => existing.regionKey === resolution.key)) continue
+
+        // COMPLETE-PART before/after (§3.5.3). Not the body in isolation: the prefix and suffix
+        // stay, so the tokenizer boundaries at each end are part of the real delta, and pricing
+        // the interior alone would over-report the saving.
+        targets.push({
+            regionKey: resolution.key,
+            parentMessageId: target.parentMessageId,
+            partId: target.partId,
+            region: target.region,
+            ref,
+            beforeTokens: countTokens(active.canonicalPartText),
+            afterTokens: countTokens(
+                resolution.prefix + REMOVED_TOOL_OUTPUT_REPLACEMENT + resolution.suffix,
+            ),
+        })
+    }
+
+    return targets
 }
 
 /**
