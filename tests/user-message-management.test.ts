@@ -74,6 +74,7 @@ import {
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 const SES = "ses_cp037"
 
@@ -90,40 +91,45 @@ const noopLogger: any = {
 before(() => __setPhysicalWriteForTests(async () => {}))
 after(() => __setPhysicalWriteForTests(null))
 
+/**
+ * DERIVED from `defaultConfig`, not mirrored by hand (see `cli-gating.test.ts` for the full
+ * statement of why). The top-level `overrides` spread is preserved with its original shallow
+ * semantics — every caller in this file passes a top-level key.
+ *
+ * Only GENUINE divergences from the shipped default are assigned. The predecessor literal
+ * additionally restated `manageNotification`, `manageNotificationType`, `protectedFilePatterns`,
+ * `protectedUserMessages`, every `thresholds`/`accumulationInterval`/`hardFloor`/`promotion`/
+ * `reset` value, `sunsetSteps`, `modeAutoThreshold`, the three tool permission blocks, top-level
+ * `stepProtection` and `hostPermissions` — all byte-identical to the default — while OMITTING
+ * `overflowProtection`, `statusInjection`, `positionHints`, `capacityListRefresh`,
+ * `manageableListCap`, `maxRearms`, `agentOverrides`, `debug`, `snapshots` and
+ * `snapshotRetention`. The omissions are the latent throw this conversion retires.
+ *
+ * `protectedUserMessages` is this file's SUBJECT and is no longer written here: the default is
+ * already `true`, and the cases that need `false` pass it through `overrides`.
+ */
 function makeConfig(overrides: any = {}): any {
-    return {
-        manageNotification: "detailed",
-        manageNotificationType: "chat",
-        protectedFilePatterns: [],
-        protectedUserMessages: true,
-        compactionAuto: false,
-        contextAwareness: {
-            enabled: true,
-            mode: "optimize",
-            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
-            accumulationInterval: { cyclic: 0, optimize: 150_000 },
-            assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
-            promotion: { enabled: true },
-            reset: { enabled: true, cyclicTriggerCount: 4 },
-            sunsetSteps: 6,
-            stepProtection: 0,
-            modeAutoThreshold: 300_000,
-            modelModes: {},
-            agentModes: {},
-            disabledAgents: [],
-        },
-        tools: {
-            settings: { protectedTools: ["task", "write", "edit", "question"] },
-            distill: { permission: "allow", showDistillation: false },
-            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
-            prune: { permission: "allow" },
-        },
-        stepProtection: { enabled: false, steps: 4 },
-        commands: { enabled: true, protectedTools: [] },
-        hostPermissions: { agentToolPermissions: new Map() },
-        ...overrides,
-    }
+    const config: any = deepCloneConfig(defaultConfig)
+    // EVERY assignment below diverges from the shipped default, and every one was
+    // mutation-tested during the conversion: NONE is observed by any assertion in this file —
+    // reverting `stepProtection` to 4, widening `protectedTools` back to the shipped seven,
+    // restoring `commands.protectedTools`, or flipping `compactionAuto` each leaves all 80
+    // tests green. They are preserved anyway: a test-integrity conversion must not change what
+    // a fixture means, and non-observation today is not evidence of irrelevance. The evidence
+    // is recorded here rather than a rationale, because the rationale that stood here first was
+    // written before it was checked and the check did not support it.
+    config.contextAwareness.mode = "optimize"
+    config.contextAwareness.stepProtection = 0
+    // Narrower than the shipped seven — carried over from the predecessor literal.
+    config.tools.settings.protectedTools = ["task", "write", "edit", "question"]
+    config.commands.protectedTools = []
+    // NOT supplied by `defaultConfig` — it carries no such key — but genuinely consumed by
+    // `lib/` (`hooks.ts`, `shared-utils.ts`, `enrollment.ts`, `config.ts`), so it must be set
+    // explicitly rather than inherited. Verified before keeping: a `defaultConfig` key sweep
+    // says "absent", which is a DIFFERENT question from "unread", and only the second would
+    // have justified dropping it.
+    config.compactionAuto = false
+    return { ...config, ...overrides }
 }
 
 // --- message builders -------------------------------------------------------

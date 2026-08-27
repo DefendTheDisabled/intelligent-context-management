@@ -13,6 +13,7 @@ import { stageOperation } from "../lib/state/staged-queue.js"
 import { evaluateExitCondition } from "../lib/state/phase-transitions.js"
 import { isIgnoredUserMessage } from "../lib/messages/utils.js"
 import { getLastUserMessage } from "../lib/shared-utils.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 // ================================================================
 // CP-ICM-cache-injection-gating: event-gated context-status injection
@@ -32,58 +33,45 @@ const createSessionState = (): any => {
     return state
 }
 
-// Full-ish config mirroring lib/config.ts defaultConfig (mirrors cli-gating.test.ts),
-// with the new statusInjection knob exposed. Fresh object per call.
+/**
+ * DERIVED from `defaultConfig`, not mirrored by hand (see `cli-gating.test.ts` for the full
+ * statement of why). Fresh object per call — `deepCloneConfig` isolates nested structures, so
+ * the per-call mutation below cannot leak between callers.
+ *
+ * Every assignment here is a value that GENUINELY differs from the shipped default; everything
+ * the predecessor literal spelled out beyond these was a restatement, and what it omitted
+ * (`positionHints`, `capacityListRefresh`, `manageableListCap`, `maxRearms`, `agentOverrides`,
+ * `debug`, `snapshots`, `snapshotRetention`, `manageNotification`, `manageNotificationType`)
+ * was the latent throw. Its own top-level `stepProtection` was byte-identical to the default
+ * and is simply gone.
+ *
+ * The divergences are preserved EXACTLY rather than normalised, so this conversion is
+ * behaviour-identical: a test-integrity change must not quietly move what these tests
+ * exercise.
+ *
+ * WHAT WAS CHECKED, AND WHAT IT SHOWED. Every divergence below was mutation-tested during the
+ * conversion, and NONE is observed by any assertion in this file — reverting the three overflow
+ * margins TOGETHER to their shipped values leaves all 120 tests green, as does restoring
+ * `commands.protectedTools`. They are kept regardless, because non-observation is a fact about
+ * today's assertions rather than a licence to change a fixture's meaning. Recorded plainly so
+ * the next reader inherits the evidence instead of the confident rationale that was here first.
+ */
 function makeConfig(statusInjection: "event-gated" | "every-step" = "event-gated"): any {
-    return {
-        contextAwareness: {
-            enabled: true,
-            mode: "optimize",
-            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
-            accumulationInterval: { cyclic: 0, optimize: 150_000 },
-            assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
-            promotion: { enabled: true },
-            reset: { enabled: true, cyclicTriggerCount: 4 },
-            sunsetSteps: 6,
-            stepProtection: 4,
-            modeAutoThreshold: 300_000,
-            modelModes: {},
-            agentModes: {},
-            disabledAgents: [],
-            statusInjection,
-            overflowProtection: {
-                enabled: true,
-                safetyMargin: 2_000,
-                operationalRoom: 4_000,
-                deprioritizeBelowTokens: 100,
-                maxWithheldOutputs: 16,
-                reRunSafeTools: ["read", "grep", "glob", "list"],
-                excludedTools: [],
-            },
-        },
-        tools: {
-            settings: {
-                protectedTools: [
-                    "task",
-                    "write",
-                    "edit",
-                    "multiedit",
-                    "apply_patch",
-                    "skill",
-                    "question",
-                ],
-            },
-            distill: { permission: "allow", showDistillation: false },
-            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
-            prune: { permission: "allow" },
-        },
-        protectedFilePatterns: [],
-        protectedUserMessages: true,
-        commands: { enabled: true, protectedTools: [] },
-        stepProtection: { enabled: false, steps: 4 },
-        hostPermissions: { agentToolPermissions: new Map() },
-    }
+    const config: any = deepCloneConfig(defaultConfig)
+    // Diverges from the shipped default (`cyclic`). Preserved, not proven needed — see above.
+    config.contextAwareness.mode = "optimize"
+    // The knob under test, and the one assignment that IS load-bearing. Its default is already
+    // `event-gated`, so only `every-step` diverges.
+    config.contextAwareness.statusInjection = statusInjection
+    // Test-scale overflow margins carried over from the predecessor literal (shipped values are
+    // 4000 / 12000 / 8000). Preserved, not proven needed — see above.
+    config.contextAwareness.overflowProtection.safetyMargin = 2_000
+    config.contextAwareness.overflowProtection.operationalRoom = 4_000
+    config.contextAwareness.overflowProtection.deprioritizeBelowTokens = 100
+    // Diverges from the shipped default (the seven-tool list). Preserved, not proven needed;
+    // adjudicating the divergence belongs to a lane that can change coverage.
+    config.commands.protectedTools = []
+    return config
 }
 
 function makeUserMessage(id: string): any {

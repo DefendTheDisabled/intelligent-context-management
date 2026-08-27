@@ -16,6 +16,7 @@ import { ICM_CLI_COMMANDS } from "../lib/commands/types.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { extractFragment } from "../lib/messages/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 
 // --- Test Helpers ---
 
@@ -44,46 +45,38 @@ const createSessionState = (): any => {
 before(() => __setPhysicalWriteForTests(async () => {}))
 after(() => __setPhysicalWriteForTests(null))
 
-// Full-ish config mirroring lib/config.ts defaultConfig for the paths these handlers and
-// insertManagementContext touch. Returns a fresh object each call.
+/**
+ * DERIVED from `defaultConfig`, not mirrored by hand. Returns a fresh object each call —
+ * `deepCloneConfig` isolates nested structures, so mutating one caller's config cannot reach
+ * another's.
+ *
+ * Its predecessor described itself as "full-ish config mirroring lib/config.ts defaultConfig",
+ * which is the defect stated in its own words: a hand-maintained mirror drifts silently, and
+ * this one had. Measured against the real `defaultConfig`, exactly ONE of its ~20 enumerated
+ * values differed (`mode`); every other line restated a default. What it did NOT restate is the
+ * problem — it omitted `overflowProtection`, `statusInjection`, `positionHints`,
+ * `capacityListRefresh`, `manageableListCap`, `maxRearms` and `agentOverrides` from
+ * `contextAwareness`, plus `debug`, `snapshots`, `snapshotRetention`, `manageNotification`,
+ * `manageNotificationType`, `commands` and top-level `stepProtection`.
+ *
+ * That is the failure class that has already cost this wave two lanes: the fixture throws the
+ * moment a change drives a previously-skipped path, and repairing one section just moves the
+ * throw to the next section. Deriving from the source of truth retires it — a key added to
+ * `defaultConfig` arrives here without an edit.
+ *
+ * The single divergence is carried over verbatim rather than normalised, and what is claimed
+ * for it is only what was checked. NOT OBSERVED BY THIS FILE: reverting it to the shipped
+ * `cyclic` leaves all 47 tests green (mutation-checked during the conversion). It is retained
+ * because a test-integrity conversion must not change fixture semantics, and because
+ * non-observation today is not evidence of irrelevance — `mode` gates the assessment-checkpoint
+ * branch, which a later test here would reasonably expect to reach. Stated rather than
+ * silently dropped so the next reader inherits the evidence, not a guess.
+ */
 function makeConfig(): any {
-    return {
-        contextAwareness: {
-            enabled: true,
-            mode: "optimize",
-            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
-            accumulationInterval: { cyclic: 0, optimize: 150_000 },
-            assessmentStepLimit: 6,
-            hardFloor: { enabled: true, retentionPct: 0.5 },
-            promotion: { enabled: true },
-            reset: { enabled: true, cyclicTriggerCount: 4 },
-            sunsetSteps: 6,
-            stepProtection: 4,
-            modeAutoThreshold: 300_000,
-            modelModes: {},
-            agentModes: {},
-            disabledAgents: [],
-        },
-        tools: {
-            settings: {
-                protectedTools: [
-                    "task",
-                    "write",
-                    "edit",
-                    "multiedit",
-                    "apply_patch",
-                    "skill",
-                    "question",
-                ],
-            },
-            distill: { permission: "allow", showDistillation: false },
-            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
-            prune: { permission: "allow" },
-        },
-        protectedFilePatterns: [],
-        protectedUserMessages: true,
-        hostPermissions: { agentToolPermissions: new Map() },
-    }
+    const config: any = deepCloneConfig(defaultConfig)
+    // Diverges from the shipped default (`cyclic`); see above — preserved, not proven needed.
+    config.contextAwareness.mode = "optimize"
+    return config
 }
 
 /**
