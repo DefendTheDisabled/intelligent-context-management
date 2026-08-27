@@ -157,7 +157,12 @@ async function distill(state: any, messages: any[], config = makeConfig()): Prom
  * string. Both channels are read the same way here so one table can cover either tool: the
  * thrown message IS the per-ref report.
  */
-async function prune(state: any, messages: any[], config = makeConfig()): Promise<string> {
+async function prune(
+    state: any,
+    messages: any[],
+    config = makeConfig(),
+    ref: string = REF,
+): Promise<string> {
     const client: any = {
         session: {
             messages: async () => ({ data: messages }),
@@ -175,7 +180,7 @@ async function prune(state: any, messages: any[], config = makeConfig()): Promis
                 getState: () => state,
             } as any,
             { sessionID: null as any, messageID: "" },
-            [REF],
+            [ref],
             "noise",
             "Prune",
         )
@@ -985,5 +990,67 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
             result,
         )
         assert.ok(!result.includes("were skipped (invalid, protected, or missing metadata)"))
+    })
+})
+
+// ===========================================================================
+// CP-040 wave-end fix 3 — the identity reject must not send the agent somewhere
+// the answer cannot be.
+//
+// A region ref is compound-SHAPED and reaches identity resolution, where it fails:
+// a region has no callID and so no `manageableIdMap` entry. The generic cause then
+// says "check the compound ref against <manageable-outputs>" — a list that can
+// never contain a region, because the list enumerates tool outputs. The agent is
+// told to look somewhere the answer is definitionally absent, in language that
+// reads as a typo.
+// ===========================================================================
+
+describe("CP-040 — a region ref earns an accurate cause, not a misdirection", () => {
+    const REGION_REF = "msg0001-task_result"
+
+    it("prune on a region ref names the reach it has, not the list it is absent from", async () => {
+        const message = await prune(
+            makeState({ mapped: false }),
+            conversation(toolPart({})),
+            makeConfig(),
+            REGION_REF,
+        )
+        assert.ok(
+            message.includes(
+                `${REGION_REF}: an async task return's region is not addressable by a body tool.`,
+            ),
+            message,
+        )
+        assert.ok(message.includes("compress"), `must name the instrument that DOES reach it: ${message}`)
+        assert.ok(
+            !message.includes("<manageable-outputs>"),
+            `must not send the agent to a list that cannot contain it: ${message}`,
+        )
+    })
+
+    it("POSITIVE CONTROL: an ordinary unresolved ref still gets the generic cause", async () => {
+        // Same harness, same failure point, the ref class whose advice is CORRECT. Without
+        // this, replacing the generic string outright would satisfy the assertions above.
+        const message = await prune(makeState({ mapped: false }), conversation(toolPart({})))
+        assert.ok(
+            message.includes(
+                `${REF}: no matching tool output — check the compound ref against <manageable-outputs>.`,
+            ),
+            message,
+        )
+    })
+
+    it("gated on the EXPOSED set, not on the region production", async () => {
+        // `msg0001-foo_bar` is region-SHAPED by the grammar, but no such region exists, so
+        // telling the agent about a region's reach would be inventing one. The honest answer
+        // for it is the unresolved-ref cause.
+        const message = await prune(
+            makeState({ mapped: false }),
+            conversation(toolPart({})),
+            makeConfig(),
+            "msg0001-foo_bar",
+        )
+        assert.ok(message.includes("no matching tool output"), message)
+        assert.ok(!message.includes("async task return"), message)
     })
 })

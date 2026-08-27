@@ -1,5 +1,7 @@
 import type { ActiveOutput, MatrixOperation } from "../state/types"
 import { classifyOperation } from "../messages/active-representation"
+import { parseCompoundRef } from "../ref-grammar"
+import { EXPOSED_ASYNC_REGION_TAGS } from "../messages/async-task-return"
 
 /**
  * CP-038 §4.15.6 — the per-ref reject strings for `extract-distill` and `prune`.
@@ -51,8 +53,37 @@ const check = (_: never): never => _
 // cause is identical in both; §4.15.5 states the same two guards with `promotable` for the
 // action that failed there.
 
+/**
+ * CP-040 wave-end fix 3 — an exposed region ref earns its own cause, because the generic one
+ * misdirects for this class specifically.
+ *
+ * `msg0042-task_result` is compound-SHAPED but is not a compound ref. It names a region inside
+ * an async task return: a SIBLING occurrence domain with no callID and therefore no
+ * `manageableIdMap` entry, so it reaches identity resolution and fails it. The generic string
+ * below then tells the agent to "check the compound ref against <manageable-outputs>" — a list
+ * that can never contain a region, because the list enumerates tool outputs. An agent that took
+ * that advice would re-read the list, not find it, and conclude it had mistyped a ref it typed
+ * correctly. A cause that sends the reader somewhere the answer cannot be is worse than a bare
+ * refusal.
+ *
+ * GATED ON THE EXPOSED SET, not on the region PRODUCTION. `classifyCompoundRefFragment` answers
+ * "region-shaped", which `msg0042-foo_bar` also satisfies — and there is no such region, so the
+ * honest answer for it is the unresolved-ref one. Only a tag the envelope actually exposes gets
+ * told about a reach it actually has. This is the same discipline `exposedRegionTagCollides`
+ * applies: assert over the exposed set rather than over the grammar that admits it.
+ *
+ * Single-homed here because every body-tool path funnels identity failure through
+ * `identityReject` — prune's loop, extract-distill's sites, and the matrix's `absent` cell.
+ */
+const isExposedRegionRef = (ref: string): boolean => {
+    const parsed = parseCompoundRef(ref)
+    return parsed !== null && EXPOSED_ASYNC_REGION_TAGS.includes(parsed.fragment)
+}
+
 export const identityReject = (ref: string): string =>
-    `${ref}: no matching tool output — check the compound ref against <manageable-outputs>.`
+    isExposedRegionRef(ref)
+        ? `${ref}: an async task return's region is not addressable by a body tool. Promote its message and compress folds the region with it.`
+        : `${ref}: no matching tool output — check the compound ref against <manageable-outputs>.`
 
 export const authorityReject = (ref: string): string =>
     `${ref}: protected — run \`icm-cmd promote ${ref}\` first.`

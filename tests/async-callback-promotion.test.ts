@@ -216,10 +216,26 @@ describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one reg
         assert.equal(state.promotedCallIds.has(messageGrantKey(callback.info.id)), false)
     })
 
-    it("names the addressable COMPOUND ref in its result, because that is the form a body tool takes", async () => {
+    it("reports the region WITHOUT minting a handle no tool can resolve", async () => {
+        // THIS TEST'S PREDECESSOR ASSERTED THE DEFECT. It read "names the addressable COMPOUND
+        // ref in its result, because that is the form a body tool takes" — and no body tool
+        // takes that form. A region has no callID, so `msg0002-task_result` is absent from
+        // `manageableIdMap` and every body tool denies it. Promotion succeeded while handing
+        // back an address that fails everywhere, under a header saying it was promoted.
+        //
+        // Lane 4c's intent survives: the agent must still learn the region exists, because the
+        // manageable-outputs region line is Tier-B-blocked. So the tag, the size and the reach
+        // are all still named — keyed on the ref the agent typed.
         const { messages, state, callbackRef } = conversation(bytes("completed.plain"))
         const result = await handlePromote(cmdCtx(state, makeConfig(), messages, [callbackRef]))
-        assert.match(result.message, /msg0002-task_result: task return/)
+
+        assert.match(result.message, /msg0002: task return, its task_result region/)
+        assert.match(result.message, /foldable by compress/, "the reach it DOES have")
+        assert.doesNotMatch(
+            result.message,
+            /msg0002-task_result/,
+            "must not hand back a body-tool-shaped ref for a region",
+        )
     })
 
     it("a second promote of the same callback reports already eligible and adds nothing", async () => {
@@ -270,19 +286,23 @@ describe("CP-040 §3.3 — resolved state selects the region tag", () => {
             assert.equal(state.promotedCallIds.has(expected), true, `expected ${expectedTag}`)
             assert.equal(state.promotedCallIds.size, 1, "one region, one key")
 
-            // THE RENDERED REF TOO, not just the key — added after mutation testing showed this
-            // loop could not see a hardcoded tag in the result line. The key is built from
-            // `classification.regionTag` directly, so pinning only the key leaves the ref the
-            // agent is actually told to type unasserted. An agent handed `msg0002-task_result`
-            // for a cancelled callback would type a ref whose region does not exist.
+            // THE RENDERED LINE TOO, not just the key — added after mutation testing showed
+            // this loop could not see a hardcoded tag in the result line. The key is built from
+            // `classification.regionTag` directly, so pinning only the key leaves what the agent
+            // is actually TOLD unasserted, and being told the wrong region is being told the
+            // callback succeeded when it was cancelled.
+            //
+            // The line is keyed on `msgNNNN` since wave-end fix 3 — the compound form it used to
+            // carry was an address no body tool resolves — but naming the RIGHT region is the
+            // property this loop has always been about, and it is unchanged.
             assert.match(
                 result.message,
-                new RegExp(`${callbackRef}-${expectedTag}: task return`),
+                new RegExp(`${callbackRef}: task return, its ${expectedTag} region`),
                 `result line must name ${expectedTag}`,
             )
             assert.doesNotMatch(
                 result.message,
-                new RegExp(`${callbackRef}-${expectedTag === "task_result" ? "task_error" : "task_result"}`),
+                new RegExp(expectedTag === "task_result" ? "task_error" : "task_result"),
                 "result line must not name the other region",
             )
         })

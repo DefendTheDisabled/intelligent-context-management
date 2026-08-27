@@ -586,7 +586,21 @@ function promoteAsyncCallbackMessage(
     config: PluginConfig,
     deliveryStep: number,
 ): { successes: string[]; failures: string[] } {
-    const regionRef = `${msgRef}-${classification.regionTag}`
+    // CP-040 wave-end fix 3 — EVERY line below is keyed on `msgRef`, the ref the agent actually
+    // typed, and NEVER on a synthesized `msgNNNN-<tag>`.
+    //
+    // An earlier revision keyed all four on that compound form. It is a handle no body tool can
+    // resolve: a region has no callID, so it is absent from `manageableIdMap`, and the reject it
+    // earns used to send the agent to <manageable-outputs> — a list that can never contain it.
+    // Promotion therefore SUCCEEDED while handing back an address every consumer denies, with a
+    // denial that read as a typo. `already eligible` was the worst of the four, because it
+    // asserts the ref is good.
+    //
+    // Lane 4c's intent is preserved, not reversed. It reported the region because the
+    // manageable-outputs region line is Tier-B-blocked and the agent must still learn the region
+    // exists — so the tag, the size, and the reach are all still named. What is withdrawn is
+    // only the part that was never usable: the address.
+    const region = `its ${classification.regionTag} region`
 
     // §4.4 STEP PROTECTION — and it is checked FIRST, mirroring `syncToolCache`, where the step
     // gate precedes the protected-tool determination entirely (a step-protected part never
@@ -603,7 +617,7 @@ function promoteAsyncCallbackMessage(
         return {
             successes: [],
             failures: [
-                `${regionRef}: delivered too recently to manage (${age} step${age === 1 ? "" : "s"} ago). Step protection clears on its own — no action needed.`,
+                `${msgRef}: ${region} was delivered too recently to manage (${age} step${age === 1 ? "" : "s"} ago). Step protection clears on its own — no action needed.`,
             ],
         }
     }
@@ -615,7 +629,7 @@ function promoteAsyncCallbackMessage(
         config.tools.settings.protectedTools.includes("task") ||
         config.tools.compress.protectedTools.includes("task")
     if (!taskProtected) {
-        return { successes: [], failures: [`${regionRef}: already eligible`] }
+        return { successes: [], failures: [`${msgRef}: ${region} is already eligible`] }
     }
 
     // Keyed over DURABLE host identity — never the rendered `msgNNNN` (§3.3). The witness
@@ -623,7 +637,7 @@ function promoteAsyncCallbackMessage(
     // the part the classifier validated.
     const key = regionGrantKey(msg.info.id, witness.partId, classification.regionTag)
     if (state.promotedCallIds.has(key)) {
-        return { successes: [], failures: [`${regionRef}: already eligible`] }
+        return { successes: [], failures: [`${msgRef}: ${region} is already eligible`] }
     }
     state.promotedCallIds.add(key)
 
@@ -634,7 +648,12 @@ function promoteAsyncCallbackMessage(
     const text: string = typeof (part as any)?.text === "string" ? (part as any).text : ""
     const tokens = estimateTokensBatch([text.slice(classification.bodyStart, classification.bodyEnd)])
     const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
-    return { successes: [`${regionRef}: task return${tokenStr}`], failures: [] }
+    return {
+        successes: [
+            `${msgRef}: task return, ${region}${tokenStr} — foldable by compress; not body-addressable.`,
+        ],
+        failures: [],
+    }
 }
 
 /**
