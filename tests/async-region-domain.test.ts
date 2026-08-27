@@ -340,6 +340,33 @@ describe("CP-040 §3.3/§3.4 — resolving a region ref to a structural target",
         assert.equal(resolveIn(e, { region: "task_result" }).kind, "present")
     })
 
+    it("fails closed on a region-SHAPED fragment the class never exposes", () => {
+        // THE PROPERTY LANE B2 DEPENDS ON, pinned behaviourally rather than argued.
+        //
+        // `compoundRefFragmentKind` returns "region" for anything matching the region-tag
+        // production - `msg0042-foo_bar` included. Narrowing that fragment to an
+        // `AsyncCallbackRegionTag` is the caller's, and the unsafe narrowing is available: a
+        // bare `fragment as AsyncCallbackRegionTag` compiles and would hand this resolver a tag
+        // no envelope can expose. The cast below reproduces exactly that misuse.
+        //
+        // It fails closed because membership is proved against the CLASSIFICATION, so an
+        // unexposed tag simply never equals the one the callback reports. That is why B1 adds no
+        // dispatch wrapper to guard the narrowing: the guard would be redundant with the
+        // membership proof, and a wrapper whose consumers do not exist yet would fix B2's
+        // call-site shape before B2 knows it.
+        const e = episode()
+        const bogus = resolveAsyncRegion({
+            request: { compoundRef: "msg0002-foo_bar", region: "foo_bar" as any },
+            rawMessageId: e.callbackId,
+            raw: e.raw,
+            classifications: e.classifications,
+            membership: recordedAlways,
+        })
+        assert.equal(bogus.kind, "absent")
+        assert.equal(bogus.kind === "absent" && bogus.reason, "missing-target")
+        assert.equal(bogus.kind === "absent" && bogus.detail, "region-not-exposed")
+    })
+
     it("resolves task_error on an error envelope — the other side of the same gate", () => {
         const e = episode(bytes("error.E1_classified"))
         assert.equal(resolveIn(e, { region: "task_error" }).kind, "present")
