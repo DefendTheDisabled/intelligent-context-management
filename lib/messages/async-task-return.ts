@@ -37,9 +37,19 @@
  */
 
 import { createHash } from "node:crypto"
+import type { TextPart } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../state"
 import { stableCanonicalJson } from "../state/fingerprints"
-import type { AuthoredMutationKey, CommitBoundary } from "../state/types"
+import type {
+    AuthoredMutationKey,
+    CommitBoundary,
+    DeepReadonly,
+    DerivedCompressionView,
+    MatrixOperation,
+    OperationClassification,
+    RawMessageIndex,
+} from "../state/types"
+import { REMOVED_TOOL_OUTPUT_REPLACEMENT, commitSurvives } from "./active-representation"
 
 /* ------------------------------------------------------------------------------------------ *
  * Envelope grammar — read off the render path, never grepped.
@@ -860,3 +870,409 @@ export type AsyncRegionTargetEvidenceStore = Record<AsyncRegionKey, AsyncRegionT
  * enters durable state (§3.3).
  */
 export type AsyncRegionListMap = Map<string, AsyncRegionKey>
+
+/* ============================================================================================ *
+ * RESOLVER — a compound ref to a structural target (CP-040 §3.3 / §3.4 / §3.5.1)
+ * ============================================================================================ */
+
+export type AsyncRegionRequest = {
+    readonly compoundRef: string
+    readonly region: AsyncCallbackRegionTag
+    readonly parentMessageId?: string
+    readonly partId?: string
+}
+
+/**
+ * `integrity-mismatch` and `fork-filtered` are RESERVED and are not produced by
+ * `resolveAsyncRegion`. Both compare a resolution against DURABLE state — a stored hash, a fork
+ * remap — which does not exist until lane B4 persists the graph. They are declared here so the
+ * union is stable across the lane rather than widened later, and deliberately left untested: a
+ * test asserting the resolver emits them would assert against code that does not exist.
+ *
+ * `not-host-recorded` is NOT in CP-040 §3.5.1's union and is added here — see
+ * `PersistenceMembershipEvidence` for why the omission is a defect rather than a choice.
+ */
+export type AsyncRegionAbsenceReason =
+    | "missing-target"
+    | "missing-parent"
+    | "missing-part"
+    | "not-host-recorded"
+    | "uncorrelated"
+    | "ambiguous"
+    | "malformed"
+    | "integrity-mismatch"
+    | "fork-filtered"
+
+/**
+ * §3.1.2 rule 2's addressability gate, as an input the resolver cannot skip.
+ *
+ * THE RULE: actionable addressability requires POSITIVE evidence that the host recorded this
+ * MessageID, and for a body region its PartID too. An ID-shaped field is not that evidence —
+ * ICM's own never-persisted U1/U2 carry well-formed IDs. A request-only message (one an earlier
+ * plugin in the shared-output chain appended, exactly as ICM appends its own) is **visible,
+ * tagged, and counted, but not addressable**: granting it an address would let a durable record
+ * name a message that cannot be found again on the next request.
+ *
+ * WHY THIS IS A PARAMETER AND NOT AN IMPLEMENTATION. §3.1.2 rule 2 ends: *"This document states
+ * the requirement; it does not design the storage API that satisfies it."* No such API exists in
+ * `lib/` today — a targeted sweep found the gate referenced only in prose. B1 therefore
+ * implements the CONSULT and leaves the SOURCE to the lane that has one, rather than inventing a
+ * storage contract the CP declines to specify.
+ *
+ * THE HAZARD THAT CREATES, named because a later lane will meet it: a predicate parameter can be
+ * satisfied vacuously with `() => true`, which produces a gate that passes while gating nothing —
+ * the same false-guarantee failure `tests/presentation-boundary.test.ts` refuses in its header.
+ * Whoever wires this at B2/B4 owes a real evidence source, and the wave-end audit should treat a
+ * constant-true implementation as a finding rather than as wiring.
+ *
+ * The rule also says the check is obtained "once per candidate at classification and cached for
+ * the session". Obtaining and caching is therefore classification-time work, not resolution-time:
+ * this consults a decision already made.
+ */
+export type PersistenceMembershipEvidence = {
+    /** Positive evidence the host recorded this message and this part within it. */
+    readonly hostRecorded: (messageId: string, partId: string) => boolean
+}
+
+export type AsyncRegionResolution =
+    | {
+          kind: "present"
+          target: AsyncRegionTarget
+          key: AsyncRegionKey
+          evidence: AsyncRegionTargetEvidence
+          state: AsyncCallbackState
+          description: string
+          prefix: string
+          body: string
+          suffix: string
+          rawParent: DeepReadonly<WithParts>
+          rawPart: DeepReadonly<TextPart>
+      }
+    | {
+          kind: "absent"
+          request: AsyncRegionRequest
+          reason: AsyncRegionAbsenceReason
+          /**
+           * The underlying classifier reason, when one exists. Carried so a caller can
+           * distinguish outcomes that share a `reason` — most importantly the DECLINE
+           * (`DECLINED_PRIOR_OUTPUT`), which §10.3 requires be distinguishable from an ordinary
+           * negative and which `manage-rejects.ts` already keys on. Carrying it here is what
+           * keeps the reason union at the size §3.5.1 specifies instead of growing one arm per
+           * classifier outcome.
+           */
+          detail?: string
+      }
+
+export type AsyncRegionResolutionInput = {
+    readonly request: AsyncRegionRequest
+    /**
+     * The raw MessageID the request's message component resolved to through
+     * `state.messageRefs.byRef`, or `undefined` when it did not resolve. Resolution of the LABEL
+     * is the caller's — this module never sees `messageRefs`, because a durable target may never
+     * be keyed on a session-local rendered label (§3.3).
+     */
+    readonly rawMessageId: string | undefined
+    readonly raw: RawMessageIndex
+    readonly classifications: AsyncCallbackClassificationMap
+    readonly membership: PersistenceMembershipEvidence
+    /** Diagnostic provenance only, from the correlated source Task. Never a correlation conjunct. */
+    readonly sourceDescription?: string
+}
+
+const absent = (
+    request: AsyncRegionRequest,
+    reason: AsyncRegionAbsenceReason,
+    detail?: string,
+): AsyncRegionResolution => (detail === undefined ? { kind: "absent", request, reason } : { kind: "absent", request, reason, detail })
+
+/**
+ * SHAPE DISPATCH NEVER ESTABLISHES MEMBERSHIP, and this function is where that separation is
+ * enforced. `compoundRefFragmentKind(ref) === "region"` routes a ref here because the fragment
+ * has the SHAPE of a region tag — `msg0042-foo_bar` satisfies that too. Whether the named message
+ * actually exposes the named region is decided below, from the classification, and produces its
+ * own distinct absent outcome (§3.4).
+ *
+ * A ref naming the WRONG region for the resolved state — `task_error` on a `completed` callback —
+ * is an ordinary unresolved ref, not a special case: §3.3 says so directly, and it follows from
+ * state → tag not being a bijection (`error` and `cancelled` share `task_error`), which is why
+ * the resolved STATE rather than the tag is what a ref is checked against.
+ */
+export const resolveAsyncRegion = (input: AsyncRegionResolutionInput): AsyncRegionResolution => {
+    const { request, rawMessageId, raw, classifications, membership } = input
+
+    if (rawMessageId === undefined) return absent(request, "missing-target")
+
+    const rawParent = raw.messagesById.get(rawMessageId)
+    if (!rawParent) return absent(request, "missing-parent")
+
+    const outcome = classifications.get(rawMessageId)
+    if (!outcome) return absent(request, "uncorrelated", "no-candidate")
+    if (outcome.kind === "retryable") {
+        // The fast-callback race: NOT a permanent negative, and no authority is granted. A later
+        // fresh snapshot may classify. Reported as uncorrelated with its own detail so a caller
+        // can say "not yet" rather than "never".
+        return absent(request, "uncorrelated", outcome.reason)
+    }
+    if (outcome.kind === "not-classified") {
+        // `unpaired-ambiguous` is the only outcome that means "two eligible owners"; everything
+        // else — structural rejects, the decline, an unpaired-none — is either malformed for
+        // addressing purposes or uncorrelated. The classifier reason rides `detail`, which is
+        // what keeps the DECLINE distinguishable without a tenth reason arm.
+        if (outcome.reason === "unpaired-ambiguous" || outcome.reason === "second-callback-part") {
+            return absent(request, "ambiguous", outcome.reason)
+        }
+        if (outcome.reason === "unpaired-none" || outcome.reason === "no-derived-pairing") {
+            return absent(request, "uncorrelated", outcome.reason)
+        }
+        return absent(request, "malformed", outcome.reason)
+    }
+
+    const { value: classification, witness } = outcome
+
+    // REGION MEMBERSHIP, proved separately from dispatch. The exposed set is what classification
+    // reports, never what the ref claims and never a scan of the body for the tag — a scan is the
+    // exact vector the correlated single-match construction closes.
+    if (classification.regionTag !== request.region) return absent(request, "missing-target", "region-not-exposed")
+
+    const parts = Array.isArray(rawParent.parts) ? rawParent.parts : []
+    const rawPart = parts[0] as DeepReadonly<TextPart> | undefined
+    if (!rawPart || rawPart.id !== witness.partId || rawPart.type !== "text") {
+        return absent(request, "missing-part")
+    }
+
+    // §3.1.2 rule 2. Runs AFTER classification and BEFORE a target is handed back, so naming a
+    // region cannot reach past it: every region of an unaddressable message is equally
+    // unaddressable, which falls out of the gate running on the message and part rather than on
+    // the region (§3.3).
+    if (!membership.hostRecorded(rawMessageId, witness.partId)) {
+        return absent(request, "not-host-recorded")
+    }
+
+    const target: AsyncRegionTarget = {
+        kind: "async-task-return-region",
+        parentMessageId: rawMessageId,
+        partId: witness.partId,
+        region: classification.regionTag,
+    }
+
+    const rawText = typeof rawPart.text === "string" ? rawPart.text : ""
+    return {
+        kind: "present",
+        target,
+        key: asyncRegionKey(target),
+        evidence: { target, witness, sourceDescription: input.sourceDescription ?? "" },
+        state: classification.state,
+        description: input.sourceDescription ?? "",
+        // Offsets are FIXED BY THE TEMPLATE, carried through from the validated parse. Slicing
+        // rather than searching is what keeps body content — a nested lookalike envelope, a
+        // fabricated `task_evidence=` line — from steering a boundary.
+        prefix: rawText.slice(0, classification.bodyStart),
+        body: rawText.slice(classification.bodyStart, classification.bodyEnd),
+        suffix: rawText.slice(classification.bodyEnd),
+        rawParent,
+        rawPart,
+    }
+}
+
+/**
+ * The durable-record integrity comparison (§3.5.1), separated from resolution because it needs a
+ * STORED record and resolution does not. Lane B4 calls it on apply, resume, and fork: re-derive
+ * the witness from fresh raw bytes, hash the newly admitted raw text, and compare BOTH against
+ * the stored evidence. A mismatch quarantines that region — it never selects a different target
+ * and never silently trusts the stored copy.
+ */
+export const regionEvidenceMatches = (
+    stored: AsyncRegionTargetEvidence,
+    fresh: CooperativePluginWitness,
+): boolean =>
+    stored.witness.parentMessageId === fresh.parentMessageId &&
+    stored.witness.partId === fresh.partId &&
+    stored.witness.childSessionId === fresh.childSessionId &&
+    stored.witness.sourceTaskCallId === fresh.sourceTaskCallId &&
+    stored.witness.canonicalTextSha256 === fresh.canonicalTextSha256
+
+/* ============================================================================================ *
+ * MATERIALIZER — the complete canonical callback part (CP-040 §3.5.1)
+ * ============================================================================================ */
+
+/**
+ * Region-keyed, and that is the whole point: `WithholdingView` is CallID-keyed
+ * (`types.ts:1140-1143`) and a region has no CallID, so the sibling carries its own sets rather
+ * than widening CP-038's. Lane B7 populates them; at B1 an empty view is the honest state.
+ */
+export type AsyncRegionWithholdingView = {
+    readonly withheldRegionKeys: ReadonlySet<AsyncRegionKey>
+    readonly storageOnlyRegionKeys: ReadonlySet<AsyncRegionKey>
+}
+
+export type AsyncRegionBodylessReason =
+    | "overflow-withheld"
+    | "storage-only"
+    | "callback-parent-omitted"
+    | "native-compacted"
+
+export type ActiveAsyncRegion =
+    | { kind: "raw"; target: AsyncRegionTarget; canonicalPartText: string; body: string }
+    | { kind: "journal-body"; target: AsyncRegionTarget; canonicalPartText: string; body: string }
+    | { kind: "journal-prune"; target: AsyncRegionTarget; canonicalPartText: string }
+    | { kind: "bodyless"; target?: AsyncRegionTarget; reason: AsyncRegionBodylessReason }
+    | { kind: "absent"; request: AsyncRegionRequest; reason: AsyncRegionAbsenceReason; detail?: string }
+
+/**
+ * COMPRESSED-PARENT IS CALLBACK-LOCAL, AND THE SIGNATURE IS WHAT PINS IT.
+ *
+ * A region is bodyless for compression when the CALLBACK's own message is omitted — never when
+ * the source Task stub's message is. The wrong implementation is available and plausible: ask
+ * `compressionView.compressedParentCallIds.has(sourceTaskCallId)`. That index is populated only
+ * for located TOOL occurrences whose own parent MessageID is omitted
+ * (`compress-journal.ts:1016-1024`), so consulting it with the source Task's CallID would make a
+ * still-present callback report bodyless the moment the agent folded the stub — a live body
+ * silently unreachable, with no error anywhere.
+ *
+ * So this input takes `Pick<DerivedCompressionView, "omittedMessageIds">` rather than the whole
+ * view. The wrong index is not merely discouraged, it is ABSENT FROM THE PARAMETER — a comment
+ * can be read past, a narrowed type cannot. §3.5.1's two-direction falsifier is pinned by test on
+ * top of it.
+ *
+ * Native compaction is message-level for the same reason: `compactedCallIds` is itself derived
+ * from `isMessageCompacted(state, parent)` per CallID (`target-classification.ts:74-77`), so the
+ * callback's equivalent is that predicate on the callback message, expressed as a MessageID set.
+ *
+ * Precedence mirrors AM-5 exactly on the arms both classes share:
+ *   absent → compressed-parent → overflow-withheld → storage-only → native-compacted
+ *          → latest surviving revision → raw.
+ * There is no nonterminal arm (`admitStructuralCandidate` rejects `running`, so a classified
+ * callback is terminal by construction) and no legacy arm (this class has no v3 baseline).
+ */
+export type AsyncRegionMaterializationInput = {
+    readonly resolution: AsyncRegionResolution
+    readonly journal: readonly AsyncRegionRevision[] | undefined
+    readonly raw: RawMessageIndex
+    readonly compressionView: Pick<DerivedCompressionView, "omittedMessageIds">
+    readonly withholding: AsyncRegionWithholdingView
+    readonly nativeCompactedMessageIds: ReadonlySet<string>
+    readonly fingerprintOrderedPartIds: (partIds: readonly string[]) => string
+}
+
+/** The latest region revision whose batch boundary survives post-cleanup raw; else `null`. */
+export const selectSurvivingRegionRevision = (
+    revisions: readonly AsyncRegionRevision[] | undefined,
+    raw: RawMessageIndex,
+    fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+): AsyncRegionRevision | null => {
+    if (!revisions?.length) return null
+    for (let i = revisions.length - 1; i >= 0; i--) {
+        if (commitSurvives(revisions[i].commit, raw, fingerprintOrderedPartIds)) return revisions[i]
+    }
+    return null
+}
+
+export const materializeActiveAsyncRegion = (input: AsyncRegionMaterializationInput): ActiveAsyncRegion => {
+    const { resolution, journal, raw, compressionView, withholding, nativeCompactedMessageIds } = input
+
+    if (resolution.kind === "absent") {
+        return resolution.detail === undefined
+            ? { kind: "absent", request: resolution.request, reason: resolution.reason }
+            : { kind: "absent", request: resolution.request, reason: resolution.reason, detail: resolution.detail }
+    }
+
+    const { target, key, prefix, suffix } = resolution
+
+    if (compressionView.omittedMessageIds.has(target.parentMessageId)) {
+        return { kind: "bodyless", target, reason: "callback-parent-omitted" }
+    }
+    if (withholding.withheldRegionKeys.has(key)) return { kind: "bodyless", target, reason: "overflow-withheld" }
+    if (withholding.storageOnlyRegionKeys.has(key)) return { kind: "bodyless", target, reason: "storage-only" }
+    if (nativeCompactedMessageIds.has(target.parentMessageId)) {
+        return { kind: "bodyless", target, reason: "native-compacted" }
+    }
+
+    const revision = selectSurvivingRegionRevision(journal, raw, input.fingerprintOrderedPartIds)
+    if (!revision) {
+        return { kind: "raw", target, canonicalPartText: prefix + resolution.body + suffix, body: resolution.body }
+    }
+
+    if (revision.representation.kind === "extract-distill") {
+        const body = revision.representation.text
+        return { kind: "journal-body", target, canonicalPartText: prefix + body + suffix, body }
+    }
+
+    // ENVELOPE-PRESERVING PRUNE: the body tag and every byte outside it remain, and only the
+    // interior is replaced (§3.4). The stub is CP-038's own vocabulary rather than a second
+    // sentence for the same act — an agent that pruned a tool output and a region should read the
+    // same words, and minting a synonym here would be two vocabularies for one meaning.
+    return {
+        kind: "journal-prune",
+        target,
+        canonicalPartText: prefix + REMOVED_TOOL_OUTPUT_REPLACEMENT + suffix,
+    }
+}
+
+/* ============================================================================================ *
+ * OPERATION MATRIX — total and single-valued over async regions (CP-040 §3.5.5)
+ * ============================================================================================ */
+
+/**
+ * The sibling of `classifyOperation`, and the reason AM-6's allowlist must be keyed by OCCURRENCE
+ * CLASS rather than by file (§3.5.4): one resolver/materializer/matrix PER CLASS, not one
+ * function capable of every class. That is a parameterization of AM-6's single authority, not a
+ * relaxation of it.
+ *
+ * REPRESENTATION-LEVEL, LIKE ITS SIBLING — it says what the occurrence's current form permits,
+ * never who is permitted. Promotion is a separate authority axis consuming `regionGrantKey`, and
+ * `classifyOperation` does not consult protection either. §3.5.5's "after promotion" column
+ * describes the authority gate that runs beside this, not a cell of it.
+ *
+ * `OperationRejectReason` is reused rather than extended: §3.5.5's parenthetical
+ * `no-manageable-body` names the same condition CP-038 already calls `no-body`, and a synonym
+ * would fork the reject vocabulary the result templates consume.
+ */
+export const classifyAsyncRegionOperation = (
+    active: ActiveAsyncRegion,
+    op: MatrixOperation,
+): OperationClassification => {
+    switch (active.kind) {
+        case "absent":
+            return { kind: "reject", reason: "target-absent" }
+
+        // No bodyless form exposes a manageable body. Clearing withholding rematerializes from
+        // fresh raw evidence plus the journal before body reach returns — there is no arm here
+        // that resurrects raw.
+        case "bodyless":
+            return { kind: "reject", reason: "bodyless" }
+
+        case "journal-prune":
+            return op === "prune" ? { kind: "idempotent" } : { kind: "reject", reason: "no-body" }
+
+        // An active extract-distill body is re-refinable FROM THE ACTIVE TEXT, and prunable to
+        // the stub. Both rows are `supported` for the same reason the tool-output matrix gives:
+        // re-managing must read what the model currently sees, never the raw underneath it.
+        case "journal-body":
+        case "raw":
+            return op === "prune"
+                ? { kind: "supported", transform: "stub" }
+                : { kind: "supported", transform: "replacement" }
+    }
+}
+
+/**
+ * The canonical VISIBLE body of the region — what the model currently sees inside the tag.
+ * `null` where the form exposes none. Representation-level: it says nothing about legality.
+ */
+export const getActiveRegionBody = (active: ActiveAsyncRegion): string | null =>
+    active.kind === "raw" || active.kind === "journal-body" ? active.body : null
+
+/**
+ * The body an operation may act on — extract-distill's boundary-match source. Gated on the
+ * matrix, so a pruned region's stub can never be handed to a re-distill as refinable content.
+ * The operation parameter makes "call the matrix first" something a caller cannot skip rather
+ * than a convention, exactly as `getManageableBody(active, op)` does for tool outputs.
+ */
+export const getManageableRegionBody = (active: ActiveAsyncRegion, op: MatrixOperation): string | null =>
+    classifyAsyncRegionOperation(active, op).kind === "supported" ? getActiveRegionBody(active) : null
+
+/** The complete canonical part text, or `null` where no live part is exposed. */
+export const getActiveRegionPartText = (active: ActiveAsyncRegion): string | null =>
+    active.kind === "raw" || active.kind === "journal-body" || active.kind === "journal-prune"
+        ? active.canonicalPartText
+        : null
