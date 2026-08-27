@@ -167,12 +167,98 @@ export interface StagedBlockPruneOperation extends StagedOperationBase {
     blocks: PrunedBlockTarget[]
 }
 
+/**
+ * CP-040 §3.5.2 — the async-region occurrence a staged body operation targets.
+ *
+ * KEYED ON DURABLE IDENTITY, NEVER THE RENDERED LABEL. `regionKey` is minted by
+ * `asyncRegionKey` and nowhere else; the three component fields are carried beside it because
+ * two consumers need them without decoding a key: `targetMessageIndexes` positions the
+ * operation by `parentMessageId`, and the region journal a later lane writes is keyed by the
+ * whole target. `ref` is the compound ref the agent typed and is DISPLAY ONLY — a session-local
+ * label that is re-derived on resume and rebuilt wholesale by a fork (§3.3), so no equality,
+ * dedup, or supersession may key on it.
+ *
+ * BEFORE/AFTER ARE PER TARGET, and that is a deliberate departure from the tool-output prune's
+ * shape rather than an inconsistency. A multi-ID `StagedPruneOperation` carries ONE aggregate
+ * `plannedDelta`, and partial supersession reduces `callIDs` while copying that aggregate
+ * unchanged — a known live accounting defect (`staged-queue.ts` `removeSupersededTarget`;
+ * grounding §3.2). Carrying the pair per target means a region operation's totals are DERIVED
+ * from its surviving members, so partial supersession cannot leave them stale. This does not
+ * fix the incumbent defect for tool outputs, which is out of CP-040's scope; it declines to
+ * inherit it.
+ *
+ * `afterTokens` IS NOT ZERO, which is the whole reason the pair is carried at all. A tool-output
+ * prune removes the body and `afterTokensOf` returns 0; a region prune is ENVELOPE-PRESERVING
+ * (§4.5) — the `<task id=… state=…>` line, both body tags, `</task>`, and the stub all survive —
+ * so the complete canonical part still costs tokens after the operation. A region valued with
+ * the tool-output rule would over-report its own savings.
+ */
+export interface StagedRegionTarget {
+    /** `asyncRegionKey(target)`. The equality/supersession domain. Minted at exactly one site. */
+    regionKey: string
+    /** Durable raw `msg_…` of the CALLBACK message — never the source Task's message. */
+    parentMessageId: string
+    /** Durable raw `prt_…` of the classified callback part. */
+    partId: string
+    /** The exposed region tag — `task_result` or `task_error`. */
+    region: string
+    /** The rendered compound ref (`msg0042-task_result`). Display only; never an identity. */
+    ref: string
+    /** Complete canonical part tokens before this operation. */
+    beforeTokens: number
+    /** Complete canonical part tokens after it. Non-zero — the envelope survives (§4.5). */
+    afterTokens: number
+}
+
+/**
+ * CP-040 §3.5.2 — `prune msgNNNN-task_result`: the async-region prune, under the same
+ * `tool: "prune"` as its two siblings.
+ *
+ * SHARES `tool` FOR CP-033's REASON, WHICH IS UNCHANGED BY A THIRD MEMBER. `tool` is
+ * agent-facing wherever it is read — `icm-cmd queue-clear prune` filters on it,
+ * `formatGroupedExecutionLines` groups on it, `displaySummaries` interpolate it verbatim. The
+ * agent staged a prune; every surface must say prune.
+ *
+ * PRESENCE-DISCRIMINATED for the reason `StagedBlockPruneOperation`'s docblock gives, and it
+ * earns its keep the same way: `StagedPruneOperation` carries no `regions`, so it is assignable
+ * to neither sibling, and every unqualified `op.callIDs` under `op.tool === "prune"` becomes a
+ * COMPILE ERROR. That error list IS the enumeration of what this lane must dispose of — the
+ * mechanism that caught `compileQueue`'s silently-dropped block removal.
+ */
+export interface StagedRegionPruneOperation extends StagedOperationBase {
+    tool: "prune"
+    /** One entry per region pruned. Non-empty and deduplicated by `normalizeDraft`. */
+    regions: StagedRegionTarget[]
+}
+
 export interface StagedExtractDistillOperation extends StagedOperationBase {
     tool: "extract-distill"
     callID: string
     replacementText: string
     originalTokens: number
     replacementTokens: number
+}
+
+/**
+ * CP-040 §3.5.2 — `extract-distill` on an async-callback region.
+ *
+ * ONE region per operation, mirroring `StagedExtractDistillOperation`'s one `callID`: the tool
+ * stages one record per target, and `replacementText` belongs to exactly one of them.
+ *
+ * Presence-discriminated on `region`. The sibling carries `callID` and no `region`; this carries
+ * `region` and no `callID`, so neither is assignable to the other and `op.callID` under
+ * `op.tool === "extract-distill"` is a compile error until the site says which it holds.
+ *
+ * `replacementText` IS THE REGION'S NEW INTERIOR, not the new part text. The complete canonical
+ * part is `prefix + replacementText + suffix`, composed by the materializer at apply — the
+ * staged record never carries a rendered envelope, because the prefix/suffix are re-derived from
+ * fresh raw evidence on every transform (§3.5.1) and a stored copy would be a second authority
+ * for bytes the host owns.
+ */
+export interface StagedRegionExtractDistillOperation extends StagedOperationBase {
+    tool: "extract-distill"
+    region: StagedRegionTarget
+    replacementText: string
 }
 
 export interface StagedCompressOperation extends StagedOperationBase {
@@ -255,13 +341,17 @@ export interface StagedCompressOperation extends StagedOperationBase {
 export type StagedOperation =
     | StagedPruneOperation
     | StagedBlockPruneOperation
+    | StagedRegionPruneOperation
     | StagedExtractDistillOperation
+    | StagedRegionExtractDistillOperation
     | StagedCompressOperation
 
 export type StagedOperationDraft =
     | Omit<StagedPruneOperation, "seq">
     | Omit<StagedBlockPruneOperation, "seq">
+    | Omit<StagedRegionPruneOperation, "seq">
     | Omit<StagedExtractDistillOperation, "seq">
+    | Omit<StagedRegionExtractDistillOperation, "seq">
     | Omit<StagedCompressOperation, "seq">
 
 /**

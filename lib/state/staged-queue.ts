@@ -18,6 +18,9 @@ import type {
     StagedManagementTool,
     StagedOperation,
     StagedOperationDraft,
+    StagedRegionExtractDistillOperation,
+    StagedRegionPruneOperation,
+    StagedRegionTarget,
     ToolRepresentation,
     UnboundComposedQueuePlan,
     WithParts,
@@ -101,6 +104,49 @@ export function isBlockPrune(
     op: StagedOperation | StagedOperationDraft,
 ): op is StagedBlockPruneLike {
     return op.tool === "prune" && "blocks" in op
+}
+
+type StagedRegionPruneLike = StagedRegionPruneOperation | Omit<StagedRegionPruneOperation, "seq">
+type StagedRegionDistillLike =
+    | StagedRegionExtractDistillOperation
+    | Omit<StagedRegionExtractDistillOperation, "seq">
+
+/**
+ * CP-040 §3.5.2 — the single home for *"is this the async-region prune?"*, and its
+ * extract-distill sibling below.
+ *
+ * ONE home each, for `isBlockPrune`'s reason exactly: two hand-written `"regions" in op` tests
+ * are two things to keep in agreement, and the one that drifts fails SILENTLY by taking the
+ * wrong branch rather than by throwing.
+ *
+ * Typed over the draft union as well, because `normalizeDraft` and `primaryTargetsFor` both run
+ * before a `seq` exists.
+ *
+ * ORDER MATTERS AT CALL SITES and the type system does not enforce it: three prune variants now
+ * share `tool: "prune"`, so a site must subtract BOTH block and region before it may read
+ * `op.callIDs`. Reading `isBlockPrune` alone no longer leaves `StagedPruneOperation` standing
+ * alone in the false branch — which is why every such site in this file was re-examined rather
+ * than assumed still correct.
+ */
+export function isRegionPrune(
+    op: StagedOperation | StagedOperationDraft,
+): op is StagedRegionPruneLike {
+    return op.tool === "prune" && "regions" in op
+}
+
+export function isRegionExtractDistill(
+    op: StagedOperation | StagedOperationDraft,
+): op is StagedRegionDistillLike {
+    return op.tool === "extract-distill" && "region" in op
+}
+
+/** Every region target a staged operation carries, in authored order. `[]` for every other op. */
+export function regionTargetsOf(
+    op: StagedOperation | StagedOperationDraft,
+): readonly StagedRegionTarget[] {
+    if (isRegionPrune(op)) return op.regions
+    if (isRegionExtractDistill(op)) return [op.region]
+    return []
 }
 
 /**
@@ -284,6 +330,13 @@ export function stageOperation(
 
     for (const callID of primaryTargetsFor(normalized)) {
         superseded.push(...removeSupersededTarget(state, callID))
+    }
+    // CP-040 §3.5.2 — the sibling key domain's half of last-write-wins. Two loops rather than
+    // one because the two domains are keyed differently and each comparison is total within its
+    // own domain; a single loop over "targets" would need one string set holding both kinds,
+    // which is the shape that makes a collision creatable and undetectable.
+    for (const target of regionTargetsOf(normalized)) {
+        superseded.push(...removeSupersededRegion(state, target.regionKey))
     }
 
     rebuildStagedPrimaryTargets(state)
@@ -765,6 +818,29 @@ function computeQueueApplication(
                 targetCount: op.blocks.length,
                 beforeTokens: Math.max(0, op.plannedDelta),
                 afterTokens: 0,
+            })
+        } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
+            // CP-040 §3.5.2 — a region contributes NO `manageToolIds` and NO extract-distill
+            // overlay entry. Both of those collections are call-ID-keyed and drive the flat
+            // tool-output mark/replacement path; a region's canonical text is written instead by
+            // the sibling materializer through `applyManagement` (lane B5), from the region
+            // journal a bound commit installs (lane B3). Contributing nothing here is therefore
+            // CORRECT — but it is correct only while the record still reaches those lanes, which
+            // is exactly what `compileQueue` refuses to let happen silently today.
+            //
+            // Origins are likewise skipped: `ManageOrigin` is keyed by callID and a region has
+            // none. Empty rather than fabricated, matching the block prune's own ruling.
+            perOpSummaries.push({
+                seq: op.seq,
+                tool: op.tool,
+                plannedDelta: op.plannedDelta,
+                targetCount: regionTargetsOf(op).length,
+                // COMPLETE-PART valuation, not the tool-output rule. `Math.max(0, plannedDelta)`
+                // / `0` encodes "the body went away"; a region prune is envelope-preserving, so
+                // the part still costs `afterTokens` afterwards (§4.5). Summing the carried pair
+                // is what keeps the execute result's before → after line truthful.
+                beforeTokens: sumRegionTokens(op, "beforeTokens"),
+                afterTokens: sumRegionTokens(op, "afterTokens"),
             })
         } else if (op.tool === "prune") {
             for (const callID of op.callIDs) {
@@ -1446,6 +1522,37 @@ export function compileQueue(
                 continue
             }
 
+            if (isRegionPrune(op) || isRegionExtractDistill(op)) {
+                // CP-040 §3.5.2 — LANE BOUNDARY, FAILING CLOSED ON PURPOSE. Delete this arm in
+                // lane B3, which adds `regionRevisionDrafts` to `BoundaryFreeCommitDraft` and
+                // teaches bind/fingerprint/install to carry them under the batch's existing
+                // boundary. Until then a region intent has nowhere to be drafted TO.
+                //
+                // WHY AN ERROR AND NOT SILENCE. Without this arm a region op falls into the
+                // `else` below and loops over `targetsOf(op)`, which is `[]` for a region by
+                // design — so it would produce no draft at all: bind writes no record, replay
+                // never applies the revision, and the agent is told the operation was queued.
+                // That is the exact defect the block-prune arm below was written to repair,
+                // reproduced in a new domain, and NO TYPE CHECKS IT: `targetsOf` legitimately
+                // returns `string[]`, so an empty one is indistinguishable from a real one.
+                //
+                // The queue is retained EXECUTION-DISABLED, which is `compileQueue`'s own
+                // designed state for "a complete payload cannot be built" (§6.1 total compiler)
+                // — the same mechanism `missing-authored-key` uses. The agent keeps its staged
+                // decisions and can `icm-cmd queue-clear` them; nothing is applied and nothing
+                // is lost. An intermediate that refuses loudly is the honest shape for a lane
+                // boundary; one that drops the work quietly is not.
+                errors.push({
+                    seq: op.seq,
+                    code: "region-revision-unsupported",
+                    message:
+                        `Staged ${op.tool} (seq ${op.seq}) targets an async Task callback region, ` +
+                        `which this build cannot yet commit. Run \`icm-cmd queue-clear ${op.tool}\` ` +
+                        `and re-queue without the region ref.`,
+                })
+                continue
+            }
+
             if (op.tool === "compress") {
                 compressBlockDrafts.push(compressDraftFor(op, authoredKey, parentOf))
             } else if (isBlockPrune(op)) {
@@ -1482,7 +1589,17 @@ export function compileQueue(
             // domain) correctly reports as none. Counting them here rather than falling back to
             // the `|| 1` default keeps a `prune b1 b2` from previewing as "1 targets" — and the
             // fallback's own singular/plural disagreement is why it must not be reached.
-            const targetCount = isBlockPrune(op) ? op.blocks.length : targets.length
+            // CP-040 §3.5.2 — a region's targets are regions, which `targetsOf` (the callID
+            // domain) correctly reports as none. Counted here for the same reason blocks are:
+            // falling back to `|| 1` would preview a three-region prune as "1 target". Written
+            // now although the region arm above returns before reaching this line, because that
+            // arm is a LANE BOUNDARY: when B3 deletes it this line becomes reachable, and a
+            // defect planted for a later lane to trip over is worse than one that never existed.
+            const targetCount = isBlockPrune(op)
+                ? op.blocks.length
+                : isRegionPrune(op) || isRegionExtractDistill(op)
+                  ? regionTargetsOf(op).length
+                  : targets.length
             displaySummaries.push(
                 `#${op.seq} ${op.tool} → ${disposition} (${targetCount || 1} target${
                     targetCount === 1 ? "" : "s"
@@ -1552,10 +1669,26 @@ function targetsOf(op: StagedOperation): string[] {
     // draft), it can be subsumed by no compress (subsumption is keyed on `manageableToolIds`),
     // and the plan preview counts blocks separately. A `bN` returned here would be a callID-
     // shaped lie that `intentDispositions` would then look up in a map of call IDs.
-    if (isBlockPrune(op)) return []
+    // CP-040 §3.5.2 — same answer, same reason, sibling domain. A region has no call ID, and
+    // each of those three consumers is correct on `[]`: no OUTPUT revision is drafted for a
+    // region (it drafts a REGION revision, at its own site), `intentDispositions` keys
+    // subsumption on `manageableToolIds` which cannot contain one, and the preview counts
+    // regions separately. Returning the compound ref here would be the callID-shaped lie this
+    // comment's block-domain half already refuses.
+    if (isBlockPrune(op) || isRegionPrune(op) || isRegionExtractDistill(op)) return []
     if (op.tool === "prune") return op.callIDs
     if (op.tool === "extract-distill") return [op.callID]
     return op.manageableToolIds
+}
+
+/** Total of one carried per-target token field across an operation's region targets. */
+function sumRegionTokens(
+    op: StagedOperation | StagedOperationDraft,
+    field: "beforeTokens" | "afterTokens",
+): number {
+    let total = 0
+    for (const target of regionTargetsOf(op)) total += target[field]
+    return total
 }
 
 /**
@@ -1599,13 +1732,29 @@ export function intentDispositions(
     return dispositions
 }
 
+/**
+ * CP-040 §3.5.2 — the region arms come FIRST in both functions, and the order is load-bearing.
+ *
+ * `op.tool === "extract-distill"` no longer selects one shape: it now covers the call-ID variant
+ * and the region variant, and only the former carries `originalTokens`/`replacementTokens`. The
+ * region arm must therefore be subtracted before that test, not after it.
+ *
+ * The VALUES differ too, which is why a region cannot simply borrow the prune fallthrough below.
+ * `Math.max(0, plannedDelta)` / `0` encodes "the whole body went away" — true for a tool-output
+ * prune, false for an envelope-preserving region prune whose `<task …>` line, both body tags,
+ * `</task>` and stub all survive (§4.5). Summing the carried per-target pair reports the complete
+ * canonical part's real before and after, so the execute result's `~X → ~Y` line stays truthful
+ * instead of claiming a region prune reduced the part to nothing.
+ */
 function beforeTokensOf(op: StagedOperation): number {
+    if (isRegionPrune(op) || isRegionExtractDistill(op)) return sumRegionTokens(op, "beforeTokens")
     if (op.tool === "extract-distill") return op.originalTokens
     if (op.tool === "compress") return op.liveRemoved ?? 0
     return Math.max(0, op.plannedDelta)
 }
 
 function afterTokensOf(op: StagedOperation): number {
+    if (isRegionPrune(op) || isRegionExtractDistill(op)) return sumRegionTokens(op, "afterTokens")
     if (op.tool === "extract-distill") return op.replacementTokens
     if (op.tool === "compress") return op.newSummaryTokens
     return 0
@@ -1695,6 +1844,30 @@ function normalizeDraft(draft: StagedOperationDraft): StagedOperationDraft {
         }
         return { ...draft, blocks }
     }
+    // CP-040 §3.5.2 — same rule, sibling domain: deduplicate by DURABLE KEY and refuse an empty
+    // operation. Keyed on `regionKey` and never on `ref`, for the reason `StagedRegionTarget`
+    // records: the ref is a session-local rendered label, so two refs that resolved to one
+    // region would survive a ref-keyed dedup and stage the same mutation twice.
+    //
+    // Deduplicating on the key rather than structurally also matters here for the block's exact
+    // reason. Two entries for one region CAN legitimately differ — the second call's
+    // before/after pair is measured against the first's result — so structural dedup would keep
+    // both and double-count the operation's own delta. Keeping the FIRST is correct within one
+    // call: a repeat inside a single `prune` is a duplicate ref, not a revision, and revision is
+    // supersession's job across calls.
+    if (isRegionPrune(draft)) {
+        const seen = new Set<string>()
+        const regions: StagedRegionTarget[] = []
+        for (const target of draft.regions) {
+            if (seen.has(target.regionKey)) continue
+            seen.add(target.regionKey)
+            regions.push(target)
+        }
+        if (regions.length === 0) {
+            throw new Error("Cannot stage a prune operation with no regions")
+        }
+        return { ...draft, regions }
+    }
     if (draft.tool !== "prune") {
         return draft
     }
@@ -1717,7 +1890,15 @@ function primaryTargetsFor(op: StagedOperation | StagedOperationDraft): string[]
     // REJECTED at stage time (§4.2's rejection list) rather than silently superseding. That is
     // the safer half of the trade — supersession on a destructive block operation would let a
     // second call quietly redefine what the first one removes.
-    if (isBlockPrune(op)) {
+    // CP-040 §3.5.2 — a region contributes no CALL ID, so it contributes nothing to this set.
+    // Unlike the block domain, supersession is NOT unavailable to regions: it runs on the
+    // region's own durable key through `removeSupersededRegion` below, because a body operation
+    // on a region is the same revisable decision a body operation on a tool output is. What
+    // separates them is the KEY, not the capability — mixing an `AsyncRegionKey` into this
+    // call-ID `Set<string>` is the collision shape the wave-end audit found in `regionGrantKey`,
+    // and `stagedPrimaryTargets` is read by `formatCompressCompositionNotes` and the list's
+    // render filter as call IDs throughout.
+    if (isBlockPrune(op) || isRegionPrune(op) || isRegionExtractDistill(op)) {
         return []
     }
     if (op.tool === "prune") {
@@ -1729,14 +1910,92 @@ function primaryTargetsFor(op: StagedOperation | StagedOperationDraft): string[]
     return []
 }
 
+/**
+ * CP-040 §3.5.2 — last-write-wins over the SIBLING key domain.
+ *
+ * The structural mirror of `removeSupersededTarget`, deliberately not an overload of it: that
+ * function's parameter is a call ID and every comparison in it is a call-ID comparison. One
+ * function taking "a string that is either a callID or a region key" is precisely the ambiguity
+ * the sibling domain exists to prevent, and nothing downstream could detect a mismatch.
+ *
+ * Partial supersession recomputes `plannedDelta` from the SURVIVING targets rather than copying
+ * the old aggregate. The call-ID prune's equivalent path does copy it — a known live defect that
+ * leaves queue totals, floor projection, stats, baseline and overflow adjustment overstating the
+ * surviving plan (grounding §3.2). This declines to inherit that defect; it does not fix it for
+ * tool outputs, which is outside CP-040's scope.
+ */
+function removeSupersededRegion(state: SessionState, regionKey: string): SupersededTarget[] {
+    const superseded: SupersededTarget[] = []
+    const remaining: StagedOperation[] = []
+
+    for (const op of state.stagedOps) {
+        if (isRegionPrune(op) && op.regions.some((target) => target.regionKey === regionKey)) {
+            const nextRegions = op.regions.filter((target) => target.regionKey !== regionKey)
+            const removedOperation = nextRegions.length === 0
+            const ref = op.regions.find((target) => target.regionKey === regionKey)?.ref ?? regionKey
+            superseded.push({ callID: ref, tool: op.tool, seq: op.seq, removedOperation })
+            if (!removedOperation) {
+                remaining.push({
+                    ...op,
+                    regions: nextRegions,
+                    plannedDelta: nextRegions.reduce(
+                        (sum, target) => sum + (target.beforeTokens - target.afterTokens),
+                        0,
+                    ),
+                })
+            }
+            continue
+        }
+
+        if (isRegionExtractDistill(op) && op.region.regionKey === regionKey) {
+            superseded.push({
+                callID: op.region.ref,
+                tool: op.tool,
+                seq: op.seq,
+                removedOperation: true,
+            })
+            continue
+        }
+
+        remaining.push(op)
+    }
+
+    state.stagedOps = remaining
+    return superseded
+}
+
+/** Which primary tool has already queued THIS region, or `null`. The sibling of the callID form. */
+export function stagedRegionToolFor(
+    state: SessionState,
+    regionKey: string,
+): "prune" | "extract-distill" | null {
+    for (const op of state.stagedOps) {
+        if (isRegionPrune(op) && op.regions.some((target) => target.regionKey === regionKey)) {
+            return "prune"
+        }
+        if (isRegionExtractDistill(op) && op.region.regionKey === regionKey) {
+            return "extract-distill"
+        }
+    }
+    return null
+}
+
 function removeSupersededTarget(state: SessionState, callID: string): SupersededTarget[] {
     const superseded: SupersededTarget[] = []
     const remaining: StagedOperation[] = []
 
     for (const op of state.stagedOps) {
-        // CP-033 §4.5 — `!isBlockPrune` first, because supersession is keyed on a call ID and a
-        // block prune holds none (see `primaryTargetsFor`). It falls through to `remaining`.
-        if (!isBlockPrune(op) && op.tool === "prune" && op.callIDs.includes(callID)) {
+        // CP-033 §4.5 / CP-040 §3.5.2 — subtract BOTH payload-bearing prune variants before
+        // reading `op.callIDs`, and the region variant before reading `op.callID` below.
+        // Supersession here is keyed on a call ID; neither a block nor a region holds one, so
+        // both fall through to `remaining` and are superseded by their own key domains
+        // (`primaryTargetsFor`, `removeSupersededRegion`).
+        if (
+            !isBlockPrune(op) &&
+            !isRegionPrune(op) &&
+            op.tool === "prune" &&
+            op.callIDs.includes(callID)
+        ) {
             const nextCallIDs = op.callIDs.filter((id) => id !== callID)
             const removedOperation = nextCallIDs.length === 0
             superseded.push({ callID, tool: op.tool, seq: op.seq, removedOperation })
@@ -1746,7 +2005,7 @@ function removeSupersededTarget(state: SessionState, callID: string): Superseded
             continue
         }
 
-        if (op.tool === "extract-distill" && op.callID === callID) {
+        if (!isRegionExtractDistill(op) && op.tool === "extract-distill" && op.callID === callID) {
             superseded.push({ callID, tool: op.tool, seq: op.seq, removedOperation: true })
             continue
         }
@@ -1787,6 +2046,19 @@ function targetMessageIndexes(op: StagedOperation, messages: WithParts[]): numbe
     if (isBlockPrune(op)) {
         return messageIndexes(
             op.blocks.map((block) => block.anchorMessageId),
+            messages,
+        )
+    }
+    // CP-040 §3.5.2 — a region is positioned by its CALLBACK MESSAGE, carried on the target.
+    // The call-ID lookups below would find nothing for it (`toolMessageIndexes` scans for
+    // `part.type === "tool"` and a callback part is text), leaving `isPreAnchorOperation` to
+    // report post-anchor unconditionally. That happens to be right most of the time — a callback
+    // is usually recent — which is exactly what makes it dangerous: it would be right by
+    // coincidence and wrong without warning for a callback that has aged behind the anchor.
+    // `isAtOrBeforeReading` reads the same field, so both currencies place a region identically.
+    if (isRegionPrune(op) || isRegionExtractDistill(op)) {
+        return messageIndexes(
+            regionTargetsOf(op).map((target) => target.parentMessageId),
             messages,
         )
     }

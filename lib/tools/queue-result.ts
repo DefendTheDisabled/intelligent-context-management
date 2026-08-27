@@ -1,7 +1,12 @@
 import type { PluginConfig } from "../config"
 import type { SessionState, StagedOperation, ToolParameterEntry } from "../state"
 import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
-import { isBlockPrune, stagedTotals } from "../state/staged-queue"
+import {
+    isBlockPrune,
+    isRegionExtractDistill,
+    isRegionPrune,
+    stagedTotals,
+} from "../state/staged-queue"
 import { formatTokenCount } from "../messages/inject"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
@@ -41,10 +46,30 @@ const STAGED_COMPRESS_OVERLAP_GUIDANCE =
 export type ManagedTarget =
     | { kind: "tool-output"; callID: string }
     | { kind: "block"; blockId: number }
+    /**
+     * CP-040 §3.5.2 — the third variant this type's note above reserved, arriving on the terms
+     * that note set: its OWN identity, not a synthesized callID.
+     *
+     * It carries `ref` because that is what the agent typed and what it must read back. A tool
+     * output cannot do this — its `callID` is not agent-facing, which is why the tool-output arm
+     * resolves through `formatManagedItemsList` to render a tool name and parameter instead. A
+     * region needs no such resolution: the compound ref IS its rendered form (§4.2), and
+     * `msg0042-task_result` already names the callback and the region in the agent's own
+     * vocabulary. Carrying `regionKey` beside it keeps display and identity separable, so no
+     * consumer is tempted to key on the label.
+     */
+    | { kind: "async-region"; regionKey: string; ref: string }
 
 /** Convenience for the common all-tool-output case, so callers do not hand-map at each site. */
 export function toolOutputTargets(callIDs: readonly string[]): ManagedTarget[] {
     return callIDs.map((callID) => ({ kind: "tool-output", callID }))
+}
+
+/** The sibling convenience, from staged region targets. */
+export function asyncRegionTargets(
+    regions: readonly { regionKey: string; ref: string }[],
+): ManagedTarget[] {
+    return regions.map(({ regionKey, ref }) => ({ kind: "async-region", regionKey, ref }))
 }
 
 export function formatInlineManagedTargets(
@@ -58,8 +83,15 @@ export function formatInlineManagedTargets(
     // aggregate line into N.
     const callIDs: string[] = []
     const blockRefs: string[] = []
+    // CP-040 §3.5.2 — a region renders as its own compound ref, the one form the agent reads and
+    // types, exactly as a block renders as `bN`. It does NOT join `callIDs`: that list is fed to
+    // `formatManagedItemsList`, which resolves each entry through `toolMetadata` and folds every
+    // miss into a trailing "(N tools with unknown metadata)" line — so a region routed there
+    // would be counted as a metadata-less TOOL and disappear into that aggregate.
+    const regionRefs: string[] = []
     for (const target of targets) {
         if (target.kind === "block") blockRefs.push(`b${target.blockId}`)
+        else if (target.kind === "async-region") regionRefs.push(target.ref)
         else callIDs.push(target.callID)
     }
 
@@ -70,11 +102,24 @@ export function formatInlineManagedTargets(
                   line.replace(/^->\s*/, "").replace(/^→\s*/, ""),
               )
 
-    // Rendered by GROUP rather than in authored order. Unobservable today and stated rather
-    // than engineered around: §4.5's domain-homogeneity rule makes one call all tool refs or
-    // all block refs, so exactly one of these two lists is ever non-empty per call. A block
-    // renders as its canonical `bN` — the one form the agent reads and types.
-    const all = [...items, ...blockRefs]
+    // Rendered by GROUP rather than in authored order. A block and a region each render as the
+    // canonical form the agent reads and types — `bN`, `msgNNNN-task_result`.
+    //
+    // CP-040 §3.5.2 CORRECTS THE CLAIM THAT USED TO JUSTIFY THIS. The prior note said group
+    // rendering was unobservable because "§4.5's domain-homogeneity rule makes one call all tool
+    // refs or all block refs, so exactly one of these two lists is ever non-empty per call".
+    // That premise no longer holds: domain homogeneity separates BLOCKS from everything else,
+    // and a region ref is deliberately handled inside the body-tool loop precisely so one call
+    // MAY carry ordinary compound refs and region refs together. So `items` and `regionRefs` can
+    // both be non-empty, and group rendering becomes observable — a mixed call lists its tool
+    // outputs first, then its regions, rather than in the order the agent typed them.
+    //
+    // Retained as group rendering anyway, now as a choice rather than a vacuous truth: the two
+    // groups are rendered by different machinery (`formatManagedItemsList` folds tool outputs
+    // into one aggregate line and cannot interleave), and authored order is preserved WITHIN
+    // each group. Reordering across groups costs nothing an agent reads — the refs it typed all
+    // appear, each in its own vocabulary.
+    const all = [...items, ...regionRefs, ...blockRefs]
     return all.length > 0 ? all.join(", ") : "none"
 }
 
@@ -232,13 +277,19 @@ function stagedPrimaryToolFor(
     callID: string,
 ): PrimaryQueueTool | null {
     for (const op of state.stagedOps) {
-        // CP-033 §4.5 — this answers "which primary tool has queued THIS call ID", and a block
-        // prune queues none. `!isBlockPrune` first, so the block variant is skipped rather than
-        // asked for a `callIDs` it does not carry.
-        if (!isBlockPrune(op) && op.tool === "prune" && op.callIDs.includes(callID)) {
+        // CP-033 §4.5 / CP-040 §3.5.2 — this answers "which primary tool has queued THIS CALL
+        // ID". Neither a block nor a region queues one, so both payload-bearing variants are
+        // subtracted before the field is read. The region's own answer is
+        // `stagedRegionToolFor(state, regionKey)`, keyed over its own domain.
+        if (
+            !isBlockPrune(op) &&
+            !isRegionPrune(op) &&
+            op.tool === "prune" &&
+            op.callIDs.includes(callID)
+        ) {
             return "prune"
         }
-        if (op.tool === "extract-distill" && op.callID === callID) {
+        if (!isRegionExtractDistill(op) && op.tool === "extract-distill" && op.callID === callID) {
             return "extract-distill"
         }
     }

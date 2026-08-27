@@ -24,7 +24,13 @@ import { assignMessageRefs } from "../message-ids"
 import { applyManagement } from "../messages/apply-management"
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
-import { isBlockPrune, resolveAuthoredKey, stageOperation } from "../state/staged-queue"
+import {
+    isBlockPrune,
+    isRegionExtractDistill,
+    isRegionPrune,
+    resolveAuthoredKey,
+    stageOperation,
+} from "../state/staged-queue"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
@@ -888,6 +894,23 @@ function buildStagedEstimateState(state: SessionState): SessionState {
             for (const block of op.blocks) {
                 prunedBlockIds.add(block.blockId)
             }
+        } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
+            // CP-040 §3.5.2 — a staged region operation contributes to NEITHER collection, and
+            // that is correct rather than an omission: `manage.toolIds` and `manage.messageIds`
+            // record what the queue REMOVES, and a region operation removes nothing at either
+            // scale. The callback message survives, its part survives, and only the interior of
+            // one tag changes (§4.5).
+            //
+            // WHAT IS DELIBERATELY LEFT OPEN, named here rather than discovered later. The
+            // `extractDistillReplacements` seed one line below exists so this speculative
+            // valuation prices a tool output at its POST-operation size. A region has no
+            // equivalent seed yet, so a compress range covering a callback with a staged region
+            // prune still prices that callback at its pre-operation size and over-reports its
+            // own `liveRemoved`. Closing it needs the sibling materializer to compose the
+            // post-operation canonical part — lane B5's `applyManagement` arm and lane B6's
+            // complete-text counting. Bounded: it can only ever OVER-state a compress saving for
+            // a callback that is both in range and separately staged, never under-state one, and
+            // never affects what is removed.
         } else if (op.tool === "prune") {
             for (const callID of op.callIDs) {
                 manage.toolIds.add(callID)

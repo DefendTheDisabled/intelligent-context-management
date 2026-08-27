@@ -25,7 +25,15 @@ import type {
     WithParts,
 } from "./types"
 import type { PreparedQueueApplication, QueueCurrencyIdentity } from "./staged-queue"
-import { authoredKeyId, compareAuthoredKeys, compileQueue, isBlockPrune } from "./staged-queue"
+import {
+    authoredKeyId,
+    compareAuthoredKeys,
+    compileQueue,
+    isBlockPrune,
+    isRegionExtractDistill,
+    isRegionPrune,
+    regionTargetsOf,
+} from "./staged-queue"
 import { restComposedPlan, storeComposedPlan } from "./composed-plan"
 import {
     buildRawMessageIndex,
@@ -340,6 +348,10 @@ export function stagedTargetCallIds(ops: readonly StagedOperation[]): string[] {
         // address view. Skipped explicitly rather than by an empty iteration, so the reason is
         // visible where the next reader will ask it.
         if (isBlockPrune(op)) continue
+        // CP-040 §3.5.2 — same rule, sibling domain: an async-callback region has NO call ID,
+        // so it contributes nothing to a call-ID address view. Synthesizing one to ride this
+        // path is exactly what the sibling domain exists to avoid.
+        if (isRegionPrune(op) || isRegionExtractDistill(op)) continue
         if (op.tool === "prune") for (const callID of op.callIDs) ids.add(callID)
         else if (op.tool === "extract-distill") ids.add(op.callID)
         else {
@@ -1089,6 +1101,15 @@ function isAtOrBeforeReading(
         // `targetMessageIndexes`. Both splits must place a block prune the same way, or one
         // batch would be charged pre-reading in one currency and post-reading in the other.
         for (const block of op.blocks) pushMessage(block.anchorMessageId)
+    } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
+        // CP-040 §3.5.2 — a region is positioned by its CALLBACK MESSAGE, which it carries
+        // directly. The callID lookups below would find nothing for it and leave `ordinals`
+        // empty, which this function reads as post-reading — the same systematically-wrong
+        // direction CP-033 identified for blocks, and wrong here for the opposite reason: a
+        // callback is usually RECENT, so silently defaulting it post-reading happens to agree
+        // by luck rather than by evidence. `targetMessageIndexes` uses the same field, so the
+        // two currencies place a region batch identically.
+        for (const target of regionTargetsOf(op)) pushMessage(target.parentMessageId)
     } else if (op.tool === "prune") {
         for (const callID of op.callIDs) pushMessage(raw.toolsByCallId.get(callID)?.parentMessageId)
     } else if (op.tool === "extract-distill") {
