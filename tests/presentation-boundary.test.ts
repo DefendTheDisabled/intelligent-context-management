@@ -259,10 +259,20 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             //   removeManagedToolOutputs         the prune stub
             //   removeManagedFullTools           array REBUILD (messages.length = 0 first)
             //   filterCompressedRanges           array REBUILD, compressed-block view
+            //   writeCanonicalAsyncRegions       CP-040 §4.5 — the async-region canonical part
+            //
+            // The region entry is the SECOND occurrence class to reach this list, and it is a
+            // `part.text` write rather than a `part.state.output` one because a callback region
+            // lives in the text part of a synthetic user message. AM-6's single authority is
+            // per OCCURRENCE CLASS (§3.5.4): the tool-output class resolves and materializes in
+            // `active-representation.ts`, the async-region class in `async-task-return.ts`, and
+            // BOTH render through `apply-management.ts`. This entry is what makes a third
+            // derivation site fail rather than pass unnoticed.
             "lib/messages/apply-management.ts#applyExtractDistillReplacements×1",
             "lib/messages/apply-management.ts#filterCompressedRanges×1",
             "lib/messages/apply-management.ts#removeManagedFullTools×1",
             "lib/messages/apply-management.ts#removeManagedToolOutputs×1",
+            "lib/messages/apply-management.ts#writeCanonicalAsyncRegions×1",
             // --- presentation: the whole of §4.16's reach, in one module ---
             //   applyRequestPresentation  append-message + replace-tool-output
             //   appendPartText            append-part-text, both carriers

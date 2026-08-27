@@ -1101,6 +1101,47 @@ export const resolveAsyncRegion = (input: AsyncRegionResolutionInput): AsyncRegi
         return absent(request, "not-host-recorded")
     }
 
+    return presentResolvedRegion(
+        rawMessageId,
+        witness,
+        classification,
+        rawParent,
+        rawPart,
+        input.sourceDescription ?? "",
+    )
+}
+
+/**
+ * THE ONE SITE THAT SLICES A REGION OUT OF A CALLBACK PART — shared by both entry points, and
+ * shared deliberately.
+ *
+ * There are two directions into this domain. `resolveAsyncRegion` above serves an AGENT-SUPPLIED
+ * REF and is gated on §3.1.2 rule 2 membership. `canonicalRegionWriteFor` below serves a DURABLE
+ * RECORD ICM already owns and is gated on corroboration instead. They ask different admission
+ * questions, but once admitted they must produce byte-identical prefix/body/suffix or the writer
+ * could render a region the body tool valued differently.
+ *
+ * Extracting it is also what keeps §12.2's "a second async-region resolver/materializer appears
+ * outside the sibling home" from arriving by the back door: the alternative was for the writer to
+ * slice `rawText.slice(bodyStart, bodyEnd)` itself, which is a second derivation site wearing a
+ * different name.
+ *
+ * Offsets are FIXED BY THE TEMPLATE, carried through from the validated parse. Slicing rather
+ * than searching is what keeps body content — a nested lookalike envelope, a fabricated
+ * `task_evidence=` line, a `</task_result>` inside the body — from steering a boundary (§4.3).
+ */
+function presentResolvedRegion(
+    rawMessageId: string,
+    witness: CooperativePluginWitness,
+    classification: AsyncTaskReturnClassification,
+    rawParent: DeepReadonly<WithParts>,
+    rawPart: DeepReadonly<TextPart>,
+    sourceDescription: string,
+    // NARROWED to the present arm rather than the union: this helper is reached only after
+    // admission has already succeeded, so it can never be absent. Saying so in the signature is
+    // what lets `canonicalRegionWriteFor` read `.target` without a cast that would also silence a
+    // genuine mistake.
+): Extract<AsyncRegionResolution, { kind: "present" }> {
     const target: AsyncRegionTarget = {
         kind: "async-task-return-region",
         parentMessageId: rawMessageId,
@@ -1113,12 +1154,9 @@ export const resolveAsyncRegion = (input: AsyncRegionResolutionInput): AsyncRegi
         kind: "present",
         target,
         key: asyncRegionKey(target),
-        evidence: { target, witness, sourceDescription: input.sourceDescription ?? "" },
+        evidence: { target, witness, sourceDescription },
         state: classification.state,
-        description: input.sourceDescription ?? "",
-        // Offsets are FIXED BY THE TEMPLATE, carried through from the validated parse. Slicing
-        // rather than searching is what keeps body content — a nested lookalike envelope, a
-        // fabricated `task_evidence=` line — from steering a boundary.
+        description: sourceDescription,
         prefix: rawText.slice(0, classification.bodyStart),
         body: rawText.slice(classification.bodyStart, classification.bodyEnd),
         suffix: rawText.slice(classification.bodyEnd),
@@ -1183,6 +1221,60 @@ export type RestoredRegionReconciliation = {
     readonly quarantined: readonly AsyncRegionKey[]
 }
 
+/**
+ * THE ONE ANSWER TO "IS THIS DURABLE RECORD STILL ABOUT THIS CALLBACK?" — extracted at lane B5
+ * because a SECOND consumer arrived and the question must not be answered twice.
+ *
+ * It was inlined in `reconcileRestoredRegionEvidence` below, where it ran once per session on
+ * resume. Lane B5's canonical writer needs the identical question on every transform, and B4's
+ * own finding is why it may not re-derive its own version: `materializeActiveAsyncRegion` selects
+ * a stored revision on `commitSurvives` ALONE — a question about the AUTHORING act — so nothing
+ * in the materialization path asks whether the raw bytes a revision was authored against are
+ * still the bytes present now. A writer that skipped this would replay a stored body over
+ * whatever text now occupies that message and part.
+ *
+ * THREE-VALUED, because the two negatives are different facts and both callers need them apart:
+ * `dropped` is the ordinary disappearance (compaction, deletion, an episode that never
+ * finalized), `quarantined` means the record is contradicted by bytes that ARE present. See
+ * `reconcileRestoredRegionEvidence`'s docblock for the full statement of that asymmetry.
+ *
+ * The hash is inside `regionEvidenceMatches`, so a body that has already been rewritten in this
+ * same array fails corroboration rather than being rewritten a second time. That is what makes
+ * the writer idempotent by construction instead of by a visited-set.
+ */
+export type RegionRecordCorroboration =
+    | {
+          kind: "corroborated"
+          witness: CooperativePluginWitness
+          /** Carried so a caller cannot re-narrow the outcome and pick a DIFFERENT classification. */
+          classification: AsyncTaskReturnClassification
+      }
+    | { kind: "dropped" }
+    | { kind: "quarantined" }
+
+export const corroborateRegionRecord = (
+    record: AsyncRegionTargetEvidence | undefined,
+    outcome: AsyncTaskReturnClassificationResult | undefined,
+): RegionRecordCorroboration => {
+    if (!record?.target) return { kind: "dropped" }
+
+    // Not classified NOW covers every legitimate disappearance in one predicate: the message is
+    // gone, its part is gone, it never was a callback, or its episode is unfinalized.
+    if (!isClassifiedAsyncCallback(outcome)) return { kind: "dropped" }
+
+    // Present but different. Each of these is a genuine disagreement about WHICH occurrence this
+    // durable record addresses, so none may fall through to the stored value.
+    if (
+        outcome.witness.partId !== record.target.partId ||
+        outcome.value.regionTag !== record.target.region ||
+        !regionEvidenceMatches(record, outcome.witness)
+    ) {
+        return { kind: "quarantined" }
+    }
+
+    return { kind: "corroborated", witness: outcome.witness, classification: outcome.value }
+}
+
 export const reconcileRestoredRegionEvidence = (
     storedEvidence: AsyncRegionTargetEvidenceStore,
     storedRevisions: AsyncRegionJournal,
@@ -1196,26 +1288,18 @@ export const reconcileRestoredRegionEvidence = (
     for (const rawKey of Object.keys(storedEvidence ?? {})) {
         const key = rawKey as AsyncRegionKey
         const record = storedEvidence[key]
-        if (!record?.target) {
+        // The predicate is single-homed at `corroborateRegionRecord` above, because lane B5's
+        // canonical writer asks the identical question on every transform. Two copies of a
+        // target-identity test is how one of them drifts.
+        const verdict = corroborateRegionRecord(
+            record,
+            record?.target ? classifications.get(record.target.parentMessageId) : undefined,
+        )
+        if (verdict.kind === "dropped") {
             dropped.push(key)
             continue
         }
-
-        const outcome = classifications.get(record.target.parentMessageId)
-        // Not classified NOW covers every legitimate disappearance in one predicate: the message
-        // is gone, its part is gone, it never was a callback, or its episode is unfinalized.
-        if (!isClassifiedAsyncCallback(outcome)) {
-            dropped.push(key)
-            continue
-        }
-
-        // Present but different. Each of these is a genuine disagreement about WHICH occurrence
-        // this durable record addresses, so none may fall through to the stored value.
-        if (
-            outcome.witness.partId !== record.target.partId ||
-            outcome.value.regionTag !== record.target.region ||
-            !regionEvidenceMatches(record, outcome.witness)
-        ) {
+        if (verdict.kind === "quarantined") {
             quarantined.push(key)
             continue
         }
@@ -1413,3 +1497,108 @@ export const getActiveRegionPartText = (active: ActiveAsyncRegion): string | nul
     active.kind === "raw" || active.kind === "journal-body" || active.kind === "journal-prune"
         ? active.canonicalPartText
         : null
+
+/* ============================================================================================ *
+ * CANONICAL WRITE — the durable-record direction (CP-040 §4.5, lane B5)
+ * ============================================================================================ */
+
+export type CanonicalRegionSkipReason =
+    | "dropped"
+    | "quarantined"
+    | "no-surviving-revision"
+    | "bodyless"
+    | "missing-part"
+
+export type CanonicalRegionWriteOutcome =
+    | { kind: "write"; target: AsyncRegionTarget; canonicalPartText: string }
+    | { kind: "skip"; reason: CanonicalRegionSkipReason }
+
+export type CanonicalRegionWriteInput = {
+    readonly record: AsyncRegionTargetEvidence | undefined
+    readonly revisions: readonly AsyncRegionRevision[] | undefined
+    readonly outcome: AsyncTaskReturnClassificationResult | undefined
+    readonly raw: RawMessageIndex
+    readonly compressionView: Pick<DerivedCompressionView, "omittedMessageIds">
+    readonly withholding: AsyncRegionWithholdingView
+    readonly nativeCompactedMessageIds: ReadonlySet<string>
+    readonly fingerprintOrderedPartIds: (partIds: readonly string[]) => string
+}
+
+/**
+ * THE ONLY WAY TO OBTAIN CANONICAL TEXT FOR A DURABLE REGION RECORD — and "only" is the design,
+ * not a description of current callers.
+ *
+ * Lane B5's writer in `apply-management.ts` must not be able to reach a stored body without first
+ * proving the target is still the target. B4's finding is why that is a real hazard rather than a
+ * precaution: `materializeActiveAsyncRegion` selects a revision on `commitSurvives` ALONE, which
+ * asks whether the AUTHORING act survives — never whether the raw bytes that act was authored
+ * against are the bytes present now. A writer that called the materializer directly would replay
+ * a stored body over whatever text now occupies that message and part.
+ *
+ * So corroboration is not a step the writer performs, it is the gate this function is built
+ * around: `corroborateRegionRecord` runs before anything is resolved, and the classification the
+ * slice is taken from comes back FROM that verdict rather than being re-narrowed afterwards. A
+ * caller cannot skip it, because there is no other entry point that returns text.
+ *
+ * IDEMPOTENT BY CONSTRUCTION, not by a visited-set. `regionEvidenceMatches` compares
+ * `canonicalTextSha256`, taken over the RAW callback text, so a part this writer has ALREADY
+ * rewritten in the same array no longer hashes to the stored value and corroborates
+ * `quarantined` instead. A second application in one process is therefore refused rather than
+ * nesting an envelope inside itself — §12.2's "offset applied twice" row, closed by the hash that
+ * was already there. On the ordinary path the array is OpenCode's per-step rebuild from SQLite,
+ * so the text is raw again every transform and the write applies cleanly.
+ *
+ * THE `raw` ARM IS A SKIP, NOT A WRITE. With no surviving revision the materializer returns the
+ * callback's own raw bytes; writing those back is a no-op that would still appear in the mutation
+ * inventory as though something had changed.
+ */
+export const canonicalRegionWriteFor = (
+    input: CanonicalRegionWriteInput,
+): CanonicalRegionWriteOutcome => {
+    const { record, revisions, outcome, raw } = input
+
+    if (!record?.target) return { kind: "skip", reason: "dropped" }
+    if (!revisions?.length) return { kind: "skip", reason: "no-surviving-revision" }
+
+    const verdict = corroborateRegionRecord(record, outcome)
+    if (verdict.kind !== "corroborated") return { kind: "skip", reason: verdict.kind }
+
+    const rawParent = raw.messagesById.get(record.target.parentMessageId)
+    if (!rawParent) return { kind: "skip", reason: "dropped" }
+
+    // First part only, exactly as the ref direction requires it (§1.4 cardinality): a callback's
+    // region can only ever be its first text part, and a co-part never becomes a target.
+    const parts = Array.isArray(rawParent.parts) ? rawParent.parts : []
+    const rawPart = parts[0] as DeepReadonly<TextPart> | undefined
+    if (!rawPart || rawPart.id !== verdict.witness.partId || rawPart.type !== "text") {
+        return { kind: "skip", reason: "missing-part" }
+    }
+
+    const resolution = presentResolvedRegion(
+        record.target.parentMessageId,
+        verdict.witness,
+        verdict.classification,
+        rawParent,
+        rawPart,
+        record.sourceDescription ?? "",
+    )
+
+    const active = materializeActiveAsyncRegion({
+        resolution,
+        journal: revisions,
+        raw,
+        compressionView: input.compressionView,
+        withholding: input.withholding,
+        nativeCompactedMessageIds: input.nativeCompactedMessageIds,
+        fingerprintOrderedPartIds: input.fingerprintOrderedPartIds,
+    })
+
+    if (active.kind === "raw") return { kind: "skip", reason: "no-surviving-revision" }
+
+    const canonicalPartText = getActiveRegionPartText(active)
+    if (canonicalPartText === null) return { kind: "skip", reason: "bodyless" }
+
+    // The DERIVED target, not the stored one. They agree by corroboration, and taking the derived
+    // one keeps the write addressed by what was just proven rather than by what was persisted.
+    return { kind: "write", target: resolution.target, canonicalPartText }
+}

@@ -15,6 +15,8 @@ import { resolveStepOverflowCounter } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
 import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
+import { canonicalRegionWriteFor, classifyAsyncCallbacks } from "./async-task-return"
+import type { AsyncRegionKey, AsyncRegionWithholdingView } from "./async-task-return"
 
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
@@ -66,6 +68,21 @@ export const applyManagement = (
     // unchanged — which is what the differential fixtures assert.
     const raw = buildRawMessageIndex(messages)
     const speculative = options.speculative === true
+
+    // CP-040 §4.5 (lane B5) — captured BEFORE `filterCompressedRanges` rebuilds `messages`.
+    //
+    // The region writer at the bottom of this function needs two different views and they stop
+    // being the same array here. Classification and correlation must run over FRESH RAW — the
+    // conversation as the host recorded it, including a Task-start stub the compression view may
+    // omit from the rendered request — while the WRITE has to land in the post-filter array the
+    // provider will actually see. Reusing the post-filter array for classification would make a
+    // callback stop classifying because its correlated start was compressed away, which is a
+    // rendered-view fact masquerading as a correlation fact.
+    //
+    // Captured conditionally: a session with no region revisions is every session until a region
+    // op is executed, and it pays one `Object.keys` rather than an array copy.
+    const regionRevisionKeys = Object.keys(state.manage.regionRevisions)
+    const preFilterMessages = regionRevisionKeys.length > 0 ? [...messages] : null
     const { view: compressionView, suppressed } = deriveRenderableCompressionView(
         state,
         logger,
@@ -95,6 +112,144 @@ export const applyManagement = (
     removeManagedToolOutputs(state, logger, messages)
     removeManagedToolInputs(state, logger, messages)
     removeManagedToolErrors(state, logger, messages)
+
+    if (preFilterMessages) {
+        writeCanonicalAsyncRegions(
+            state,
+            logger,
+            messages,
+            raw,
+            compressionView,
+            preFilterMessages,
+            regionRevisionKeys,
+        )
+    }
+}
+
+/** Lane B7 populates these; an empty view can only ever UNDER-report `bodyless`, never invent it. */
+const EMPTY_REGION_WITHHOLDING: AsyncRegionWithholdingView = {
+    withheldRegionKeys: new Set(),
+    storageOnlyRegionKeys: new Set(),
+}
+
+/**
+ * CP-040 §4.5 / §3.5.2 item 4 (lane B5) — THE CANONICAL ASYNC-REGION WRITER.
+ *
+ * WHAT THIS FIXES, stated plainly because every layer above it already believed it worked. The
+ * five mutators above guard on `part.type === "tool"` and write only `part.state.output`. An
+ * async callback region lives in the TEXT part of a synthetic user message, so before this
+ * function a committed region revision changed NO BYTE of the outgoing request. Lane B3 measured
+ * the consequence by mutation: with `compileQueue`'s region arm removed, a region prune compiled
+ * `valid=true`, reported `finalSignedDelta=780`, and rendered `-780 tokens` — coherent at the
+ * plan, accounting and display layers, and false against the request. That is why the proof this
+ * lane owes is a BYTE assertion on the rendered array, not a plan-level or accounting-level one:
+ * the phantom saving is invisible to both.
+ *
+ * ONE SUBSTITUTION RULE, ONE REGION (§4.5). The write is the complete canonical part —
+ * `prefix + activeBody + suffix` — so the `<task id=… state=…>` opening line, both body tags and
+ * the closing `</task>` survive byte-identical, and only the named region's interior changes. The
+ * child SessionID therefore stays retrievable on the envelope's own `id` attribute, which is what
+ * keeps a pruned callback recoverable. Everything interior goes, including a `task_evidence=`
+ * line, a recovery sentence and a `<task_warning>` element — all three are inside the region.
+ *
+ * NO STORED OFFSETS, and none are needed. The envelope survives every body operation, so
+ * `bodyStart`/`bodyEnd` are re-derived from the template against fresh raw on every transform.
+ * That is also what makes the write safe under host history changing beneath it.
+ *
+ * FAIL CLOSED, VIA THE ONE GATE. Text is obtained only from `canonicalRegionWriteFor`, which
+ * corroborates the durable record against a freshly derived witness — including the raw-text
+ * hash — before it resolves anything. A record the present bytes contradict is QUARANTINED and
+ * nothing is written; a record whose source is simply gone is dropped. Both leave the callback
+ * rendering raw, which is the conservative direction: the failure mode is showing the agent more
+ * than it last chose to keep, never presenting a stale managed body as current.
+ *
+ * BOTH QUEUE-APPLICATION PATHS ARE SERVED, and that is why the writer sits HERE rather than in
+ * `execute-management`. A region revision can be installed by the agent's explicit
+ * `execute-management` or autonomously by overflow preflight, and `applyManagement` runs after
+ * both on every transform (`hooks.ts`: preflight → applyManagement → overflow projection). A fix
+ * reaching only the explicit path is a defect this project has already paid for. Sitting before
+ * the overflow projection also means overflow measures the MATERIALIZED region rather than the
+ * raw body it no longer sends (§3.5.3).
+ *
+ * KNOWN IMPRECISION, on the speculative valuation path only. `computeLiveRemoved` clones just the
+ * messages a compress would remove, so if that subset excludes the correlated Task-start stub the
+ * callback does not classify and the estimate prices it at raw. Bounded: it can only OVER-state a
+ * compress saving for a callback that is both in range and separately revised, never under-state
+ * one, and it never affects what is removed. The sibling gap for a STAGED-but-uncommitted region
+ * op is recorded at `compress.ts#buildStagedEstimateState`; both close with lane B6's
+ * complete-text counting.
+ */
+const writeCanonicalAsyncRegions = (
+    state: SessionState,
+    logger: Logger,
+    messages: WithParts[],
+    raw: ReturnType<typeof buildRawMessageIndex>,
+    compressionView: DerivedCompressionView,
+    preFilterMessages: WithParts[],
+    regionRevisionKeys: string[],
+): void => {
+    const classifications = classifyAsyncCallbacks(preFilterMessages)
+
+    const nativeCompactedMessageIds = new Set<string>()
+    for (const message of preFilterMessages) {
+        if (isMessageCompacted(state, message)) nativeCompactedMessageIds.add(message.info.id)
+    }
+
+    // Indexed over the POST-filter array on purpose: a callback whose message the compression
+    // view omitted is not in `messages` at all, so there is no part to write and the lookup
+    // correctly finds nothing. The materializer independently reports that case `bodyless`.
+    const byId = new Map<string, WithParts>()
+    for (const message of messages) byId.set(message.info.id, message)
+
+    let written = 0
+    let quarantined = 0
+    const skipped: string[] = []
+
+    for (const rawKey of regionRevisionKeys) {
+        const key = rawKey as AsyncRegionKey
+        const record = state.manage.regionEvidence[key]
+
+        const result = canonicalRegionWriteFor({
+            record,
+            revisions: state.manage.regionRevisions[key],
+            outcome: record?.target
+                ? classifications.get(record.target.parentMessageId)
+                : undefined,
+            raw,
+            compressionView,
+            withholding: EMPTY_REGION_WITHHOLDING,
+            nativeCompactedMessageIds,
+            fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
+        })
+
+        if (result.kind === "skip") {
+            if (result.reason === "quarantined") quarantined++
+            skipped.push(result.reason)
+            continue
+        }
+
+        const message = byId.get(result.target.parentMessageId)
+        if (!message) continue
+
+        const part = (message.parts ?? []).find(
+            (candidate) => (candidate as { id?: string }).id === result.target.partId,
+        ) as { type?: string; text?: string } | undefined
+        if (!part || part.type !== "text") continue
+
+        part.text = result.canonicalPartText
+        written++
+    }
+
+    if (written > 0 || quarantined > 0) {
+        // A quarantine is the alarming outcome and never folded into the skip total: it means
+        // durable evidence disagreed with bytes that ARE present, which is a different fact from
+        // a source that legitimately went away.
+        logger.debug("Async callback regions rendered", {
+            written,
+            quarantined,
+            skipped: skipped.length,
+        })
+    }
 }
 
 /**
