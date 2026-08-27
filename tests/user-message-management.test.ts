@@ -380,6 +380,50 @@ describe("CP-037 §3.2 — isUserAuthoredMessage: the class boundary", () => {
         assert.equal(isUserAuthoredMessage(hostTwin), true, "same parts, host ID → authored")
     })
 
+    it("DISCLOSED RESIDUAL (§10.1): a HOST message carrying a well-formed ICM ID IS owned", () => {
+        // THIS IS NOT A NON-FORGEABILITY TEST. It is the opposite, and CP-040 §10.1 says so in
+        // terms: "Assert that outcome POSITIVELY … the fixture's job is to pin the accepted
+        // residual so it stays visible, not to claim a rejection the mechanism does not make.
+        // A test named or commented as proving non-forgeability would be false and must not be
+        // written."
+        //
+        // WHY THE REJECTION IS UNAVAILABLE. OpenCode validates `MessageID` with
+        // `Schema.isStartsWith("msg")` ALONE and accepts caller-supplied message IDs, so a
+        // genuine host-persisted user instruction can carry this exact shape. Revision 9
+        // required this case to be REJECTED, via a construction-time registry; §3.1 withdrew
+        // that mechanism — it is a state-lookup form, structurally EMPTY at the six consumers
+        // that ask outside the transform — and placed the residual inside DD-10B's already
+        // declared cooperative-plugin trust boundary: the plugin chain, ACP, and a public
+        // prompt caller with session access. No new class of trusted actor.
+        //
+        // WHY IT IS PINNED HERE. The 2026-08-27 wave-end fidelity audit ran precisely this
+        // probe and reported it a BLOCKER, reading the stale V-1 invariant (since corrected)
+        // as a live requirement. An unpinned accepted residual reads as an undiscovered defect
+        // every time someone rediscovers it. This fixture is the disclosure.
+        const forged = userMsg("msg_icm_summary_0123456789abcdef", [
+            authoredPart("a genuine user instruction"),
+        ])
+        assert.equal(isIcmGeneratedMessage(forged), true, "OWNED — the residual, asserted positively")
+        assert.equal(isVisibleHostUserMessage(forged), false, "so ICM cannot see it")
+        assert.equal(isUserAuthoredMessage(forged), false, "so its authorship is not protected")
+        assert.equal(isIgnoredUserMessage(forged), true, "so every ICM selector skips it")
+
+        // CONTROL A (the instrument can return the other answer): identical parts under an
+        // ordinary host ID classify the opposite way on all four predicates.
+        const hostTwin = userMsg("msg_0123456789abcdef", [authoredPart("a genuine user instruction")])
+        assert.equal(isIcmGeneratedMessage(hostTwin), false)
+        assert.equal(isVisibleHostUserMessage(hostTwin), true)
+        assert.equal(isUserAuthoredMessage(hostTwin), true)
+        assert.equal(isIgnoredUserMessage(hostTwin), false)
+
+        // CONTROL B — the residual's BREADTH, and the reason a narrower shape check would not
+        // close it. The predicate keys on the PREFIX, not on the 16-hex form `generateStableId`
+        // mints, so a suffix that could never be minted is owned just the same. This is the
+        // audit's literal probe string, kept verbatim.
+        const unmintable = userMsg("msg_icm_summary_host_supplied", [authoredPart("host text")])
+        assert.equal(isIcmGeneratedMessage(unmintable), true, "prefix-keyed, not shape-keyed")
+    })
+
     it("is NARROWER than !isIgnoredUserMessage — the delta is deliberate and pinned", () => {
         // §3.2 calls the predicate the "precise negation" of `allIgnored || allSynthetic`. It is
         // not: this message is neither all-ignored nor all-synthetic, yet holds no part that is

@@ -562,6 +562,86 @@ describe("CP-040 B2b — the two tools supersede each other over one region", ()
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 0)
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 1)
     })
+
+    it("two operations on ONE region in ONE call are LAST-write-wins, not first", async () => {
+        // §10.6's contract: two body operations against one callback yield LWW on one
+        // `AsyncRegionKey`, "exactly as for a tool output". The tool previously `continue`d on a
+        // key it had already seen this call, which collapsed TARGET identity into OPERATION
+        // identity — the second target may carry a different replacement, and a matching key is
+        // no evidence that no new decision exists. The earlier text shipped and the later one was
+        // dropped silently.
+        const s = scenario()
+        await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: "FIRST" },
+            { id: REGION_REF, distillation: "SECOND" },
+        ])
+
+        const staged = s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op))
+        assert.equal(staged.length, 1, "one region, one staged operation")
+        assert.match(staged[0].replacementText, /SECOND/, "the LATER decision survives")
+        assert.doesNotMatch(staged[0].replacementText, /FIRST/, "the earlier one does not")
+    })
+
+    it("the reported ACCOUNTING follows the surviving operation, not the superseded one", async () => {
+        // CALIBRATED BY MUTATION, and rewritten because the first version was not. It asserted
+        // only `for 1 target(s)`, which stays green under BOTH first-write-wins and
+        // last-write-wins — the old code deduplicated too, it just kept the wrong one. That
+        // assertion guarded the risk my change introduces (dropping the guard entirely, so both
+        // successes reach the sum and one region's saving is credited twice) but was no evidence
+        // for the repair itself. Reverting the fix left it passing.
+        //
+        // THIS VERSION DISCRIMINATES BOTH FAILURE MODES, by comparing against the two
+        // single-operation baselines measured through the same instrument. `totalTokensSaved` is
+        // summed in the tool's own loop from `beforeTokens - afterTokens`, so a long replacement
+        // and a short one yield different reductions:
+        //   - first-write-wins  → the combined call reports the SHORT baseline (fails below)
+        //   - no dedup at all   → it reports roughly their SUM (fails below)
+        //   - last-write-wins   → it reports the LONG baseline (passes)
+        const SHORT = "F"
+        const LONG = "SECOND ".repeat(200)
+        const reductionOf = (result: unknown): string => {
+            const m = /Planned reduction: ~([^.\n]+)/.exec(String(result))
+            assert.ok(m, "the result must report a planned reduction")
+            return m![1]
+        }
+
+        // ONE fixture per baseline, bound to a variable. Writing `scenario().state,
+        // scenario().messages` builds TWO independent fixtures per call, so the state never
+        // corresponds to the messages and resolution fails before any accounting is reported.
+        const a = scenario()
+        const shortOnly = reductionOf(
+            await distill(a.state, a.messages, [{ id: REGION_REF, distillation: SHORT }]),
+        )
+        const b = scenario()
+        const longOnly = reductionOf(
+            await distill(b.state, b.messages, [{ id: REGION_REF, distillation: LONG }]),
+        )
+        // PRECONDITION: the two baselines must actually differ, or the comparison below cannot
+        // fail and this test would be the very defect it was rewritten to remove.
+        assert.notEqual(shortOnly, longOnly, "the fixture must separate the two replacements")
+
+        const s = scenario()
+        const combined: any = await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: SHORT },
+            { id: REGION_REF, distillation: LONG },
+        ])
+        assert.equal(reductionOf(combined), longOnly, "accounting follows the SURVIVING operation")
+        assert.notEqual(reductionOf(combined), shortOnly, "not the superseded one")
+        assert.match(String(combined), /for 1 target\(s\)/, "and it is still counted once, not twice")
+    })
+
+    it("CONTROL: across SEPARATE calls the same supersession holds", async () => {
+        // The instrument must be able to return the other answer, and this pins that the repair
+        // did not simply disable within-call handling: the queue's keyed LWW was already live
+        // across calls, and it still is.
+        const s = scenario()
+        await distill(s.state, s.messages, [{ id: REGION_REF, distillation: "FIRST" }])
+        await distill(s.state, s.messages, [{ id: REGION_REF, distillation: "SECOND" }])
+
+        const staged = s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op))
+        assert.equal(staged.length, 1, "still one operation after the second call")
+        assert.match(staged[0].replacementText, /SECOND/, "and still the later decision")
+    })
 })
 
 /* ------------------------------------------------------------------------------------------ *

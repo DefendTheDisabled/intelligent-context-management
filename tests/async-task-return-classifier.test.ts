@@ -685,13 +685,33 @@ describe("CP-040 4b — step 3 witness construction", () => {
         })
     })
 
-    it("ACYCLICITY IS CHECKABLE BY READING THE SIGNATURES: no step takes what a later step produces", () => {
-        // Step 1 takes (message, part) — two parameters, and nothing correlational.
-        assert.equal(admitStructuralCandidate.length, 2)
-        // Step 2 takes (messages, admitted, priorTasks) — no witness, no classification.
-        assert.equal(deriveAsyncTaskEpisodePairings.length, 3)
-        // Step 3 takes (message, part, derivedPairings) — the witness is in the RETURN type only.
-        assert.equal(classifyAsyncTaskReturnPart.length, 3)
+    it("REGRESSION GUARD on the three steps' parameter counts (NOT a proof of acyclicity)", () => {
+        // WHAT THIS DOES AND DOES NOT ESTABLISH — corrected after the Tier-B wave-end audit.
+        //
+        // It previously read "ACYCLICITY IS CHECKABLE BY READING THE SIGNATURES: no step takes
+        // what a later step produces", asserting that from `Function.length`. Arity cannot carry
+        // that claim: it reports how many parameters a function declares, not their TYPES, their
+        // provenance, or what the body closes over. A calibrated probe made the point concretely
+        // — a deliberately cyclic function taking (candidate, witness) also has arity 2, exactly
+        // like step 1, while an arity-1 negative control was correctly rejected. The instrument
+        // discriminates arity and nothing else, so as written it claimed discrimination it does
+        // not have.
+        //
+        // WHERE ACYCLICITY IS ACTUALLY ESTABLISHED, so removing the false claim does not leave
+        // the property unguarded: by TYPE PLACEMENT, and it is checked by the compiler rather
+        // than here. `CooperativePluginWitness` appears in a RETURN type and never in a parameter
+        // list (CP-040 §7.2 contract 2, §4.3's signatures) — that is what makes the ordering
+        // readable from the types, and `ProducerEvidenceIndex` was DELETED rather than redefined
+        // precisely because it was the parameter that encoded the circularity. The behavioural
+        // half is the step-separation tests in this file: step 1 admits on structure alone, and
+        // step 2 correlates without consulting a witness.
+        //
+        // WHAT IT IS STILL WORTH: a cheap shape guard. Adding a parameter to any step — the
+        // mechanical way a later step's product gets threaded back into an earlier one — changes
+        // these numbers and fails here, which sends the reader to the type-level contract above.
+        assert.equal(admitStructuralCandidate.length, 2, "step 1: (message, part)")
+        assert.equal(deriveAsyncTaskEpisodePairings.length, 3, "step 2: (messages, admitted, priorTasks)")
+        assert.equal(classifyAsyncTaskReturnPart.length, 3, "step 3: (message, part, derivedPairings)")
     })
 
     it("the hash domain is the RAW admitted bytes, so an ICM body revision does not self-trigger drift", () => {

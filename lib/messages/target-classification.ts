@@ -255,10 +255,15 @@ export type AsyncRegionContext = {
  *                             the materializer report a PRUNED region as `raw`. The field's type
  *                             is what prevents the regression — see `AsyncRegionContext.journal`.
  *
- *                             Note the store is PROCESS-LOCAL until lane B4's v6 graph: a
- *                             restart initializes it empty. That is currently unobservable
- *                             because `compileQueue` still refuses to draft a region revision, so
- *                             nothing can have been written to lose.
+ *                             CORRECTED 2026-08-27 — this said the store is PROCESS-LOCAL "until
+ *                             lane B4's v6 graph", and that a restart initializes it empty,
+ *                             unobservably, because `compileQueue` still refuses to draft a
+ *                             region revision. BOTH halves have since landed and both claims are
+ *                             now false: B4 persists the region graph at `PERSISTED_VERSION` 6
+ *                             (`manage.regionRevisions` / `manage.regionEvidence`, validated on
+ *                             decode and reconciled against fresh raw on resume), and B5c opened
+ *                             the `compileQueue` arm. A restart restores the journal rather than
+ *                             discarding it, which is exactly what stops a resurrected body.
  */
 export function buildAsyncRegionContext(
     state: SessionState,

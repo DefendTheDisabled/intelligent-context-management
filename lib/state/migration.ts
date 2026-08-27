@@ -422,6 +422,101 @@ function validateRegionGraphShape(rawEvidence: unknown, rawJournal: unknown): vo
     }
 }
 
+/**
+ * CP-040 §5.2 (lane B7b) — the WITHHOLDING half of the region state, validated to the same
+ * standard as the graph above. It was landed without one, so a malformed current-version
+ * sidecar decoded clean and installed unchecked.
+ *
+ * WHY ITS OWN VALIDATOR RATHER THAN A CALL TO `validateRegionGraphShape`. Overflow withholding
+ * creates no `regionEvidence` record: it is a transport act over a freshly classified callback,
+ * not an authored management decision, so the ordinary overflow-only sidecar legitimately holds
+ * an EMPTY graph beside a non-empty withholding map. Routing these fields through the graph
+ * validator would fail every such file. §5.2's "resolves to one target-evidence record"
+ * invariant governs REVISIONS; a withholding entry carries its own locator and is checked
+ * against itself.
+ *
+ * OPTIONAL WHERE THE GRAPH IS REQUIRED — decided, not inherited. An absent `regionEvidence`
+ * would degrade a real graph to empty and RESURRECT callback bodies the agent removed, which is
+ * the loss `PersistedStateError` exists to refuse. Absent withholding degrades to "nothing
+ * withheld": the callback renders RAW, the agent sees more than transport last hid, overflow
+ * re-fires on the next projection, and no decision of the agent's is lost. That is the same
+ * conservative direction `RestoredRegionReconciliation` already chooses for a retired region.
+ * So ABSENCE is accepted; PRESENCE must be well-formed.
+ *
+ * PAIRING IS PART OF THE SHAPE. `state.ts` writes and installs the two fields as one datum, so
+ * one present without the other is malformed rather than partial: a key set with no metadata
+ * marks regions withheld that no notice can be built for, and a metadata map with no key set is
+ * unreachable. The bijection is asserted in both directions.
+ *
+ * RECOMPUTE-AND-COMPARE, exactly as the graph does it — and here it is the check with teeth.
+ * `collectRegionReapplyOperations` looks an entry up by a key derived from FRESH classification
+ * and then reads the recovery locator out of the stored entry, so a key that disagrees with its
+ * own locator is precisely what would aim a withholding notice at a different message and part.
+ * Asserting that a key merely EXISTS would pass on exactly that entry.
+ */
+function validateRegionWithholdingShape(rawKeys: unknown, rawEntries: unknown): void {
+    if (rawKeys === undefined && rawEntries === undefined) return
+    if (rawKeys === undefined || rawEntries === undefined) {
+        throw new Error("overflowWithheldRegionKeys/overflowWithheldRegions must be present together")
+    }
+    if (!isStringArray(rawKeys)) {
+        throw new Error("overflowWithheldRegionKeys is not an array of region keys")
+    }
+    if (!isPlainRecord(rawEntries)) throw new Error("overflowWithheldRegions is not an object")
+
+    const keys = new Set(rawKeys)
+    if (keys.size !== rawKeys.length) {
+        throw new Error("overflowWithheldRegionKeys contains a duplicate region key")
+    }
+    const entryKeys = Object.keys(rawEntries)
+    if (entryKeys.length !== keys.size) {
+        throw new Error(
+            `overflowWithheldRegions holds ${entryKeys.length} entries for ${keys.size} withheld keys`,
+        )
+    }
+
+    for (const key of entryKeys) {
+        if (!keys.has(key)) {
+            throw new Error(`overflowWithheldRegions entry ${key} is not a withheld key`)
+        }
+        const entry = rawEntries[key]
+        if (!isPlainRecord(entry)) throw new Error(`withheld region ${key} is not an object`)
+        for (const field of [
+            "parentSessionId",
+            "parentMessageId",
+            "partId",
+            "region",
+            "childSessionId",
+        ]) {
+            if (!isNonEmptyString(entry[field])) {
+                throw new Error(`withheld region ${key} lacks ${field}`)
+            }
+        }
+        // A token estimate drives the notice's "~N tokens" line and the overflow directive's
+        // totals; a negative or non-integer would render as text and skew the reported recovery.
+        if (
+            typeof entry.estimatedTokens !== "number" ||
+            !Number.isSafeInteger(entry.estimatedTokens) ||
+            entry.estimatedTokens < 0
+        ) {
+            throw new Error(`withheld region ${key} has no non-negative estimatedTokens`)
+        }
+        const target = asyncRegionTargetFor({
+            parentMessageId: entry.parentMessageId,
+            partId: entry.partId,
+            region: entry.region,
+        })
+        // `null` means the tag is outside the exposed set — a region this build would never
+        // address, so a notice could never be rebuilt over it.
+        if (!target) {
+            throw new Error(`withheld region ${key} names unexposed region ${String(entry.region)}`)
+        }
+        if (asyncRegionKey(target) !== key) {
+            throw new Error(`withheld region key ${key} is not its own locator's canonical key`)
+        }
+    }
+}
+
 export function validatePersistedV4(
     parsed: unknown,
     currentVersion: number,
@@ -486,6 +581,12 @@ export function validatePersistedV4(
         // callback bodies the agent had removed.
         if (typeof version === "number" && version >= REGION_STATE_VERSION) {
             validateRegionGraphShape(state.manage?.regionEvidence, state.manage?.regionRevisions)
+            // Lane B7b's sibling fields, homed at the same gate because they belong to the same
+            // class — but OPTIONAL rather than required, for the reason stated on the validator.
+            validateRegionWithholdingShape(
+                state.overflowWithheldRegionKeys,
+                state.overflowWithheldRegions,
+            )
         }
 
         // §4.12 QF-3 — the one persisted branch control. Validated for the same reason the

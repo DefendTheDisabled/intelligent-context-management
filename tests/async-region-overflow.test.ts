@@ -32,7 +32,8 @@ import {
 } from "../lib/messages/async-task-return.js"
 import { buildAsyncRegionContext, materializeRegionRef } from "../lib/messages/target-classification.js"
 import { classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
-import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { snapshotPersistedSessionState, PERSISTED_VERSION } from "../lib/state/persistence.js"
+import { validatePersistedV4 } from "../lib/state/migration.js"
 import { remapForkedState, verifyRemappedState } from "../lib/fork.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -472,6 +473,147 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
         state.manage.regionRevisions[key] = [{ any: "revision" } as any]
         applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
         assert.equal(state.overflowWithheldRegionKeys.has(key), false, "withholding yields to management")
+    })
+
+    it("clears rather than trusts a stored locator that disagrees with fresh classification", () => {
+        // THE FOURTH CLEAR CONDITION, and the one with no CallID sibling: a withheld tool output
+        // stores no locator, so it has nothing to disagree with. `regionEvidenceMatches` already
+        // states the rule for the durable graph — "never selects a different target and never
+        // silently trusts the stored copy" — and B7b's withholding half landed outside it.
+        //
+        // WHY IT HAD TEETH. The lookup key is derived from FRESH classification and the bytes are
+        // sliced from the FRESH part, but the operation was emitted against the STORED
+        // `parentMessageId`/`partId`. A stored locator disagreeing with its own key therefore
+        // aimed the notice at a different message and part: the raw callback stays rendered while
+        // some other part is overwritten.
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const key = s.key
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true, "precondition: withheld")
+
+        // CONTROL, same scene, entry untouched: an AGREEING locator holds and reapplies. Without
+        // this the test cannot distinguish "the gate cleared it" from "the walk never ran".
+        const agreeing = s.render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), agreeing)
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true, "an agreeing locator holds")
+        assert.notEqual(callbackText(agreeing), s.rawText, "and its notice is written")
+
+        // Corrupt ONLY the stored locator, leaving the key — the shape a fork bug, a future
+        // writer, or a hand-edited sidecar could produce without passing through decode.
+        state.overflowWithheldRegions.get(key)!.partId = "prt_not_the_callback_part"
+
+        // ISOLATION, not decoration: `reapplyWithheldNotices` runs unconditionally at the top of
+        // `applyOverflowProtection`, BEFORE any projection, so the clear walk still fires here.
+        // Dropping the base below the trigger (fixture header: 40,000 projects to ~43,040 against
+        // a 48,000 trigger) stops NEW withholding from immediately re-selecting the region with a
+        // fresh, correct entry — which would mask the clear and make this test assert nothing.
+        state.contextAwareness.lastTokenCount = 40_000
+        const corrupted = s.render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), corrupted)
+
+        assert.equal(state.overflowWithheldRegionKeys.has(key), false, "cleared, not trusted")
+        assert.equal(state.overflowWithheldRegions.has(key), false, "and its metadata with it")
+        assert.equal(
+            callbackText(corrupted),
+            s.rawText,
+            "fail-closed direction: the callback renders RAW rather than a misaimed notice",
+        )
+    })
+})
+
+/* ============================================================================================= *
+ * B2. The decode boundary — §5.2's fail-closed contract, which B7b's fields bypassed
+ * ============================================================================================= */
+describe("CP-040 §5.2 — persisted region withholding is validated, not merely installed", () => {
+    // A minimal v6 parsed sidecar. The region GRAPH is required from v6 and empty here, which is
+    // the ordinary overflow-only shape: withholding is a transport act over a freshly classified
+    // callback, so it creates no `regionEvidence` record.
+    const v6 = (over: any = {}): any => ({
+        persistedVersion: 6,
+        manage: { regionEvidence: {}, regionRevisions: {} },
+        ...over,
+    })
+    const validate = (parsed: any): void =>
+        validatePersistedV4(parsed, PERSISTED_VERSION, SESSION, "/tmp/sidecar.json")
+
+    /** A real canonical key and a locator that recomputes to it — never hand-rolled. */
+    function withheldPair() {
+        const s = scene(bigBody(10))
+        return {
+            key: s.key,
+            entry: {
+                parentSessionId: SESSION,
+                parentMessageId: s.callbackId,
+                partId: s.callbackPartId,
+                region: "task_result",
+                childSessionId: CHILD,
+                estimatedTokens: 1_234,
+            },
+        }
+    }
+
+    it("accepts a well-formed pair — the positive control the rejections below rest on", () => {
+        const { key, entry } = withheldPair()
+        assert.doesNotThrow(() =>
+            validate(
+                v6({ overflowWithheldRegionKeys: [key], overflowWithheldRegions: { [key]: entry } }),
+            ),
+        )
+        // And absence stays legal: an older sidecar omits both and restores to empty.
+        assert.doesNotThrow(() => validate(v6()))
+    })
+
+    it("rejects the malformed shape that used to decode clean", () => {
+        // THE AUDIT'S LITERAL PROBE. Before this lane `validatePersistedV4` rejected malformed
+        // region EVIDENCE and accepted this, after which `state.ts` installed `new Set("not-an-
+        // array")` — the character set n,o,t,-,a,r,y — as withheld region keys.
+        assert.throws(
+            () =>
+                validate(
+                    v6({ overflowWithheldRegionKeys: "not-an-array", overflowWithheldRegions: {} }),
+                ),
+            /overflowWithheldRegionKeys is not an array/,
+        )
+    })
+
+    it("rejects a key whose stored locator does not recompute to it", () => {
+        // The decode-side half of the runtime gate above. Recompute-and-compare, exactly as the
+        // graph validator does it: asserting a key merely EXISTS passes on precisely this entry.
+        const { key, entry } = withheldPair()
+        assert.throws(
+            () =>
+                validate(
+                    v6({
+                        overflowWithheldRegionKeys: [key],
+                        overflowWithheldRegions: {
+                            [key]: { ...entry, partId: "prt_a_different_part" },
+                        },
+                    }),
+                ),
+            /is not its own locator's canonical key/,
+        )
+    })
+
+    it("rejects a broken pairing in both directions", () => {
+        const { key, entry } = withheldPair()
+        assert.throws(
+            () => validate(v6({ overflowWithheldRegionKeys: [key] })),
+            /must be present together/,
+            "keys without metadata mark regions withheld that no notice can be built for",
+        )
+        assert.throws(
+            () => validate(v6({ overflowWithheldRegions: { [key]: entry } })),
+            /must be present together/,
+            "metadata without keys is unreachable state",
+        )
+        assert.throws(
+            () =>
+                validate(
+                    v6({ overflowWithheldRegionKeys: [key, "region:orphan"], overflowWithheldRegions: { [key]: entry } }),
+                ),
+            /entries for 2 withheld keys/,
+        )
     })
 })
 

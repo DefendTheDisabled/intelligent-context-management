@@ -255,9 +255,23 @@ const ICM_GENERATED_MESSAGE_ID_PREFIX = "msg_icm_summary"
  *
  * A state-lookup form was rejected on a verified fact: U1/U2 are built per-transform and are
  * never recorded in state, so a predicate reading ICM state would classify an ICM notice as
- * user-authored — the exact failure that matters. The prefix is a generator convention, not a
- * cryptographic guarantee; it is non-forgeable in practice because host message IDs use
- * OpenCode's own scheme, and it is exactly as strong as the ID generation it reads.
+ * user-authored — the exact failure that matters. CP-040 §3.1 withdrew the construction-time
+ * `WeakSet` for that reason and a second one: six of the eight consumers ask this question
+ * OUTSIDE the transform (`compress.ts` execute, `promote.ts`, `context.ts`, `sweep.ts`), over
+ * independently-fetched arrays in which such a set is structurally empty. Only a predicate
+ * carried BY THE MESSAGE ITSELF answers in transform, tool, and CLI scope alike.
+ *
+ * FORGEABLE — the residual is ACCEPTED, not closed. An earlier revision of this docblock said
+ * the prefix was "non-forgeable in practice because host message IDs use OpenCode's own
+ * scheme." That premise is FALSE: `MessageID` is validated by `Schema.isStartsWith("msg")`
+ * only (`opencode_main/packages/opencode/src/session/schema.ts:10-15`) and OpenCode accepts
+ * caller-supplied message IDs (`session/prompt.ts`), so a host-persisted message carrying a
+ * well-formed `msg_icm_summary_*` ID IS classified ICM-owned. That outcome is pinned
+ * POSITIVELY as a disclosed residual (CP-040 §10.1), never asserted away, and it falls inside
+ * the cooperative-plugin trust boundary DD-10B already declares — the plugin chain, ACP, and a
+ * public prompt caller with session access — so it admits no new class of trusted actor. The
+ * prefix is exactly as strong as the ID generation it reads; no comment, prompt, notice, test
+ * name, or result string may imply otherwise (CP-040 §3.1, §2583's blanket strike).
  */
 export const isIcmGeneratedMessage = (message: WithParts): boolean =>
     typeof message.info?.id === "string" &&

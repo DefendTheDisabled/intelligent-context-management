@@ -148,12 +148,21 @@ export interface PersistedSessionState {
      * CP-040 §4.7 (lane B7b) — the async-region sibling of the two fields above, keyed by
      * `AsyncRegionKey`. Same contract: metadata only. The raw callback body stays in OpenCode
      * session storage exactly as a withheld tool output's raw output does, and the entry carries
-     * the recovery locator (parent session + MessageID + PartID) that lets the notice be rebuilt
-     * byte-identically after a restart without re-classifying anything.
+     * the recovery locator (parent session + MessageID + PartID) plus the notice's own fields, so
+     * the notice can be rebuilt byte-identically after a restart.
+     *
+     * NOT "without re-classifying": an earlier revision of this note said so and it was false.
+     * `collectRegionReapplyOperations` classifies the fresh callback FIRST on every step — it has
+     * to, because the surviving envelope bytes and the body offsets are read off that parse rather
+     * than reconstructed. What the entry saves is the *recovery narrative* (child session,
+     * withheld size, completed-vs-failed wording), and its locator is now CHECKED against that
+     * fresh classification rather than trusted (§5.2; the gate in `overflow-protection.ts`).
      *
      * NO VERSION BUMP: these are additive optional fields inside the v6 schema lane B4 already
      * established. An older sidecar simply omits them and restores to empty, which is the honest
      * state — a resumed session with no record of having withheld a region has not withheld one.
+     * Optional does not mean unchecked: present fields are validated as a pair, and each entry's
+     * key must recompute from its own locator (`migration.ts#validateRegionWithholdingShape`).
      */
     overflowWithheldRegionKeys?: string[]
     overflowWithheldRegions?: Record<string, OverflowWithheldRegionEntry>

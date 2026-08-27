@@ -37,13 +37,20 @@ import { countTokens } from "../lib/token-utils.js"
  * evidence; an expectation computed from the implementation's own offsets would only prove the
  * code equals itself. The adversarial case is where the two methods could diverge and must not.
  *
- * The stub is asserted THROUGH THE CONSTANT, never as transcribed characters — §4.5 records that
- * its rendered block shows an em-dash while the constant carries an ASCII hyphen, and a golden
- * that retyped the dash would fail on its first run against real bytes.
+ * The stub is asserted THROUGH THE CONSTANT, never as transcribed characters. THE RULE STANDS;
+ * ITS STATED REASON WAS BACKWARDS AND IS CORRECTED HERE (2026-08-27 wave-end audit, S-4). This
+ * said the rendered block shows an em-dash "while the constant carries an ASCII hyphen." The
+ * constant carries **U+2014**, the em-dash — measured as UTF-8 `E2 80 94` / `[226,128,148]`
+ * against opposite controls (U+2014 and U+002D, confirmed distinct). The hazard is the reverse
+ * of the one described: U+2014 RENDERS as a visually identical hyphen in a console, which has
+ * already misled two implementation lanes into "repairing" correct bytes to ASCII. Asserting
+ * through the constant is what makes the question moot either way — which is why the practice
+ * survives its own justification being wrong. Never settle this by reading a console render.
  *
- * Journal fixtures are constructed directly, exactly as `region-persistence-v6.test.ts` does and
- * for the same reason: `compileQueue` still refuses to draft a region revision at this commit.
- * The end-to-end proof through the real tool and the real queue lands with that arm's deletion.
+ * Journal fixtures are constructed directly, as `region-persistence-v6.test.ts` does. NOTE the
+ * original reason has expired: `compileQueue` no longer refuses region intents — **B5c** opened
+ * that arm (`regionRevisionDraftsFor`), and this file now carries the end-to-end proof through
+ * the real tool and the real queue rather than awaiting it.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url))

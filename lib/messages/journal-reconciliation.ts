@@ -157,6 +157,38 @@ function bodySize(
     return body === null ? 0 : counter.count(body)
 }
 
+/**
+ * TOOL REVISIONS ONLY — async task-return REGIONS ARE NOT CHARGED HERE, AND THAT IS A RECORDED
+ * DEFERRAL RATHER THAN A COMPLETED SCOPE (CP-040 §3.5.3, deferred 2026-08-27 after the Tier-B
+ * wave-end audit's F-1).
+ *
+ * WHY AN EXPLICIT TERM IS OWED AT ALL. The overflow projection base is READING-DERIVED, not
+ * re-serialized: `getProjectionBase` starts from `lastTokenCount` — a number from the last
+ * provider reading — and adds `growthCharge`, which only this function produces. So any content
+ * change since that reading must be charged HERE or the projection silently under-states. Each
+ * other occurrence class has its term: tool outputs `postReadingOutputGrowth`, compression
+ * `compressionUndoGrowth`, render-time suppression `computeSuppressionCharge`. The region class
+ * has none, in any pass. Note also the early return below: `callIDs` is
+ * `Object.keys(state.manage.revisions)` — the TOOL journal — so a session whose only management
+ * is region work returns `EMPTY_RESULT` and contributes a structurally-zero charge.
+ *
+ * DIRECTION OF ERROR: under-projection against the hard model input limit — the one direction
+ * §9.4's prefer-overestimation stance cannot absorb.
+ *
+ * WHY IT WAS DEFERRED, so the next lane inherits the reasoning rather than re-deriving it. The
+ * exposure is narrow: `requiresFullCurrentViewProjection` is NOT a general absorbing fallback
+ * (it fires only for a resumed/inherited session), and plain `/undo` is partly self-correcting
+ * because the reading anchor falls back to a pre-management reading already denominated against
+ * the raw region. What survives inspection is the OVERFLOW-PREFLIGHT QUEUE-APPLICATION path,
+ * which deliberately does not arm the sticky baseline — a region operation applied there is
+ * charged by the baseline on that step and by no reconciliation term on any later one. A region
+ * extract-distill whose replacement exceeds the raw body is a real growth case, since the
+ * distillation is model-authored text of arbitrary length.
+ *
+ * OWNER: the lane that closes B6 / DD-11 accounting. It must either add the region arm or record
+ * here why the class needs no growth term. Do not read this function's silence as evidence that
+ * the question was asked and answered.
+ */
 export function computeJournalReconciliation(input: {
     state: SessionState
     messages: WithParts[]

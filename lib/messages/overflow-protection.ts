@@ -964,10 +964,13 @@ function collectToolOutputReapplyOperations(
  * already carries the notice, derives offsets around it, and substitutes the identical string.
  * Nothing accumulates, and no visited-set is needed to say so.
  *
- * THREE CLEAR CONDITIONS, mirroring the CallID sibling's: the region became ordinarily managed
+ * FOUR CLEAR CONDITIONS. Three mirror the CallID sibling's: the region became ordinarily managed
  * (a durable journal entry — management wins over withholding), its message went away or stopped
  * classifying (the trailing sweep), or its parent was natively compacted (the `isMessageCompacted`
- * skip, which keeps the key out of `seen` and so routes it to that same sweep).
+ * skip, which keeps the key out of `seen` and so routes it to that same sweep). The fourth has no
+ * CallID sibling because a withheld tool output stores no locator to disagree with: the stored
+ * recovery locator must match the freshly derived witness, or the region is cleared rather than
+ * trusted (see the gate below).
  */
 function collectRegionReapplyOperations(
     state: SessionState,
@@ -996,7 +999,38 @@ function collectRegionReapplyOperations(
         }
 
         const entry = state.overflowWithheldRegions.get(regionKey)
-        if (!entry) continue
+        // FRESH CLASSIFICATION IS THE AUTHORITY; THE STORED LOCATOR IS CHECKED AGAINST IT.
+        //
+        // This is the one region path that used to trust a persisted copy. `regionEvidenceMatches`
+        // already states the rule for the durable graph — "re-derive the witness from fresh raw …
+        // and compare BOTH against the stored evidence. A mismatch quarantines that region — it
+        // never selects a different target and never silently trusts the stored copy" — and B7b's
+        // withholding half was landed outside it.
+        //
+        // WHY IT MATTERS RATHER THAN BEING BELT-AND-BRACES. The lookup key above is derived from
+        // FRESH classification, and the entry is then fetched by that key; the bytes sliced below
+        // come from the FRESH part. But the operation was emitted against `entry.parentMessageId`
+        // / `entry.partId`. A stored entry whose own locator disagrees with its key would
+        // therefore aim the notice at a different message and part — the raw callback stays
+        // rendered while some other part is overwritten. Decode validation now refuses such a
+        // sidecar (`migration.ts#validateRegionWithholdingShape`), so this closes the same hole on
+        // the live path, where a fork, a future writer, or an in-process bug could open it without
+        // passing through decode.
+        //
+        // FAIL-CLOSED DIRECTION: clear, do not repair. A withheld region that clears renders RAW —
+        // the agent sees more than transport last hid and the next projection re-fires overflow,
+        // which is recoverable. Preferring the stored copy is not.
+        const locatorAgrees =
+            !!entry &&
+            entry.parentSessionId === outcome.witness.parentSessionId &&
+            entry.parentMessageId === outcome.witness.parentMessageId &&
+            entry.partId === outcome.witness.partId &&
+            entry.region === outcome.value.regionTag &&
+            entry.childSessionId === outcome.witness.childSessionId
+        if (!locatorAgrees) {
+            clearWithheldRegion(state, regionKey)
+            continue
+        }
         const part = (msg.parts ?? []).find(
             (candidate) => (candidate as any)?.id === outcome.witness.partId,
         ) as any
@@ -1007,8 +1041,11 @@ function collectRegionReapplyOperations(
 
         operations.push({
             kind: "replace-async-region-part-text",
-            messageId: entry.parentMessageId,
-            partId: entry.partId,
+            // The FRESH locator, not the stored one. They are proven equal by the gate above;
+            // taking them from classification makes the authority visible at the use site, so a
+            // future edit that loosens the gate cannot silently reintroduce the divergence.
+            messageId: outcome.witness.parentMessageId,
+            partId: outcome.witness.partId,
             text:
                 partText.slice(0, bodyStart) +
                 buildOverflowRegionReplacementNotice(entry) +

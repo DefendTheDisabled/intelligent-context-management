@@ -1254,9 +1254,19 @@ export function bindPreparedQueue(input: {
  * or `missing-part`, which is the honest reason, not a membership one.
  *
  * The overflow-preflight caller passes the transform view rather than a storage read. That is
- * safe for the same reason and one more: ICM's own U1/U2 are the request-only messages in that
- * array, and they are never classified async callbacks — `admitStructuralCandidate` requires the
- * host's own envelope. No false admission is reachable.
+ * safe for the same reason and one more: a request-only message cannot be admitted as an async
+ * callback, because `admitStructuralCandidate` requires the host's own `<task id=… state=…>`
+ * envelope AND a correlated one-to-one Task witness. No false admission is reachable.
+ *
+ * NARROWED 2026-08-27 (wave-end audit F-3). This previously said "ICM's own U1/U2 **are** the
+ * request-only messages in that array" — a definite form asserting EXHAUSTIVENESS, which the
+ * class's own gate documentation denies: `PersistenceMembershipEvidence` describes a request-only
+ * message as "one an earlier plugin in the shared-output chain appended, exactly as ICM appends
+ * its own", and `target-classification.ts` says the transform array contains request-only
+ * messages, "ICM's own included" — a subset, not the set. The path was always safe, because the
+ * guarantee is carried by the envelope-plus-witness conjunction above rather than by any census
+ * of who can appear here. Only the stated reason was false, and a future lane reasoning "only
+ * U1/U2 can be request-only at this seam" would have inherited it.
  */
 export function regionEvidenceResolver(
     messages: readonly WithParts[],

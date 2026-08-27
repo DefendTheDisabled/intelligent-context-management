@@ -1647,10 +1647,17 @@ export function compileQueue(
             // fallback's own singular/plural disagreement is why it must not be reached.
             // CP-040 §3.5.2 — a region's targets are regions, which `targetsOf` (the callID
             // domain) correctly reports as none. Counted here for the same reason blocks are:
-            // falling back to `|| 1` would preview a three-region prune as "1 target". Written
-            // now although the region arm above returns before reaching this line, because that
-            // arm is a LANE BOUNDARY: when B3 deletes it this line becomes reachable, and a
-            // defect planted for a later lane to trip over is worse than one that never existed.
+            // falling back to `|| 1` would preview a three-region prune as "1 target".
+            //
+            // CORRECTED 2026-08-27 (wave-end audit F-2). This carried two present-tense claims
+            // that were both false: that "the region arm above returns before reaching this
+            // line", and that B3 would delete that arm. The arm at the head of this chain is an
+            // `if` in an `if / else if / else`, so it does NOT return and this line is reached on
+            // every branch; and it was **B5c** that opened the arm, replacing refusal with
+            // `regionRevisionDraftsFor`, not B3 that deleted it. The region ternary below is
+            // live and correct. Left uncorrected the claim was worse than ordinary staleness:
+            // it sits directly beneath a block explicitly fenced HISTORICAL, so a reader who
+            // correctly discounts the fenced text would have trusted this unfenced line.
             const targetCount = isBlockPrune(op)
                 ? op.blocks.length
                 : isRegionPrune(op) || isRegionExtractDistill(op)

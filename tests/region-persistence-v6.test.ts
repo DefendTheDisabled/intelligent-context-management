@@ -10,14 +10,25 @@ import { tmpdir } from "os"
  * CP-040 §5.2/§5.4/§5.5 (lane B4) — the v6 durable region graph.
  *
  * SCOPE. The graph's write/read/validate/fork behaviour, and the version cascade the bump
- * finally makes testable. Nothing here asserts that a region revision can be AUTHORED:
- * `compileQueue` still refuses to draft one, and its deletion condition is B4 AND B5. Every
- * journal fixture below is therefore constructed directly, which is honest — it is exactly the
- * shape a v6 sidecar will hold once B5's canonical writer lands, and validating it now is what
- * makes that lane's first write safe.
+ * finally makes testable. Journal fixtures below are constructed DIRECTLY — which isolates
+ * decode, validation and fork from the authoring path, so a failure here names the persistence
+ * layer rather than the compiler.
  *
- * STORAGE_BASE is computed at module-eval from XDG_DATA_HOME, so storage is pointed at an
- * isolated temp dir and every ICM module is dynamic-imported in `before`.
+ * TWO CLAIMS CORRECTED 2026-08-27 (wave-end audit, S-4); both described a mid-lane build and
+ * read as current.
+ *
+ *   1. This said authoring is impossible — "`compileQueue` still refuses to draft one, and its
+ *      deletion condition is B4 AND B5". Both conditions were met: B4 landed the v6 graph and
+ *      **B5c** opened the arm, so a region revision CAN now be authored end to end. Direct
+ *      construction here is a scoping choice, no longer a necessity.
+ *
+ *   2. This said "STORAGE_BASE is computed at module-eval from XDG_DATA_HOME". It is not, and
+ *      the difference is a correctness property of the suite rather than a detail: persistence
+ *      now resolves its storage base PER CALL, precisely so that ES import hoisting cannot
+ *      freeze the path before a test's `before()` hook sets `XDG_DATA_HOME` — the hazard that
+ *      wrote real files into the operator's deployed corpus. Isolation is established by the
+ *      runner preload (`tests/xdg-isolate.mjs`, wired into `npm test`); the dynamic imports in
+ *      `before` are defense in depth, not the mechanism.
  */
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -204,15 +215,20 @@ describe("CP-040 B4 — the version cascade at v6", () => {
         // constants diverged. The constant is therefore justified PROSPECTIVELY and pinned only
         // absolutely, below; the discriminating test becomes possible at v7 and is owed then.
         assert.equal(REGION_STATE_VERSION, 6, "the region boundary must not move with a bump")
-        if (PERSISTED_VERSION === REGION_STATE_VERSION) {
-            assert.ok(
-                true,
-                "constants coincide: a PERSISTED_VERSION substitution at the region gate is not yet detectable",
-            )
-        } else {
-            assert.ok(
-                PERSISTED_VERSION > REGION_STATE_VERSION,
-                "the region boundary may only ever sit at or below the current version",
+
+        // A DEBT GATE, not a coincidence report. The two branches here used to be `assert.ok(true)`
+        // and `assert.ok(PERSISTED_VERSION > REGION_STATE_VERSION)` — and the second is the defect:
+        // it goes GREEN at v7, which is the exact moment the owed substitution test first becomes
+        // WRITABLE. The debt would have retired itself silently, on a bump that had nothing to do
+        // with it. So the divergence now FAILS, and the only way to clear it is to write the
+        // discriminating test and delete this guard.
+        if (PERSISTED_VERSION !== REGION_STATE_VERSION) {
+            assert.fail(
+                `PERSISTED_VERSION (${PERSISTED_VERSION}) has diverged from REGION_STATE_VERSION ` +
+                    `(${REGION_STATE_VERSION}). The substitution test owed since the v6 bump is now ` +
+                    `writable: restore a sidecar stamped REGION_STATE_VERSION and prove the region ` +
+                    `gate still admits its region state, while substituting PERSISTED_VERSION at ` +
+                    `that gate refuses it. Write that test, then delete this guard.`,
             )
         }
     })

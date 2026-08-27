@@ -110,10 +110,14 @@ export interface Manage {
      * is precisely what "CP-038's tool-output types remain unchanged in meaning" forbids. Two
      * stores, one promotion grant: the authority is shared, the representation domains are not.
      *
-     * NOT PERSISTED AT v5. Lane B4 owns the v6 graph; until it lands this store is
-     * process-local, and that is safe only because `compileQueue` still refuses to draft a
-     * region revision (see its lane-boundary arm). Whoever opens that gate must land B4 first,
-     * or a restart silently resurrects a body the agent removed.
+     * PERSISTED AT v6 (corrected 2026-08-27; this said "NOT PERSISTED AT v5"). Lane B4 landed
+     * the durable graph, so `PERSISTED_VERSION` is 6 and this store survives a restart: it is
+     * validated on decode (shape, canonical-key recompute, and journal→evidence referential
+     * integrity) and reconciled against fresh raw bytes on resume, where a target whose source
+     * is gone is DROPPED and one whose witness disagrees is QUARANTINED. The former caveat's
+     * hazard — a restart silently resurrecting a body the agent removed — is what that
+     * persistence closes. Its ordering requirement was honoured: B4 landed before B5c opened
+     * `compileQueue`'s region arm.
      */
     regionRevisions: AsyncRegionJournal
     /**
@@ -122,7 +126,9 @@ export interface Manage {
      * and fork. Separate from the journal because a target can be evidenced without yet being
      * revised, and because a mismatch quarantines the REGION rather than any one revision.
      *
-     * Carries the same v5-persistence caveat as `regionRevisions` above.
+     * Persisted at v6 alongside `regionRevisions` above, under the same decode validation and
+     * the same resume reconciliation. (This previously read "carries the same v5-persistence
+     * caveat"; that caveat retired when lane B4 landed the durable graph.)
      */
     regionEvidence: AsyncRegionTargetEvidenceStore
 }

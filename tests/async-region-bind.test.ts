@@ -50,20 +50,20 @@ import type { AsyncRegionTarget } from "../lib/messages/async-task-return.js"
  * new payload collections; `installBoundCommit`'s append/upsert and its immutability; and the
  * end-to-end property that a committed revision changes what `materializeRegionRef` reports.
  *
- * NOT REACHABLE, and deliberately not faked: `bindPreparedQueue`'s own region path.
- * `bindPreparedQueue` recompiles through `compileQueue`, whose lane-boundary arm still refuses a
- * staged region intent, so it degrades to `null` before bind is reached. The cases below
- * therefore drive `bindCommitCandidate` directly — with a resolver built by the REAL exported
- * `regionEvidenceResolver`, so the production closure is exercised even though its call site is
- * not. When B4+B5 open that arm, the wiring line in `bindPreparedQueue` is what gains coverage,
- * not any of the behaviour below.
+ * WAS NOT REACHABLE AT B3, AND NOW IS — corrected 2026-08-27, because both paragraphs below
+ * described the build as it stood mid-lane and read as current. `compileQueue` no longer refuses
+ * a staged region intent: **B5c** opened that arm (`regionRevisionDraftsFor`), so
+ * `bindPreparedQueue`'s region path no longer degrades to `null`, and `beforeTokensOf` /
+ * `afterTokensOf` now do surface through a valid compiled plan's `ordinaryPerIntent`. The
+ * end-to-end proof through the real tool and the real queue lives in
+ * `async-region-canonical-write.test.ts`.
  *
- * ALSO NOT REACHABLE HERE, and re-assigned rather than left implied: B2 deferred
- * `beforeTokensOf`/`afterTokensOf`'s complete-part valuation to "lane B3, which unblocks the
- * paths that observe them". B3 does NOT unblock them. Both surface only through a VALID compiled
- * plan's `ordinaryPerIntent`, and `compileQueue` still returns `{valid:false}` for a region
- * intent, discarding the plan that computed them. The claim belongs to whichever lane deletes
- * that arm; asserting it here would mean asserting a fixture against itself.
+ * WHAT THE CASES BELOW STILL DO, unchanged and still worth their place: they drive
+ * `bindCommitCandidate` DIRECTLY, with a resolver built by the REAL exported
+ * `regionEvidenceResolver`. Driving bind directly is what isolates its authored ordering, shared
+ * commit boundary, evidence re-derivation and fail-closed arms from the compiler's behaviour, so
+ * these remain the discriminating tests for bind itself rather than a workaround for a closed
+ * gate.
  */
 
 /* ------------------------------------------------------------------------------------------ *

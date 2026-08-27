@@ -456,16 +456,34 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         failures.push({ ref, message: outcome.message })
                         continue
                     }
-                    // A repeat within THIS call must not be counted twice; `normalizeDraft`
-                    // deduplicates by key at stage time, but the planned total is summed here.
-                    if (
-                        regionSuccesses.some(
-                            (existing) => existing.target.regionKey === outcome.success.target.regionKey,
-                        )
-                    ) {
-                        continue
+                    // LAST-WRITE-WINS, not first — §10.6's contract is that two body operations
+                    // against one callback yield LWW on one `AsyncRegionKey`, "exactly as for a
+                    // tool output". This previously `continue`d on a key it had already seen,
+                    // which collapsed TARGET identity into OPERATION identity: the second call
+                    // may carry a different replacement, and a matching key is no evidence that
+                    // no new decision exists. Probed before the repair — `FIRST, SECOND` in one
+                    // call staged FIRST, while the same two in separate calls correctly left
+                    // SECOND, so the queue's keyed LWW was live and only this pre-dedup defeated
+                    // it.
+                    //
+                    // THE REASON THE DEDUP EXISTS SURVIVES, which is why this supersedes in place
+                    // rather than dropping the guard: `normalizeDraft` deduplicates by key at
+                    // stage time, but `totalTokensSaved` is summed HERE, so letting both reach the
+                    // sum would double-count one region's saving. Superseding discounts the
+                    // replaced operation's delta and keeps the surviving plan's, so the displayed
+                    // total is computed from what will actually stage. Position is held so a
+                    // repeat cannot reorder unrelated regions in the result.
+                    const supersededIndex = regionSuccesses.findIndex(
+                        (existing) => existing.target.regionKey === outcome.success.target.regionKey,
+                    )
+                    if (supersededIndex >= 0) {
+                        const superseded = regionSuccesses[supersededIndex]
+                        totalTokensSaved -=
+                            superseded.target.beforeTokens - superseded.target.afterTokens
+                        regionSuccesses[supersededIndex] = outcome.success
+                    } else {
+                        regionSuccesses.push(outcome.success)
                     }
-                    regionSuccesses.push(outcome.success)
                     totalTokensSaved +=
                         outcome.success.target.beforeTokens - outcome.success.target.afterTokens
                     logger.info("Extract-distill region target processed", {
