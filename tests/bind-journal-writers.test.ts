@@ -33,6 +33,12 @@ import type {
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const COUNT = (bytes: string): number => Math.ceil(bytes.length / 4)
+/**
+ * CP-040 §3.5.1 — see the twin in bind-commit: unreachable in every case here, because
+ * `bindCommitCandidate` calls it only while iterating region drafts and these cases stage none.
+ * The required shape of an unexercised argument, not a gate that answers falsely.
+ */
+const NO_REGION_EVIDENCE = () => null
 
 function key(partIndex: number, suffix: string): AuthoredMutationKey {
     return {
@@ -98,6 +104,7 @@ function commit(
         commitBoundary,
         reading: currency.reading,
         countSummaryTokens: COUNT,
+        resolveRegionEvidence: NO_REGION_EVIDENCE,
     })
     installStagedQueue(state, prepared, bound)
 }
@@ -322,6 +329,7 @@ describe("§15 steps 5+6 — the writers append", () => {
             commitBoundary: commitFor("x"),
             reading: currency.reading,
             countSummaryTokens: COUNT,
+        resolveRegionEvidence: NO_REGION_EVIDENCE,
         })
 
         const projected: SessionState = {
@@ -430,6 +438,7 @@ describe("§2.15 compression undo — the behaviour the journal exists for", () 
             commitBoundary: commitFor("mix"),
             reading: currency.reading,
             countSummaryTokens: COUNT,
+        resolveRegionEvidence: NO_REGION_EVIDENCE,
         })
         installStagedQueue(state, prepared, bound)
 

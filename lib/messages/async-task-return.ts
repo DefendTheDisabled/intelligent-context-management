@@ -801,6 +801,36 @@ export const asyncRegionKey = (target: AsyncRegionTarget): AsyncRegionKey =>
         target.region,
     ]) as AsyncRegionKey
 
+/** Narrowing guard over the exposed set, so no caller has to widen `region` by assertion. */
+export const isAsyncCallbackRegionTag = (value: string): value is AsyncCallbackRegionTag =>
+    (ASYNC_CALLBACK_REGION_TAGS as readonly string[]).includes(value)
+
+/**
+ * CP-040 §3.5.2 — mint a durable target from the three fields a staged operation carries.
+ *
+ * HOMED HERE because target identity is class-local (AM-6), and because the `region` narrowing is
+ * the whole point: a `StagedRegionTarget` types `region` as plain `string`, so every consumer that
+ * needs an `AsyncRegionTarget` would otherwise reach for `as AsyncCallbackRegionTag`. One assertion
+ * in one file is a small lie; the same assertion at three call sites is how an unexposed tag
+ * eventually gets a durable journal key. `null` is the honest answer, and its callers fail closed.
+ *
+ * It does NOT prove the target exists, is host-recorded, or is still classified — that is
+ * `resolveAsyncRegion`'s job against fresh raw. This is identity construction only.
+ */
+export const asyncRegionTargetFor = (fields: {
+    readonly parentMessageId: string
+    readonly partId: string
+    readonly region: string
+}): AsyncRegionTarget | null =>
+    isAsyncCallbackRegionTag(fields.region)
+        ? {
+              kind: "async-task-return-region",
+              parentMessageId: fields.parentMessageId,
+              partId: fields.partId,
+              region: fields.region,
+          }
+        : null
+
 /**
  * Durable target identity plus the integrity evidence a stored revision is checked against.
  *

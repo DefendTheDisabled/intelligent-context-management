@@ -63,6 +63,8 @@ export function createSessionState(): SessionState {
             messageIds: new Set<string>(),
             origins: new Map(),
             revisions: {},
+            regionRevisions: {},
+            regionEvidence: {},
         },
         compressSummaries: [],
         compressJournal: [],
@@ -187,6 +189,8 @@ export function resetSessionState(state: SessionState): void {
         messageIds: new Set<string>(),
         origins: new Map(),
         revisions: {},
+        regionRevisions: {},
+        regionEvidence: {},
     }
     state.compressSummaries = []
     state.compressJournal = []
@@ -399,6 +403,16 @@ export async function restoreFromPersistence(
         // reconciliation. A valid v4 file's store is restored as it stands — including an
         // empty one, which §4.12 makes authoritative rather than a prompt to remigrate.
         revisions: { ...(persisted.manage?.revisions ?? {}) },
+        // CP-040 §3.5.2 — INITIALIZED EMPTY, NOT RESTORED, because a v5 file carries neither.
+        // Lane B4 owns the v6 graph that persists them and the resume reconciliation that
+        // re-derives each witness before replay. Until then this is a process-local store, and
+        // that is safe ONLY because `compileQueue` still refuses to draft a region revision:
+        // nothing can have been written, so nothing can be lost. Whoever opens that gate must
+        // land B4 in the same wave, or a restart silently resurrects a body the agent removed —
+        // and unlike the tool-output journal above, there is no migration seed to recover it
+        // from, because a region revision leaves no flat-state footprint.
+        regionRevisions: {},
+        regionEvidence: {},
     }
     state.compressSummaries = persisted.compressSummaries || []
     state.compressJournal = [...(persisted.compressJournal ?? [])]

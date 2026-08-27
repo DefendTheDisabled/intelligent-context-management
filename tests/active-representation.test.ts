@@ -228,6 +228,12 @@ describe("fingerprints", () => {
         // proven separately, with its own positive control, in compressed-block-management.
         removals: [],
         exactSummaryBytes: ["[Compressed conversation b1]"],
+        // CP-040 §3.5.2 — required for the reason `removals` above is, and empty for the same
+        // reason: these cases pin the OTHER inputs. That region revisions and region evidence
+        // actually discriminate is proven separately, each with its own positive control, in
+        // async-region-bind.
+        regionRevisions: [],
+        regionEvidence: [],
         ordinaryEffects: { d: 1 },
         overflowEffects: { d: 2 },
     }
@@ -249,6 +255,9 @@ describe("fingerprints", () => {
         // fixture that silently stopped mirroring the type would keep passing while testing
         // less than its own name claims.
         a.removals = boundInput.removals
+        // CP-040 §3.5.2 — mirrored here for the identical reason, one class later.
+        a.regionRevisions = boundInput.regionRevisions
+        a.regionEvidence = boundInput.regionEvidence
         a.exactSummaryBytes = boundInput.exactSummaryBytes
         a.ordinaryEffects = boundInput.ordinaryEffects
         a.overflowEffects = boundInput.overflowEffects
@@ -257,6 +266,8 @@ describe("fingerprints", () => {
         b.overflowEffects = boundInput.overflowEffects
         b.ordinaryEffects = boundInput.ordinaryEffects
         b.exactSummaryBytes = boundInput.exactSummaryBytes
+        b.regionEvidence = boundInput.regionEvidence
+        b.regionRevisions = boundInput.regionRevisions
         b.removals = boundInput.removals
         b.completeCompressionTopology = boundInput.completeCompressionTopology
         b.outputRevisions = boundInput.outputRevisions
@@ -341,7 +352,7 @@ describe("fingerprints", () => {
         // gets a v4-derived one; they never meet. Hence a tag move and no migration, with
         // `PERSISTED_VERSION` untouched at 5. Full reasoning and its positive control sit at the
         // constant in `fingerprints.ts`.
-        it("bound-v4", () => {
+        it("bound-v5", () => {
             assert.equal(
                 computeBoundFingerprint({
                     managementActivityGeneration: 1,
@@ -355,11 +366,17 @@ describe("fingerprints", () => {
                     ],
                     completeCompressionTopology: { omitted: ["m2"] },
                     removals: [],
+                    // CP-040 §3.5.2 — the v4 → v5 payload keys. Their presence is what moves the
+                    // pinned bytes below: canonical serialization sorts by key, so two more keys
+                    // is a different value even when both are empty. That is the tag hop working
+                    // as designed, not a regression.
+                    regionRevisions: [],
+                    regionEvidence: [],
                     exactSummaryBytes: ["[Compressed conversation b1]"],
                     ordinaryEffects: { d: 1 },
                     overflowEffects: { d: 2 },
                 }),
-                "8887b2ef4b6f15a8ac3a84c5c2d794fc7a50a1de05b1470fd3abcf71a331e262",
+                "1699547736697a13ee834f3fc34e67a6f2ef3d767babb7d0ae1b88f1137e8e66",
             )
         })
 

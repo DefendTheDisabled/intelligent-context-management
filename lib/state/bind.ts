@@ -2,6 +2,7 @@ import type {
     ActiveOutput,
     ActiveRepresentationTable,
     AuthoredMutationKey,
+    BoundaryFreeRegionRevisionDraft,
     BoundCommitCandidate,
     CommitBoundary,
     CompressJournal,
@@ -55,6 +56,22 @@ import {
     computeRecordIntegrityFingerprint,
     computeStoredSummaryFingerprint,
 } from "./fingerprints"
+// CP-040 §3.5.2 — the sibling region domain's class home. Value import into `lib/state/*`,
+// matching `staged-queue.ts`'s own edge and closing no cycle: `async-task-return.ts` reaches back
+// for `WithParts`/`CommitBoundary`/`AuthoredMutationKey` by TYPE ONLY, and its two value imports
+// (`state/fingerprints`, `messages/active-representation`) import nothing from this module.
+import {
+    asyncRegionKey,
+    classifyAsyncCallbacks,
+    resolveAsyncRegion,
+} from "../messages/async-task-return"
+import type {
+    AsyncRegionKey,
+    AsyncRegionRevision,
+    AsyncRegionTarget,
+    AsyncRegionTargetEvidence,
+} from "../messages/async-task-return"
+import { membershipFromPersistedMessages } from "../messages/target-classification"
 
 /**
  * CP-038 §6.1 — **bind**: turn one unbound plan plus one prepared application into the
@@ -479,6 +496,51 @@ export interface BindInput {
     reading: ProviderReadingIdentity | null
     /** Values exact bound summary bytes (§6.1 step 9, "recomputed from exact bound bytes"). */
     countSummaryTokens: (storedSummary: string) => number
+    /**
+     * CP-040 §3.5.1 — re-derive one region's durable evidence from the SAME fresh raw this bind
+     * runs against, or `null` if the target no longer resolves there.
+     *
+     * A CALLER-SUPPLIED FUNCTION for `countSummaryTokens`' reason, and REQUIRED for a different
+     * one. §6.1 step 4 is explicit that raw can move between stage and commit, so evidence may
+     * not be copied forward from the staged record: it would be a stored second authority for
+     * bytes the host owns, and §3.5.1's whole integrity contract is that the witness and hash are
+     * re-derived from fresh bytes and compared. Required rather than optional because an absent
+     * resolver and an unresolvable target are different failures, and a default would silently
+     * merge them — `regionRevisionDrafts` is empty on this build, so the cost of requiring it is
+     * one line at each of five test sites.
+     */
+    resolveRegionEvidence: (target: AsyncRegionTarget) => AsyncRegionTargetEvidence | null
+}
+
+/**
+ * CP-040 §3.5.2 — the journal key for one region draft, re-derived and cross-checked.
+ *
+ * The key is MINTED FROM THE DURABLE TRIPLE, at `asyncRegionKey`'s one site, rather than copied
+ * from `stagedRegionKey`. Two reasons, and the second is the load-bearing one:
+ *
+ *  1. `stagedRegionKey` is plain `string` while the journal is keyed by branded `AsyncRegionKey`.
+ *     Re-deriving EARNS the brand; copying would have to assert it, and an assertion here is a
+ *     promise no code checks.
+ *  2. If the two ever disagreed, revisions would attach to a region the agent did not name — and
+ *     nothing downstream could detect it, because nothing reads a region key back to compare it
+ *     against a target. That is the same undetectable-by-construction shape the wave-end audit
+ *     found in `regionGrantKey`. So the disagreement is made a HARD FAILURE at the one place both
+ *     values are in hand.
+ *
+ * This is `evidenceTargetAgrees`' rule applied one layer earlier: two encodings of one identity,
+ * kept because they serve different schemas, never permitted to diverge.
+ */
+function bindRegionKey(draft: BoundaryFreeRegionRevisionDraft): string {
+    const derived = asyncRegionKey(draft.target)
+    if (derived !== draft.stagedRegionKey) {
+        throw new UnboundDraftError(
+            `A staged region target's key does not match the key derived from its own durable ` +
+                `identity (staged ${JSON.stringify(draft.stagedRegionKey)}, derived ` +
+                `${JSON.stringify(derived)}); bind refuses to commit a revision that could ` +
+                `attach to a region the agent did not name (§3.5.2).`,
+        )
+    }
+    return derived
 }
 
 /** A staged intent reached bind without the authored key §2.14 requires (Strain-1). */
@@ -509,11 +571,22 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     const removalDrafts = [...plan.commitDraft.blockRemovalDrafts].sort((a, b) =>
         compareAuthoredKeys(a.authoredKey, b.authoredKey),
     )
+    // CP-040 §3.5.2 — region drafts sort into the SAME authored order and join
+    // `orderedIntentKeys` below, for the reason the removal note above gives verbatim: that
+    // projection is a bound-fingerprint input, so a region revision left out of it would let two
+    // candidates differing only in an authored region mutation digest identically. §6.1 step 6
+    // sorts "drafts", which now means four kinds rather than three.
+    const regionDrafts = [...plan.commitDraft.regionRevisionDrafts].sort((a, b) =>
+        compareAuthoredKeys(a.authoredKey, b.authoredKey),
+    )
     const orderedIntentKeys: AuthoredMutationKey[] = []
     const seenKeys = new Set<string>()
-    for (const draft of [...compressDrafts, ...outputDrafts, ...removalDrafts].sort((a, b) =>
-        compareAuthoredKeys(a.authoredKey, b.authoredKey),
-    )) {
+    for (const draft of [
+        ...compressDrafts,
+        ...outputDrafts,
+        ...removalDrafts,
+        ...regionDrafts,
+    ].sort((a, b) => compareAuthoredKeys(a.authoredKey, b.authoredKey))) {
         const id = authoredKeyId(draft.authoredKey)
         if (seenKeys.has(id)) continue
         seenKeys.add(id)
@@ -755,6 +828,64 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         })
     }
 
+    // --- (11) region revisions and their evidence, in authored order ------
+    // CP-040 §3.5.2. One revision per authored target — unlike a block prune, whose single
+    // record carries every block it removed. The shapes differ because undo differs: a removal's
+    // consumed edges must be restored together or a partial undo yields a state the agent never
+    // authored, whereas a region journal is per-region by construction (`AsyncRegionJournal` is
+    // keyed by `AsyncRegionKey`), so a multi-region prune is several independent append-only
+    // sequences that happen to share one authored key. `orderedIntentKeys` deduplicates that
+    // sharing, exactly as it does for a multi-target output prune.
+    const regionRevisions: BoundCommitCandidate["regionRevisions"] = []
+    const regionEvidence: BoundCommitCandidate["regionEvidence"] = []
+    const evidencedRegionKeys = new Set<string>()
+    for (const draft of regionDrafts) {
+        const key = bindRegionKey(draft)
+        // Evidence is re-derived ONCE per region even when several drafts in one batch target it
+        // (a prune superseding an extract-distill on the same region, say). The journal is
+        // append-only so both revisions land; the durable target evidence is a property of the
+        // region, not of any one mutation, and admitting it twice would put two entries in a
+        // fingerprint input that must be a set.
+        if (!evidencedRegionKeys.has(key)) {
+            const evidence = input.resolveRegionEvidence(draft.target)
+            if (evidence === null) {
+                throw new UnboundDraftError(
+                    `Staged region ${draft.representation.kind} targets ` +
+                        `${draft.target.region} in ${draft.target.parentMessageId}, which no ` +
+                        `longer resolves as a classified async callback in the raw this commit ` +
+                        `binds against; bind refuses to write a revision whose target it cannot ` +
+                        `evidence (§3.5.1).`,
+                )
+            }
+            // §3.5.1's decoder cross-check, applied at the moment evidence is MINTED rather than
+            // only when it is read back: identity and correlation proof are different schemas
+            // over the same target and may never diverge. Catching it here means a divergent
+            // witness can never reach the store, so the loader's own check never has to fire.
+            if (asyncRegionKey(evidence.target) !== key) {
+                throw new UnboundDraftError(
+                    `Region evidence re-derived for ${draft.target.parentMessageId} identifies a ` +
+                        `different target than the draft names; bind fails closed rather than ` +
+                        `choosing between two identities (§3.5.1).`,
+                )
+            }
+            evidencedRegionKeys.add(key)
+            regionEvidence.push({ key: key as AsyncRegionKey, evidence })
+        }
+
+        const revision: AsyncRegionRevision = {
+            representation: draft.representation,
+            // CJ-3 — the batch's ONE boundary, shared with every other record above. There is no
+            // `AsyncRegionBoundary` and none may be added: `CommitBoundary` adjudicates the
+            // authoring save-point, never the managed target's identity (§3.5.2). The drafting
+            // spike's hash-as-boundary addition is rejected; `canonicalTextSha256` lives in the
+            // evidence minted just above, which is where target integrity belongs.
+            commit: commitBoundary,
+            authoredKey: draft.authoredKey,
+            source: draft.source,
+        }
+        regionRevisions.push({ target: draft.target, key: key as AsyncRegionKey, revision })
+    }
+
     // --- (9) output revisions, in authored order --------------------------
     const outputRevisions: Array<{ callID: string; revision: ToolRevision }> = [
         ...outputDrafts.map((draft) => ({
@@ -929,6 +1060,25 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             authoredKey: record.authoredKey,
             consumedBlocks: record.consumedBlocks,
         })),
+        // CP-040 §3.5.2 — regions as their OWN projection, for the reason `removals` gives.
+        //
+        // The `commit` is deliberately NOT projected: it is `commitBoundary`, which the digest
+        // already covers as its own input, and hashing one datum through two paths adds nothing
+        // while inviting a future reader to think the two could differ. What IS covered is
+        // everything that distinguishes two candidates: which region, authored by which act, into
+        // what representation, and the durable evidence admitted with it. `representation` is
+        // included WHOLE rather than by `kind`, so an extract-distill's replacement text is inside
+        // the digest — two candidates differing only in the distilled body must not agree.
+        regionRevisions: regionRevisions.map((entry) => ({
+            key: entry.key,
+            authoredKey: entry.revision.authoredKey,
+            representation: entry.revision.representation,
+            source: entry.revision.source,
+        })),
+        regionEvidence: regionEvidence.map((entry) => ({
+            key: entry.key,
+            witness: entry.evidence.witness,
+        })),
         exactSummaryBytes: compressRecords.map((record) => record.storedSummary),
         ordinaryEffects,
         overflowEffects,
@@ -970,6 +1120,8 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         outputRevisions,
         compressRecords,
         removalRecords,
+        regionRevisions,
+        regionEvidence,
         ordinaryEffects,
         overflowEffects,
         boundFingerprint,
@@ -1074,7 +1226,62 @@ export function bindPreparedQueue(input: {
         // provider reading anchors this commit.
         reading: state.overflowBoundEffects?.reading ?? null,
         countSummaryTokens,
+        resolveRegionEvidence: regionEvidenceResolver(messages, raw),
     })
+}
+
+/**
+ * CP-040 §3.5.1 — the region-evidence resolver for one bind, over the SAME `messages`/`raw` the
+ * commit is bound against.
+ *
+ * LAZY, and deliberately so. `classifyAsyncCallbacks` is a pass over every message; a batch with
+ * no region drafts must not pay for it, and on this build every batch has none. The closure
+ * captures the arrays and classifies on first use.
+ *
+ * ON THE MEMBERSHIP ARGUMENT, stated as plainly as B2 stated it at the body tools. This is
+ * `membershipFromPersistedMessages` over the index bind already built, so at this call site the
+ * gate is NON-DISCRIMINATING: `resolveAsyncRegion` looks the parent and part up in that same index
+ * before reaching the gate, so it can reject nothing the resolver has not already rejected. It is
+ * passed because §3.1.2 rule 2 makes membership a required resolver input and a `() => true` there
+ * would be the vacuous gate B1 warned about — this at least asks a real question of a real index.
+ *
+ * What actually protects this path is that the question does not arise here. A `not-host-recorded`
+ * candidate is one an agent could ADDRESS but ICM must not grant over; by the time bind runs, a
+ * body tool has already admitted the target against a storage read and staged it. Bind's question
+ * is narrower and different: does this target still resolve, in the raw THIS commit binds against?
+ * Raw can move between stage and commit (§6.1 step 4), which is exactly why the evidence is
+ * re-derived here rather than copied forward — and a target that moved fails as `missing-parent`
+ * or `missing-part`, which is the honest reason, not a membership one.
+ *
+ * The overflow-preflight caller passes the transform view rather than a storage read. That is
+ * safe for the same reason and one more: ICM's own U1/U2 are the request-only messages in that
+ * array, and they are never classified async callbacks — `admitStructuralCandidate` requires the
+ * host's own envelope. No false admission is reachable.
+ */
+function regionEvidenceResolver(
+    messages: readonly WithParts[],
+    raw: RawMessageIndex,
+): (target: AsyncRegionTarget) => AsyncRegionTargetEvidence | null {
+    let classifications: ReturnType<typeof classifyAsyncCallbacks> | null = null
+    const membership = membershipFromPersistedMessages(raw)
+    return (target) => {
+        classifications ??= classifyAsyncCallbacks(messages as WithParts[])
+        const resolution = resolveAsyncRegion({
+            request: {
+                // NOT a `msgNNNN` compound ref. This field feeds diagnostics on an `absent`
+                // result, and bind converts every `absent` into a throw, so what belongs here is
+                // the DURABLE pair bind is resolving by — never a session-local rendered label,
+                // which bind has no business holding (§3.3).
+                compoundRef: `${target.parentMessageId}-${target.region}`,
+                region: target.region,
+            },
+            rawMessageId: target.parentMessageId,
+            raw,
+            classifications,
+            membership,
+        })
+        return resolution.kind === "present" ? resolution.evidence : null
+    }
 }
 
 /**

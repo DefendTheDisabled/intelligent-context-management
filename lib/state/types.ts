@@ -2,6 +2,18 @@ import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 // Type-only, therefore erased — `context-count.ts` imports this module back, and a
 // type-only edge carries no runtime cycle.
 import type { ContextCountUpdate } from "./context-count"
+// CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
+// single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
+// and `AuthoredMutationKey`; naming its stores here would close a runtime cycle if the import
+// carried values. It carries none, so the edge is erased at compile.
+import type {
+    AsyncRegionJournal,
+    AsyncRegionKey,
+    AsyncRegionRevision,
+    AsyncRegionTarget,
+    AsyncRegionTargetEvidence,
+    AsyncRegionTargetEvidenceStore,
+} from "../messages/async-task-return"
 
 export interface WithParts {
     info: Message
@@ -90,6 +102,28 @@ export interface Manage {
      * the other three rather than at the top level.
      */
     revisions: ToolRevisionJournal
+    /**
+     * CP-040 §3.5.2 — the SIBLING journal, beside `revisions` and deliberately not inside it.
+     *
+     * A shared journal would have to widen its key domain to admit a CallID-less member, which
+     * is precisely what "CP-038's tool-output types remain unchanged in meaning" forbids. Two
+     * stores, one promotion grant: the authority is shared, the representation domains are not.
+     *
+     * NOT PERSISTED AT v5. Lane B4 owns the v6 graph; until it lands this store is
+     * process-local, and that is safe only because `compileQueue` still refuses to draft a
+     * region revision (see its lane-boundary arm). Whoever opens that gate must land B4 first,
+     * or a restart silently resurrects a body the agent removed.
+     */
+    regionRevisions: AsyncRegionJournal
+    /**
+     * CP-040 §3.5.1 — durable target identity plus the integrity evidence a stored revision is
+     * checked against, re-derived from fresh raw bytes at commit and compared on apply, resume,
+     * and fork. Separate from the journal because a target can be evidenced without yet being
+     * revised, and because a mismatch quarantines the REGION rather than any one revision.
+     *
+     * Carries the same v5-persistence caveat as `regionRevisions` above.
+     */
+    regionEvidence: AsyncRegionTargetEvidenceStore
 }
 
 export type StagedManagementTool = "prune" | "extract-distill" | "compress"
@@ -1656,6 +1690,30 @@ export interface BoundaryFreeBlockRemovalDraft {
     blockIds: number[]
 }
 
+/**
+ * CP-040 §3.5.2 — one authored region mutation, before it has a commit boundary.
+ *
+ * The sibling of `outputRevisionDrafts`' element, and target-bearing for the identical reason:
+ * bind sorts by authored key, one authored key can yield several region revisions (a multi-region
+ * prune), and `orderedIntentKeys` is deduplicated — so position cannot recover the target.
+ *
+ * WHY BOTH THE TRIPLE AND THE STAGED KEY. `target` is the durable identity and is what bind mints
+ * the journal key FROM, at `asyncRegionKey`'s one site. `stagedRegionKey` is what the staging tool
+ * minted from the same triple at stage time, carried so bind can CROSS-CHECK rather than trust it
+ * — the `evidenceTargetAgrees` pattern, and for its reason: two encodings of one identity may
+ * never diverge, and if they did, revisions would silently attach to another region. A staged key
+ * is also plain `string` while the journal is keyed by branded `AsyncRegionKey`; re-deriving is
+ * what earns the brand instead of casting to it.
+ */
+export interface BoundaryFreeRegionRevisionDraft {
+    target: AsyncRegionTarget
+    /** `asyncRegionKey(target)` as the staging tool minted it. Cross-checked, never trusted. */
+    stagedRegionKey: string
+    authoredKey: AuthoredMutationKey
+    representation: AsyncRegionRevision["representation"]
+    source: AsyncRegionRevision["source"]
+}
+
 export interface BoundaryFreeCommitDraft {
     /**
      * Each draft carries BOTH its target `callID` and its `authoredKey`. Both are
@@ -1675,6 +1733,9 @@ export interface BoundaryFreeCommitDraft {
     /** CP-033 §4.5. Required, not optional: a plan that cannot say "no removals" is a plan a
      *  consumer can read as "removals unknown", and bind must be able to tell those apart. */
     blockRemovalDrafts: BoundaryFreeBlockRemovalDraft[]
+    /** CP-040 §3.5.2. Required for the reason the line above gives — "no region work" and
+     *  "region work unknown" are different plans, and bind must be able to tell them apart. */
+    regionRevisionDrafts: BoundaryFreeRegionRevisionDraft[]
     derivedMarkDrafts?: { toolIds: string[]; messageIds: string[] }
     statsDrafts: { managedOutputTargetEvents: number; tokenCredit: number }
 }
@@ -1774,6 +1835,32 @@ export interface BoundCommitCandidate {
      * record shape completely.)
      */
     removalRecords: BlockRemovalRecord[]
+    /**
+     * CP-040 §3.5.2 — the region revisions this commit writes, target-bearing and key-bearing.
+     *
+     * Their OWN collection, never a widened member of `outputRevisions`, for the reason
+     * `removalRecords` records above and one more: `outputRevisions` is keyed by `callID`, and a
+     * region has none. Admitting one there would require either a fabricated call ID or a
+     * `string` key that means two different things depending on the element — the exact
+     * ambiguity the sibling domain exists to avoid.
+     *
+     * `key` is carried beside `target` because `installBoundCommit` indexes the journal by it and
+     * re-deriving at install would be a second mint site for one identity.
+     */
+    regionRevisions: Array<{
+        target: AsyncRegionTarget
+        key: AsyncRegionKey
+        revision: AsyncRegionRevision
+    }>
+    /**
+     * CP-040 §3.5.1 — the durable target evidence this commit admits, re-derived from the fresh
+     * raw bytes bind ran against.
+     *
+     * An ARRAY rather than the store's `Record` shape, and that is deliberate: the bound
+     * fingerprint digests this in authored order, and a `Record`'s iteration order is a property
+     * of insertion rather than of the commit. Install folds it into the keyed store.
+     */
+    regionEvidence: Array<{ key: AsyncRegionKey; evidence: AsyncRegionTargetEvidence }>
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
     /** Over generation/raw identity/intents/real IDs/topology/bytes/effects (§2.15). */

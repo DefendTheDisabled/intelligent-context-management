@@ -11,6 +11,13 @@ import type {
     LegacyCompressRecord,
     ToolRevision,
 } from "./types"
+// CP-040 §3.5.2 — TYPE-ONLY, and here that is a hard requirement rather than a convention:
+// `async-task-return.ts` imports `stableCanonicalJson` from THIS module at value level, so a
+// value edge in this direction would close a real runtime cycle. `import type` is erased.
+import type {
+    AsyncRegionRevision,
+    CooperativePluginWitness,
+} from "../messages/async-task-return"
 
 /**
  * CP-038 §2.15 — the versioned, deterministic fingerprint contract.
@@ -70,7 +77,21 @@ import type {
 // invalidated and no migration is owed here. `PERSISTED_VERSION` is a different constant and is
 // UNCHANGED by this hop. The property to test at the NEXT hop is therefore not "is anything
 // persisted" but "is any stored value ever recomputed and compared".
-const BOUND_V4 = "icm-cp038-bound-v4"
+// CP-040 §3.5.2 — v4 → v5 ADDS two payload keys (`regionRevisions`, `regionEvidence`), so the
+// rule applies unchanged and the tag moves with them. The note above named the property to test
+// at THIS hop, and it was tested rather than inherited:
+//   · `computeBoundFingerprint` still has exactly ONE production call site (`bind.ts`).
+//   · Every occurrence of `originBoundFingerprint` in `lib/` was enumerated, not sampled: three
+//     writes in `bind.ts`, one `isNonEmptyString` SHAPE check in `migration.ts`, one type
+//     declaration, two comments. Nothing recomputes a bound fingerprint; nothing compares a
+//     stored one against a fresh one. The enumeration is complete by construction, so it does
+//     not depend on guessing how a comparison might have been spelled.
+//   · The same control still discriminates: `computeRecordIntegrityFingerprint` has the
+//     recompute shape at three sites (`bind.ts`, `compress-journal.ts`, `migration.ts`), so an
+//     instrument that reports "no recompute" for the bound digest is answering, not silent.
+// A stored bound fingerprint remains write-once provenance: a v4-derived string and a v5-derived
+// one never meet. `PERSISTED_VERSION` is again UNCHANGED by this hop.
+const BOUND_V5 = "icm-cp040-bound-v5"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
 const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
@@ -243,10 +264,39 @@ export function computeBoundFingerprint(input: {
         consumedBlocks: readonly ConsumedBlockEvidence[]
     }>
     exactSummaryBytes: readonly string[]
+    /**
+     * CP-040 §3.5.2 — the async-region revisions this candidate commits.
+     *
+     * NON-OPTIONAL for the reason `removals` above states, and the reason applies with more
+     * force here: a region revision writes no journal record, so it earns no
+     * `recordIntegrityFingerprint` of its own. That makes THIS digest the only value proving a
+     * region mutation is part of the candidate. Two candidates identical except that one prunes
+     * a callback's return would otherwise hash the same.
+     *
+     * `representation` rides WHOLE rather than by `kind`, so an extract-distill's replacement
+     * body is inside the value. The `commit` is deliberately absent: it is `commitBoundary`,
+     * already an input above, and a datum hashed through two paths adds nothing while suggesting
+     * to a later reader that the two could disagree.
+     */
+    regionRevisions: ReadonlyArray<{
+        key: string
+        authoredKey: AuthoredMutationKey
+        representation: AsyncRegionRevision["representation"]
+        source: AsyncRegionRevision["source"]
+    }>
+    /**
+     * CP-040 §3.5.1 — the durable region evidence this candidate admits, as its own collection.
+     *
+     * Separate from `regionRevisions` because the cardinalities differ: several revisions in one
+     * batch may share one region, and its evidence is admitted once. Covering the witness is what
+     * makes the digest sensitive to WHICH raw callback bytes the commit was bound against — the
+     * region equivalent of `rawIdentity`, at target granularity.
+     */
+    regionEvidence: ReadonlyArray<{ key: string; witness: CooperativePluginWitness }>
     ordinaryEffects: unknown
     overflowEffects: unknown
 }): string {
-    return tagged(BOUND_V4, input)
+    return tagged(BOUND_V5, input)
 }
 
 /**

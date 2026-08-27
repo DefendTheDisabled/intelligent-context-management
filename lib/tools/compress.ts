@@ -881,6 +881,12 @@ function buildStagedEstimateState(state: SessionState): SessionState {
         // this builder layers staged ops onto its clone, and a future edit that appended a
         // revision here must not write through to live state.
         revisions: { ...state.manage.revisions },
+        // CP-040 §3.5.2 — carried for the reason the line above gives, applied to the sibling
+        // class: a speculative valuation that saw an EMPTY region journal would price an
+        // already-pruned callback at its raw body and report a saving that cannot land twice.
+        // Shallow-copied on the same terms, so a future edit here cannot write through.
+        regionRevisions: { ...state.manage.regionRevisions },
+        regionEvidence: { ...state.manage.regionEvidence },
     }
     const extractDistillReplacements = new Map(state.extractDistillReplacements)
 

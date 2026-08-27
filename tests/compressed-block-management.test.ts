@@ -1090,10 +1090,19 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
         (state.compressSummaries || []).some((s: any) => s.blockId === 1)
 
     /** Minimal bound commit — only the fields `installBoundCommit` reads. */
+    // `any` on both sides, so the compiler enforces NOTHING here: this fixture is a hand-written
+    // mirror of `BoundCommit`'s install-relevant collections and has to be maintained as one.
+    // CP-040 §3.5.2 added two more that `installBoundCommit` iterates, and their absence surfaced
+    // as `bound.regionRevisions is not iterable` rather than as a type error. Empty is the honest
+    // value — these cases commit no region work — but the fields must be PRESENT, because install
+    // deliberately does not defend against a malformed candidate with `?? []`: a bound candidate
+    // missing a collection is a bug to surface, not a shape to tolerate.
     const boundWith = (removalRecords: any[]): any => ({
         outputRevisions: [],
         compressRecords: [],
         removalRecords,
+        regionRevisions: [],
+        regionEvidence: [],
         materializedLegacyRecords: [],
     })
 

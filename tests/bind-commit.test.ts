@@ -44,6 +44,16 @@ import type {
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
 const COUNT = (bytes: string): number => Math.ceil(bytes.length / 4)
+/**
+ * CP-040 §3.5.1 — bind's region-evidence resolver, for cases that stage no region drafts.
+ *
+ * UNREACHABLE in every case in this file: `bindCommitCandidate` calls it only while iterating
+ * `plan.commitDraft.regionRevisionDrafts`, which is empty here. So this is not a vacuous GATE —
+ * it never adjudicates anything — it is the required shape of an argument no case exercises.
+ * That region evidence actually resolves, and that bind fails closed when it does not, is proven
+ * in async-region-bind with a real classified callback.
+ */
+const NO_REGION_EVIDENCE = () => null
 
 function key(messageOrdinal: number, partIndex: number, suffix: string): AuthoredMutationKey {
     return {
@@ -161,6 +171,7 @@ function bindFrom(
             commitBoundary: opts.commit ?? COMMIT,
             reading: opts.reading === undefined ? READING : opts.reading,
             countSummaryTokens: COUNT,
+            resolveRegionEvidence: NO_REGION_EVIDENCE,
         }),
     }
 }
@@ -315,6 +326,7 @@ describe("§6.1 bind — allocation, bytes, and order", () => {
             commitBoundary: COMMIT,
             reading: READING,
             countSummaryTokens: COUNT,
+            resolveRegionEvidence: NO_REGION_EVIDENCE,
         })
 
         assert.deepEqual(

@@ -535,6 +535,14 @@ export function projectPostInstallState(
             messageIds: new Set(state.manage.messageIds),
             origins: new Map(state.manage.origins),
             revisions: { ...state.manage.revisions },
+            // CP-040 §3.5.2 — cloned for ISOLATION only, not for candidate fidelity, and the
+            // difference is worth stating because the docblock above turns on it: the region
+            // stores are NOT persisted until lane B4's v6 graph, so what this clone holds does
+            // not reach the sidecar. `installBoundCommit` appends to them immutably exactly as
+            // it does to the two above, so a shallow clone is sufficient here too. When B4 lands,
+            // this becomes a fidelity clone as well and this note is what says so.
+            regionRevisions: { ...state.manage.regionRevisions },
+            regionEvidence: { ...state.manage.regionEvidence },
         },
         compressSummaries: [...state.compressSummaries],
         compressJournal: [...state.compressJournal],

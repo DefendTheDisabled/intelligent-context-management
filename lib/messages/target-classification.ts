@@ -184,7 +184,23 @@ export type AsyncRegionContext = {
     readonly raw: ReturnType<typeof buildRawMessageIndex>
     readonly classifications: AsyncCallbackClassificationMap
     readonly membership: PersistenceMembershipEvidence
-    readonly journal: AsyncRegionJournal | undefined
+    /**
+     * CP-040 §3.5.1 — REQUIRED, and the absence of `| undefined` is the guard.
+     *
+     * B2 shipped this as `AsyncRegionJournal | undefined` with `buildAsyncRegionContext` passing
+     * a literal `undefined`, safe only because nothing could yet write a revision. B3 makes
+     * revisions writable, and at that moment a forgotten journal stops being inert: the
+     * materializer would select no revision and report a PRUNED region as `raw`, silently
+     * re-offering a body the agent removed and mis-valuing it in the same breath.
+     *
+     * Narrowing the type is what closes it, rather than a comment saying to remember. An empty
+     * `{}` is still perfectly representable — that is the honest "this session has revised no
+     * region" — but a builder can no longer decline to answer the question. The distinction is
+     * deliberate and mirrors `AsyncRegionMaterializationInput.journal`, which stays
+     * `readonly AsyncRegionRevision[] | undefined` because "this REGION has no revisions" is a
+     * real state, whereas "the context forgot the store" is not.
+     */
+    readonly journal: AsyncRegionJournal
     readonly compressionView: Pick<DerivedCompressionView, "omittedMessageIds">
     readonly withholding: AsyncRegionWithholdingView
     readonly nativeCompactedMessageIds: ReadonlySet<string>
@@ -218,14 +234,19 @@ export type AsyncRegionContext = {
  *                             set can only ever UNDER-report `bodyless`, never fabricate a
  *                             reject. No agent is told something false; at worst one is not told
  *                             something true.
- * - `journal`               — **EMPTY, and at this lane the gap is unreachable rather than
- *                             merely safe.** No region revision can exist yet, because
- *                             `compileQueue` refuses to draft one (B2a's fail-closed arm), so
- *                             there is nothing for a journal to hold. THIS CHANGES THE MOMENT
- *                             B3 LANDS: once revisions install, a still-empty journal here would
- *                             make the materializer report a pruned region as `raw` — silently
- *                             re-offering a body the agent already removed, and mis-valuing it.
- *                             B3/B4 own the store; whichever lands it must wire it here.
+ * - `journal`               — **COMPLETE, and wired to the live store as of lane B3.** It reads
+ *                             `state.manage.regionRevisions`, the sibling of
+ *                             `state.manage.revisions`, which `installBoundCommit` appends to in
+ *                             authored order under the batch's shared commit boundary. B2 passed
+ *                             a literal `undefined` here, safe only while nothing could write a
+ *                             revision; B3 made revisions writable, so that gap would now make
+ *                             the materializer report a PRUNED region as `raw`. The field's type
+ *                             is what prevents the regression — see `AsyncRegionContext.journal`.
+ *
+ *                             Note the store is PROCESS-LOCAL until lane B4's v6 graph: a
+ *                             restart initializes it empty. That is currently unobservable
+ *                             because `compileQueue` still refuses to draft a region revision, so
+ *                             nothing can have been written to lose.
  */
 export function buildAsyncRegionContext(
     state: SessionState,
@@ -250,7 +271,7 @@ export function buildAsyncRegionContext(
         raw,
         classifications: classifyAsyncCallbacks(persistedMessages),
         membership: membershipFromPersistedMessages(raw),
-        journal: undefined,
+        journal: state.manage.regionRevisions,
         compressionView,
         withholding: {
             withheldRegionKeys: EMPTY_REGION_KEYS,
@@ -304,7 +325,11 @@ export function materializeRegionRef(
 
     const active = materializeActiveAsyncRegion({
         resolution,
-        journal: resolution.kind === "present" ? context.journal?.[resolution.key] : undefined,
+        // No optional chain on `context.journal`: the field is REQUIRED (see its declaration), so
+        // `?.` would state a possibility the type has ruled out. The index access can still be
+        // `undefined` — that is "this region has no revisions", which the materializer's input
+        // type admits on purpose.
+        journal: resolution.kind === "present" ? context.journal[resolution.key] : undefined,
         raw: context.raw,
         compressionView: context.compressionView,
         withholding: context.withholding,

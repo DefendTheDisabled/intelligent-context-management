@@ -4,6 +4,7 @@ import type {
     BoundaryFreeBlockRemovalDraft,
     BoundaryFreeCommitDraft,
     BoundaryFreeCompressDraft,
+    BoundaryFreeRegionRevisionDraft,
     IntentDisposition,
     LegacyCompressRecord,
     ManageOrigin,
@@ -50,6 +51,12 @@ import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection
 // Value import into `lib/state/*` from `lib/messages/utils`, matching the established
 // direction at `post-management-baseline.ts:4`; no cycle is closed.
 import { getInstructionBeingExecuted } from "../messages/utils"
+// CP-040 §3.5.2 — same direction, same absence of a cycle: `async-task-return.ts` reaches back
+// into `lib/state` for `CommitBoundary`/`AuthoredMutationKey` and `WithParts` by TYPE ONLY, and
+// its two value imports (`state/fingerprints`, `messages/active-representation`) import nothing
+// from this module. Verified rather than assumed.
+import { asyncRegionTargetFor } from "../messages/async-task-return"
+import type { AsyncRegionRevision } from "../messages/async-task-return"
 
 export interface SupersededTarget {
     callID: string
@@ -1087,6 +1094,23 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
         const existing = state.manage.revisions[callID]
         state.manage.revisions[callID] = existing ? [...existing, revision] : [revision]
     }
+    // CP-040 §3.5.2 — the sibling journal, written in the SAME authored order bind produced and
+    // by the same immutable append. Immutability is not decoration here: `projectPostInstallState`
+    // shallow-clones these stores and `buildStagedEstimateState` clones them again for speculative
+    // valuation, and both rely on install assigning a fresh array rather than pushing into the one
+    // they copied. A `push` would write through every clone.
+    for (const { key, revision } of bound.regionRevisions) {
+        const existing = state.manage.regionRevisions[key]
+        state.manage.regionRevisions[key] = existing ? [...existing, revision] : [revision]
+    }
+    // Durable target evidence is UPSERT, not append: a region has one identity, re-derived from
+    // fresh raw at every commit that touches it. Overwriting with the value bind just verified is
+    // what keeps the store current with the bytes the latest commit actually bound against —
+    // whereas keeping the first-ever copy would let a stale witness outlive the raw that produced
+    // it, which is the failure §3.5.1's re-derivation rule exists to prevent.
+    for (const { key, evidence } of bound.regionEvidence) {
+        state.manage.regionEvidence[key] = evidence
+    }
     if (
         bound.materializedLegacyRecords.length > 0 ||
         bound.compressRecords.length > 0 ||
@@ -1523,15 +1547,37 @@ export function compileQueue(
             }
 
             if (isRegionPrune(op) || isRegionExtractDistill(op)) {
-                // CP-040 §3.5.2 — LANE BOUNDARY, FAILING CLOSED ON PURPOSE. Delete this arm in
-                // lane B3, which adds `regionRevisionDrafts` to `BoundaryFreeCommitDraft` and
-                // teaches bind/fingerprint/install to carry them under the batch's existing
-                // boundary. Until then a region intent has nowhere to be drafted TO.
+                // CP-040 §3.5.2 — LANE BOUNDARY, FAILING CLOSED ON PURPOSE.
                 //
-                // WHY AN ERROR AND NOT SILENCE. Without this arm a region op falls into the
-                // `else` below and loops over `targetsOf(op)`, which is `[]` for a region by
-                // design — so it would produce no draft at all: bind writes no record, replay
-                // never applies the revision, and the agent is told the operation was queued.
+                // ⚠ ITS PRECONDITION MOVED IN B3, SO READ THIS BEFORE DELETING IT. B2 wrote
+                // "delete this arm in lane B3, which adds `regionRevisionDrafts`…". B3 added them:
+                // the draft type, `regionRevisionDraftsFor`, bind ordering, the fingerprint
+                // projection, install, and the state stores are all landed and tested. Deleting
+                // the arm on the strength of that sentence is now the WRONG edit, and leaving the
+                // sentence would have been a docblock instructing toward a model its own lane
+                // falsified — the SF-2 defect class this wave already paid for once.
+                //
+                // WHAT ACTUALLY REMAINS. `applyManagement` mutates ONLY `part.type === "tool"`
+                // parts: all five mutators guard on it and the only writes are `part.state.output`
+                // (`apply-management.ts:352-362`, `:375-393`). A region lives in the TEXT part of a
+                // synthetic user message, so no committed region revision can change one byte of
+                // the outgoing request until lane B5's canonical writer lands. Executing before
+                // then would credit `plannedDelta` into `finalSignedDelta` → `baselineDelta` → the
+                // sticky baseline over an unchanged request: the same phantom saving the paragraph
+                // below describes, merely produced by a different mechanism and no longer caught
+                // by any type. CP-040 §11's own closing gate agrees — "Tier B may not reach a
+                // mutating tool until B1's sibling authority, B3's shared boundary, and B4's
+                // strict durable graph are in place."
+                //
+                // SO THE DELETION CONDITION IS: B4 persists the region graph AND B5 writes the
+                // canonical part. Both, not either — B5 alone renders correctly but resurrects the
+                // body on restart, because §3.5.2's stores are process-local until B4.
+                //
+                // WHY AN ERROR AND NOT SILENCE — B2's original finding, unchanged, and still the
+                // reason this refuses loudly rather than skipping. Without this arm a region op
+                // falls into the `else` below and loops over `targetsOf(op)`, which is `[]` for a
+                // region by design — so it would produce no draft at all: bind writes no record,
+                // replay never applies the revision, and the agent is told the operation was queued.
                 // That is the exact defect the block-prune arm below was written to repair,
                 // reproduced in a new domain, and NO TYPE CHECKS IT: `targetsOf` legitimately
                 // returns `string[]`, so an empty one is indistinguishable from a real one.
@@ -1641,6 +1687,12 @@ export function compileQueue(
                 outputRevisionDrafts,
                 compressBlockDrafts,
                 blockRemovalDrafts,
+                // CP-040 §3.5.2 — ALWAYS EMPTY on this build, because the region arm above
+                // refuses before reaching a draft. `regionRevisionDraftsFor` is what will fill
+                // it when B4+B5 open that gate; the field is present now so bind, the
+                // fingerprint, and install can be built and tested against a real plan shape
+                // rather than being retrofitted onto one later.
+                regionRevisionDrafts: [],
                 statsDrafts: {
                     managedOutputTargetEvents,
                     tokenCredit: nonnegativeManagedCredit,
@@ -1679,6 +1731,58 @@ function targetsOf(op: StagedOperation): string[] {
     if (op.tool === "prune") return op.callIDs
     if (op.tool === "extract-distill") return [op.callID]
     return op.manageableToolIds
+}
+
+/**
+ * CP-040 §3.5.2 — the region drafts one staged operation contributes, in its own target order.
+ *
+ * EXPORTED AND SEPARATE FROM `compileQueue` ON PURPOSE. `compileQueue`'s region arm is still a
+ * lane boundary that refuses to execute (see it below), so this producer has no production caller
+ * yet: it is machinery landed ahead of its routing, which is the shape this portfolio uses when a
+ * capability's parts land across waves. Keeping it a named pure function is what makes it
+ * exercisable now — bind, fingerprint, and install are tested against drafts this function built
+ * from real staged operations, rather than against hand-written literals that could drift from
+ * whatever `compileQueue` will eventually emit.
+ *
+ * THROWS rather than skipping on an unmintable target, and that is the B2 lesson applied one lane
+ * on: a region operation that silently contributes no draft is exactly the phantom-saving defect
+ * — `finalSignedDelta` still counts its `plannedDelta`, so the agent is credited a saving no
+ * record can deliver. `compileQueue` is a total compiler and converts a throw into
+ * `{valid:false}`, so failing loudly here retains the queue execution-disabled rather than
+ * applying a plan with a hole in it.
+ */
+export function regionRevisionDraftsFor(
+    op: StagedOperation,
+    authoredKey: AuthoredMutationKey,
+): BoundaryFreeRegionRevisionDraft[] {
+    const representation: AsyncRegionRevision["representation"] = isRegionExtractDistill(op)
+        ? { kind: "extract-distill", text: op.replacementText }
+        : { kind: "prune" }
+
+    return regionTargetsOf(op).map((staged) => {
+        const target = asyncRegionTargetFor(staged)
+        if (target === null) {
+            throw new UnmintableRegionTargetError(
+                `Staged ${op.tool} (seq ${op.seq}) names region "${staged.region}", which is not ` +
+                    `an exposed async-callback region tag; no durable target can be minted for it.`,
+            )
+        }
+        return {
+            target,
+            stagedRegionKey: staged.regionKey,
+            authoredKey,
+            representation,
+            source: op.tool === "prune" ? ("prune" as const) : ("extract-distill" as const),
+        }
+    })
+}
+
+/** A staged region target names a tag outside the exposed set, so no durable key exists for it. */
+export class UnmintableRegionTargetError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = "UnmintableRegionTargetError"
+    }
 }
 
 /** Total of one carried per-target token field across an operation's region targets. */
