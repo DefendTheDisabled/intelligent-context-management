@@ -173,6 +173,8 @@ Distill tool outputs into concentrated knowledge, then release the originals. Pr
 
 Collapse a conversation range into the model's synthesis. Replaces the raw message sequence with a summary. Best for completed task sequences, exploration phases, and long exchanges that can be summarized.
 
+**Asynchronous Task returns are reached at two scales.** When a background Task completes, the host delivers its result as a callback message rather than as a tool output. ICM treats that callback as the Task return it is: `icm-cmd promote msgNNNN` grants it, after which its **returned content** is addressed by a compound ref (`msg0042-task_result`) for `prune` and `extract-distill`, while its **message ref** (`msg0042`) is what `compress` ranges and `preserve` take. Body operations replace only the named region and leave the `<task id=… state=…>` envelope intact, so the outcome and the child session handle survive and the full transcript remains retrievable.
+
 **Permissions**: Each tool can be set to `"allow"` (auto-approve), `"ask"` (prompt user), or `"deny"` (tool not registered). Defaults: prune=allow, distill=allow, compress=ask.
 
 ## No Automatic Strategies
@@ -394,10 +396,14 @@ Setting `contextAwareness.enabled: false` disables the ICM threshold system and 
 
 ### Protected Tools
 
-These tools are always protected from pruning:
-`task`, `todowrite`, `todoread`, `distill`, `compress`, `prune`, `batch`, `write`, `edit`, `plan_enter`, `plan_exit`
+These tools are protected by default (`DEFAULT_PROTECTED_TOOLS`, `lib/config.ts`):
+`task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question`
 
-The `protectedTools` arrays in each section add to this default list.
+The `protectedTools` arrays in each section add to this default list. Protection is not absolute: `icm-cmd promote` makes a protected output eligible for the current management phase, and promotions clear when the phase ends.
+
+**Task protection is representation-independent.** A Task return is protected as a `task` return whether the host delivers it synchronously as a tool output or asynchronously as a callback message. Promotion and the body tools follow the same rule: a promoted async callback's returned content is addressed by a compound ref (`msg0042-task_result`) exactly as a tool output's body is, and prune and extract-distill replace only that region — the surrounding `<task id=… state=…>` record, carrying the outcome and the child session handle, is preserved, so the full result stays retrievable from session storage.
+
+Overflow protection selects on a **separate axis** and the two must not be merged. A protected `task` output is a storage-only withholding candidate *without any promotion*, because overflow ranks recovery safety rather than content value. Protection and promotion govern deliberate management; they do not govern what overflow may withhold to keep a request sendable.
 
 ### DCP-Compatible (Always-On) Behavior
 

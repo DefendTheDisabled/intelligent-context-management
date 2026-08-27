@@ -121,7 +121,7 @@
         "protectedUserMessages": {
             "type": "boolean",
             "default": true,
-            "description": "Protect user-authored messages from management operations. When true, a user-authored message passes through compress ranges until it is promoted (`icm-cmd promote msgNNNN`) or an in-session reset lifts protection; tool outputs inside user messages are skipped by extract-distill and prune. Protection is promotion-liftable, not absolute. The instruction currently being executed is never promotable."
+            "description": "Protect user-authored messages from management operations. When true, a user-authored message passes through compress ranges until it is promoted (`icm-cmd promote msgNNNN`) or an in-session reset lifts protection; tool outputs inside user messages are skipped by extract-distill and prune. Protection is promotion-liftable, not absolute. The instruction currently being executed is never promotable. This setting governs user-AUTHORED content, not every message the host records with role 'user': an asynchronous Task callback is delivered as a synthetic user-role message and is governed by Task protection instead, independently of this setting."
         },
         "tools": {
             "type": "object",
