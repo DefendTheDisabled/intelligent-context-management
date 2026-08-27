@@ -86,9 +86,17 @@ export async function executePruneOperation(
     // and avoids one overloaded application branch — a mixed operation would have to carry both
     // payloads and every consumer would have to ask which half it was looking at.
     //
-    // Note where the boundary sits: it separates compound refs from block IDs, NOT three ways.
-    // A callback region ref (`msg0042-task_result`) IS a compound ref and resolves through the
-    // same path, so it sits on the tool side and may share a call with an ordinary compound ref.
+    // Note what this guard does and does NOT claim. It separates block IDs from everything
+    // else. It is not a statement that everything on the non-block side resolves.
+    //
+    // A callback region ref (`msg0042-task_result`) is compound-SHAPED, so it lands on the
+    // non-block side and then fails the `manageableIdMap` lookup below — that map is
+    // callID-valued and an async callback region has no callID. Rev 16 makes a region a SIBLING
+    // occurrence domain with its own resolution path; it must never be handed a synthesized
+    // callID so it can ride this one. An earlier revision of this note asserted the opposite —
+    // that a region ref "resolves through the same path, so it sits on the tool side" — and
+    // would have sent lanes B1/B2 building precisely that. The reject a region ref earns is
+    // authored once in `manage-rejects.ts`, not here.
     const blockRefs = validRefs.filter((ref) => isBlockRef(ref))
     const outputRefs = validRefs.filter((ref) => !isBlockRef(ref))
     if (blockRefs.length > 0 && outputRefs.length > 0) {

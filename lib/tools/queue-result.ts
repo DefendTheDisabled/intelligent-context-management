@@ -25,10 +25,18 @@ const STAGED_COMPRESS_OVERLAP_GUIDANCE =
  * of the wrong collection. Widening the NOUN without widening the collection behind it was the
  * half-fix this type exists to prevent.
  *
- * Built to be COMPOSED ONTO: CP-040 cites this span. Its region refs (`msg0042-task_result`)
- * ARE compound refs and resolve through the same path, so they belong on the `tool-output` side
- * as further members rather than as a third kind — the domain boundary §4.5 draws separates
- * compound refs from block IDs, not three ways.
+ * Built to be COMPOSED ONTO: CP-040 cites this span, and what it needs is a THIRD VARIANT.
+ *
+ * An earlier revision of this note said the opposite — that CP-040's region refs
+ * (`msg0042-task_result`) "resolve through the same path" and so belong on the `tool-output`
+ * side "as further members rather than as a third kind". That would have committed this type's
+ * own defect inside its own docblock: the `tool-output` variant is `{ callID: string }`, and an
+ * async callback region has no callID, so joining it there means synthesizing one. Widening the
+ * NOUN without widening the collection behind it is exactly what the paragraph above forbids.
+ *
+ * Rev 16 settles the shape instead: a region is a SIBLING occurrence domain, so it arrives as
+ * its own member carrying its own identity — parent message, part, region tag — and every
+ * consumer asks which kind it is holding. That is what the discrimination is for.
  */
 export type ManagedTarget =
     | { kind: "tool-output"; callID: string }
