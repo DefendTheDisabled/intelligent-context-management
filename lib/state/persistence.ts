@@ -17,6 +17,7 @@ import type {
     CompressJournal,
     InitControlRecord,
     OverflowWithheldEntry,
+    OverflowWithheldRegionEntry,
     ToolRevisionJournal,
 } from "./types"
 import type {
@@ -143,6 +144,19 @@ export interface PersistedSessionState {
     /** Overflow withholding metadata (callID -> metadata). Raw output stays in OpenCode storage. */
     overflowWithheldCallIds?: string[]
     overflowWithheldOutputs?: Record<string, OverflowWithheldEntry>
+    /**
+     * CP-040 §4.7 (lane B7b) — the async-region sibling of the two fields above, keyed by
+     * `AsyncRegionKey`. Same contract: metadata only. The raw callback body stays in OpenCode
+     * session storage exactly as a withheld tool output's raw output does, and the entry carries
+     * the recovery locator (parent session + MessageID + PartID) that lets the notice be rebuilt
+     * byte-identically after a restart without re-classifying anything.
+     *
+     * NO VERSION BUMP: these are additive optional fields inside the v6 schema lane B4 already
+     * established. An older sidecar simply omits them and restores to empty, which is the honest
+     * state — a resumed session with no record of having withheld a region has not withheld one.
+     */
+    overflowWithheldRegionKeys?: string[]
+    overflowWithheldRegions?: Record<string, OverflowWithheldRegionEntry>
     stats: SessionStats
     contextAwareness?: PersistedContextAwareness
     // messageRefs is NOT persisted (DD-5/B6) — rebuilt by assignMessageRefs from the
@@ -404,6 +418,12 @@ export function snapshotPersistedSessionState(
         // byte-stable in-place notices. Raw outputs remain in OpenCode session storage.
         overflowWithheldCallIds: [...sessionState.overflowWithheldCallIds],
         overflowWithheldOutputs: Object.fromEntries(sessionState.overflowWithheldOutputs),
+        // CP-040 §4.7 — the region sibling travels in the SAME snapshot, which is the point.
+        // Split across two writes, a restart could restore keys whose entries were not yet
+        // durable, and the reapply walk would then find a withheld key it cannot build a notice
+        // for: the region would silently revert to raw with no record that it had been withheld.
+        overflowWithheldRegionKeys: [...sessionState.overflowWithheldRegionKeys],
+        overflowWithheldRegions: Object.fromEntries(sessionState.overflowWithheldRegions),
         stats: sessionState.stats,
         contextAwareness: {
             usableCapacity: sessionState.contextAwareness.usableCapacity,

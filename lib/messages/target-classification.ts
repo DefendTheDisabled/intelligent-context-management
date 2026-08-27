@@ -10,12 +10,12 @@ import type {
     AsyncCallbackClassificationMap,
     AsyncCallbackRegionTag,
     AsyncRegionJournal,
-    AsyncRegionKey,
     AsyncRegionResolution,
     AsyncRegionWithholdingView,
     PersistenceMembershipEvidence,
 } from "./async-task-return"
 import {
+    asyncRegionWithholdingView,
     classifyAsyncCallbacks,
     isClassifiedAsyncCallback,
     materializeActiveAsyncRegion,
@@ -229,11 +229,23 @@ export type AsyncRegionContext = {
  *                             compaction. Message-keyed rather than callID-keyed because a
  *                             callback's equivalent of `compactedCallIds` is that same
  *                             predicate applied to the callback's own message (§3.5.1).
- * - `withholding`           — **EMPTY. No source exists until lane B7.** Safe in one direction
- *                             only, exactly as the sibling's `storageOnlyCallIds` is: an empty
- *                             set can only ever UNDER-report `bodyless`, never fabricate a
- *                             reject. No agent is told something false; at worst one is not told
- *                             something true.
+ * - `withholding`           — **COMPLETE as of lane B7b.** `state.overflowWithheldRegionKeys` is
+ *                             the whole of ICM's own region-withholding record, and this now
+ *                             reads it — the same standing the sibling's `withheldCallIds` has
+ *                             had all along.
+ *
+ *                             THE EARLIER "EMPTY IS SAFE" NOTE WAS THE WRONG ANALOGY, and it is
+ *                             worth saying why rather than just deleting it. It leaned on the
+ *                             sibling's `storageOnlyCallIds`, which is empty because no source
+ *                             exists for it anywhere. But the sibling's WITHHOLDING view is not
+ *                             empty: `buildManagementActiveView` passes the real
+ *                             `overflowWithheldCallIds`, so a withheld tool output materializes
+ *                             `external-bodyless{overflow-withheld}` and a body tool rejects it.
+ *                             An empty region view therefore did not merely under-report — it
+ *                             broke PARITY, leaving a withheld region body-manageable while its
+ *                             CallID sibling was not. An agent could extract-distill the raw
+ *                             interior of content ICM had already replaced with a notice in the
+ *                             request, authoring a revision against bytes the model never saw.
  * - `journal`               — **COMPLETE, and wired to the live store as of lane B3.** It reads
  *                             `state.manage.regionRevisions`, the sibling of
  *                             `state.manage.revisions`, which `installBoundCommit` appends to in
@@ -273,13 +285,11 @@ export function buildAsyncRegionContext(
         membership: membershipFromPersistedMessages(raw),
         journal: state.manage.regionRevisions,
         compressionView,
-        withholding: { withheldRegionKeys: EMPTY_REGION_KEYS },
+        withholding: asyncRegionWithholdingView(state.overflowWithheldRegionKeys),
         nativeCompactedMessageIds,
         fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
     }
 }
-
-const EMPTY_REGION_KEYS: ReadonlySet<AsyncRegionKey> = new Set<AsyncRegionKey>()
 
 /**
  * The region tag the message at `rawMessageId` exposes, or `null` if it is not a classified

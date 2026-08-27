@@ -557,6 +557,12 @@ export async function restoreFromPersistence(
     }
     state.overflowWithheldCallIds = new Set(persisted.overflowWithheldCallIds ?? [])
     state.overflowWithheldOutputs = new Map(Object.entries(persisted.overflowWithheldOutputs ?? {}))
+    // CP-040 §4.7 — the async-region sibling. Absent in a pre-B7b sidecar, which restores empty:
+    // a session with no record of having withheld a region has not withheld one, and the first
+    // transform's reapply walk finds nothing to reapply. No reconciliation is owed on top of
+    // that, because the walk already clears any key whose callback no longer classifies.
+    state.overflowWithheldRegionKeys = new Set(persisted.overflowWithheldRegionKeys ?? [])
+    state.overflowWithheldRegions = new Map(Object.entries(persisted.overflowWithheldRegions ?? {}))
     // The staged management queue is process-local/phase-local and is never persisted.
     // A restored process always starts with an empty queue by construction.
     state.stagedOps = []

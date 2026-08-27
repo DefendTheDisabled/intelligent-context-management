@@ -1,0 +1,682 @@
+/**
+ * CP-040 §4.7 (DR-7, lane B7b) — ROUTING. Async callback regions reach overflow withholding.
+ *
+ * WHAT THIS FILE IS FOR. B7a landed the machinery — the withholding state, the real view, the R3
+ * notice builder — but deliberately did NOT open the routing, on the ground that a half-routed
+ * overflow path is worse than the open gap. Nothing populated the state, so async callback bytes
+ * counted toward the input-limit projection with no recovery tier available to them (DR-7's live
+ * gap). This file is the evidence that the routing is whole: candidacy, selection, application,
+ * reapply/clear, the agent-facing directive, persistence, fork, and body-tool parity.
+ *
+ * EVERY NEGATIVE RENDERS BOTH WAYS (Do-No-Harm 26). An assertion that a region was NOT withheld
+ * cannot distinguish "this gate rejected it" from "the region walk never ran", so each skip test
+ * renders the same scene with and without its disqualifying condition, in the same test.
+ */
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { dirname, join } from "node:path"
+
+import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import {
+    applyOverflowProtection,
+    buildOverflowDirectiveText,
+    buildOverflowRegionReplacementNotice,
+} from "../lib/messages/overflow-protection.js"
+import {
+    asyncRegionKey,
+    asyncRegionTargetFor,
+    callbackEnvelopePrefix,
+    callbackEnvelopeSuffix,
+} from "../lib/messages/async-task-return.js"
+import { buildAsyncRegionContext, materializeRegionRef } from "../lib/messages/target-classification.js"
+import { classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
+import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { remapForkedState, verifyRemappedState } from "../lib/fork.js"
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const FIXTURE = JSON.parse(
+    readFileSync(join(HERE, "fixtures", "opencode-task-return-envelopes.json"), "utf8"),
+)
+const CHILD: string = FIXTURE.childSessionId
+const SESSION = "ses_overflow_region"
+
+const startedBytes = (): string => {
+    const found = FIXTURE.cases.find((c: any) => c.name === "running.started")
+    assert.ok(found, 'fixture case "running.started" is missing — regenerate the capture')
+    return found.text
+}
+
+const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {}, forSession() { return noopLogger } }
+
+let seq = 0
+const nextPartId = () => `prt_b7b${String(++seq).padStart(20, "0")}`
+
+const PROMPT_FIELDS = {
+    agent: "build",
+    model: { providerID: "anthropic", modelID: "claude-opus-5" },
+}
+
+function makeConfig(over: any = {}): any {
+    const { compactionAuto, ...contextAwarenessOverrides } = over
+    return {
+        contextAwareness: {
+            enabled: true,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 96 },
+            accumulationInterval: { cyclic: 0, optimize: 150_000 },
+            assessmentStepLimit: 6,
+            hardFloor: { enabled: true, retentionPct: 0.5 },
+            promotion: { enabled: true },
+            reset: { enabled: true, cyclicTriggerCount: 4 },
+            overflowProtection: {
+                enabled: true,
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 100,
+                maxWithheldOutputs: 16,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: [],
+                // Identity factor, for the same fixture-neutrality reason the sibling suite
+                // records: this file's subject is ROUTING, not counter arithmetic.
+                anthropicTokenFactor: 1,
+            },
+            sunsetSteps: 6,
+            stepProtection: 4,
+            modeAutoThreshold: 300_000,
+            modelModes: {},
+            agentModes: {},
+            disabledAgents: [],
+            statusInjection: "event-gated",
+            positionHints: false,
+            capacityListRefresh: true,
+            manageableListCap: 40,
+            maxRearms: 2,
+            ...contextAwarenessOverrides,
+        },
+        tools: {
+            settings: { protectedTools: ["task", "write", "edit", "question"] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            prune: { permission: "allow" },
+        },
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        commands: { enabled: true, protectedTools: [] },
+        stepProtection: { enabled: false, steps: 4 },
+        hostPermissions: { agentToolPermissions: new Map() },
+        ...(compactionAuto !== undefined ? { compactionAuto } : {}),
+    }
+}
+
+function makeState(tokens = 40_000, limit = 50_000): any {
+    const state = createRawSessionState() as any
+    state.agentName = "test-agent"
+    state.contextAwareness.activated = true
+    state.modelContextLimit = limit
+    state.modelInputLimit = limit
+    state.contextAwareness.usableCapacity = limit
+    state.contextAwareness.lastTokenCount = tokens
+    state.contextAwareness.lastUsagePct = Math.round((tokens / limit) * 100)
+    state.resolvedMode = "optimize"
+    return state
+}
+
+function humanMessage(id = "u1"): any {
+    return {
+        info: { id, sessionID: SESSION, role: "user", time: { created: 1_756_000_000_000 }, ...PROMPT_FIELDS },
+        parts: [{ type: "text", text: "go", id: nextPartId(), messageID: id, sessionID: SESSION }],
+    }
+}
+
+/** The notification-owning Task start, using real captured bytes so correlation is faithful. */
+function taskStartMessage(id = "a-start", callID = "toolu_start_b7b"): any {
+    return {
+        info: { id, sessionID: SESSION, role: "assistant", time: { created: 1_756_000_050_000 } },
+        parts: [
+            { id: nextPartId(), type: "step-start" },
+            {
+                id: nextPartId(),
+                type: "tool",
+                tool: "task",
+                callID,
+                state: {
+                    status: "completed",
+                    input: { description: "run the analysis" },
+                    metadata: { background: true, sessionId: CHILD, jobId: CHILD, parentSessionId: SESSION },
+                    output: startedBytes(),
+                },
+            },
+        ],
+    }
+}
+
+/** The terminal callback. Body composed through the EXPORTED template helpers, so the fixture
+ *  cannot drift from the envelope `matchCallbackEnvelope` validates. */
+function callbackMessage(body: string, id = "cb1", state: "completed" | "error" = "completed"): any {
+    const text = callbackEnvelopePrefix(CHILD, state) + body + callbackEnvelopeSuffix(state)
+    return {
+        info: { id, sessionID: SESSION, role: "user", time: { created: 1_756_000_100_000 }, ...PROMPT_FIELDS },
+        parts: [{ id: nextPartId(), type: "text", synthetic: true, text, messageID: id, sessionID: SESSION }],
+    }
+}
+
+function assistantWithTools(parts: any[], id = "a1"): any {
+    return {
+        info: {
+            id,
+            sessionID: SESSION,
+            role: "assistant",
+            time: { created: 1_756_000_120_000 },
+            tokens: { input: 39_000, output: 1_000, cache: { read: 0, write: 0 } },
+        },
+        parts,
+    }
+}
+
+function toolPart(callID: string, tool: string, output: string): any {
+    return {
+        id: nextPartId(),
+        type: "tool",
+        callID,
+        tool,
+        state: { status: "completed", input: { path: "/tmp/file" }, output },
+    }
+}
+
+const bigBody = (words: number) => "async return body ".repeat(words)
+
+/**
+ * instruction → task start → callback → a tokenized assistant tail.
+ *
+ * `render()` RETURNS A FRESH ARRAY WITH IDENTICAL IDENTITIES, which is the whole reason this is a
+ * factory rather than a function that rebuilds. OpenCode hands the transform a per-step rebuild
+ * from SQLite: new objects, same MessageIDs and PartIDs, raw text restored. A helper that minted
+ * new part ids each call would model a DIFFERENT region every step, and every cross-step
+ * assertion here — byte-stable reapply, "still held", "not re-selected" — would be testing
+ * region identity rather than the behaviour it names.
+ *
+ * THE BASE IS 46,000 AGAINST A 50,000 LIMIT, and that is calibration, not a magic number. The
+ * projection is `lastTokenCount` plus fixed overheads (~3,040 here: the 3,000 future-ICM budget,
+ * 65 per tool result, 10 per message); fixture CONTENT does not feed it, because the tokenized
+ * assistant is the anchor and nothing accumulates after it. At 40,000 the projection lands at
+ * 43,040 — below the 48,000 trigger — and nothing is ever withheld. Do not "simplify" this back.
+ */
+function scene(body: string, extraToolParts: any[] = [], idSuffix = "") {
+    const callback = callbackMessage(body, `cb1${idSuffix}`)
+    const base = [
+        humanMessage(`u1${idSuffix}`),
+        taskStartMessage(`a-start${idSuffix}`),
+        callback,
+        assistantWithTools(extraToolParts, `a1${idSuffix}`),
+    ]
+    const callbackPartId: string = callback.parts[0].id
+    const target = asyncRegionTargetFor({
+        parentMessageId: callback.info.id,
+        partId: callbackPartId,
+        region: "task_result",
+    })
+    assert.ok(target, "the fixture callback must mint a region target")
+    return {
+        key: asyncRegionKey(target!),
+        callbackId: callback.info.id,
+        callbackPartId,
+        rawText: callback.parts[0].text as string,
+        render: (): any[] => structuredClone(base),
+    }
+}
+
+const callbackText = (msgs: any[], callbackId = "cb1"): string =>
+    msgs.find((m) => m.info.id === callbackId).parts[0].text
+
+/* ============================================================================================= *
+ * A. Candidacy, selection and application — the routing itself
+ * ============================================================================================= */
+describe("CP-040 §4.7 — a classified callback region is an overflow candidate", () => {
+    it("withholds a large region and preserves the envelope byte-for-byte", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const msgs = s.render()
+        const rawText = s.rawText
+        const key = s.key
+
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        assert.equal(result.triggered, true)
+        assert.equal(result.withheldCount, 1, "the region is the withheld item")
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true)
+
+        const entry = state.overflowWithheldRegions.get(key)
+        assert.ok(entry, "the withholding record is stored beside the key")
+        assert.equal(entry.parentSessionId, SESSION)
+        assert.equal(entry.parentMessageId, "cb1")
+        assert.equal(entry.childSessionId, CHILD)
+        assert.equal(entry.region, "task_result")
+
+        // DR-7: "replaces only that region's interior and preserves the exact envelope".
+        const after = callbackText(msgs)
+        const prefix = callbackEnvelopePrefix(CHILD, "completed")
+        const suffix = callbackEnvelopeSuffix("completed")
+        assert.ok(after.startsWith(prefix), "the <task id=…> header survives verbatim")
+        assert.ok(after.endsWith(suffix), "the closing tags survive verbatim")
+        assert.notEqual(after, rawText, "and the interior actually changed")
+        assert.ok(!after.includes("async return body"), "no raw body byte remains in the request")
+
+        // The phase opens, exactly as the CallID path opens one.
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.phaseReason, "overflow")
+    })
+
+    it("writes DR-7's template verbatim — an explicit prompt ruling, so the whole string", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const msgs = s.render()
+        const key = s.key
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        const entry = state.overflowWithheldRegions.get(key)
+        const notice = buildOverflowRegionReplacementNotice(entry)
+        const expected =
+            callbackEnvelopePrefix(CHILD, "completed") + notice + callbackEnvelopeSuffix("completed")
+        assert.equal(callbackText(msgs), expected, "what was measured is exactly what was written")
+
+        // The distinct opener is the ruling; `this tool output` would be the drift it forbids.
+        assert.ok(notice.startsWith("[ICM withheld this task return —"))
+        assert.ok(notice.includes(`saved in parent session ${SESSION}`))
+        assert.ok(notice.includes(`Callback: message cb1 · part ${msgs[2].parts[0].id}`))
+        assert.ok(notice.includes(`Task transcript: ${CHILD}`))
+    })
+
+    it("honours excludedTools:[\"task\"] — and withholds the identical scene without it", () => {
+        const excluded = makeState(46_000, 50_000)
+        const excludedScene = scene(bigBody(2_000))
+        const excludedMsgs = excludedScene.render()
+        const excludedKey = excludedScene.key
+        const excludedRaw = excludedScene.rawText
+
+        applyOverflowProtection(
+            excluded,
+            noopLogger,
+            makeConfig({ overflowProtection: { ...makeConfig().contextAwareness.overflowProtection, excludedTools: ["task"] } }),
+            excludedMsgs,
+        )
+
+        assert.equal(excluded.overflowWithheldRegionKeys.has(excludedKey), false)
+        assert.equal(callbackText(excludedMsgs), excludedRaw, "the body is untouched")
+
+        // POSITIVE CONTROL — same scene, exclusion removed.
+        const allowed = makeState(46_000, 50_000)
+        const allowedMsgs = scene(bigBody(2_000)).render()
+        applyOverflowProtection(allowed, noopLogger, makeConfig(), allowedMsgs)
+        assert.equal(allowed.overflowWithheldRegionKeys.size, 1, "without the exclusion it IS withheld")
+    })
+
+    it("skips a region that is already ordinarily managed — and takes it when it is not", () => {
+        const managed = makeState(46_000, 50_000)
+        const managedScene = scene(bigBody(2_000))
+        const managedMsgs = managedScene.render()
+        const managedKey = managedScene.key
+        const managedRaw = managedScene.rawText
+        // A durable journal entry means the agent has already refined this body. Management wins:
+        // withholding it would replace the agent's own text and then price the saving against
+        // bytes the model was never shown.
+        managed.manage.regionRevisions[managedKey] = [{ any: "revision" } as any]
+
+        applyOverflowProtection(managed, noopLogger, makeConfig(), managedMsgs)
+
+        assert.equal(managed.overflowWithheldRegionKeys.has(managedKey), false)
+        assert.equal(callbackText(managedMsgs), managedRaw)
+
+        // POSITIVE CONTROL — identical scene, no journal entry.
+        const unmanaged = makeState(46_000, 50_000)
+        const unmanagedMsgs = scene(bigBody(2_000)).render()
+        applyOverflowProtection(unmanaged, noopLogger, makeConfig(), unmanagedMsgs)
+        assert.equal(unmanaged.overflowWithheldRegionKeys.size, 1, "with no revision it IS withheld")
+    })
+
+    it("does not re-select a region it has already withheld", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const msgs = s.render()
+        const key = s.key
+
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        assert.equal(state.overflowWithheldRegionKeys.size, 1)
+        assert.ok(state.lastOverflowProjection.withheldTokens > 0)
+
+        // Withholding rewrote `lastTokenCount` down to the post-withholding projection, so the
+        // next step would not trigger at all — and a test that never re-enters candidacy proves
+        // nothing about re-selection. Force the trigger back on, then hand over a FRESH array as
+        // OpenCode rebuilds it from SQLite, with the withholding record still held.
+        state.contextAwareness.lastTokenCount = 46_000
+        const nextMsgs = s.render()
+        const second = applyOverflowProtection(state, noopLogger, makeConfig(), nextMsgs)
+
+        assert.equal(second.triggered, true, "candidacy really did run a second time")
+        assert.equal(state.overflowWithheldRegionKeys.size, 1, "no duplicate key")
+        assert.equal(
+            second.withheldCount,
+            0,
+            "the already-withheld region is skipped, so its netSaved is not credited twice",
+        )
+    })
+
+    /**
+     * DR-7 places regions "after rerun-safe and caution candidates". Both halves are asserted
+     * here because either alone is weak: that R1 is taken does not show R3 is deferred, and that
+     * R3 is untouched does not show a tier rule rather than an empty candidate set.
+     *
+     * CALIBRATION A SUCCESSOR WILL TRIP OVER. The candidates' own bytes are inside the
+     * projection, so `need = base + fixedOverhead + read + region − recoveryTarget`. Growing the
+     * read grows the need by the same amount, and R1 can cover the whole need ONLY when the base
+     * sits below the recovery target by more than the region's size — hence the 38,000 base here
+     * against this file's usual 46,000. Raising it makes "R1 alone suffices" arithmetically
+     * unreachable and the assertion below impossible to satisfy, whatever the product does.
+     */
+    it("exhausts R1 before reaching the R3 region, and reaches it when R1 cannot cover the need", () => {
+        // R1 SUFFICIENT: the read alone closes the gap, so the region is never considered.
+        const sufficient = makeState(38_000, 50_000)
+        const sufficientScene = scene(bigBody(600), [
+            toolPart("call-read", "read", "read output ".repeat(4_000)),
+        ])
+        applyOverflowProtection(sufficient, noopLogger, makeConfig(), sufficientScene.render())
+
+        assert.equal(sufficient.overflowWithheldCallIds.has("call-read"), true, "R1 goes first")
+        assert.equal(
+            sufficient.overflowWithheldRegionKeys.has(sufficientScene.key),
+            false,
+            "and R3 is not entered at all once R1 covered the need",
+        )
+
+        // R1 INSUFFICIENT: the same shape with a base high enough that the read cannot close the
+        // gap. The region IS then withheld — which is what makes the assertion above a tier rule
+        // rather than an accident of an empty R3 candidate set.
+        const insufficient = makeState(46_000, 50_000)
+        const insufficientScene = scene(bigBody(1_200), [
+            toolPart("call-read", "read", "read output ".repeat(3_000)),
+        ])
+        applyOverflowProtection(insufficient, noopLogger, makeConfig(), insufficientScene.render())
+
+        assert.equal(insufficient.overflowWithheldCallIds.has("call-read"), true, "R1 still first")
+        assert.equal(
+            insufficient.overflowWithheldRegionKeys.has(insufficientScene.key),
+            true,
+            "and R3 is reached only because the reproducible tier was exhausted",
+        )
+    })
+})
+
+/* ============================================================================================= *
+ * B. Reapply and clear — the overlay is re-derived every transform
+ * ============================================================================================= */
+describe("CP-040 §4.7 — region notices reapply and clear", () => {
+    it("re-composes the notice byte-identically over the next step's raw bytes", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const first = s.render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), first)
+        const withheldText = callbackText(first)
+
+        // ANCHOR THE COMPARISON BEFORE MAKING IT. Without these two lines the test passes when
+        // NOTHING is ever withheld — both sides are then the raw text and compare equal. That is
+        // the Do-No-Harm 26 defect in its purest form: an equality assertion whose two sides
+        // degrade together, so it cannot distinguish "reapplied byte-identically" from "no notice
+        // was ever applied". Mutation-verified: emptying region candidacy leaves it green without
+        // them, and kills it with them.
+        assert.notEqual(withheldText, s.rawText, "precondition: step N actually withheld")
+        assert.ok(withheldText.includes("[ICM withheld this task return —"), "and wrote the notice")
+
+        // Step N+1: OpenCode hands back the RAW callback again — same identities, pristine text.
+        const second = s.render()
+        assert.equal(callbackText(second), s.rawText, "the rebuild really is raw before the walk")
+        applyOverflowProtection(state, noopLogger, makeConfig(), second)
+
+        assert.equal(callbackText(second), withheldText, "byte-stable across steps")
+    })
+
+    it("clears when the callback message disappears — and holds while it is present", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const msgs = s.render()
+        const key = s.key
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true)
+
+        // CONTROL: the callback still present keeps the record.
+        const present = s.render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), present)
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true, "still held while present")
+
+        // The callback is gone (compressed away, or its parent removed).
+        const gone = [humanMessage(), taskStartMessage(), assistantWithTools([])]
+        applyOverflowProtection(state, noopLogger, makeConfig(), gone)
+        assert.equal(state.overflowWithheldRegionKeys.has(key), false, "record cleared with its source")
+        assert.equal(state.overflowWithheldRegions.has(key), false, "and so is its metadata")
+    })
+
+    it("yields to ordinary management when a revision lands — and holds when none does", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const msgs = s.render()
+        const key = s.key
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true)
+
+        // CONTROL: no revision, record survives another transform.
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true)
+
+        // A durable revision appears: management wins, withholding stands down.
+        state.manage.regionRevisions[key] = [{ any: "revision" } as any]
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        assert.equal(state.overflowWithheldRegionKeys.has(key), false, "withholding yields to management")
+    })
+})
+
+/* ============================================================================================= *
+ * C. The agent-facing directive
+ * ============================================================================================= */
+describe("CP-040 §4.7 — the overflow directive names a withheld region", () => {
+    it("lists the region and does NOT claim nothing was withheld", () => {
+        const state = makeState(46_000, 50_000)
+        const msgs = scene(bigBody(2_000)).render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        const text = buildOverflowDirectiveText(state, makeConfig())
+
+        assert.ok(text.includes("· task return (message cb1) ~"), "the region is itemised")
+        assert.ok(
+            text.includes("ICM withheld the output(s) below"),
+            "the withheld opening, not the could-not-withhold one",
+        )
+        assert.ok(
+            !text.includes("No text tool output was withheld"),
+            "a region-only event must not report an empty recovery",
+        )
+    })
+
+    it("leaves the tool-output line byte-identical — the shared composer changed nothing", () => {
+        const state = makeState(46_000, 50_000)
+        const msgs = scene(bigBody(200), [toolPart("call-read", "read", "read output ".repeat(2_000))]).render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        const text = buildOverflowDirectiveText(state, makeConfig())
+        assert.ok(state.overflowWithheldCallIds.has("call-read"))
+        assert.ok(text.includes("· read (call call-read) ~"), "the pre-existing tool line shape stands")
+    })
+})
+
+/* ============================================================================================= *
+ * D. Persistence — the two fields were process-local until this lane
+ * ============================================================================================= */
+describe("CP-040 §4.7 — region withholding survives a snapshot", () => {
+    it("snapshots both the keys and their entries", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const msgs = s.render()
+        const key = s.key
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        const snapshot: any = snapshotPersistedSessionState(state as any, SESSION)
+
+        assert.deepEqual(snapshot.overflowWithheldRegionKeys, [key])
+        assert.equal(snapshot.overflowWithheldRegions[key].parentMessageId, "cb1")
+        assert.equal(snapshot.overflowWithheldRegions[key].childSessionId, CHILD)
+        assert.ok(
+            snapshot.overflowWithheldRegions[key].estimatedTokens > 0,
+            "the token estimate travels so the notice rebuilds byte-identically after a restart",
+        )
+    })
+
+    it("stores metadata only — never the raw callback body", () => {
+        const state = makeState(46_000, 50_000)
+        const msgs = scene(bigBody(2_000)).render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+
+        const snapshot: any = snapshotPersistedSessionState(state as any, SESSION)
+
+        // PROVE THE RECORD EXISTS BEFORE PROVING WHAT IT OMITS. An "does not contain" assertion
+        // over an EMPTY object is trivially true, so without this the test passes when nothing was
+        // ever withheld — it could not distinguish "metadata only" from "nothing recorded at all".
+        // Mutation-verified: emptying region candidacy leaves it green without this line.
+        assert.equal(Object.keys(snapshot.overflowWithheldRegions).length, 1, "a record was stored")
+
+        assert.ok(
+            !JSON.stringify(snapshot.overflowWithheldRegions).includes("async return body"),
+            "the raw body stays in OpenCode session storage, exactly as a withheld tool output's does",
+        )
+    })
+})
+
+/* ============================================================================================= *
+ * E. Body-tool parity — the site the succession relay did not list
+ * ============================================================================================= */
+describe("CP-040 §4.7 — a withheld region is bodyless at a body tool", () => {
+    it("rejects body operations while withheld, and supports them when it is not", () => {
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const msgs = s.render()
+        const key = s.key
+
+        // CONTROL FIRST: before withholding, the region is a supported body target.
+        const before = materializeRegionRef(
+            buildAsyncRegionContext(state as any, msgs as any),
+            "msg0003-task_result",
+            "cb1",
+        )
+        assert.ok(before, "the ref resolves to a live region")
+        assert.equal(before!.active.kind, "raw")
+        assert.equal(
+            classifyAsyncRegionOperation(before!.active, "extract-distill").kind,
+            "supported",
+            "a raw region is refinable",
+        )
+
+        // Withhold it, then ask the same question through the same builder.
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        assert.equal(state.overflowWithheldRegionKeys.has(key), true)
+
+        const after = materializeRegionRef(
+            buildAsyncRegionContext(state as any, msgs as any),
+            "msg0003-task_result",
+            "cb1",
+        )
+        assert.ok(after)
+        assert.equal(
+            after!.active.kind,
+            "bodyless",
+            "PARITY: a withheld tool output materializes external-bodyless{overflow-withheld}; " +
+                "before this lane a withheld REGION stayed body-manageable, so an agent could " +
+                "refine raw bytes the model was never shown",
+        )
+        assert.equal(
+            (after!.active as any).reason,
+            "overflow-withheld",
+            "and the reason names the act ICM performed",
+        )
+        assert.equal(classifyAsyncRegionOperation(after!.active, "extract-distill").kind, "reject")
+    })
+})
+
+/* ============================================================================================= *
+ * F. Fork — the withholding record is remapped, not copied
+ *
+ * A region has no CallID, so `copiedCallIDs` — the filter every other overflow field uses — cannot
+ * see it. The record is instead re-derived from the CHILD's own classification, which is why these
+ * tests hand `remapForkedState` a genuinely different episode rather than the same one twice.
+ * ============================================================================================= */
+describe("CP-040 §4.7 — region withholding survives a fork", () => {
+    const forkFixture = () => {
+        const src = scene(bigBody(400), [], "-src")
+        const child = scene(bigBody(400), [], "-child")
+        const state = makeState(46_000, 50_000)
+        applyOverflowProtection(state, noopLogger, makeConfig(), src.render())
+        assert.equal(state.overflowWithheldRegionKeys.has(src.key), true, "precondition: withheld")
+        const source: any = snapshotPersistedSessionState(state as any, SESSION)
+        const payload: any = {
+            messageIDMap: { [src.callbackId]: child.callbackId },
+            partIDMap: { [src.callbackPartId]: child.callbackPartId },
+            copiedCallIDs: ["toolu_start_b7b"],
+        }
+        return { src, child, source, payload }
+    }
+
+    it("recomputes the key from remapped ids — and drops it when the callback was not copied", () => {
+        const { src, child, source, payload } = forkFixture()
+
+        const remapped: any = remapForkedState(source, payload, child.render())
+
+        assert.deepEqual(remapped.overflowWithheldRegionKeys, [child.key], "the CHILD's key")
+        assert.equal(
+            remapped.overflowWithheldRegions[src.key],
+            undefined,
+            "and never the parent's — the key encodes the parent's raw ids",
+        )
+        const entry = remapped.overflowWithheldRegions[child.key]
+        assert.equal(entry.parentMessageId, child.callbackId)
+        assert.equal(entry.partId, child.callbackPartId)
+        assert.equal(entry.childSessionId, CHILD, "the subagent session is not forked")
+        assert.ok(entry.estimatedTokens > 0, "the estimate travels so the notice rebuilds")
+
+        // NEGATIVE, same fixture: the callback message was not carried into the child. "Not
+        // copied" is expected prefix absence, filtered before verification rather than a mismatch.
+        const dropped: any = remapForkedState(source, { ...payload, messageIDMap: {} }, child.render())
+        assert.deepEqual(dropped.overflowWithheldRegionKeys, [], "dropped, not carried un-remapped")
+        assert.deepEqual(dropped.overflowWithheldRegions, {})
+    })
+
+    it("fails the fork closed when a record still names a SOURCE message", () => {
+        const { src, child, source, payload } = forkFixture()
+        const remapped: any = remapForkedState(source, payload, child.render())
+        const childMessages = child.render()
+
+        // CONTROL FIRST: the correctly remapped state raises nothing on this field.
+        const clean = verifyRemappedState(remapped, payload, childMessages, source)
+        assert.equal(
+            clean.hard.some((m: string) => m.includes("overflowWithheldRegions.parentMessageId")),
+            false,
+            "a properly remapped record is silent",
+        )
+
+        // The F-1 defect shape: a carried-but-un-remapped record is a SOURCE id in a target
+        // sidecar. `checkCallIDs` cannot catch it for this class — a region has no CallID — so
+        // without the MessageID check the fork would ship a notice naming a message the child
+        // does not have.
+        const corrupted: any = {
+            ...remapped,
+            overflowWithheldRegions: {
+                [child.key]: {
+                    ...remapped.overflowWithheldRegions[child.key],
+                    parentMessageId: src.callbackId,
+                },
+            },
+        }
+        const result = verifyRemappedState(corrupted, payload, childMessages, source)
+        assert.ok(
+            result.hard.some((m: string) => m.includes("overflowWithheldRegions.parentMessageId")),
+            "an un-remapped source id must fail the fork closed",
+        )
+    })
+})

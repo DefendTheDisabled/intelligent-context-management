@@ -17,6 +17,13 @@ import type {
 } from "../state"
 import { setContextCount } from "../state"
 import { applyRequestPresentation } from "./request-presentation"
+import {
+    asyncRegionKey,
+    asyncRegionTargetFor,
+    classifyAsyncCallbacks,
+    isClassifiedAsyncCallback,
+    type AsyncCallbackClassificationMap,
+} from "./async-task-return"
 import { isVisibleHostUserMessage } from "./utils"
 import type { Logger } from "../logger"
 import {
@@ -66,20 +73,67 @@ const STORAGE_ONLY_TOOLS = new Set([
     "question",
 ])
 
-interface OverflowCandidate {
+/**
+ * CP-040 §4.7 — an async callback's LOGICAL tool. A classified callback is the return of a Task
+ * call, so `excludedTools:["task"]` must suppress region withholding exactly as it suppresses a
+ * synchronous `task` output's. Named once and read from `STORAGE_ONLY_TOOLS` above rather than
+ * spelled at each site, so the two facts — R3 membership and the exclusion key — cannot drift.
+ */
+const ASYNC_REGION_LOGICAL_TOOL = "task"
+
+/**
+ * Everything the selection machinery reads. `selectCandidates`, `groupCandidates`,
+ * `chooseNextGroup`, `orderCandidatesInGroup` and `orderCandidatesByNetSaved` are generic over
+ * exactly these fields, which is why CP-040's async-region class needed no change to any of them.
+ */
+interface OverflowCandidateBase {
+    tier: OverflowRecoveryTier
+    groupId: string
+    messageIndex: number
+    partIndex: number
+    /** The SEMANTIC removed unit — a tool's whole output, a region's body WITHOUT its envelope.
+     *  Reported to the agent as `withheldTokens` and compared against `deprioritizeBelowTokens`. */
+    outputTokens: number
+    /** Diagnostic only; nothing in selection reads it. */
+    noticeTokens: number
+    /** What is actually subtracted from the projection. */
+    netSaved: number
+}
+
+interface OverflowToolCandidate extends OverflowCandidateBase {
+    kind: "tool-output"
     // NO `part` reference. CP-038 §15 step 9 retired it with the direct write it existed for:
     // an `any`-typed handle on a live part is a presentation path no static gate can see
     // through, so the candidate now carries only the address and the accounting.
     callID: string
     tool: string
-    tier: OverflowRecoveryTier
-    groupId: string
-    messageIndex: number
-    partIndex: number
-    outputTokens: number
-    noticeTokens: number
-    netSaved: number
 }
+
+/**
+ * CP-040 §4.7 (DR-7, lane B7b) — a classified async callback's returned-content region.
+ *
+ * A DISCRIMINATED UNION rather than optional fields on one shape, because the two classes share
+ * no address: a tool output is reached by CallID, a region by MessageID + PartID. Making the
+ * discriminant explicit is what forces the application site to write through the right
+ * presentation arm rather than defaulting to the CallID one with an empty string.
+ *
+ * NO `tool` AND NO `tier` FIELD, matching `OverflowWithheldRegionEntry`'s own omissions: the
+ * logical tool is `task` by construction and DR-7 fixes every region candidate at `storage-only`.
+ * `tier` survives on the BASE because the selection machinery orders by it.
+ *
+ * `replacementText` IS CARRIED, not recomputed at application. It is the complete canonical part
+ * — `prefix + notice + suffix` sliced from the live bytes — and carrying it makes "what was
+ * measured is what is written" true by construction rather than by two call sites agreeing. It
+ * is a string, not a live part handle, so it is not the presentation path §15 step 9 retired.
+ */
+interface OverflowRegionCandidate extends OverflowCandidateBase {
+    kind: "async-region"
+    regionKey: string
+    entry: OverflowWithheldRegionEntry
+    replacementText: string
+}
+
+type OverflowCandidate = OverflowToolCandidate | OverflowRegionCandidate
 
 interface CandidateGroup {
     tier: OverflowRecoveryTier
@@ -346,16 +400,31 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     const effectiveBoundary = getEffectiveInputBoundary(state, config) ?? 0
     const veryLargeThreshold = effectiveBoundary > 0 ? effectiveBoundary * 0.5 : Infinity
     const veryLargeLines: string[] = []
+    // CP-040 §4.7 — the two withheld classes compose ONE line shape between them, so the label is
+    // the only thing that varies. Sharing the composition is what stops the region line and the
+    // tool line drifting apart; the tool label is byte-identical to what it was before.
+    const pushWithheldLine = (label: string, tokens: number): void => {
+        total += tokens
+        lines.push(`· ${label} ~${formatTokenCount(tokens)}`)
+        if (tokens > veryLargeThreshold) {
+            veryLargeLines.push(
+                `${label} is very large (~${formatTokenCount(tokens)}, over half the model input limit) — bring back only the part you need rather than the whole output.`,
+            )
+        }
+    }
     for (const callID of state.overflowWithheldCallIds) {
         const entry = state.overflowWithheldOutputs.get(callID)
         if (!entry) continue
-        total += entry.estimatedTokens
-        lines.push(`· ${entry.tool} (call ${callID}) ~${formatTokenCount(entry.estimatedTokens)}`)
-        if (entry.estimatedTokens > veryLargeThreshold) {
-            veryLargeLines.push(
-                `${entry.tool} (call ${callID}) is very large (~${formatTokenCount(entry.estimatedTokens)}, over half the model input limit) — bring back only the part you need rather than the whole output.`,
-            )
-        }
+        pushWithheldLine(`${entry.tool} (call ${callID})`, entry.estimatedTokens)
+    }
+    // The locator is the MESSAGE, matching the notice's own `Callback: message … · part …` and the
+    // fact that a classified callback exposes exactly one region — so naming the message is
+    // unambiguous. `task return` rather than `task` is the same deliberate distinction §4.7 draws
+    // for the notice opener: the managed object is not a ToolPart.
+    for (const regionKey of state.overflowWithheldRegionKeys) {
+        const entry = state.overflowWithheldRegions.get(regionKey)
+        if (!entry) continue
+        pushWithheldLine(`task return (message ${entry.parentMessageId})`, entry.estimatedTokens)
     }
     if (lines.length > 0) {
         lines.push(`Total withheld: ~${formatTokenCount(total)}`)
@@ -373,7 +442,12 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     }
 
     const headroom = state.lastOverflowProjection?.headroomAfter ?? 0
-    const hasWithheld = state.overflowWithheldCallIds.size > 0
+    // CP-040 §4.7 — regions count here too. Without them a step that withheld ONLY regions would
+    // open with "ICM could not withhold any text tool output", tell the agent nothing was
+    // recovered, and offer the no-withheld action lines — false in the same breath as the
+    // per-item list above it says otherwise.
+    const hasWithheld =
+        state.overflowWithheldCallIds.size > 0 || state.overflowWithheldRegionKeys.size > 0
     const queueApplied = state.overflowQueueAppliedThisStep
     // CP-036 §7.4 — reset completion EXTENDS this line rather than opening a channel of its
     // own. The queue-applied fact and the reset-completion fact are one event told in order,
@@ -617,6 +691,32 @@ export function applyOverflowProtection(
     // bytes are written by `request-presentation.ts` once the whole selection is staged.
     const withholdingOperations: RequestPresentationOperation[] = []
     for (const c of selected) {
+        // CP-040 §4.7 — the async-region arm. It writes `c.replacementText` VERBATIM, the exact
+        // complete-part string candidacy measured `netSaved` against, so the accounting and the
+        // bytes cannot disagree. Recomposing the notice here would reintroduce that gap.
+        if (c.kind === "async-region") {
+            withholdingOperations.push({
+                kind: "replace-async-region-part-text",
+                messageId: c.entry.parentMessageId,
+                partId: c.entry.partId,
+                text: c.replacementText,
+                reason: "overflow-withheld",
+            })
+            state.overflowWithheldRegionKeys.add(c.regionKey)
+            state.overflowWithheldRegions.set(c.regionKey, c.entry)
+            netSaved += c.netSaved
+            withheldTokens += c.outputTokens
+            logger.info("Overflow withholding applied", {
+                messageId: c.entry.parentMessageId,
+                partId: c.entry.partId,
+                tool: ASYNC_REGION_LOGICAL_TOOL,
+                tier: c.tier,
+                region: c.entry.region,
+                est: c.outputTokens,
+                netSaved: c.netSaved,
+            })
+            continue
+        }
         const entry: OverflowWithheldEntry = {
             tool: c.tool,
             tier: c.tier,
@@ -779,14 +879,30 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
 }
 
 function reapplyWithheldNotices(state: SessionState, logger: Logger, messages: WithParts[]): void {
-    if (state.overflowWithheldOutputs.size === 0) return
-    const seen = new Set<string>()
+    const hasOutputs = state.overflowWithheldOutputs.size > 0
+    const hasRegions = state.overflowWithheldRegionKeys.size > 0
+    if (!hasOutputs && !hasRegions) return
     // CP-038 §4.16: the walk decides WHICH withheld outputs still hold and clears the state of
     // those that no longer do; the notice bytes themselves are written by
     // `request-presentation.ts`. §6.2 classes these as an in-place model-view overlay — durable
     // because they are re-derived byte-identically every transform, not because anything stored
     // them — so the staging must not disturb the per-step reapplication.
     const operations: RequestPresentationOperation[] = []
+    // CP-040 §4.7 — the region sibling gets its OWN walk rather than an arm inside the CallID
+    // loop below. It keys on messages while that one keys on tool parts, and it needs a
+    // classification pass the CallID path must not be made to pay for; separating them keeps the
+    // existing arm semantics-equivalent and keeps the classification behind `hasRegions`.
+    if (hasRegions) collectRegionReapplyOperations(state, messages, operations)
+    if (hasOutputs) collectToolOutputReapplyOperations(state, messages, operations)
+    applyRequestPresentation(messages, { operations }, logger)
+}
+
+function collectToolOutputReapplyOperations(
+    state: SessionState,
+    messages: WithParts[],
+    operations: RequestPresentationOperation[],
+): void {
+    const seen = new Set<string>()
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) continue
         for (const part of msg.parts ?? []) {
@@ -820,13 +936,96 @@ function reapplyWithheldNotices(state: SessionState, logger: Logger, messages: W
             })
         }
     }
-    applyRequestPresentation(messages, { operations }, logger)
+    // The caller applies the combined plan once, after both walks. Moving the application out is
+    // observationally identical: this trailing sweep touches only ICM state, never `messages`.
     for (const callID of state.overflowWithheldCallIds) {
         if (seen.has(callID)) continue
         state.overflowWithheldCallIds.delete(callID)
         state.overflowWithheldOutputs.delete(callID)
         markPersistPending(state, "overflow-withholding-cleared")
     }
+}
+
+/**
+ * CP-040 §4.7 — the region half of the reapply/clear walk.
+ *
+ * WHY A NOTICE MUST BE REBUILT EVERY STEP RATHER THAN STORED. Withholding is an in-place
+ * model-view overlay: OpenCode rebuilds the request from SQLite each transform, so the callback
+ * part arrives RAW every time and the notice has to be re-composed over it. The canonical writer
+ * stands down for exactly these keys — `materializeActiveAsyncRegion` reports `bodyless` for a
+ * withheld region — so the raw bytes are what this walk finds, and this walk owns them.
+ *
+ * THE ENVELOPE IS TAKEN FROM THE LIVE BYTES, not reconstructed from `callbackEnvelopePrefix`.
+ * Slicing at the classifier's own `bodyStart`/`bodyEnd` means the surviving `<task id=… state=…>`
+ * header and closing tags are the host's actual bytes rather than ICM's idea of them, so a
+ * template ICM has not seen cannot silently be rewritten into one it has.
+ *
+ * IDEMPOTENT WITHIN A PROCESS. Run twice on one array, the second pass classifies text that
+ * already carries the notice, derives offsets around it, and substitutes the identical string.
+ * Nothing accumulates, and no visited-set is needed to say so.
+ *
+ * THREE CLEAR CONDITIONS, mirroring the CallID sibling's: the region became ordinarily managed
+ * (a durable journal entry — management wins over withholding), its message went away or stopped
+ * classifying (the trailing sweep), or its parent was natively compacted (the `isMessageCompacted`
+ * skip, which keeps the key out of `seen` and so routes it to that same sweep).
+ */
+function collectRegionReapplyOperations(
+    state: SessionState,
+    messages: WithParts[],
+    operations: RequestPresentationOperation[],
+): void {
+    const classifications = classifyAsyncCallbacks(messages)
+    const seen = new Set<string>()
+    for (const msg of messages) {
+        if (isMessageCompacted(state, msg)) continue
+        const outcome = classifications.get(msg.info.id)
+        if (!isClassifiedAsyncCallback(outcome)) continue
+        const target = asyncRegionTargetFor({
+            parentMessageId: outcome.witness.parentMessageId,
+            partId: outcome.witness.partId,
+            region: outcome.value.regionTag,
+        })
+        if (!target) continue
+        const regionKey = asyncRegionKey(target)
+        if (!state.overflowWithheldRegionKeys.has(regionKey)) continue
+        seen.add(regionKey)
+
+        if ((state.manage.regionRevisions[regionKey]?.length ?? 0) > 0) {
+            clearWithheldRegion(state, regionKey)
+            continue
+        }
+
+        const entry = state.overflowWithheldRegions.get(regionKey)
+        if (!entry) continue
+        const part = (msg.parts ?? []).find(
+            (candidate) => (candidate as any)?.id === outcome.witness.partId,
+        ) as any
+        if (!part || part.type !== "text" || typeof part.text !== "string") continue
+        const partText: string = part.text
+        const { bodyStart, bodyEnd } = outcome.value
+        if (bodyStart < 0 || bodyEnd < bodyStart || bodyEnd > partText.length) continue
+
+        operations.push({
+            kind: "replace-async-region-part-text",
+            messageId: entry.parentMessageId,
+            partId: entry.partId,
+            text:
+                partText.slice(0, bodyStart) +
+                buildOverflowRegionReplacementNotice(entry) +
+                partText.slice(bodyEnd),
+            reason: "overflow-withheld",
+        })
+    }
+    for (const regionKey of state.overflowWithheldRegionKeys) {
+        if (seen.has(regionKey)) continue
+        clearWithheldRegion(state, regionKey)
+    }
+}
+
+function clearWithheldRegion(state: SessionState, regionKey: string): void {
+    const clearedKey = state.overflowWithheldRegionKeys.delete(regionKey)
+    const clearedMetadata = state.overflowWithheldRegions.delete(regionKey)
+    if (clearedKey || clearedMetadata) markPersistPending(state, "overflow-withholding-cleared")
 }
 
 /**
@@ -1018,10 +1217,33 @@ function collectCandidates(
     const overflowConfig = getOverflowConfig(config)
     const excluded = new Set(overflowConfig.excludedTools)
     const floorIdx = findReachFloorIndex(state, overflowConfig, messages, counter)
+    // CP-040 §4.7 — classification runs over the WHOLE array while candidacy is bounded by the
+    // reach floor, and the asymmetry is deliberate: a callback correlates through its source Task
+    // stub, which routinely sits earlier in history than the floor. Narrowing the classifier's
+    // input to the reach window would make deep callbacks fail to classify and silently drop out
+    // of candidacy — a reach bug wearing a classification bug's clothes.
+    //
+    // Paid only when `task` can actually be withheld, and only inside candidacy, which runs only
+    // after the projection has already crossed the trigger. An ordinary step never pays for it.
+    const classifications = excluded.has(ASYNC_REGION_LOGICAL_TOOL)
+        ? undefined
+        : classifyAsyncCallbacks(messages)
     for (let i = floorIdx; i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue
         const groupId = msg.info.id || `message-${i}`
+        if (classifications) {
+            const region = regionCandidateFor(
+                state,
+                msg,
+                i,
+                groupId,
+                classifications,
+                overflowConfig,
+                counter,
+            )
+            if (region) out.push(region)
+        }
         for (let partIndex = 0; partIndex < (msg.parts ?? []).length; partIndex++) {
             const part = msg.parts[partIndex]
             const p = part as any
@@ -1051,6 +1273,7 @@ function collectCandidates(
             const netSaved = Math.max(0, outputTokens - noticeTokens)
             if (netSaved <= 0) continue
             out.push({
+                kind: "tool-output",
                 callID: p.callID,
                 tool: p.tool,
                 tier,
@@ -1064,6 +1287,105 @@ function collectCandidates(
         }
     }
     return out
+}
+
+/**
+ * CP-040 §4.7 (DR-7) — one classified callback yields at most one candidate.
+ *
+ * "ONE CALLBACK, ONE CAP SLOT" HOLDS BY CONSTRUCTION, not by a capping rule: a classified
+ * callback exposes exactly one region (the two-hole prior-output shape is DECLINED, never
+ * classified), so there is no selection *among* regions to make and nothing here to bound.
+ *
+ * THE TWO SKIP GATES MIRROR THE CALLID SIBLING'S, and both are load-bearing:
+ *
+ *   already withheld — the sibling's `overflowWithheldCallIds.has(...)`. Without it a region
+ *   would be re-selected every step, double-counting its `netSaved` against a projection that
+ *   already reflects the notice.
+ *
+ *   ordinarily managed — the sibling's `manage.toolIds` / `extractDistillReplacements` check.
+ *   Management and withholding are mutually exclusive, and management wins. Keyed on the
+ *   journal's DURABLE membership rather than on whether a revision currently survives, exactly
+ *   as `manage.toolIds` is durable membership. The conservative direction is the safe one here:
+ *   a region whose revisions no longer survive is merely not withheld, whereas withholding a
+ *   region the agent has already refined would replace the agent's own body with a notice and
+ *   then measure the saving against bytes the model was never shown.
+ *
+ * THE PART IS FOUND BY THE WITNESS'S PartID, not by index 0. Admission fixes a callback's region
+ * at the first part today, but addressing by identity is what keeps this correct if a co-located
+ * reminder is ever ordered ahead of it — and it is the same PartID the notice, the withholding
+ * record and the presentation operation all carry, so one proven address serves all four.
+ */
+function regionCandidateFor(
+    state: SessionState,
+    msg: WithParts,
+    messageIndex: number,
+    groupId: string,
+    classifications: AsyncCallbackClassificationMap,
+    overflowConfig: PluginConfig["contextAwareness"]["overflowProtection"],
+    counter: OverflowTokenCounter,
+): OverflowRegionCandidate | null {
+    const outcome = classifications.get(msg.info.id)
+    if (!isClassifiedAsyncCallback(outcome)) return null
+
+    const target = asyncRegionTargetFor({
+        parentMessageId: outcome.witness.parentMessageId,
+        partId: outcome.witness.partId,
+        region: outcome.value.regionTag,
+    })
+    if (!target) return null
+    const regionKey = asyncRegionKey(target)
+
+    if (state.overflowWithheldRegionKeys.has(regionKey)) return null
+    if ((state.manage.regionRevisions[regionKey]?.length ?? 0) > 0) return null
+
+    const parts = msg.parts ?? []
+    const partIndex = parts.findIndex((p) => (p as any)?.id === outcome.witness.partId)
+    if (partIndex < 0) return null
+    const part = parts[partIndex] as any
+    if (part.type !== "text" || typeof part.text !== "string") return null
+
+    const partText: string = part.text
+    const { bodyStart, bodyEnd } = outcome.value
+    if (bodyStart < 0 || bodyEnd < bodyStart || bodyEnd > partText.length) return null
+
+    // §8 side (b) and DR-8's currency rule, in one place so they cannot disagree. The SEMANTIC
+    // removed unit is the body alone — that is what the notice reports and what is credited as
+    // `withheldTokens` — while `netSaved`, the figure actually subtracted from the projection, is
+    // the COMPLETE canonical part before minus after. The envelope appears on both sides and so
+    // cancels except for the tokenizer boundary effects DR-8 asks to be represented; no envelope
+    // byte is ever claimed as removed. Both use the step's bound `counter`, the same currency the
+    // projection is denominated in — the unit mix CP-045 C-4 already paid for.
+    const outputTokens = counter.count(partText.slice(bodyStart, bodyEnd))
+    const entry: OverflowWithheldRegionEntry = {
+        parentSessionId: outcome.witness.parentSessionId,
+        parentMessageId: outcome.witness.parentMessageId,
+        partId: outcome.witness.partId,
+        region: outcome.value.regionTag,
+        childSessionId: outcome.value.childSessionId,
+        estimatedTokens: outputTokens,
+    }
+    const notice = buildOverflowRegionReplacementNotice(entry)
+    const replacementText = partText.slice(0, bodyStart) + notice + partText.slice(bodyEnd)
+    const netSaved = Math.max(0, counter.count(partText) - counter.count(replacementText))
+    if (netSaved <= 0) return null
+
+    return {
+        kind: "async-region",
+        regionKey,
+        entry,
+        replacementText,
+        // DERIVED, never hardcoded to `"storage-only"`. `task` is in `STORAGE_ONLY_TOOLS` and the
+        // R3 classifier runs BEFORE configurable `reRunSafeTools`, so naming `task` there cannot
+        // promote a region to R1 — deriving makes DR-7's fixed tier hold by construction and
+        // keeps it true if the R3 set is ever edited.
+        tier: classifyRecoveryTier(ASYNC_REGION_LOGICAL_TOOL, overflowConfig),
+        groupId,
+        messageIndex,
+        partIndex,
+        outputTokens,
+        noticeTokens: counter.count(notice),
+        netSaved,
+    }
 }
 
 function findReachFloorIndex(

@@ -27,6 +27,7 @@ import type {
     ForkLineageHop,
     InitControlRecord,
     LegacyCompressRecord,
+    OverflowWithheldRegionEntry,
     SessionState,
     ToolRevision,
     ToolRevisionJournal,
@@ -228,14 +229,17 @@ export function remapForkedState(
     // CP-040 §5.5 (v6). Computed as a PAIR because the journal is keyed by the evidence's key:
     // carrying one without the other would leave a revision history addressed to a target the
     // child never evidenced.
-    const { regionEvidence, regionRevisions } = forkedRegionState(
-        source.manage.regionEvidence ?? {},
-        source.manage.regionRevisions ?? {},
-        input,
-        target,
-        targetMessages,
-        copiedCallIDs,
-    )
+    const { regionEvidence, regionRevisions, overflowWithheldRegionKeys, overflowWithheldRegions } =
+        forkedRegionState(
+            source.manage.regionEvidence ?? {},
+            source.manage.regionRevisions ?? {},
+            source.overflowWithheldRegionKeys ?? [],
+            source.overflowWithheldRegions ?? {},
+            input,
+            target,
+            targetMessages,
+            copiedCallIDs,
+        )
 
     return {
         manage: {
@@ -263,6 +267,11 @@ export function remapForkedState(
         extractDistillReplacements: filterRecordByKeys(source.extractDistillReplacements ?? {}, copiedCallIDs),
         overflowWithheldCallIds: unique((source.overflowWithheldCallIds ?? []).filter((id) => copiedCallIDs.has(id))),
         overflowWithheldOutputs: filterRecordByKeys(source.overflowWithheldOutputs ?? {}, copiedCallIDs),
+        // CP-040 §4.7 — the region sibling. Filtered by classification in the CHILD rather than by
+        // `copiedCallIDs`, because a region has no CallID to filter on; `forkedRegionState` owns
+        // the remap so one classification pass serves evidence, revisions and withholding alike.
+        overflowWithheldRegionKeys,
+        overflowWithheldRegions,
         stats: { ...source.stats },
         contextAwareness: source.contextAwareness
             ? {
@@ -450,6 +459,20 @@ export function verifyRemappedState(
     checkUnique("manage.messageIds", state.manage.messageIds, hard)
     checkUnique("manage.toolIds", state.manage.toolIds, hard)
     checkUnique("overflowWithheldCallIds", state.overflowWithheldCallIds ?? [], hard)
+    checkUnique("overflowWithheldRegionKeys", state.overflowWithheldRegionKeys ?? [], hard)
+    // CP-040 §4.7 — the F-1 discriminating check, for the region class. A region carries no
+    // CallID, so `checkCallIDs` below cannot see it at all; what a carried-but-un-remapped
+    // withholding record WOULD look like is a set of SOURCE message IDs sitting in a target
+    // sidecar, which is exactly what `checkMessageIDs` exists to catch. Without this the defect
+    // is invisible to verification: the notice would name a message the child does not have, and
+    // the reapply walk would silently clear the record instead of failing the fork.
+    checkMessageIDs(
+        "overflowWithheldRegions.parentMessageId",
+        Object.values(state.overflowWithheldRegions ?? {}).map((entry) => entry.parentMessageId),
+        targetMessageIDs,
+        sourceMessageIDs,
+        hard,
+    )
     checkMessageIDs("manage.messageIds", state.manage.messageIds, targetMessageIDs, sourceMessageIDs, hard)
     checkMessageIDs(
         "compressSummaries.anchorMessageId",
@@ -818,18 +841,33 @@ function remapForkedRevisions(
 function forkedRegionState(
     evidenceStore: AsyncRegionTargetEvidenceStore,
     journal: AsyncRegionJournal,
+    withheldRegionKeys: string[],
+    withheldRegions: Record<string, OverflowWithheldRegionEntry>,
     input: SessionForkInfo,
     target: ForkTargetIndex,
     targetMessages: WithParts[],
     copiedCallIDs: Set<string>,
-): { regionEvidence: AsyncRegionTargetEvidenceStore; regionRevisions: AsyncRegionJournal } {
+): {
+    regionEvidence: AsyncRegionTargetEvidenceStore
+    regionRevisions: AsyncRegionJournal
+    overflowWithheldRegionKeys: string[]
+    overflowWithheldRegions: Record<string, OverflowWithheldRegionEntry>
+} {
     const regionEvidence: AsyncRegionTargetEvidenceStore = {}
     const regionRevisions: AsyncRegionJournal = {}
+    const overflowWithheldRegionKeys: string[] = []
+    const overflowWithheldRegions: Record<string, OverflowWithheldRegionEntry> = {}
     const sourceKeys = Object.keys(evidenceStore ?? {})
-    // No region state: return the empty pair WITHOUT classifying. The classifier walks every
+    // No region state: return the empty set WITHOUT classifying. The classifier walks every
     // message and derives every episode pairing, so paying it on the ordinary fork — which is
-    // every fork until a region revision can be authored at all — would be pure cost.
-    if (sourceKeys.length === 0) return { regionEvidence, regionRevisions }
+    // every fork until a region revision can be authored or a region withheld at all — would be
+    // pure cost. CP-040 §4.7 widened the condition: withholding is INDEPENDENT of evidence (a
+    // region is withheld with no journal and no evidence — that is the ordinary case, since
+    // candidacy skips a region that already carries revisions), so evidence alone no longer
+    // decides whether there is region state to carry.
+    if (sourceKeys.length === 0 && withheldRegionKeys.length === 0) {
+        return { regionEvidence, regionRevisions, overflowWithheldRegionKeys, overflowWithheldRegions }
+    }
 
     const outcomes = classifyAsyncCallbacks(targetMessages)
 
@@ -882,7 +920,58 @@ function forkedRegionState(
         if (carried.length > 0) regionRevisions[childKey] = carried
     }
 
-    return { regionEvidence, regionRevisions }
+    // CP-040 §4.7 — the withholding sibling, remapped on its own keys.
+    //
+    // IT CANNOT RIDE THE LOOP ABOVE. That one iterates the EVIDENCE store, and a withheld region
+    // ordinarily has no evidence at all: candidacy skips any region carrying revisions, so the
+    // normal withheld region is precisely one that has never been managed. The two key sets
+    // overlap only by coincidence.
+    //
+    // IT REMAPS FROM THE ENTRY, NOT FROM THE KEY. `AsyncRegionKey` is a canonical JSON encoding
+    // whose docblock records that nothing reads it back, and decoding it here would be the first
+    // thing that did. `OverflowWithheldRegionEntry` already carries `parentMessageId`, `partId`
+    // and `region` as fields, so the child key is recomputed from remapped structural values the
+    // same way `asyncRegionKey` produced the parent's — never string-edited.
+    //
+    // CARRIED RATHER THAN DROPPED, matching `overflowWithheldCallIds`. Dropping would be simpler
+    // and is tempting because the overlay is re-derived every transform — but a fork happens when
+    // context is large, and re-inflating the child by the withheld bytes on its very first
+    // request is the wrong direction at exactly the wrong moment. The child's own preflight would
+    // re-withhold, at the cost of a projection cycle and possibly a prevention-failure first.
+    //
+    // `parentSessionId` COMES FROM THE CHILD'S OWN WITNESS, not the parent's stored value: it
+    // names the session the recovery instruction sends the agent to, and after a fork that is the
+    // child. `childSessionId` is carried unchanged — the subagent's session is not forked.
+    for (const sourceKey of withheldRegionKeys) {
+        const entry = withheldRegions?.[sourceKey]
+        if (!entry) continue
+
+        const parentMessageId = input.messageIDMap[entry.parentMessageId]
+        const partId = input.partIDMap[entry.partId]
+        if (!parentMessageId || !partId) continue
+
+        const outcome = outcomes.get(parentMessageId)
+        if (!isClassifiedAsyncCallback(outcome)) continue
+        if (outcome.witness.partId !== partId) continue
+        if (outcome.value.regionTag !== entry.region) continue
+        // Same conjunct the evidence path applies, for the same reason: a re-derived witness
+        // naming a Task start the fork did not copy points outside the child's own transcript.
+        if (!copiedCallIDs.has(outcome.witness.sourceTaskCallId)) continue
+
+        const carriedTarget = asyncRegionTargetFor({ parentMessageId, partId, region: entry.region })
+        if (!carriedTarget) continue
+
+        const childKey = asyncRegionKey(carriedTarget)
+        overflowWithheldRegionKeys.push(childKey)
+        overflowWithheldRegions[childKey] = {
+            ...entry,
+            parentSessionId: outcome.witness.parentSessionId,
+            parentMessageId,
+            partId,
+        }
+    }
+
+    return { regionEvidence, regionRevisions, overflowWithheldRegionKeys, overflowWithheldRegions }
 }
 
 /**
