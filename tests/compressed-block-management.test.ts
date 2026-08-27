@@ -280,17 +280,58 @@ describe("CP-033 — the block namespace is inert at the grant's existing reader
         // And no class can be produced by another's constructor.
         assert.equal(blockGrantKey(3), "block:3")
         assert.equal(messageGrantKey("3"), "msg:3")
+        // The region key's variable-width fields are length-prefixed (`<len>:<field>`) so the
+        // join stays injective without assuming host IDs are colon-free — a premise
+        // `packages/core/src/id/id.ts:24-33` falsifies. The trailing tag needs no length.
         assert.equal(
             regionGrantKey("msg_a", "prt_a", "task_result"),
-            "region:msg_a:prt_a:task_result",
+            "region:5:msg_a:5:prt_a:task_result",
+        )
+    })
+
+    it("a colon-bearing host ID cannot shift the join's field boundary", () => {
+        // THE CASE THE CROSS-PREFIX CONTROL ABOVE CANNOT SEE. That control tests collision
+        // BETWEEN prefixes; this is a collision WITHIN one — two distinct triples landing on a
+        // single string because the boundary between fields moved. A test suite can hold the
+        // first and still ship the second, and this suite did.
+        //
+        // The premise that made the bare `:` join look safe — "host identifiers are colon-free"
+        // — is false at its source: `generateID` accepts a caller-supplied ID on
+        // `startsWith(prefix)` ALONE and returns it unchanged, with no charset constraint
+        // (`packages/core/src/id/id.ts:24-33`). Both IDs below therefore PASS host validation;
+        // they are admissible, not fantasy.
+        const shiftedLeft = regionGrantKey("msg_a", "prt_x:prt_y", "task_result")
+        const shiftedRight = regionGrantKey("msg_a:prt_x", "prt_y", "task_result")
+        assert.notEqual(
+            shiftedLeft,
+            shiftedRight,
+            "two distinct callbacks share one grant key — promoting either releases both",
+        )
+
+        // THE ATTACK ON THE FIX ITSELF. A length-prefixed join is read by taking a digits-only
+        // token, so the adversarial case is an ID whose own text imitates one. It cannot
+        // succeed — the length is counted before the field is read, never searched for inside
+        // it — but the property is worth pinning at the boundary rather than argued.
+        assert.notEqual(
+            regionGrantKey("msg5:prt_a", "prt_b", "task_result"),
+            regionGrantKey("msg5", "prt_a:prt_b", "task_result"),
+        )
+
+        // POSITIVE CONTROL: the same instrument on a genuine duplicate. Without this, a
+        // constructor that returned a fresh unique string per call would satisfy every
+        // assertion above while granting nothing.
+        assert.equal(
+            regionGrantKey("msg_a", "prt_x:prt_y", "task_result"),
+            regionGrantKey("msg_a", "prt_x:prt_y", "task_result"),
+            "the same triple must map to the same key, or no grant is ever readable",
         )
     })
 
     it("distinct async callback regions produce distinct grant keys", () => {
         // Nothing reads a grant key back, so an ambiguous join would surface only as one
-        // promotion silently granting a DIFFERENT target. The join is unambiguous structurally:
-        // the region tag's own grammar excludes `:` (ref-grammar REGION_TAG_REGEX) and host
-        // identifiers are colon-free. This pins the consequence rather than the argument.
+        // promotion silently granting a DIFFERENT target. The join is unambiguous because each
+        // variable-width field is length-prefixed, which needs no assumption about what a host
+        // identifier may contain. This pins the consequence rather than the argument.
         const keys = [
             regionGrantKey("msg_a", "prt_a", "task_result"),
             regionGrantKey("msg_a", "prt_a", "task_error"), // same part, other region

@@ -559,11 +559,31 @@ export const blockGrantKey = (blockId: number): string => `${BLOCK_GRANT_KEY_PRE
  * uniqueness depends on it. §3.3 states this exactly, because an earlier revision overstated it
  * as a silent-corruption defect.
  *
- * THE THREE-FIELD JOIN CANNOT BE RE-PARSED TWO WAYS, and the reason is structural rather than
- * assumed: the region tag's own grammar (`ref-grammar.ts` `REGION_TAG_REGEX`) excludes `:`, and
- * host identifiers are colon-free, so no two distinct triples collapse onto one string. Pinned
- * by test rather than left to inspection — nothing reads the key back, so an ambiguity here
- * would surface only as one promotion silently granting a different target.
+ * THE JOIN IS LENGTH-PREFIXED, AND THAT IS WHAT MAKES IT INJECTIVE. An earlier revision joined
+ * the three fields with a bare `:` and argued the join was unambiguous because "host identifiers
+ * are colon-free". That premise is FALSE at its source: `generateID` validates a caller-supplied
+ * ID by PREFIX ALONE — `if (!given.startsWith(prefixes[prefix])) throw` — then returns it
+ * unchanged, with no charset constraint anywhere on the path (`packages/core/src/id/id.ts:24-33`),
+ * and the CLI import path persists such IDs verbatim. A `msg_…`/`prt_…` ID may therefore
+ * contain `:`, and under the bare join `("msg_a", "prt_x:prt_y", t)` and `("msg_a:prt_x",
+ * "prt_y", t)` produced ONE string — so promoting one callback silently released a DIFFERENT
+ * callback's Task hold at the `compress.ts` grant read. Non-injectivity here is not a hygiene
+ * concern; it is an authority leak across the one datum every key class shares.
+ *
+ * Each variable-width field is therefore emitted as `<decimal length>:<field>`. Recovering the
+ * triple needs no assumption about what a field contains: the first `:` after the prefix
+ * terminates a digits-only length token, the next exactly-that-many characters are the field
+ * whatever they hold, the character after it is the literal separator, and the argument repeats.
+ * Distinct triples cannot collapse onto one string. This is deliberately stronger than escaping
+ * `:` or than choosing a delimiter no ID can contain: BOTH of those need a charset invariant,
+ * and the finding above is precisely that the host guarantees none.
+ *
+ * The region tag stays unlengthed as the trailing remainder — a final field needs no delimiter,
+ * and leaving the one human-meaningful component plain keeps the key legible in a debug dump.
+ * Its own grammar (`ref-grammar.ts` `REGION_TAG_REGEX`) does exclude `:`, but nothing here rests
+ * on that any more. Pinned by test rather than left to inspection — nothing reads the key back,
+ * so an ambiguity here would surface only as one promotion silently granting a different target,
+ * which no downstream check could catch.
  *
  * The namespace is free, verified the way CP-037 verified `msg:` and CP-033 verified `block:`:
  * a case-insensitive sweep of `lib/` and `tests/` for `region:` returns only prose — a docblock
@@ -577,7 +597,8 @@ export const regionGrantKey = (
     rawMessageId: string,
     rawPartId: string,
     regionTag: string,
-): string => `${REGION_GRANT_KEY_PREFIX}${rawMessageId}:${rawPartId}:${regionTag}`
+): string =>
+    `${REGION_GRANT_KEY_PREFIX}${rawMessageId.length}:${rawMessageId}:${rawPartId.length}:${rawPartId}:${regionTag}`
 
 export const findMessageIndex = (messages: WithParts[], messageId: string): number => {
     return messages.findIndex((msg) => msg.info.id === messageId)

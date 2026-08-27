@@ -688,6 +688,90 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
 })
 
 // ===========================================================================
+// 5b. THE GRANT KEY IS INJECTIVE — at the surface where a collision would pay
+//
+// The unit pins live in `compressed-block-management.test.ts` beside the other
+// key classes. This is the consequence, at the ONE read that acts on the key:
+// a grant minted for callback A must not release callback B's Task hold.
+//
+// Why it needs its own section: a non-injective join is invisible everywhere
+// else. Nothing iterates the grant and nothing parses a key back, so the ONLY
+// observable of a collision is a message folding into a summary that should
+// have anchored — which is precisely what this drives.
+// ===========================================================================
+
+describe("CP-040 §4.4 — one callback's grant never releases another's hold", () => {
+    // The pair. Both pass host validation unchanged: `generateID` admits a caller-supplied ID on
+    // `startsWith(prefix)` ALONE, with no charset constraint (`packages/core/src/id/id.ts:24-33`),
+    // and the CLI import path persists it verbatim. These are admissible IDs, not fantasy ones.
+    const B_MESSAGE = "msg_collide:prt_left"
+    const B_PART = "prt_right"
+    const A_MESSAGE = "msg_collide"
+    const A_PART = "prt_left:prt_right"
+
+    /** The compress fixture, re-identified so B is the colliding partner of A. */
+    const collidingConversation = () => {
+        const built = compressConversation()
+        const callback = built.messages[3]
+        callback.info.id = B_MESSAGE
+        callback.parts[0].id = B_PART
+        // Rebuild: `stateFor` maps refs from `info.id`, so it must run AFTER the re-identify.
+        return { ...built, state: stateFor(built.messages), callbackId: B_MESSAGE }
+    }
+
+    it("FIXTURE GUARD: the chosen pair really did collide under the falsified join", () => {
+        // Written out locally rather than imported, because the bare join is the model this
+        // lane REFUTED — importing it would be importing the bug. If this guard ever goes
+        // false the pair stopped being adversarial and every assertion below is vacuous.
+        const bareJoin = (m: string, p: string, t: string) => `region:${m}:${p}:${t}`
+        assert.equal(
+            bareJoin(A_MESSAGE, A_PART, "task_result"),
+            bareJoin(B_MESSAGE, B_PART, "task_result"),
+            "the pair must be genuinely confusable, or this section proves nothing",
+        )
+        // And the production constructor separates exactly that pair.
+        assert.notEqual(
+            regionGrantKey(A_MESSAGE, A_PART, "task_result"),
+            regionGrantKey(B_MESSAGE, B_PART, "task_result"),
+        )
+    })
+
+    it("granting A leaves B anchored", async () => {
+        const { messages, state, callbackId } = collidingConversation()
+        const config = makeConfig()
+
+        // A's grant, minted through the production constructor — the exact expression
+        // `promoteAsyncCallbackMessage` adds for target A. A hand-written string would test a
+        // guess at the key rather than the key.
+        state.promotedCallIds.add(regionGrantKey(A_MESSAGE, A_PART, "task_result"))
+
+        const r = await runCompress(state, messages, config, "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(
+            stagedCompress(state).manageableMessageIds.includes(callbackId),
+            false,
+            "A's grant released B's Task hold — the collision reached the decision surface",
+        )
+    })
+
+    it("POSITIVE CONTROL: granting B itself does release B", async () => {
+        // Same fixture, same instrument, the key that IS B's. Without this, a compress path
+        // that anchored everything unconditionally would satisfy the assertion above while
+        // testing nothing — and an over-strict fix would look identical to a correct one.
+        const { messages, state, callbackId } = collidingConversation()
+        state.promotedCallIds.add(regionGrantKey(B_MESSAGE, B_PART, "task_result"))
+
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(
+            stagedCompress(state).manageableMessageIds.includes(callbackId),
+            true,
+            "B's own grant must still fold B, or the fix has broken the grant outright",
+        )
+    })
+})
+
+// ===========================================================================
 // 6. DELIVERY AGE / STEP PROTECTION (4.4)
 //
 // "An async return's age begins at callback delivery, not at the earlier Task
