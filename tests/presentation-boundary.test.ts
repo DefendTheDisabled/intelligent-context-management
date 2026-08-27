@@ -274,10 +274,18 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             "lib/messages/apply-management.ts#removeManagedToolOutputs×1",
             "lib/messages/apply-management.ts#writeCanonicalAsyncRegions×1",
             // --- presentation: the whole of §4.16's reach, in one module ---
-            //   applyRequestPresentation  append-message + replace-tool-output
-            //   appendPartText            append-part-text, both carriers
+            //   applyRequestPresentation      append-message + replace-tool-output
+            //   appendPartText                append-part-text, both carriers
+            //   replaceAsyncRegionPartText    CP-040 §4.7 — replace-async-region-part-text
+            //
+            // The region arm is a `part.text` assignment, so it could not ride the
+            // `replace-tool-output` arm beside it: that one writes `p.state.output` on a tool
+            // part, and a callback region lives in the text part of a synthetic user message.
+            // Two write targets, two arms, both inside the one presentation module — which is
+            // what AM-6 asks for and what this entry pins.
             "lib/messages/request-presentation.ts#appendPartText×2",
             "lib/messages/request-presentation.ts#applyRequestPresentation×2",
+            "lib/messages/request-presentation.ts#replaceAsyncRegionPartText×1",
             // --- pre-materialization: hooks.ts:1414, before applyManagement at :1504 ---
             "lib/messages/utils.ts#stripHallucinations×2",
         ])

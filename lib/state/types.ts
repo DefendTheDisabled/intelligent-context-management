@@ -1489,6 +1489,28 @@ export type RequestPresentationOperation =
           text: string
           reason: "overflow-withheld" | "overflow-recovery"
       }
+    /**
+     * CP-040 §4.7 (DR-7, lane B7) — overflow withholding over an async callback REGION.
+     *
+     * A SEPARATE KIND RATHER THAN A WIDENED `replace-tool-output`, for two reasons that are
+     * structural rather than stylistic. The address is different: a region has no CallID and is
+     * reached by MessageID + PartID, so the sibling's `toolPartsByCallId` index cannot find it.
+     * And the WRITE TARGET is different: `replace-tool-output` assigns `part.state.output` on a
+     * tool part, whereas this assigns `part.text` on a text part.
+     *
+     * `text` IS THE COMPLETE CANONICAL PART, never the bare notice. DR-7: withholding "replaces
+     * only that region's interior and preserves the exact envelope" — so the producer composes
+     * `prefix + notice + suffix` from the live bytes and hands the whole part text here. Writing
+     * the bare notice would destroy the `<task id=… state=…>` envelope that carries the child
+     * SessionID the notice itself directs the agent to.
+     */
+    | {
+          kind: "replace-async-region-part-text"
+          messageId: string
+          partId: string
+          text: string
+          reason: "overflow-withheld"
+      }
 
 export interface RequestPresentationPlan {
     operations: readonly RequestPresentationOperation[]

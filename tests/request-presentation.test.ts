@@ -397,7 +397,7 @@ describe("CP-038 §2.13 — applyRequestPresentation", () => {
                         kind: "append-part-text",
                         messageId: "a1",
                         partId: "p-text",
-                        text: "\n<icm-id>msg0001</icm-id>",
+                        text: "\n",
                         reason: "message-id",
                         carrier: "tool-output",
                     },
@@ -408,5 +408,153 @@ describe("CP-038 §2.13 — applyRequestPresentation", () => {
 
         assert.equal(messages[1].parts.length, 1, "no part invented on the wrong carrier")
         assert.equal(warns.length, 1, "a mis-addressed carrier is a producer defect and is reported")
+    })
+})
+
+/* ============================================================================================= *
+ * CP-040 §4.7 (lane B7b) — the `replace-async-region-part-text` arm.
+ *
+ * INERT AS LANDED: no producer exists yet, so these exercise the applier directly. That is the
+ * point of landing the arm separately — a half-routed overflow path is worse than the open gap,
+ * so the applier is proved before anything can reach it.
+ *
+ * EVERY NEGATIVE HERE RENDERS BOTH WAYS (Do-No-Harm 26). An assertion that "nothing changed"
+ * cannot distinguish "this guard rejected it" from "the arm never ran at all", so each decline
+ * is paired with the same scene minus its disqualifying condition, in the same test.
+ * ============================================================================================= */
+describe("CP-040 §4.7 — applyRequestPresentation, async-region arm", () => {
+    const CHILD = "ses_child0000000000000000000000000"
+    const ENVELOPE_PREFIX = `<task id="${CHILD}" state="completed">\n<task_result>\n`
+    const ENVELOPE_SUFFIX = `\n</task_result>\n</task>`
+    const rawPart = `${ENVELOPE_PREFIX}THE FULL SUBAGENT RETURN${ENVELOPE_SUFFIX}`
+    const withNotice = `${ENVELOPE_PREFIX}[ICM withheld this task return — …]${ENVELOPE_SUFFIX}`
+
+    /** A callback message: one synthetic text part, exactly as the host renders one. */
+    const callback = (id: string, partId: string, text: string): any => ({
+        info: { id, sessionID: SESSION, role: "user", time: { created: 400 } },
+        parts: [{ id: partId, sessionID: SESSION, messageID: id, type: "text", synthetic: true, text }],
+    })
+
+    const regionOp = (messageId: string, partId: string, text: string): any => ({
+        kind: "replace-async-region-part-text",
+        messageId,
+        partId,
+        text,
+        reason: "overflow-withheld",
+    })
+
+    it("writes the COMPLETE part text at message+part, leaving every other part alone", () => {
+        const messages: any[] = [
+            userMessage("u1"),
+            callback("cb1", "prt_cb1", rawPart),
+            callback("cb2", "prt_cb2", rawPart),
+        ]
+
+        applyRequestPresentation(messages, { operations: [regionOp("cb1", "prt_cb1", withNotice)] }, noopLogger)
+
+        assert.equal(messages[1].parts[0].text, withNotice)
+        assert.ok(
+            messages[1].parts[0].text.startsWith(ENVELOPE_PREFIX) &&
+                messages[1].parts[0].text.endsWith(ENVELOPE_SUFFIX),
+            "DR-7: the envelope survives — the producer hands over prefix + notice + suffix",
+        )
+        assert.equal(messages[2].parts[0].text, rawPart, "an unaddressed sibling callback is untouched")
+        assert.equal(messages[0].parts[0].text, "go", "and so is an ordinary user message")
+    })
+
+    it("assigns rather than appends, so a second application is byte-identical", () => {
+        // The contrast with `append-part-text` is deliberate: that arm needs an explicit
+        // idempotence guard because appending twice doubles the tag. Assignment needs none.
+        const messages: any[] = [callback("cb1", "prt_cb1", rawPart)]
+        const plan = { operations: [regionOp("cb1", "prt_cb1", withNotice)] }
+
+        applyRequestPresentation(messages, plan, noopLogger)
+        const afterFirst = messages[0].parts[0].text
+        applyRequestPresentation(messages, plan, noopLogger)
+
+        assert.equal(messages[0].parts[0].text, afterFirst)
+        assert.equal(messages[0].parts[0].text, withNotice)
+    })
+
+    it("fails closed on a NON-TEXT part — and the same op succeeds on the text part beside it", () => {
+        const messages: any[] = [
+            {
+                info: { id: "mix", sessionID: SESSION, role: "user", time: { created: 400 } },
+                parts: [
+                    toolPart({ id: "prt_tool", callID: "call-x", output: "OUT" }),
+                    { id: "prt_text", sessionID: SESSION, messageID: "mix", type: "text", text: rawPart },
+                ],
+            },
+        ]
+        const { logger, warns } = capturingLogger()
+
+        // NEGATIVE: addressed at the tool part.
+        applyRequestPresentation(messages, { operations: [regionOp("mix", "prt_tool", withNotice)] }, logger)
+
+        assert.equal(messages[0].parts[0].state.output, "OUT", "the tool part is untouched")
+        assert.equal((messages[0].parts[0] as any).text, undefined, "and no stray `text` property is minted")
+        assert.equal(warns.length, 1, "a mis-typed address is a producer defect and is reported")
+        assert.deepEqual(warns[0].data.operations, [
+            "replace-async-region-part-text(mix#prt_tool, overflow-withheld)",
+        ])
+
+        // POSITIVE CONTROL, same scene, same message, only the part type differing. Without this
+        // the negative above would pass equally if the arm did nothing at all.
+        applyRequestPresentation(messages, { operations: [regionOp("mix", "prt_text", withNotice)] }, logger)
+        assert.equal(messages[0].parts[1].text, withNotice, "the arm DOES write when the part is text")
+        assert.equal(warns.length, 1, "and reports nothing further")
+    })
+
+    it("fails closed on an unknown message and on an unknown part — with the hit as control", () => {
+        const messages: any[] = [callback("cb1", "prt_cb1", rawPart)]
+        const { logger, warns } = capturingLogger()
+
+        applyRequestPresentation(
+            messages,
+            {
+                operations: [
+                    regionOp("ghost-message", "prt_cb1", withNotice),
+                    regionOp("cb1", "prt_ghost", withNotice),
+                ],
+            },
+            logger,
+        )
+
+        assert.equal(messages[0].parts[0].text, rawPart, "neither miss wrote anything")
+        assert.equal(warns.length, 1)
+        assert.deepEqual(warns[0].data.operations, [
+            "replace-async-region-part-text(ghost-message#prt_cb1, overflow-withheld)",
+            "replace-async-region-part-text(cb1#prt_ghost, overflow-withheld)",
+        ])
+
+        // CONTROL: the correct address on the identical scene does write, so the two declines
+        // above are address-discriminating rather than arm-absent.
+        applyRequestPresentation(messages, { operations: [regionOp("cb1", "prt_cb1", withNotice)] }, logger)
+        assert.equal(messages[0].parts[0].text, withNotice)
+    })
+
+    it("a miss does not abort a mixed plan carrying the other three kinds", () => {
+        const messages: any[] = [
+            userMessage("u1"),
+            assistantMessage("a1", [toolPart({ id: "p1", callID: "call-1", output: "BIG" })]),
+            callback("cb1", "prt_cb1", rawPart),
+        ]
+        const { logger, warns } = capturingLogger()
+
+        applyRequestPresentation(
+            messages,
+            {
+                operations: [
+                    regionOp("ghost", "prt_ghost", withNotice),
+                    { kind: "replace-tool-output", callID: "call-1", text: "NOTICE", reason: "overflow-withheld" },
+                    regionOp("cb1", "prt_cb1", withNotice),
+                ],
+            },
+            logger,
+        )
+
+        assert.equal(messages[1].parts[0].state.output, "NOTICE", "the tool-output arm still applied")
+        assert.equal(messages[2].parts[0].text, withNotice, "and the later region op still applied")
+        assert.equal(warns[0].data.count, 1)
     })
 })

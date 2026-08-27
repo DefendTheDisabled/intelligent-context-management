@@ -10,11 +10,16 @@ import type { RequestPresentationOperation, RequestPresentationPlan, WithParts }
  * payloads, boundary matching, retained fingerprints, re-distillation input, or a later
  * materialization source. This module is the only place those bytes are written.
  *
- * Three operations, matching §2.13's closed union:
+ * Four operations — §2.13's closed union, plus CP-040's async-region sibling:
  *
  *   append-message      trailing synthetic user messages (U1 byte-stable, U2 event-gated)
  *   append-part-text    the `<icm-id>` tag, on a tool output or its own text part
  *   replace-tool-output overflow withholding/recovery notices over a request-local output
+ *   replace-async-region-part-text
+ *                       CP-040 §4.7 — the same withholding act over a callback REGION, which
+ *                       has no CallID and lives in a text part rather than a tool part. The
+ *                       operation carries the COMPLETE canonical part text (envelope included),
+ *                       because DR-7 requires the `<task id=…>` envelope to survive intact.
  *
  * WHAT THIS MODULE DOES NOT CHANGE, and the reason it matters more than the refactor.
  * Rerouting moves WHO writes presentation bytes. It must not move WHEN or HOW OFTEN anything
@@ -39,7 +44,9 @@ import type { RequestPresentationOperation, RequestPresentationPlan, WithParts }
  * `replace-tool-output` fires with `overflow-withheld`. `directive` rides inside U2 rather than
  * a message of its own, and `overflow-recovery` has no producer — recovery is agent-directed
  * re-acquisition, never automatic restoration. Both are §2.13 vocabulary carried here unused,
- * not capabilities this module claims to exercise.
+ * not capabilities this module claims to exercise. `replace-async-region-part-text` is likewise
+ * PRODUCERLESS AS LANDED: lane B7b's routing supplies its producer, and the arm lands first and
+ * separately so the applier is exercisable before anything can reach it.
  */
 
 interface PartIndex {
@@ -74,6 +81,8 @@ function describe(operation: RequestPresentationOperation): string {
             return `append-part-text(${operation.messageId}#${operation.partId}, ${operation.carrier})`
         case "replace-tool-output":
             return `replace-tool-output(${operation.callID}, ${operation.reason})`
+        case "replace-async-region-part-text":
+            return `replace-async-region-part-text(${operation.messageId}#${operation.partId}, ${operation.reason})`
     }
 }
 
@@ -122,6 +131,10 @@ export function applyRequestPresentation(
                 if (applied === 0) unmatched.push(describe(operation))
                 break
             }
+            case "replace-async-region-part-text": {
+                if (!replaceAsyncRegionPartText(index, operation)) unmatched.push(describe(operation))
+                break
+            }
         }
     }
 
@@ -133,6 +146,37 @@ export function applyRequestPresentation(
     }
 
     return messages
+}
+
+/**
+ * CP-040 §4.7 — write the complete canonical callback part.
+ *
+ * ADDRESSED BY MessageID + PartID, not by position. `admitStructuralCandidate` fixes a callback's
+ * region at part index 0, but addressing by index here would silently write the wrong part if a
+ * co-located reminder were ever ordered first; the producer proved which PartID it measured, so
+ * this writes to exactly that one.
+ *
+ * TYPE-GUARDED to `text`. The sibling arm above deliberately does NOT gate on
+ * `typeof output === "string"` — a non-string output is exactly the one that must still be
+ * replaced. The reasoning does not carry across: there `p.state.output` is an output slot whose
+ * content is being discarded either way, whereas here `part.text` on a NON-text part is a
+ * different field of a different part kind, and assigning it would mint a stray property on, say,
+ * a tool part rather than replace anything. Failing closed reports the producer's miss instead.
+ *
+ * NO IDEMPOTENCE GUARD IS NEEDED, unlike `append-part-text` above, because this ASSIGNS rather
+ * than appends: writing the same complete text twice is byte-identical, where appending twice
+ * would double the tag.
+ */
+function replaceAsyncRegionPartText(
+    index: PartIndex,
+    operation: Extract<RequestPresentationOperation, { kind: "replace-async-region-part-text" }>,
+): boolean {
+    const message = index.byMessageId.get(operation.messageId)
+    if (!message) return false
+    const part = (message.parts ?? []).find((p) => (p as any)?.id === operation.partId) as any
+    if (!part || part.type !== "text") return false
+    part.text = operation.text
+    return true
 }
 
 function appendPartText(
