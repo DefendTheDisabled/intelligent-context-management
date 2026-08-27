@@ -35,8 +35,17 @@ import type {
  * private and both surface only through paths the fail-closed arm blocks — compile's
  * `ordinaryPerIntent`, and apply's `perOpSummaries`. A test that constructed the operation and
  * then asserted the pair it had just written would assert its own fixture, so those claims are
- * left to lane B3, which unblocks the paths that observe them. Saying so is the honest report;
- * writing the vacuous version would not be.
+ * deferred. Saying so is the honest report; writing the vacuous version would not be.
+ *
+ * ⚠ RE-ASSIGNED AT B3. This paragraph originally said the claims were "left to lane B3, which
+ * unblocks the paths that observe them". B3 does NOT unblock them. It landed the whole commit
+ * path — draft, bind, fingerprint, install — but deliberately LEFT the fail-closed arm standing,
+ * because `applyManagement` mutates only `part.type === "tool"` parts and so cannot render a
+ * region revision until lane B5's canonical writer exists. `compileQueue` therefore still returns
+ * `{valid:false}` for a region intent and discards the plan that computed the valuation. The two
+ * claims belong to whichever lane deletes that arm — B5 at the earliest, and only with B4's
+ * durable graph beside it. Corrected here rather than left standing: a docblock naming a lane
+ * that cannot deliver is the same defect class this wave's audit already repaired twice.
  */
 
 /* ------------------------------------------------------------------------------------------ *

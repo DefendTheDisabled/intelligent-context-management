@@ -1258,7 +1258,7 @@ export function bindPreparedQueue(input: {
  * array, and they are never classified async callbacks — `admitStructuralCandidate` requires the
  * host's own envelope. No false admission is reachable.
  */
-function regionEvidenceResolver(
+export function regionEvidenceResolver(
     messages: readonly WithParts[],
     raw: RawMessageIndex,
 ): (target: AsyncRegionTarget) => AsyncRegionTargetEvidence | null {
