@@ -18,6 +18,12 @@ import {
     validateCompressionGraph,
 } from "./compress-journal"
 import { computeRecordIntegrityFingerprint } from "./fingerprints"
+import {
+    asyncRegionKey,
+    asyncRegionTargetFor,
+    evidenceTargetAgrees,
+} from "../messages/async-task-return"
+import type { AsyncRegionTargetEvidence } from "../messages/async-task-return"
 import { isMessageCompacted } from "../shared-utils"
 
 /**
@@ -65,6 +71,25 @@ import { isMessageCompacted } from "../shared-utils"
 export const V4_CONVERSION_VERSION = 4
 
 /**
+ * CP-040 §5.2 (lane B4) — the version at which the sibling async-region stores become durable,
+ * pinned separately from `PERSISTED_VERSION` for the reason the constant above exists.
+ *
+ * "Is this file current?" and "does this file carry region state?" are different questions that
+ * happen to share the answer 6 today. Keyed on `PERSISTED_VERSION` instead, the next bump would
+ * silently re-ask the region question as a currency question: a v6 file under a v7 build would
+ * stop being STRICT about its region graph, so a missing or malformed field would decode as the
+ * empty form rather than aborting (§5.2 row 3) — which is exactly the "load it as empty"
+ * outcome `PersistedStateError` exists to refuse, and here it silently resurrects callback
+ * bodies the agent removed. Minting the constant now costs one line; CP-036 discovered the same
+ * separation at v5 only after the coincidence had already made the defect undetectable.
+ *
+ * Homed HERE for the same cycle reason as `V4_CONVERSION_VERSION`, not because the two answer
+ * the same question — they do not, and both are read by `state.ts`, which already imports from
+ * this module.
+ */
+export const REGION_STATE_VERSION = 6
+
+/**
  * §4.12's fail-closed: a malformed or future v4 sidecar. Raised BEFORE any state is
  * mutated, so the caller can refuse rather than continue from a half-restored session.
  *
@@ -109,6 +134,16 @@ function isStringArray(value: unknown): value is string[] {
 
 function isNonEmptyString(value: unknown): value is string {
     return typeof value === "string" && value.length > 0
+}
+
+/**
+ * Arrays are EXCLUDED deliberately. `typeof [] === "object"` and `[] !== null`, so the obvious
+ * two-clause guard admits an array as a record — and a JSON file can hold one anywhere an
+ * object is expected. An array reaching the region walk below would iterate its indices as
+ * region keys and fail with a misleading message instead of a shape error.
+ */
+function isPlainRecord(value: unknown): value is Record<string, any> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
 /**
@@ -257,6 +292,136 @@ function validateInitControlRecordShape(value: unknown): void {
     }
 }
 
+/**
+ * CP-040 §5.2 — the durable region graph's shape and topology, in one pass.
+ *
+ * THE KEY CHECK IS THE LOAD-BEARING ONE, and it is deliberately not a uniqueness scan. §5.2
+ * asks for "unique `AsyncRegionKey(kind,parentMessageId,partId,region)`" and "no persisted key
+ * or authoritative field contains `msgNNNN`". Both fall out of ONE stronger assertion: every
+ * stored key must equal `asyncRegionKey(record.target)`, recomputed here from the record's own
+ * fields. A canonical key cannot be duplicated (two entries agreeing on the four fields ARE one
+ * entry, and an object cannot hold the same key twice), and it cannot carry a rendered
+ * `msgNNNN` label, because it is derived from the raw identifiers the record actually holds.
+ * Recompute-and-compare rather than "is a key present": a test that a key EXISTS passes on a
+ * forged one.
+ *
+ * REFERENTIAL INTEGRITY IS DIRECTIONAL. Every journal key must resolve to an evidence record
+ * (§5.2: "every region revision … resolves to one target-evidence record or fails the whole
+ * graph") — a revision addressed to an unevidenced target would apply against a target whose
+ * integrity nothing can check. The converse is NOT an error: an evidenced-but-unrevised target
+ * is a legitimate state (§3.5.1 — "a target can be evidenced without yet being revised"), so
+ * requiring the reverse direction would fail valid graphs.
+ */
+function validateRegionGraphShape(rawEvidence: unknown, rawJournal: unknown): void {
+    if (rawEvidence === undefined || rawJournal === undefined) {
+        throw new Error("manage.regionEvidence/regionRevisions are required from v6")
+    }
+    if (!isPlainRecord(rawEvidence)) throw new Error("manage.regionEvidence is not an object")
+    if (!isPlainRecord(rawJournal)) throw new Error("manage.regionRevisions is not an object")
+
+    // §5.2: "unique active `sourceTaskCallId` pairing per episode … no duplicate active source
+    // binding". Two regions claiming one Task episode means the one-to-one pairing the witness
+    // asserts was violated somewhere upstream, and neither binding can be trusted.
+    const boundSourceCallIds = new Set<string>()
+
+    for (const [key, record] of Object.entries(rawEvidence)) {
+        if (!isPlainRecord(record)) throw new Error(`region evidence ${key} is not an object`)
+        const target = record.target
+        if (!isPlainRecord(target)) throw new Error(`region evidence ${key} has no target`)
+        if (target.kind !== "async-task-return-region") {
+            throw new Error(`region evidence ${key} has target kind ${String(target.kind)}`)
+        }
+        if (
+            !isNonEmptyString(target.parentMessageId) ||
+            !isNonEmptyString(target.partId) ||
+            !isNonEmptyString(target.region)
+        ) {
+            throw new Error(`region evidence ${key} has an incomplete target`)
+        }
+        const typedTarget = asyncRegionTargetFor({
+            parentMessageId: target.parentMessageId,
+            partId: target.partId,
+            region: target.region,
+        })
+        // `null` means the tag is outside the exposed set — a region this build would never
+        // address, so a durable revision against it could never be applied or audited.
+        if (!typedTarget) {
+            throw new Error(`region evidence ${key} names unexposed region ${target.region}`)
+        }
+        if (asyncRegionKey(typedTarget) !== key) {
+            throw new Error(`region evidence key ${key} is not its target's canonical key`)
+        }
+
+        const witness = record.witness
+        if (!isPlainRecord(witness)) throw new Error(`region evidence ${key} has no witness`)
+        for (const field of [
+            "parentSessionId",
+            "parentMessageId",
+            "partId",
+            "childSessionId",
+            "sourceTaskCallId",
+            "canonicalTextSha256",
+        ]) {
+            if (!isNonEmptyString(witness[field])) {
+                throw new Error(`region evidence ${key} witness lacks ${field}`)
+            }
+        }
+        // Literals, not free strings: a witness claiming a different pairing or trust boundary
+        // is asserting a correlation this build's classifier never makes.
+        if (witness.pairing !== "one-to-one" || witness.trustBoundary !== "cooperative-plugin") {
+            throw new Error(`region evidence ${key} witness has a foreign trust boundary`)
+        }
+        if (!isNonEmptyString(record.sourceDescription)) {
+            throw new Error(`region evidence ${key} lacks sourceDescription`)
+        }
+        // The decoder's cross-check, stated as code in the class module so the two field sets —
+        // target IDENTITY versus correlation PROOF — can never silently diverge (§3.5.1).
+        if (!evidenceTargetAgrees(record as unknown as AsyncRegionTargetEvidence)) {
+            throw new Error(`region evidence ${key} disagrees with its own witness`)
+        }
+        if (boundSourceCallIds.has(witness.sourceTaskCallId)) {
+            throw new Error(`region evidence ${key} rebinds source call ${witness.sourceTaskCallId}`)
+        }
+        boundSourceCallIds.add(witness.sourceTaskCallId)
+    }
+
+    for (const [key, revisions] of Object.entries(rawJournal)) {
+        if (!Object.prototype.hasOwnProperty.call(rawEvidence, key)) {
+            throw new Error(`region revisions ${key} resolve to no evidence record`)
+        }
+        if (!Array.isArray(revisions) || revisions.length === 0) {
+            throw new Error(`region revisions ${key} is not a non-empty array`)
+        }
+        for (const revision of revisions) {
+            if (!isPlainRecord(revision)) throw new Error(`region revision in ${key} is not an object`)
+            const representation = revision.representation
+            if (!isPlainRecord(representation)) {
+                throw new Error(`region revision in ${key} has no representation`)
+            }
+            if (representation.kind === "extract-distill") {
+                if (typeof representation.text !== "string") {
+                    throw new Error(`region revision in ${key} has no replacement text`)
+                }
+            } else if (representation.kind !== "prune") {
+                throw new Error(
+                    `region revision in ${key} has representation kind ${String(representation.kind)}`,
+                )
+            }
+            const commit = revision.commit
+            if (!isPlainRecord(commit) || !KNOWN_COMMIT_KINDS.has(commit.kind as string)) {
+                throw new Error(`region revision in ${key} has an unknown commit boundary`)
+            }
+            // REQUIRED here where `ToolRevision`'s is optional, and the asymmetry is the point:
+            // that field is optional only to admit a MIGRATED LEGACY baseline, and this class
+            // has none — every region revision that can exist is authored post-v6
+            // (`AsyncRegionRevision`'s own note). An absent key would read as migrated.
+            if (!isPlainRecord(revision.authoredKey)) {
+                throw new Error(`region revision in ${key} lacks an authored key`)
+            }
+        }
+    }
+}
+
 export function validatePersistedV4(
     parsed: unknown,
     currentVersion: number,
@@ -309,6 +474,19 @@ export function validatePersistedV4(
         }
 
         if (state.manage?.revisions !== undefined) validateRevisionJournalShape(state.manage.revisions)
+
+        // CP-040 §5.2 (lane B4) — the sibling region graph, STRICT from v6.
+        //
+        // Gated on `REGION_STATE_VERSION` rather than on presence, because presence and
+        // absence mean different things on either side of the boundary. Below v6 a file has
+        // neither key and that is correct (§5.2 row 1: decode to the exact empty form). At v6
+        // and above the keys are REQUIRED, and a missing or malformed one aborts installation
+        // (§5.2 row 3) instead of degrading to empty — degrading is precisely the "load it as
+        // empty" outcome `PersistedStateError` exists to refuse, and here it would resurrect
+        // callback bodies the agent had removed.
+        if (typeof version === "number" && version >= REGION_STATE_VERSION) {
+            validateRegionGraphShape(state.manage?.regionEvidence, state.manage?.regionRevisions)
+        }
 
         // §4.12 QF-3 — the one persisted branch control. Validated for the same reason the
         // journal is: QF-4 RESTORES a latch from it, so a malformed record would write a

@@ -296,7 +296,17 @@ describe("CP-038 QF-3 — the one persisted branch control", () => {
     })
 
     it("validation accepts absent and null, and REFUSES a malformed record", () => {
-        const base: any = { persistedVersion: PERSISTED_VERSION, manage: {} }
+        // CP-040 B4 — the region keys are not incidental padding. This fixture's job is to be
+        // a WELL-FORMED CURRENT-VERSION file, so that the only thing under test is the
+        // `initControlRecord` branch; `manage: {}` expressed that while the current version
+        // required nothing of `manage`. At v6 it stopped: the region stores are required, so
+        // the bare fixture became an invalid current file and every `check({})` here threw for
+        // a reason this test is not about. Supplying them restores the fixture's actual
+        // meaning rather than relaxing the validator to match a stale fixture.
+        const base: any = {
+            persistedVersion: PERSISTED_VERSION,
+            manage: { regionRevisions: {}, regionEvidence: {} },
+        }
         const check = (over: any) =>
             validatePersistedV4({ ...base, ...over }, PERSISTED_VERSION, "ses", "/tmp/f.json")
 

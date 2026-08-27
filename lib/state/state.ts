@@ -8,7 +8,7 @@ import {
     saveSessionState,
 } from "./persistence"
 import type { PersistedSessionState } from "./persistence"
-import { PersistedStateError, V4_CONVERSION_VERSION } from "./migration"
+import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from "./migration"
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
@@ -403,16 +403,26 @@ export async function restoreFromPersistence(
         // reconciliation. A valid v4 file's store is restored as it stands — including an
         // empty one, which §4.12 makes authoritative rather than a prompt to remigrate.
         revisions: { ...(persisted.manage?.revisions ?? {}) },
-        // CP-040 §3.5.2 — INITIALIZED EMPTY, NOT RESTORED, because a v5 file carries neither.
-        // Lane B4 owns the v6 graph that persists them and the resume reconciliation that
-        // re-derives each witness before replay. Until then this is a process-local store, and
-        // that is safe ONLY because `compileQueue` still refuses to draft a region revision:
-        // nothing can have been written, so nothing can be lost. Whoever opens that gate must
-        // land B4 in the same wave, or a restart silently resurrects a body the agent removed —
-        // and unlike the tool-output journal above, there is no migration seed to recover it
-        // from, because a region revision leaves no flat-state footprint.
-        regionRevisions: {},
-        regionEvidence: {},
+        // CP-040 §5.2 (lane B4) — RESTORED FROM v6, empty below it.
+        //
+        // Keyed on `REGION_STATE_VERSION`, never on `PERSISTED_VERSION`, for CP-036 §8.1's
+        // reason: "does this file carry region state?" is not "is this file current?", and the
+        // two stop coinciding at the next bump. A v5 file has neither key, and `{}` is the
+        // TRUTH about it rather than a fallback — nothing converts into this store, because
+        // every region revision that can exist is authored post-v6.
+        //
+        // The stored witness is NOT trusted by being restored here (§5.4: "a persisted witness
+        // is never trusted as a claim"). This loader has no raw messages — the same reason the
+        // §16 conversion cannot run in it — so re-derivation and quarantine belong to the first
+        // reconciliation against fresh raw, and `regionEvidenceMatches` is the comparison. What
+        // this line restores is a graph already proven WELL-FORMED by `validatePersistedV4`,
+        // which is a different question from proven CURRENT.
+        ...(persistedVersion >= REGION_STATE_VERSION
+            ? {
+                  regionRevisions: { ...(persisted.manage?.regionRevisions ?? {}) },
+                  regionEvidence: { ...(persisted.manage?.regionEvidence ?? {}) },
+              }
+            : { regionRevisions: {}, regionEvidence: {} }),
     }
     state.compressSummaries = persisted.compressSummaries || []
     state.compressJournal = [...(persisted.compressJournal ?? [])]

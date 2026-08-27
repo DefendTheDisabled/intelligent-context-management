@@ -19,6 +19,10 @@ import type {
     OverflowWithheldEntry,
     ToolRevisionJournal,
 } from "./types"
+import type {
+    AsyncRegionJournal,
+    AsyncRegionTargetEvidenceStore,
+} from "../messages/async-task-return"
 import type { Logger } from "../logger"
 import { assignLegacyBlockIds } from "./compress-journal"
 import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
@@ -45,6 +49,26 @@ export interface PersistedManage {
      *  seeded form-aware by the §16 migration. A valid v4 file's store is authority even
      *  when empty — it is never re-derived from `toolIds`/`extractDistillReplacements`. */
     revisions?: ToolRevisionJournal
+    /**
+     * v6 (CP-040 §5.1/§5.2, lane B4): the sibling async-region stores, durable from this
+     * version forward. Absent in v0–v5 and decoded there as the exact empty form.
+     *
+     * REQUIRED, NOT OPTIONAL, AND THE REQUIREDNESS IS THE POINT. `PersistedSessionState` has
+     * exactly two closed-literal constructors — `snapshotPersistedSessionState` here and
+     * `remapForkedState` in `fork.ts` — and §5.5 states the hazard directly: "an omitted
+     * optional field is a migration defect". Optional, a fork that forgets to carry the
+     * journal compiles, ships, and silently resurrects a body the agent removed in the
+     * parent. Required, that omission is a type error at both sites and cannot be written.
+     * This is the same instrument lane B1 used on `materializeActiveAsyncRegion`: when a
+     * comment would be the only guard, narrow the type instead.
+     *
+     * The DECODE side is deliberately tolerant of absence (a v5 file has neither key) and
+     * strict at v6 and above; that asymmetry is `REGION_STATE_VERSION`'s job, not this
+     * type's. Absence and emptiness are the same fact for a v5 file, and different facts
+     * for a v6 one.
+     */
+    regionRevisions: AsyncRegionJournal
+    regionEvidence: AsyncRegionTargetEvidenceStore
 }
 
 /**
@@ -180,8 +204,15 @@ export interface PersistedSessionState {
  *  earlier bump this one is NOT presence-guard-only: §4.12 makes a valid v4 field
  *  authoritative even when empty, so a v0–v3 file must be CONVERTED (§16) — never merely
  *  stamped. `snapshotPersistedSessionState` refuses to write this number while a
- *  conversion is still pending. */
-export const PERSISTED_VERSION = 5
+ *  conversion is still pending.
+ *  v5 (CP-036 §8.1): reset's repaired field semantics — see `RESET_SEMANTICS_VERSION`.
+ *  v6 (CP-040 §5.2, lane B4): adds the sibling async-region stores `manage.regionRevisions`
+ *  and `manage.regionEvidence`. Like v4 and unlike v3, a valid v6 field is AUTHORITATIVE
+ *  even when empty; unlike v4 it needs no conversion, because the class has no legacy
+ *  baseline to convert FROM — every region revision that can exist is authored post-v6
+ *  (`AsyncRegionRevision`'s own note). A v5 file therefore decodes to the exact empty form,
+ *  which is the truth about it, rather than being converted. */
+export const PERSISTED_VERSION = 6
 
 /**
  * CP-036 §8.1 — the version at which reset's REPAIRED field semantics begin.
@@ -190,8 +221,25 @@ export const PERSISTED_VERSION = 5
  * exit-time meaning (R-3/R-15) and must never become repaired authority: they initialize
  * false rather than restoring. `V4_CONVERSION_VERSION` (in `migration.ts`) is the separate,
  * independent question of which structural conversion a file still needs.
+ *
+ * CP-040 lane B4 — **THE CONSTANTS HAVE NOW SEPARATED.** This value stayed at 5 while
+ * `PERSISTED_VERSION` went to 6, which is the whole reason CP-036 minted it. Two facts
+ * follow, and both are load-bearing:
+ *
+ *   - `state.ts`'s `persistedVersion >= RESET_SEMANTICS_VERSION` finally MEANS something
+ *     different from `>= PERSISTED_VERSION`. Substituting the latter — the exact defect
+ *     CP-036 §8.1 named — would refuse reset fields to every v5 sidecar already on disk,
+ *     which is every session written before this bump. While both were 5 that substitution
+ *     failed NOTHING (measured at CP-040 4e: 1917 pass, 0 fail); it is now pinned
+ *     two-sided by `v4-migration.test.ts`'s SEAM 3.
+ *   - Raising this constant to 6 would be the same loss by the other route. It must move
+ *     only when reset's field SEMANTICS are repaired again — never to track currency.
  */
 export const RESET_SEMANTICS_VERSION = 5
+
+// `REGION_STATE_VERSION` is homed in `migration.ts` beside `V4_CONVERSION_VERSION`, for the
+// reason that constant's own docblock records: this module imports that one for the loader's
+// fail-closed, so the reverse import would close a cycle.
 
 const STORAGE_BASE = join(
     process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
@@ -290,6 +338,23 @@ export function snapshotPersistedSessionState(
             messageIds: [...sessionState.manage.messageIds],
             origins: Object.fromEntries(sessionState.manage.origins),
             ...(migrationPending ? {} : { revisions: sessionState.manage.revisions }),
+            // CP-040 §5.2 — written UNCONDITIONALLY, unlike `revisions` above, and the
+            // difference is not an oversight of the §16 one-unit gate.
+            //
+            // That gate exists because §4.12 makes a valid v4 field AUTHORITATIVE even when
+            // empty, so stamping v4 over an unconverted v3 file would make its empty journal
+            // and empty floor authority and discard the legacy baseline. The region stores
+            // have no such baseline to discard: nothing converts INTO them, so an empty
+            // region graph on a conversion-pending file is not a lossy claim — it is the
+            // truth about a session that cannot yet have authored a region revision.
+            //
+            // The keys do ride a file still stamped v3, and that is inert by the decode
+            // gate: `REGION_STATE_VERSION` restores them only at 6 and above, and
+            // `validatePersistedV4` returns before the region checks below the conversion
+            // version. Writing them unconditionally is what keeps this literal's omission a
+            // COMPILE error rather than a conditional a future edit can silently unbalance.
+            regionRevisions: sessionState.manage.regionRevisions,
+            regionEvidence: sessionState.manage.regionEvidence,
         },
         compressSummaries: sessionState.compressSummaries,
         ...(migrationPending

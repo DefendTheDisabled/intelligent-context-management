@@ -7,6 +7,17 @@ import {
     snapshotPersistedSessionState,
 } from "./state/persistence"
 import { sealLegacyRecord } from "./state/compress-journal"
+import {
+    asyncRegionKey,
+    asyncRegionTargetFor,
+    classifyAsyncCallbacks,
+    isClassifiedAsyncCallback,
+} from "./messages/async-task-return"
+import type {
+    AsyncRegionJournal,
+    AsyncRegionRevision,
+    AsyncRegionTargetEvidenceStore,
+} from "./messages/async-task-return"
 import { inheritedReadingCutoffFor } from "./token-utils"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./state/fingerprints"
 import type {
@@ -214,6 +225,17 @@ export function remapForkedState(
     const legacyCompressedMessageIds = uniqueMap(source.legacyCompressedMessageIds ?? [], input.messageIDMap)
     const compressJournal = forkedCompressJournal(source.compressJournal ?? [], input, legacyCompressedMessageIds)
     const initControlRecord = forkedInitControlRecord(source.initControlRecord, input, target)
+    // CP-040 §5.5 (v6). Computed as a PAIR because the journal is keyed by the evidence's key:
+    // carrying one without the other would leave a revision history addressed to a target the
+    // child never evidenced.
+    const { regionEvidence, regionRevisions } = forkedRegionState(
+        source.manage.regionEvidence ?? {},
+        source.manage.regionRevisions ?? {},
+        input,
+        target,
+        targetMessages,
+        copiedCallIDs,
+    )
 
     return {
         manage: {
@@ -223,6 +245,8 @@ export function remapForkedState(
             ...(source.manage.revisions
                 ? { revisions: remapForkedRevisions(source.manage.revisions, input, target, copiedCallIDs) }
                 : {}),
+            regionRevisions,
+            regionEvidence,
         },
         compressSummaries,
         compressJournal,
@@ -752,6 +776,131 @@ function remapForkedRevisions(
         if (carried.length > 0) result[callID] = carried
     }
     return result
+}
+
+/**
+ * CP-040 §5.5 — carry the sibling region graph across a fork.
+ *
+ * THE WITNESS IS RE-DERIVED IN THE CHILD, NEVER REMAPPED, and that is the whole design. A
+ * `CooperativePluginWitness` binds a specific parent session, MessageID, PartID and canonical
+ * text; every one of those changes across a fork, so a remapped witness would assert a
+ * correlation nobody checked. Re-derivation here is literal rather than reimplemented: the
+ * child's own `classifyAsyncCallbacks` runs over the child's own messages, and its verdict is
+ * the only thing consulted. That single call discharges four of §5.5's checks at once — the
+ * mapped part belongs to the mapped parent and session, it is still the FIRST callback part,
+ * the envelope still parses, and the episode still correlates — because those are exactly the
+ * conditions `admitStructuralCandidate` plus `deriveAsyncTaskEpisodePairings` impose to emit a
+ * `classified` outcome at all. Re-checking them here by hand would be a second, divergent copy
+ * of the classifier, which is how the two answers eventually disagree.
+ *
+ * A DROP IS A CORRECT OUTCOME, NOT MIGRATION LOSS. §5.5: "a fork can legitimately drop a target
+ * the source still holds, if the copied message set no longer contains the correlating Task
+ * start." A dropped target becomes inactive in the child and its revisions do not travel; the
+ * raw callback body is whatever the host copied, which is the pre-management text. That is the
+ * conservative direction — the child shows MORE than the parent, never a body the parent
+ * removed presented as though management never happened.
+ *
+ * `sourceTaskCallId` membership in `copiedCallIDs` is required ON TOP of classification, per
+ * §5.5's "callID membership alone is insufficient" — here inverted: classification alone is
+ * insufficient too. The child could re-derive a witness naming a Task start that the fork did
+ * not copy as a tool call, in which case the recovery provenance the evidence carries would
+ * point outside the child's own transcript.
+ *
+ * WHY `regionEvidenceMatches` IS NOT CALLED HERE, though its docblock names fork among B4's
+ * three call sites. That comparison asserts stored-equals-fresh on five fields, two of which —
+ * `parentMessageId` and `partId` — are REMAPPED across a fork and so must differ. It is the
+ * right instrument on apply and resume, where the target is expected to be byte-identical, and
+ * the wrong one here, where it would fail every fork by construction. The child's freshly
+ * derived witness is not compared to the parent's; it REPLACES it, which is stronger than a
+ * hash equality check would be: it is correct for the child's own bytes by derivation rather
+ * than by an assumption about what the host copied verbatim.
+ */
+function forkedRegionState(
+    evidenceStore: AsyncRegionTargetEvidenceStore,
+    journal: AsyncRegionJournal,
+    input: SessionForkInfo,
+    target: ForkTargetIndex,
+    targetMessages: WithParts[],
+    copiedCallIDs: Set<string>,
+): { regionEvidence: AsyncRegionTargetEvidenceStore; regionRevisions: AsyncRegionJournal } {
+    const regionEvidence: AsyncRegionTargetEvidenceStore = {}
+    const regionRevisions: AsyncRegionJournal = {}
+    const sourceKeys = Object.keys(evidenceStore ?? {})
+    // No region state: return the empty pair WITHOUT classifying. The classifier walks every
+    // message and derives every episode pairing, so paying it on the ordinary fork — which is
+    // every fork until a region revision can be authored at all — would be pure cost.
+    if (sourceKeys.length === 0) return { regionEvidence, regionRevisions }
+
+    const outcomes = classifyAsyncCallbacks(targetMessages)
+
+    for (const sourceKey of sourceKeys) {
+        const evidence = evidenceStore[sourceKey as keyof typeof evidenceStore]
+        if (!evidence?.target) continue
+
+        // Expected prefix absence: the callback message or its part was not copied. Filtered
+        // BEFORE verification (§5.5), because "not carried" is not a mismatch.
+        const parentMessageId = input.messageIDMap[evidence.target.parentMessageId]
+        const partId = input.partIDMap[evidence.target.partId]
+        if (!parentMessageId || !partId) continue
+
+        const outcome = outcomes.get(parentMessageId)
+        if (!isClassifiedAsyncCallback(outcome)) continue
+        // The child's own admission decides which part is the callback; requiring it to equal
+        // the remapped PartID is what ties the re-derived witness back to the target we are
+        // carrying rather than to whatever part now sits at index 0.
+        if (outcome.witness.partId !== partId) continue
+        if (outcome.value.regionTag !== evidence.target.region) continue
+        if (!copiedCallIDs.has(outcome.witness.sourceTaskCallId)) continue
+
+        const carriedTarget = asyncRegionTargetFor({
+            parentMessageId,
+            partId,
+            region: outcome.value.regionTag,
+        })
+        if (!carriedTarget) continue
+
+        // Recomputed from the remapped structural target — never copied from the source, whose
+        // key encodes the parent's raw IDs (§5.5: "recomputes them from remapped structural
+        // targets").
+        const childKey = asyncRegionKey(carriedTarget)
+        regionEvidence[childKey] = {
+            target: carriedTarget,
+            witness: outcome.witness,
+            sourceDescription: evidence.sourceDescription,
+        }
+
+        const carried: AsyncRegionRevision[] = []
+        for (const revision of Array.isArray(journal?.[sourceKey as keyof typeof journal])
+            ? (journal[sourceKey as keyof typeof journal] as AsyncRegionRevision[])
+            : []) {
+            const remapped = remapRegionRevision(revision, input, target)
+            if (remapped) carried.push(remapped)
+        }
+        // Same rule as `remapForkedRevisions`: append-only order preserved, an empty result
+        // omitted rather than stored as `[]`. An evidenced-but-unrevised target is a legitimate
+        // state (§3.5.1), so the evidence above stands on its own.
+        if (carried.length > 0) regionRevisions[childKey] = carried
+    }
+
+    return { regionEvidence, regionRevisions }
+}
+
+/**
+ * `AsyncRegionRevision`'s `authoredKey` is REQUIRED where `ToolRevision`'s is optional, so this
+ * is `remapRevision` minus the migrated-legacy branch — there is no legacy region baseline, and
+ * a region revision without an authored key cannot be constructed. An unmappable key therefore
+ * drops the revision outright rather than choosing between forging and stripping.
+ */
+function remapRegionRevision(
+    revision: AsyncRegionRevision,
+    input: SessionForkInfo,
+    target: ForkTargetIndex,
+): AsyncRegionRevision | null {
+    const commit = remapCommitBoundary(revision.commit, input, target)
+    if (!commit) return null
+    const authoredKey = remapAuthoredKey(revision.authoredKey, input, target)
+    if (!authoredKey) return null
+    return { ...revision, commit, authoredKey }
 }
 
 function remapRevision(
