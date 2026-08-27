@@ -1,0 +1,490 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { dirname, join } from "node:path"
+
+import { createSessionState } from "../lib/state/state.js"
+import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { createDistillTool } from "../lib/tools/distill.js"
+import { regionGrantKey } from "../lib/messages/utils.js"
+import { isRegionPrune, isRegionExtractDistill, regionTargetsOf } from "../lib/state/staged-queue.js"
+import { countTokens } from "../lib/token-utils.js"
+
+/**
+ * CP-040 lane B2b — region refs routed through the body tools, end to end.
+ *
+ * WHY THESE ARE INTEGRATION TESTS AND NOT UNIT TESTS. `async-region-domain.test.ts` already
+ * proves the resolver, materializer and matrix in isolation against real captured envelopes.
+ * What was unproven after B2b is the WIRING: that a region ref reaches that domain at all
+ * rather than dying against `manageableIdMap`, that the grant is consulted, that a staged record
+ * comes out with the right shape, and that extract-distill's boundary matching is scoped to the
+ * region's interior. None of those are observable from a unit test of the class home.
+ *
+ * The fixture is the SAME real capture the domain tests use, driven through the real tools.
+ */
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const FIXTURE = JSON.parse(
+    readFileSync(join(HERE, "fixtures", "opencode-task-return-envelopes.json"), "utf8"),
+)
+const CHILD: string = FIXTURE.childSessionId
+const PARENT = "ses_parent00000000000000000000000000"
+
+const bytes = (name: string): string => {
+    const found = FIXTURE.cases.find((c: any) => c.name === name)
+    assert.ok(found, `fixture case "${name}" is missing — regenerate the capture`)
+    return found.text
+}
+
+let seq = 0
+const nextPartId = () => `prt_bodytool${String(++seq).padStart(18, "0")}`
+
+const noopLogger: any = {
+    info() {},
+    debug() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return noopLogger
+    },
+}
+
+function makeConfig(overrides: any = {}): any {
+    const { tools: toolOverrides, contextAwareness: ctxOverrides, ...rest } = overrides
+    return {
+        manageNotification: "none",
+        manageNotificationType: "chat",
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        compactionAuto: false,
+        stepProtection: { enabled: false, steps: 4 },
+        commands: { enabled: true, protectedTools: [] },
+        ...rest,
+        contextAwareness: {
+            enabled: true,
+            hardFloor: { enabled: false, retentionPct: 0.5 },
+            stepProtection: 0,
+            promotion: { enabled: true },
+            ...ctxOverrides,
+        },
+        tools: {
+            settings: { protectedTools: [] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: [] },
+            prune: { permission: "allow" },
+            ...toolOverrides,
+        },
+    }
+}
+
+const humanMessage = (): any => ({
+    info: {
+        id: `msg_human${String(++seq).padStart(21, "0")}`,
+        role: "user",
+        sessionID: PARENT,
+        time: { created: 1 },
+    },
+    parts: [{ id: nextPartId(), type: "text", text: "THE ACTUAL INSTRUCTION" }],
+})
+
+const taskStartMessage = (): any => ({
+    info: {
+        id: `msg_assistant${String(++seq).padStart(17, "0")}`,
+        role: "assistant",
+        sessionID: PARENT,
+        time: { created: 1_756_000_050_000 },
+    },
+    parts: [
+        { id: nextPartId(), type: "step-start" },
+        {
+            id: nextPartId(),
+            type: "tool",
+            tool: "task",
+            callID: `toolu_start${++seq}`,
+            state: {
+                status: "completed",
+                input: { description: "run the analysis" },
+                metadata: {
+                    background: true,
+                    sessionId: CHILD,
+                    jobId: CHILD,
+                    parentSessionId: PARENT,
+                },
+                output: bytes("running.started"),
+            },
+        },
+    ],
+})
+
+const callbackMessage = (text: string): any => ({
+    info: {
+        id: `msg_callback${String(++seq).padStart(18, "0")}`,
+        role: "user",
+        sessionID: PARENT,
+        time: { created: 1_756_000_100_000 },
+    },
+    parts: [{ id: nextPartId(), type: "text", synthetic: true, text }],
+})
+
+/** An ordinary tool output, so a mixed call has something in the other domain. */
+const readToolMessage = (callID: string): any => ({
+    info: {
+        id: `msg_read${String(++seq).padStart(22, "0")}`,
+        role: "assistant",
+        sessionID: PARENT,
+        time: { created: 1_756_000_120_000 },
+    },
+    parts: [
+        {
+            id: nextPartId(),
+            type: "tool",
+            callID,
+            tool: "read",
+            state: {
+                status: "completed",
+                input: { filePath: "target.txt" },
+                output: "RAW OUTPUT ".repeat(60),
+            },
+        },
+    ],
+})
+
+const REGION_REF = "msg0002-task_result"
+const TOOL_REF = "msg0003-aaaaaa"
+const TOOL_CALL = "call-ordinary"
+
+/**
+ * instruction → task start → callback, optionally plus an ordinary tool output. Message refs are
+ * seeded directly: `msg0002` is the callback, `msg0003` the read. Region resolution reads
+ * `messageRefs.byRef`, which is exactly the session-local label→raw-id direction §3.3 permits.
+ */
+function scenario(opts: { callbackText?: string; promote?: boolean; withToolOutput?: boolean } = {}) {
+    const human = humanMessage()
+    const start = taskStartMessage()
+    // `completed.evidence_line` rather than `completed.plain`, and the choice is load-bearing
+    // rather than arbitrary: `completed.plain` is 121 bytes TOTAL, so its region interior is
+    // shorter than the 48-character removal stub. Boundary strings do not fit inside it, and
+    // pruning it GROWS the part. Both are real properties — the second gets its own test below
+    // — but neither is the ordinary case, and a fixture that made them the default would hide
+    // the ordinary one. This case carries a `task_evidence=` line too, which §3.2 puts INSIDE
+    // the region, so the realistic interior is exercised rather than a minimal one.
+    const callback = callbackMessage(opts.callbackText ?? bytes("completed.evidence_line"))
+    const messages: any[] = [human, start, callback]
+    if (opts.withToolOutput) messages.push(readToolMessage(TOOL_CALL))
+
+    const state: any = createSessionState()
+    state.contextAwareness.managementPhaseActive = true
+    state.contextAwareness.lastTokenCount = 800
+    state.contextAwareness.usableCapacity = 1_000
+    state.modelContextLimit = 1_000
+    state.modelInputLimit = 1_000
+    state.managementEntryTokenCount = 800
+    state.messageRefs.byRef.set("msg0002", callback.info.id)
+    state.messageRefs.byRef.set("msg0003", messages[3]?.info.id ?? "absent")
+    if (opts.withToolOutput) state.manageableIdMap.set(TOOL_REF, TOOL_CALL)
+    state.manageableIdMapFrozen = true
+
+    const grantKey = regionGrantKey(callback.info.id, callback.parts[0].id, "task_result")
+    if (opts.promote !== false) state.promotedCallIds.add(grantKey)
+
+    return {
+        messages,
+        state,
+        grantKey,
+        callbackId: callback.info.id,
+        callbackPartId: callback.parts[0].id,
+        callbackText: callback.parts[0].text as string,
+    }
+}
+
+function toolCtx(state: any, messages: any[], config = makeConfig()): any {
+    const client: any = {
+        session: { messages: async () => ({ data: messages }), prompt: async () => {} },
+        tui: { showToast: async () => {} },
+    }
+    return { client, config, workingDirectory: "", logger: noopLogger, getState: () => state }
+}
+
+async function prune(state: any, messages: any[], refs: string[], config = makeConfig()) {
+    try {
+        return await executePruneOperation(
+            toolCtx(state, messages, config),
+            { sessionID: null as any, messageID: "" },
+            refs,
+            "noise",
+            "Prune",
+        )
+    } catch (e) {
+        return (e as Error).message
+    }
+}
+
+async function distill(state: any, messages: any[], targets: any[], config = makeConfig()) {
+    const tool = createDistillTool(toolCtx(state, messages, config)) as any
+    try {
+        return (await tool.execute({ targets }, { sessionID: null as any, messageID: "" })) as string
+    } catch (e) {
+        return (e as Error).message
+    }
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * 1. Prune reaches the sibling domain
+ * ------------------------------------------------------------------------------------------ */
+
+describe("CP-040 B2b — prune routes a region ref to the sibling domain", () => {
+    it("a promoted region stages a region prune record", async () => {
+        const s = scenario()
+        const message = await prune(s.state, s.messages, [REGION_REF])
+
+        assert.match(message, /Queued prune for 1 target/, message)
+        assert.match(message, /msg0002-task_result/, message)
+
+        const staged = s.state.stagedOps.filter((op: any) => isRegionPrune(op))
+        assert.equal(staged.length, 1, "exactly one region record")
+        const targets = regionTargetsOf(staged[0])
+        assert.equal(targets.length, 1)
+        assert.equal(targets[0].parentMessageId, s.callbackId)
+        assert.equal(targets[0].partId, s.callbackPartId)
+        assert.equal(targets[0].region, "task_result")
+        assert.equal(targets[0].ref, REGION_REF)
+
+        // NO callID was invented anywhere on the path — the constraint the whole sibling domain
+        // exists to hold (§11 B2: "`manageableIdMap` remains callID-valued").
+        assert.equal(s.state.manageableIdMap.has(REGION_REF), false)
+    })
+
+    it("DISCRIMINATING CONTROL: the same call without the grant is refused on authority", async () => {
+        // Same fixture, same ref, one bit different. Without this the test above would pass
+        // equally if the grant were never consulted.
+        const s = scenario({ promote: false })
+        const message = await prune(s.state, s.messages, [REGION_REF])
+
+        assert.match(message, /protected/, message)
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 0)
+    })
+
+    it("the authority refusal names the MESSAGE ref, because that is what promote takes", async () => {
+        // §6.1 S40-2's scale asymmetry. Telling the agent to `promote msg0002-task_result`
+        // would be a command that fails at the moment it is trying to recover: `promote` has
+        // exactly two branches, `isMessageRef` and `isCompoundRef`, and grants a region only
+        // through the former.
+        const s = scenario({ promote: false })
+        const message = await prune(s.state, s.messages, [REGION_REF])
+
+        assert.match(message, /icm-cmd promote msg0002\b/, message)
+        assert.doesNotMatch(
+            message,
+            /promote msg0002-task_result/,
+            "must not tell the agent to promote an address promote does not accept",
+        )
+    })
+
+    it("allPromoted covers a region with no region-specific carve-out", async () => {
+        // SR-3's property, inherited rather than implemented: `allPromoted` means every
+        // promotable occurrence is promoted, so a class enters its reach by becoming promotable.
+        const s = scenario({ promote: false })
+        s.state.allPromoted = true
+        const message = await prune(s.state, s.messages, [REGION_REF])
+
+        assert.match(message, /Queued prune for 1 target/, message)
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 1)
+    })
+})
+
+/* ------------------------------------------------------------------------------------------ *
+ * 2. Complete-part valuation — the claim B2a could not reach
+ * ------------------------------------------------------------------------------------------ */
+
+describe("CP-040 B2b — a region prune is valued on the COMPLETE part, not the interior", () => {
+    it("afterTokens is non-zero, because the envelope survives", async () => {
+        // THE CLAIM THIS FILE EXISTS TO PROVE. A tool-output prune removes the body and
+        // `afterTokensOf` returns 0; a region prune is envelope-preserving (DR-5), so the
+        // `<task …>` line, both body tags, `</task>` and the stub all remain and still cost
+        // tokens. Valuing a region with the tool-output rule would over-report its saving.
+        const s = scenario()
+        await prune(s.state, s.messages, [REGION_REF])
+
+        const target = regionTargetsOf(s.state.stagedOps.find((op: any) => isRegionPrune(op)))[0]
+        assert.ok(target.afterTokens > 0, `envelope must survive: after=${target.afterTokens}`)
+        assert.ok(
+            target.beforeTokens > target.afterTokens,
+            `an ordinary return must reduce: ${target.beforeTokens} → ${target.afterTokens}`,
+        )
+    })
+
+    it("a return SMALLER than the stub prunes to a negative delta, and that is representable", async () => {
+        // FOUND BY THIS SUITE, KEPT BECAUSE IT IS REAL. `completed.plain` is 121 bytes and its
+        // interior is shorter than the 48-character removal stub, so replacing the interior
+        // makes the part BIGGER. That cannot happen to a tool output — its body goes to zero —
+        // and it falls directly out of envelope preservation (DR-5).
+        //
+        // The design already accommodates it: `plannedDelta` is a SIGNED delta the queue
+        // compiler carries as such, so a negative value is representable rather than clamped.
+        // Pinned here so that a later lane adding a token-sign guard has to confront this case
+        // deliberately — CP-033 reached the same conclusion for blocks and required a semantic
+        // effect guard rather than a token-sign one.
+        const s = scenario({ callbackText: bytes("completed.plain") })
+        await prune(s.state, s.messages, [REGION_REF])
+
+        const op = s.state.stagedOps.find((x: any) => isRegionPrune(x))
+        const target = regionTargetsOf(op)[0]
+        assert.ok(
+            target.afterTokens > target.beforeTokens,
+            `this fixture is the growth case: ${target.beforeTokens} → ${target.afterTokens}`,
+        )
+        assert.ok(op.plannedDelta < 0, `signed and negative, not clamped: ${op.plannedDelta}`)
+        assert.equal(op.plannedDelta, target.beforeTokens - target.afterTokens)
+    })
+
+    it("beforeTokens counts the whole canonical part, not just the region body", async () => {
+        // Measured against the real bytes rather than against the implementation: the complete
+        // part IS the callback's text, so its count is the honest `before`. A body-only
+        // valuation would come in strictly lower.
+        const s = scenario()
+        await prune(s.state, s.messages, [REGION_REF])
+
+        const target = regionTargetsOf(s.state.stagedOps.find((op: any) => isRegionPrune(op)))[0]
+        assert.equal(target.beforeTokens, countTokens(s.callbackText))
+
+        const interiorOnly = countTokens(
+            s.callbackText.slice(
+                s.callbackText.indexOf("<task_result>") + "<task_result>".length,
+                s.callbackText.lastIndexOf("</task_result>"),
+            ),
+        )
+        assert.ok(
+            target.beforeTokens > interiorOnly,
+            `complete part (${target.beforeTokens}) must exceed interior (${interiorOnly})`,
+        )
+    })
+
+    it("plannedDelta equals the summed per-target pair", async () => {
+        const s = scenario()
+        await prune(s.state, s.messages, [REGION_REF])
+
+        const op = s.state.stagedOps.find((x: any) => isRegionPrune(x))
+        const target = regionTargetsOf(op)[0]
+        assert.equal(op.plannedDelta, target.beforeTokens - target.afterTokens)
+    })
+})
+
+/* ------------------------------------------------------------------------------------------ *
+ * 3. Mixed calls
+ * ------------------------------------------------------------------------------------------ */
+
+describe("CP-040 B2b — one call may carry both domains", () => {
+    it("a mixed prune stages one record per domain", async () => {
+        // Unlike blocks, which stay domain-homogeneous, a region ref and a tool-output ref may
+        // arrive together (§3.5.2). They cannot share a record: the payloads are
+        // presence-discriminated so neither is assignable to the other.
+        const s = scenario({ withToolOutput: true })
+        const message = await prune(s.state, s.messages, [TOOL_REF, REGION_REF])
+
+        assert.match(message, /Queued prune for 2 target/, message)
+
+        const regionOps = s.state.stagedOps.filter((op: any) => isRegionPrune(op))
+        const toolOps = s.state.stagedOps.filter(
+            (op: any) => op.tool === "prune" && !isRegionPrune(op) && "callIDs" in op,
+        )
+        assert.equal(regionOps.length, 1, "one region record")
+        assert.equal(toolOps.length, 1, "one tool-output record")
+        assert.deepEqual(toolOps[0].callIDs, [TOOL_CALL])
+    })
+})
+
+/* ------------------------------------------------------------------------------------------ *
+ * 4. Extract-distill — boundary matching is scoped to the region's interior
+ * ------------------------------------------------------------------------------------------ */
+
+describe("CP-040 B2b — extract-distill matches the region interior, never the envelope", () => {
+    const interiorOf = (text: string): string =>
+        text.slice(
+            text.indexOf("<task_result>") + "<task_result>".length,
+            text.lastIndexOf("</task_result>"),
+        )
+
+    it("a boundary drawn from the region's interior matches", async () => {
+        const s = scenario()
+        const interior = interiorOf(s.callbackText).trim()
+        const head = interior.slice(0, 12)
+        const tail = interior.slice(-12)
+
+        const message = await distill(s.state, s.messages, [
+            { id: REGION_REF, extractions: [{ startString: head, endString: tail }] },
+        ])
+
+        assert.match(message, /Queued extract-distill for 1 target/, message)
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 1)
+    })
+
+    it("DR-5: a boundary that exists in the ENVELOPE but outside the region FAILS", async () => {
+        // The requirement stated positively by DR-5 — "a boundary string that exists in the
+        // callback's envelope or summary, but outside the targeted region, fails". This is the
+        // discriminating half of the test above: both strings are genuinely present in the
+        // callback's bytes, and only their POSITION relative to the region differs. Matching the
+        // envelope would let an extraction capture bytes the operation may not replace.
+        const s = scenario()
+        assert.ok(s.callbackText.includes("<task_result>"), "fixture sanity: tag is in the bytes")
+
+        const message = await distill(s.state, s.messages, [
+            {
+                id: REGION_REF,
+                extractions: [{ startString: "<task_result>", endString: "</task_result>" }],
+            },
+        ])
+
+        assert.match(message, /Extraction failed/, message)
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 0)
+    })
+
+    it("its failure guidance names this class's own hazard, not the tool-output one", async () => {
+        const s = scenario()
+        const message = await distill(s.state, s.messages, [
+            { id: REGION_REF, extractions: [{ startString: "<task_result>", endString: "</task>" }] },
+        ])
+        assert.match(message, /not the surrounding <task> envelope/, message)
+    })
+
+    it("a distillation-only region target stages, and is valued on the complete part", async () => {
+        const s = scenario()
+        const message = await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: "the short core" },
+        ])
+
+        assert.match(message, /Queued extract-distill for 1 target/, message)
+        const op = s.state.stagedOps.find((x: any) => isRegionExtractDistill(x))
+        assert.ok(op, "a region extract-distill record")
+        assert.equal(op.region.beforeTokens, countTokens(s.callbackText))
+        assert.ok(op.region.afterTokens > 0, "the envelope survives a distillation too")
+        assert.equal(op.replacementText.includes("the short core"), true)
+    })
+
+    it("DISCRIMINATING CONTROL: extract-distill on an unpromoted region is refused", async () => {
+        const s = scenario({ promote: false })
+        const message = await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: "the short core" },
+        ])
+
+        assert.match(message, /protected/, message)
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 0)
+    })
+})
+
+/* ------------------------------------------------------------------------------------------ *
+ * 5. Supersession across the two body tools
+ * ------------------------------------------------------------------------------------------ */
+
+describe("CP-040 B2b — the two tools supersede each other over one region", () => {
+    it("extract-distill replaces a queued prune of the same region", async () => {
+        const s = scenario()
+        await prune(s.state, s.messages, [REGION_REF])
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 1)
+
+        await distill(s.state, s.messages, [{ id: REGION_REF, distillation: "core" }])
+
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 0)
+        assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 1)
+    })
+})
