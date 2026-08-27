@@ -38,6 +38,8 @@
 
 import { createHash } from "node:crypto"
 import type { WithParts } from "../state"
+import { stableCanonicalJson } from "../state/fingerprints"
+import type { AuthoredMutationKey, CommitBoundary } from "../state/types"
 
 /* ------------------------------------------------------------------------------------------ *
  * Envelope grammar — read off the render path, never grepped.
@@ -710,3 +712,151 @@ export const isClassifiedAsyncCallback = (
     outcome: AsyncTaskReturnClassificationResult | undefined,
 ): outcome is Extract<AsyncTaskReturnClassificationResult, { kind: "classified" }> =>
     outcome?.kind === "classified"
+
+/* ============================================================================================ *
+ * THE SIBLING ASYNC-REGION DOMAIN — target, key, evidence, journal (CP-040 §3.3/§3.4/§3.5.1)
+ *
+ * WHAT MAKES THIS A SIBLING RATHER THAN AN EXTENSION. CP-038's active-representation domain
+ * indexes occurrences by CallID: `buildRawMessageIndex` puts only `part.type === "tool"` into
+ * `toolsByCallId` (`active-representation.ts:70-96`). A callback region lives inside a synthetic
+ * user-message TEXT part and has no CallID, so it is OUTSIDE that index BY CONSTRUCTION — not
+ * rejected by it. `active-representation.ts:477-481` states the licence in those words and names
+ * this class: a sibling matrix may be added under the same single authority (RA-1/RA-3).
+ *
+ * WHAT THAT FORBIDS, and it is the constraint most likely to be eroded by a later convenience:
+ * the region is NEVER addressed by `sourceTaskCallId`. That CallID belongs to the source Task
+ * STUB — a different occurrence, in a different message, with its own CallID-keyed address. Using
+ * it here would alias two occurrences onto one grant and one body slot, so folding the stub would
+ * silently make a live callback bodyless. `sourceTaskCallId` is confined to the witness below,
+ * where it proves WHICH EPISODE this callback correlates with and nothing else (§3.5.1).
+ * ============================================================================================ */
+
+/**
+ * The durable structural address of one operative region.
+ *
+ * Every field is a HOST-MINTED RAW identifier. Deliberately no `msgNNNN`: a message ref is a
+ * session-local rendered LABEL, rebuilt from the current raw message set on resume
+ * (`persistence.ts` omits `messageRefs`) and rebuilt wholesale by a fork, so a durable record
+ * keyed on one would silently point at a different target after either event (§3.3). The
+ * compound ref may be SPLIT — its left half resolved through `messageRefs.byRef`, its right half
+ * used as-is — but never stored whole, because the halves have different lifetimes: the tag is a
+ * property of the host's own envelope grammar and survives both events unchanged.
+ */
+export type AsyncRegionTarget = {
+    readonly kind: "async-task-return-region"
+    /** Durable raw `msg_…` of the CALLBACK message — never the source Task's message. */
+    readonly parentMessageId: string
+    /** Durable raw `prt_…`; the first callback part, per `admitStructuralCandidate`. */
+    readonly partId: string
+    /** Which tag's interior — the compound ref's fragment. */
+    readonly region: AsyncCallbackRegionTag
+}
+
+/** Class-local durable equality key. Not CP-038 machinery, and not a cross-class target union. */
+export type AsyncRegionKey = string & { readonly __brand: "AsyncRegionKey" }
+
+/**
+ * WHY `region` IS IN THE KEY WHEN TWO FIELDS WOULD ALREADY BE UNIQUE. `parentMessageId + partId`
+ * identifies the target today, because a classified callback exposes exactly ONE region: the
+ * two-region shape (an `error`/`cancelled` envelope carrying `task_prior_output`) is DECLINED and
+ * never classified. §3.3 states this precisely, because an earlier revision overstated the
+ * omission as a live silent-corruption defect. The field is carried anyway — §0.5 permits a
+ * future class to expose several regions, and paying one constant field now avoids a persisted-
+ * format migration then. Current uniqueness and forward-compatible identity are different
+ * questions; the former does not make the field optional.
+ *
+ * THE ENCODING IS INJECTIVE, AND FOR A DIFFERENT REASON THAN `regionGrantKey`'s. That helper had
+ * to be repaired to a length-prefixed join because a bare `:` join is non-injective over
+ * identifiers that may themselves contain `:` — and they may: OpenCode validates a
+ * caller-supplied ID by PREFIX ALONE (`packages/core/src/id/id.ts:24-33`), so no charset
+ * invariant exists to lean on. `stableCanonicalJson` needs no such repair and no such invariant:
+ * it encodes each element with `JSON.stringify`, which QUOTES AND ESCAPES the element, so
+ * `["a", "b:c"]` and `["a:b", "c"]` cannot collapse onto one string whatever the fields contain.
+ * The two keys are therefore injective by different mechanisms — do not "harmonize" this one onto
+ * the length-prefixed form, and do not weaken it to a bare join on the reasoning the other one
+ * disproved. Pinned by test, because nothing reads the key back: an ambiguity here would surface
+ * only as one region's revisions silently applying to another.
+ *
+ * NOT CO-HOMED WITH `regionGrantKey` at `messages/utils.ts`, and that is deliberate rather than an
+ * oversight of the co-homing rule. That rule exists because the PROMOTION GRANT is one shared
+ * `Set<string>` in which independently-authored prefixes could collide undetectably. This key
+ * indexes a class-local `Record` that no other class writes to, so it shares no datum with
+ * `msg:`/`block:`/`region:` and cannot collide with them.
+ */
+export const asyncRegionKey = (target: AsyncRegionTarget): AsyncRegionKey =>
+    stableCanonicalJson([
+        target.kind,
+        target.parentMessageId,
+        target.partId,
+        target.region,
+    ]) as AsyncRegionKey
+
+/**
+ * Durable target identity plus the integrity evidence a stored revision is checked against.
+ *
+ * The witness is re-derived from fresh raw bytes on apply, resume, and fork and COMPARED with the
+ * stored record; a mismatch quarantines that region rather than selecting a different target or
+ * trusting the stored copy (§3.5.1). `canonicalTextSha256` lives inside the witness for the same
+ * reason — it is target/integrity evidence, NOT a commit boundary. Conflating the two would make
+ * target identity and authoring save-point one field, which is what §3.5.2 forbids when it says
+ * no case may be added to `CommitBoundary`.
+ */
+export type AsyncRegionTargetEvidence = {
+    readonly target: AsyncRegionTarget
+    readonly witness: CooperativePluginWitness
+    /**
+     * The source Task's own description, carried for diagnostics only. NEVER a callback
+     * correlation conjunct: a callback carries no description at all, so requiring one is
+     * unsatisfiable by absence and a literal implementation classifies nothing — the defect
+     * recorded at `deriveAsyncTaskEpisodePairings`.
+     */
+    readonly sourceDescription: string
+}
+
+/**
+ * The evidence decoder's cross-check, stated as code because the two field sets serve different
+ * schemas — target IDENTITY versus correlation PROOF — and may never diverge. Disagreement
+ * rejects the whole current-version graph rather than preferring either copy (§3.5.1).
+ */
+export const evidenceTargetAgrees = (evidence: AsyncRegionTargetEvidence): boolean =>
+    evidence.target.parentMessageId === evidence.witness.parentMessageId &&
+    evidence.target.partId === evidence.witness.partId
+
+/**
+ * One authored region mutation.
+ *
+ * `commit` is the batch's EXISTING boundary — `tool-call` for explicit `execute-management`,
+ * `request-tail` for overflow auto-application. There is no `AsyncRegionBoundary` and none may be
+ * added: `CommitBoundary` adjudicates the authoring SAVE-POINT, not the managed target's identity
+ * (§3.5.2).
+ *
+ * `authoredKey` describes the AUTHORING act, not the target — its `callId` is the prune /
+ * extract-distill tool call's own CallID, exactly as `resolveAuthoredKey(messages, ctx.messageID,
+ * "prune")` already supplies for tool-output revisions. A region having no CallID of its own is
+ * therefore no obstacle here. It is REQUIRED rather than optional (unlike `ToolRevision`'s)
+ * because this class has no migrated legacy baseline: every region revision that can exist is
+ * authored post-v6.
+ */
+export type AsyncRegionRevision = {
+    readonly representation: { kind: "extract-distill"; text: string } | { kind: "prune" }
+    readonly commit: CommitBoundary
+    readonly authoredKey: AuthoredMutationKey
+    readonly source: "prune" | "extract-distill" | "compress-induced"
+}
+
+/**
+ * Append-only ordered revisions per region — the sibling of `ToolRevisionJournal`, and separate
+ * from it. Keeping the stores apart is what keeps CP-038's tool-output types unchanged in
+ * meaning; a shared journal would have to widen its key domain to admit a CallID-less member.
+ */
+export type AsyncRegionJournal = Record<AsyncRegionKey, AsyncRegionRevision[]>
+
+export type AsyncRegionTargetEvidenceStore = Record<AsyncRegionKey, AsyncRegionTargetEvidence>
+
+/**
+ * PROCESS-LOCAL, and never persisted — the sibling of `manageableIdMap`, which is likewise
+ * rebuilt each phase rather than restored. It maps the rendered compound ref an agent types to
+ * the durable key, so exactly one direction of the label/key split is cached and the label never
+ * enters durable state (§3.3).
+ */
+export type AsyncRegionListMap = Map<string, AsyncRegionKey>
