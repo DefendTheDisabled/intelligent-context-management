@@ -45,6 +45,26 @@ const bytes = (name: string): string => {
     return found.text
 }
 
+/**
+ * The INDEPENDENTLY STORED hash of a fixture case — the oracle for any assertion about the
+ * witness's `canonicalTextSha256`.
+ *
+ * Deriving that expectation by calling `canonicalCallbackTextSha256` — the production helper
+ * under test — is the "expectation moves with the bug" failure: change the hash domain and the
+ * assertion changes with it, so the test reports green while pinning nothing. This value comes
+ * from the capture file instead, and §0 above verifies it against a fresh `createHash` over the
+ * case's own bytes, so the oracle is itself checked before it is trusted.
+ */
+const recordedSha = (name: string): string => {
+    const found = FIXTURE.cases.find((c: any) => c.name === name)
+    assert.ok(found, `fixture case "${name}" is missing — regenerate the capture`)
+    assert.ok(
+        typeof found.sha256 === "string" && found.sha256.length === 64,
+        `fixture case "${name}" carries no usable recorded sha256`,
+    )
+    return found.sha256
+}
+
 const STARTED_STUB = bytes("running.started")
 const UPDATED_STUB = bytes("running.updated")
 
@@ -657,7 +677,9 @@ describe("CP-040 4b — step 3 witness construction", () => {
             partId: cb.parts[0].id,
             childSessionId: CHILD,
             sourceTaskCallId: "toolu_A",
-            canonicalTextSha256: canonicalCallbackTextSha256(bytes("completed.plain")),
+            // The INDEPENDENTLY STORED hash, not `canonicalCallbackTextSha256(...)`. Deriving
+            // the expectation through the helper under test lets it move with the bug.
+            canonicalTextSha256: recordedSha("completed.plain"),
             pairing: "one-to-one",
             trustBoundary: "cooperative-plugin",
         })
@@ -675,7 +697,9 @@ describe("CP-040 4b — step 3 witness construction", () => {
     it("the hash domain is the RAW admitted bytes, so an ICM body revision does not self-trigger drift", () => {
         const raw = bytes("completed.plain")
         const { outcome } = classifiedFixture()
-        assert.equal(outcome.witness.canonicalTextSha256, canonicalCallbackTextSha256(raw))
+        // Against the CAPTURE's own recorded hash, so this pins the domain to the raw admitted
+        // bytes independently rather than restating whatever the helper currently hashes.
+        assert.equal(outcome.witness.canonicalTextSha256, recordedSha("completed.plain"))
         // A managed ACTIVE REPRESENTATION of the same callback — what an extract-distill would
         // leave behind — must NOT be the hash domain. Hashing it would make every legitimate
         // ICM body edit look like external drift and disable the capability on first use.
