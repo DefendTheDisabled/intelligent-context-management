@@ -9,6 +9,7 @@ import type {
     OverflowRecoveryTier,
     OverflowWarning,
     OverflowWithheldEntry,
+    OverflowWithheldRegionEntry,
     QueueCurrencyIdentity,
     RequestPresentationOperation,
     SessionState,
@@ -307,6 +308,36 @@ Do not re-run this to recover it — it changed state or may duplicate completed
 The command ran and its full output is saved in your harness's session storage.
 Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
 Before re-running to recover it, read the command (shown above): unlike a file read, running it again may return a different result or change something. If in doubt, read its saved output from session storage instead, or keep working without it.`
+}
+
+/**
+ * CP-040 §4.7 (DR-7, lane B7) — the R3 notice for a withheld async-callback region.
+ *
+ * A DISTINCT OPENER IS AN EXPLICIT PROMPT RULING, not wording drift: `this task return` rather
+ * than `this tool output`, because the managed object is not a ToolPart. The generic R3 template
+ * above and the synchronous Task path stay byte-unchanged.
+ *
+ * THE AUTHORITATIVE RECOVERY SOURCE IS THE PARENT CALLBACK — parent session + MessageID + PartID
+ * — and the child SessionID is transcript provenance ONLY. The distinction is load-bearing rather
+ * than pedantic: source does not guarantee the background error string exists as child-session
+ * text, so directing a reader to the child transcript for the exact body would sometimes send
+ * them somewhere the bytes are not.
+ *
+ * LEGIBILITY IS A PROPERTY OF THE NOTICE'S OWN SLOTS. An earlier revision grounded it in the
+ * surviving `<summary>` element; terminal callbacks emit none, so that source never existed for
+ * this class. Every field a reader needs to locate and recover the content is interpolated here.
+ */
+export function buildOverflowRegionReplacementNotice(entry: OverflowWithheldRegionEntry): string {
+    const withheld = `~${formatTokenCount(entry.estimatedTokens)}`
+    const outcome =
+        entry.region === "task_error"
+            ? `The subagent call failed; the exact callback error body remains saved in parent session ${entry.parentSessionId}.`
+            : `The subagent call completed; the exact callback body remains saved in parent session ${entry.parentSessionId}.`
+    return `[ICM withheld this task return — including it would have pushed your request past the model input limit]
+${outcome}
+Callback: message ${entry.parentMessageId} · part ${entry.partId} · Withheld: ${withheld} tokens
+Task transcript: ${entry.childSessionId} (when available)
+Do not re-run this to recover it — it may duplicate completed work. To recover the exact returned body, read the saved callback in parent session storage. To inspect the subagent transcript, read session ${entry.childSessionId}, or keep working without it.`
 }
 
 export function buildOverflowDirectiveText(state: SessionState, config: PluginConfig): string {

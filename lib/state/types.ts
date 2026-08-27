@@ -427,6 +427,37 @@ export interface OverflowWithheldEntry {
     estimatedTokens: number
 }
 
+/**
+ * CP-040 §4.7 (DR-7, lane B7) — the sibling of `OverflowWithheldEntry` for an async-callback
+ * region. It carries no `tool` and no `tier`, and both omissions are determinations rather than
+ * oversights.
+ *
+ * NO `tool`: the logical tool is `task` by construction — a classified callback is the return of
+ * a Task call — so storing it would be a second place for one fact to disagree with itself.
+ * `excludedTools:["task"]` is still honoured, at the candidate gate, against that same constant.
+ *
+ * NO `tier`: DR-7 fixes every region candidate at `storage-only` (`task` ∈ `STORAGE_ONLY_TOOLS`),
+ * so this class has exactly ONE tier and a stored field could only ever hold that value. The
+ * callID sibling needs the field because its three tiers pick three different notice templates;
+ * a region has one template.
+ *
+ * WHAT IT DOES CARRY IS THE RECOVERY LOCATOR, and every field is load-bearing in the notice
+ * DR-7 mandates: the AUTHORITATIVE exact-body source is the parent callback (parent session +
+ * MessageID + PartID), while `childSessionId` is transcript provenance only — source does not
+ * guarantee the background error string exists as child-session text. Storing them at the
+ * withholding is what lets the notice be rebuilt byte-identically on later steps without
+ * re-classifying.
+ */
+export interface OverflowWithheldRegionEntry {
+    parentSessionId: string
+    parentMessageId: string
+    partId: string
+    /** `task_result` or `task_error` — selects line 2's completed/failed wording. */
+    region: string
+    childSessionId: string
+    estimatedTokens: number
+}
+
 export interface OverflowProjectionSnapshot {
     projectedTokens: number
     /** Deprecated pre-trigger/recovery-split target. Optional for old persisted/in-memory snapshots. */
@@ -758,6 +789,13 @@ export interface SessionState {
     overflowWithheldCallIds: Set<string>
     /** Metadata for byte-stable in-place notices and entry directives (callID -> metadata). */
     overflowWithheldOutputs: Map<string, OverflowWithheldEntry>
+    /** CP-040 §4.7 (lane B7) — the region sibling of the two fields above, keyed by
+     *  `AsyncRegionKey`. SEPARATE rather than widened because a region has no callID: mixing the
+     *  two domains in one `Set<string>` is the collision shape `regionGrantKey`'s co-homing rule
+     *  exists to prevent, and nothing here would detect one. Metadata only; the exact callback
+     *  body stays in OpenCode session storage, which is what makes the notice's locator honest. */
+    overflowWithheldRegionKeys: Set<string>
+    overflowWithheldRegions: Map<string, OverflowWithheldRegionEntry>
     /** True on a step where overflow withholding happened under an already-active management phase. */
     overflowEventThisStep: boolean
     /** CP-038 §9.3/§9.4 — the pre-accounting transition's overflow bound effects for THIS

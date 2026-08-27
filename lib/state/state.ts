@@ -149,6 +149,8 @@ export function createSessionState(): SessionState {
         cliManagementOccurredLastStep: false,
         overflowWithheldCallIds: new Set<string>(),
         overflowWithheldOutputs: new Map(),
+        overflowWithheldRegionKeys: new Set<string>(),
+        overflowWithheldRegions: new Map(),
         overflowEventThisStep: false,
         overflowBoundEffects: { fullProjectionRequired: false, growthCharge: 0 },
         overflowQueueAppliedThisStep: undefined,
@@ -281,6 +283,8 @@ export function resetSessionState(state: SessionState): void {
     state.cliManagementOccurredLastStep = false
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
+    state.overflowWithheldRegionKeys = new Set<string>()
+    state.overflowWithheldRegions = new Map()
     state.overflowEventThisStep = false
     state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 0 }
     state.overflowQueueAppliedThisStep = undefined

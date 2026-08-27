@@ -1354,6 +1354,30 @@ export type AsyncRegionWithholdingView = {
     readonly storageOnlyRegionKeys: ReadonlySet<AsyncRegionKey>
 }
 
+/**
+ * Lane B7 — the view the materializer consumes, projected from ICM's withholding state.
+ *
+ * IT REPLACES A PLACEHOLDER, and the replacement is the point: while `apply-management` passed a
+ * hard-coded empty view, a withheld region could never report `bodyless` at all, so every body
+ * tool would have gone on serving the raw interior of content ICM had already withheld from the
+ * request. Nothing populated the state then; the wiring still had to exist before anything could.
+ *
+ * ONLY `withheldRegionKeys` HAS A PRODUCER, and that is a determination, not an omission. DR-7
+ * fixes every region candidate at the `storage-only` TIER (logical tool `task`), so this class has
+ * exactly one tier and one notice template — the tier cannot discriminate two sets. What the two
+ * sets discriminate in the materializer is the bodyless REASON, and `overflow-withheld` is the
+ * true one for an act ICM performed. `storageOnlyRegionKeys` is therefore reserved vocabulary in
+ * the same sense as `AsyncRegionAbsenceReason`'s `integrity-mismatch`/`fork-filtered`: declared so
+ * the union is stable, with no producer until a class exists that needs it. Do not populate both
+ * for one key — the materializer checks withheld first, so the second would be dead anyway.
+ */
+export const asyncRegionWithholdingView = (
+    withheldRegionKeys: ReadonlySet<string>,
+): AsyncRegionWithholdingView => ({
+    withheldRegionKeys: withheldRegionKeys as ReadonlySet<AsyncRegionKey>,
+    storageOnlyRegionKeys: new Set(),
+})
+
 export type AsyncRegionBodylessReason =
     | "overflow-withheld"
     | "storage-only"

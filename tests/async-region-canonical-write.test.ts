@@ -6,7 +6,12 @@ import { dirname, join } from "node:path"
 
 import { createSessionState } from "../lib/state/state.js"
 import { applyManagement, REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/apply-management.js"
-import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
+import {
+    asyncRegionKey,
+    asyncRegionWithholdingView,
+    classifyAsyncCallbacks,
+} from "../lib/messages/async-task-return.js"
+import { buildOverflowRegionReplacementNotice } from "../lib/messages/overflow-protection.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { installStagedQueue, isRegionPrune, prepareStagedQueue } from "../lib/state/staged-queue.js"
 import { bindPreparedQueue } from "../lib/state/bind.js"
@@ -604,5 +609,139 @@ describe("CP-040 §12.2 — a second application in one process nests nothing", 
             1,
             "exactly one stub — the substitution was not applied to its own output",
         )
+    })
+})
+
+/* ============================================================================================= *
+ * CP-040 §4.7 (DR-7, lane B7) — THE WITHHOLDING VIEW IS WIRED, not a hard-coded empty constant.
+ *
+ * What the placeholder cost, stated as the thing these tests would have been unable to catch:
+ * `apply-management` passed `EMPTY_REGION_WITHHOLDING` — two literally empty sets — so the
+ * materializer's `overflow-withheld` and `storage-only` arms were UNREACHABLE from the canonical
+ * writer no matter what ICM's withholding state said. A withheld region would have gone on having
+ * its stored body written into the request, which is the one thing withholding exists to stop.
+ *
+ * Nothing populates the state until B7's routing lands. That does NOT make this vacuous: the
+ * state is populated directly here, which is exactly what the routing will do, and the assertion
+ * discriminates — reverting the view to an empty constant kills it.
+ * ============================================================================================= */
+
+describe("CP-040 §4.7 — a withheld region is bodyless to the canonical writer", () => {
+    it("CONTROL: without the withholding key, the prune revision is written", () => {
+        const s = scene("completed.evidence_line", { kind: "prune" })
+        render(s)
+        assert.equal(
+            s.rendered(),
+            expectedSubstitution(s.raw, REMOVED_TOOL_OUTPUT_REPLACEMENT),
+            "control — the same scene writes when nothing is withheld",
+        )
+    })
+
+    it("with the key in `overflowWithheldRegionKeys`, the writer defers and the part stays raw", () => {
+        const s = scene("completed.evidence_line", { kind: "prune" })
+        s.state.overflowWithheldRegionKeys.add(s.key)
+
+        render(s)
+
+        // The observable of `bodyless`: the stored body is NOT replayed into the request. B7's
+        // routing then replaces the interior with the R3 notice through its own presentation arm;
+        // what this lane owes is that the writer consults the state at all.
+        assert.equal(s.rendered(), s.raw, "no stored body was written over a withheld region")
+        assert.notEqual(
+            s.rendered(),
+            expectedSubstitution(s.raw, REMOVED_TOOL_OUTPUT_REPLACEMENT),
+            "and specifically NOT the write the control produced",
+        )
+    })
+
+    it("the key is matched exactly — a different region's key withholds nothing", () => {
+        const s = scene("completed.evidence_line", { kind: "prune" })
+        s.state.overflowWithheldRegionKeys.add("some-other-region-key")
+
+        render(s)
+        assert.equal(
+            s.rendered(),
+            expectedSubstitution(s.raw, REMOVED_TOOL_OUTPUT_REPLACEMENT),
+            "an unrelated key must not suppress an unrelated write",
+        )
+    })
+
+    it("`storageOnlyRegionKeys` has no producer — one tier, one arm (DR-7)", () => {
+        const view = asyncRegionWithholdingView(new Set(["k"]))
+        assert.equal(view.withheldRegionKeys.has("k" as any), true)
+        assert.equal(
+            view.storageOnlyRegionKeys.size,
+            0,
+            "DR-7 fixes every region candidate at storage-only, so the tier cannot discriminate " +
+                "two sets; the reserved arm must stay empty rather than be populated in parallel",
+        )
+    })
+})
+
+/* ============================================================================================= *
+ * CP-040 §4.7 — the R3 region notice. §4.7 calls the distinct opener "an explicit prompt ruling
+ * ... requiring exact-string tests", so these assert whole strings, not substrings.
+ * ============================================================================================= */
+
+describe("CP-040 §4.7 — the withheld-task-return notice", () => {
+    const entry = {
+        parentSessionId: "ses_parent99",
+        parentMessageId: "msg_cb42",
+        partId: "prt_cb42",
+        region: "task_result",
+        childSessionId: "ses_child77",
+        estimatedTokens: 12_400,
+    }
+
+    it("renders the completed template exactly", () => {
+        assert.equal(
+            buildOverflowRegionReplacementNotice(entry),
+            `[ICM withheld this task return — including it would have pushed your request past the model input limit]
+The subagent call completed; the exact callback body remains saved in parent session ses_parent99.
+Callback: message msg_cb42 · part prt_cb42 · Withheld: ~12K tokens
+Task transcript: ses_child77 (when available)
+Do not re-run this to recover it — it may duplicate completed work. To recover the exact returned body, read the saved callback in parent session storage. To inspect the subagent transcript, read session ses_child77, or keep working without it.`,
+        )
+    })
+
+    it("renders the error template exactly — only line 2 differs", () => {
+        const failed = buildOverflowRegionReplacementNotice({ ...entry, region: "task_error" })
+        assert.equal(
+            failed,
+            `[ICM withheld this task return — including it would have pushed your request past the model input limit]
+The subagent call failed; the exact callback error body remains saved in parent session ses_parent99.
+Callback: message msg_cb42 · part prt_cb42 · Withheld: ~12K tokens
+Task transcript: ses_child77 (when available)
+Do not re-run this to recover it — it may duplicate completed work. To recover the exact returned body, read the saved callback in parent session storage. To inspect the subagent transcript, read session ses_child77, or keep working without it.`,
+        )
+
+        // The two templates differ in EXACTLY one line — asserted, so a future edit to the shared
+        // body cannot silently fork them.
+        const completed = buildOverflowRegionReplacementNotice(entry).split("\n")
+        const failedLines = failed.split("\n")
+        assert.equal(failedLines.length, completed.length)
+        const differing = failedLines.filter((line, i) => line !== completed[i])
+        assert.equal(differing.length, 1, "one line differs")
+        assert.match(differing[0], /^The subagent call failed;/)
+    })
+
+    it("opens with `this task return`, never `this tool output` — the §4.7 ruling", () => {
+        const notice = buildOverflowRegionReplacementNotice(entry)
+        assert.match(notice, /^\[ICM withheld this task return —/)
+        assert.equal(
+            notice.includes("this tool output"),
+            false,
+            "the generic R3 opener names a ToolPart; the managed object here is not one",
+        )
+    })
+
+    it("names the PARENT callback as the exact-body source and the child only as transcript", () => {
+        const notice = buildOverflowRegionReplacementNotice(entry)
+        // Load-bearing rather than pedantic: source does not guarantee a background error string
+        // exists as child-session text, so pointing at the child for the exact body would
+        // sometimes send the reader where the bytes are not.
+        assert.match(notice, /exact callback body remains saved in parent session ses_parent99/)
+        assert.match(notice, /read the saved callback in parent session storage/)
+        assert.match(notice, /Task transcript: ses_child77 \(when available\)/)
     })
 })

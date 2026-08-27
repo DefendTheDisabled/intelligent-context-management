@@ -15,8 +15,8 @@ import { resolveStepOverflowCounter } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
 import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
-import { canonicalRegionWriteFor, classifyAsyncCallbacks } from "./async-task-return"
-import type { AsyncRegionKey, AsyncRegionWithholdingView } from "./async-task-return"
+import { asyncRegionWithholdingView, canonicalRegionWriteFor, classifyAsyncCallbacks } from "./async-task-return"
+import type { AsyncRegionKey } from "./async-task-return"
 
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
@@ -126,11 +126,7 @@ export const applyManagement = (
     }
 }
 
-/** Lane B7 populates these; an empty view can only ever UNDER-report `bodyless`, never invent it. */
-const EMPTY_REGION_WITHHOLDING: AsyncRegionWithholdingView = {
-    withheldRegionKeys: new Set(),
-    storageOnlyRegionKeys: new Set(),
-}
+
 
 /**
  * CP-040 §4.5 / §3.5.2 item 4 (lane B5) — THE CANONICAL ASYNC-REGION WRITER.
@@ -217,7 +213,11 @@ const writeCanonicalAsyncRegions = (
                 : undefined,
             raw,
             compressionView,
-            withholding: EMPTY_REGION_WITHHOLDING,
+            // Lane B7 — the real view, projected from ICM's own withholding state. It was a
+            // hard-coded empty constant, which made the writer structurally unable to report a
+            // withheld region `bodyless`: it would have gone on writing the raw interior of
+            // content ICM had already withheld from the request.
+            withholding: asyncRegionWithholdingView(state.overflowWithheldRegionKeys),
             nativeCompactedMessageIds,
             fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
         })

@@ -136,6 +136,8 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.executeCompletedPendingExit = false
     state.overflowWithheldCallIds = new Set<string>()
     state.overflowWithheldOutputs = new Map()
+    state.overflowWithheldRegionKeys = new Set<string>()
+    state.overflowWithheldRegions = new Map()
     state.overflowEventThisStep = false
     state.overflowQueueAppliedThisStep = undefined
     state.lastOverflowProjection = undefined
