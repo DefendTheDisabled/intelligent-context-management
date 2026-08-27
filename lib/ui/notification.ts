@@ -261,7 +261,8 @@ export async function sendDistillNotification(
     sessionId: string,
     successes: {
         ref: string
-        callID: string
+        /** CP-040 §3.5.2 — absent for an async-callback region; see `formatDistilledItemsList`. */
+        callID?: string
         description: string
         tokensSaved: number
         originalTokens: number

@@ -138,11 +138,23 @@ export function formatManagedItemsList(
  * Per-target item lines for the extract-distill toolbox output (§1.3.8). Mirrors
  * formatManagedItemsList: renders tool + file/param key (via metadata) plus the target's
  * description and before/after token sizes. Falls back to the compound ref when metadata is unavailable.
+ *
+ * CP-040 §3.5.2 — `callID` is OPTIONAL because an async-callback region has none. The absence is
+ * TYPED rather than encoded as a sentinel: passing `""` would reach `toolMetadata.get("")`, miss,
+ * and land on the same fallback by accident, storing a falsehood in the object to get there. An
+ * absent `callID` says what is true, and the ref fallback below is then the region's DESIGNED
+ * rendering rather than a coincidence — `msg0042-task_result` is already the form the agent typed
+ * and reads back (§4.2), so there is nothing for metadata to add.
+ *
+ * This is per-target and does NOT aggregate, which is why the fallback is safe here and is not in
+ * `formatManagedItemsList` — that one folds every metadata-less entry into a single trailing
+ * "(N tools with unknown metadata)" line, so a region routed there would be counted as a
+ * metadata-less TOOL and vanish into the aggregate.
  */
 export function formatDistilledItemsList(
     successes: {
         ref: string
-        callID: string
+        callID?: string
         description: string
         tokensSaved: number
         originalTokens: number
@@ -154,7 +166,7 @@ export function formatDistilledItemsList(
     const lines: string[] = []
     for (const s of successes) {
         const tokenRangeStr = `~${formatTokenCount(s.originalTokens, false)} → ~${formatTokenCount(s.replacementTokens)}`
-        const metadata = toolMetadata.get(s.callID)
+        const metadata = s.callID === undefined ? undefined : toolMetadata.get(s.callID)
         if (metadata) {
             const paramKey = extractParameterKey(metadata.tool, metadata.parameters)
             const label = paramKey

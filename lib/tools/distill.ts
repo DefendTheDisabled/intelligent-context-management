@@ -744,7 +744,26 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             }
 
             // Toolbox output: surface the validated queued plan in the user-visible channel.
-            if (successes.length > 0) {
+            //
+            // CP-040 §3.5.2 — GATED ON `anySuccess`, NOT ON `successes`. The former gate meant a
+            // REGION-ONLY call sent no rich notification at all: the user-visible channel went
+            // silent for work that had in fact staged, and a MIXED call reported only its
+            // callID targets, under-stating the plan it had just made.
+            //
+            // The regions join the SAME array rather than getting a second call. Its element
+            // type carries `ref` and treats `callID` as optional, so a region renders through
+            // `formatDistilledItemsList`'s ref arm — the compound ref IS its display form
+            // (§4.2), so nothing is lost by having no metadata. One call also keeps the header's
+            // target count and planned total over the whole plan; two calls would print two
+            // partial headers for one agent decision.
+            //
+            // NOT SYMMETRIC WITH PRUNE, and that asymmetry is structural rather than an
+            // oversight. `sendPruneNotification` takes a bare `string[]` of call IDs and resolves
+            // every one through `toolMetadata`, so a region has no slot to occupy and no truthful
+            // rendering to fall back to — which is why `stageRegionPrune` records skipping it as
+            // a determination. This notification's element type already carries the ref, so the
+            // region has both.
+            if (anySuccess) {
                 const distillToolMetadata = new Map<string, ToolParameterEntry>()
                 for (const s of successes) {
                     const md = state.toolParameters.get(s.callID)
@@ -757,7 +776,19 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     config,
                     state,
                     sessionId,
-                    successes,
+                    [
+                        ...successes,
+                        // Valued over the COMPLETE canonical part, matching the result line at
+                        // §3.5.3: the envelope survives the operation, so the interior's
+                        // before/after would advertise a reduction the queue cannot deliver.
+                        ...regionSuccesses.map((s) => ({
+                            ref: s.ref,
+                            description: s.description,
+                            tokensSaved: s.target.beforeTokens - s.target.afterTokens,
+                            originalTokens: s.target.beforeTokens,
+                            replacementTokens: s.target.afterTokens,
+                        })),
+                    ],
                     distillToolMetadata,
                     workingDirectory,
                     distillParams,
@@ -788,7 +819,15 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 result += `\n${buildQueuedProjectionLines(state, config).join("\n")}`
                 const notes = [
                     ...formatSupersessionNotes(stagedSuperseded, refsByCallID),
-                    ...formatQueuedCompressSubsumptionNotes(state, successes, "extract-distill"),
+                    ...formatQueuedCompressSubsumptionNotes(
+                        state,
+                        successes,
+                        "extract-distill",
+                        regionSuccesses.map((s) => ({
+                            ref: s.ref,
+                            parentMessageId: s.target.parentMessageId,
+                        })),
+                    ),
                 ]
                 if (notes.length > 0) {
                     result += `\n${notes.join("\n")}`

@@ -7,8 +7,13 @@ import { dirname, join } from "node:path"
 import { createSessionState } from "../lib/state/state.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createDistillTool } from "../lib/tools/distill.js"
-import { regionGrantKey } from "../lib/messages/utils.js"
-import { isRegionPrune, isRegionExtractDistill, regionTargetsOf } from "../lib/state/staged-queue.js"
+import { isMessageRef, regionGrantKey } from "../lib/messages/utils.js"
+import {
+    isRegionPrune,
+    isRegionExtractDistill,
+    regionTargetsOf,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
 import { countTokens } from "../lib/token-utils.js"
 
 /**
@@ -556,5 +561,203 @@ describe("CP-040 B2b — the two tools supersede each other over one region", ()
 
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 0)
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 1)
+    })
+})
+
+/* ------------------------------------------------------------------------------------------ *
+ * 6. Region successes reach the RESULT and NOTIFICATION helpers (CP-040 §3.5.2)
+ *
+ * The defect these pin had one root cause in two places: `regionSuccesses` was staged, valued and
+ * reported in the tool's own return, but never routed into the two helpers that build the
+ * user-visible channel and the queue-composition notes. A region-only call therefore staged real
+ * work and told the toolbox nothing, and a region inside a compress range that would fold it was
+ * warned about nothing.
+ * ------------------------------------------------------------------------------------------ */
+
+/**
+ * `manageNotification: "detailed"` STATED, not inherited. `makeConfig` above defaults it to
+ * `"none"`, which is not one of the schema's three values (`off | minimal | detailed`) and
+ * survives only because `sendDistillNotification` gates on `=== "off"`. These tests must not rest
+ * on an invalid enum happening to fall through to the detailed path.
+ */
+const notifyConfig = () =>
+    makeConfig({ manageNotification: "detailed", manageNotificationType: "toast" })
+
+/** As `toolCtx`, but the toast channel records instead of discarding. */
+function capturingCtx(state: any, messages: any[], config: any) {
+    const toasts: string[] = []
+    const client: any = {
+        session: { messages: async () => ({ data: messages }), prompt: async () => {} },
+        tui: {
+            showToast: async (arg: any) => {
+                toasts.push(String(arg?.body?.message ?? ""))
+            },
+        },
+    }
+    return {
+        toasts,
+        ctx: { client, config, workingDirectory: "", logger: noopLogger, getState: () => state },
+    }
+}
+
+async function distillCapturing(state: any, messages: any[], targets: any[]) {
+    const { ctx, toasts } = capturingCtx(state, messages, notifyConfig())
+    const tool = createDistillTool(ctx) as any
+    let result: string
+    try {
+        result = (await tool.execute({ targets }, { sessionID: null as any, messageID: "" })) as string
+    } catch (e) {
+        result = (e as Error).message
+    }
+    return { result, toasts }
+}
+
+/**
+ * Stage a compress record that folds exactly `foldedMessageIds`.
+ *
+ * Hand-built through the REAL `stageOperation` rather than pushed onto `stagedOps`, so the record
+ * is the shape the queue actually holds. That a promoted callback genuinely reaches
+ * `manageableMessageIds` — the field the region note keys on — is pinned separately and
+ * end-to-end through the compress tool in `async-callback-promotion.test.ts` (promoted folds,
+ * unpromoted anchors). This helper models the range; that file proves the range would contain it.
+ */
+function stageCompressFolding(state: any, foldedMessageIds: string[]) {
+    stageOperation(state, {
+        tool: "compress",
+        plannedDelta: 500,
+        origins: new Map(),
+        anchorMessageId: foldedMessageIds[0],
+        expandedSummary: "SUMMARY",
+        consumedBlockIds: [],
+        manageableToolIds: [],
+        manageableMessageIds: foldedMessageIds,
+        preserveCallIds: [],
+        newSummaryTokens: 20,
+        liveRemoved: 520,
+    } as any)
+}
+
+describe("CP-040 §3.5.2 — a region-only extract-distill is not silent in the toolbox", () => {
+    it("sends the rich notification, naming the region by its compound ref", async () => {
+        const s = scenario()
+        const { result, toasts } = await distillCapturing(s.state, s.messages, [
+            { id: REGION_REF, distillation: "core" },
+        ])
+
+        // DNH-28 — anchor the subject before asserting about it. A notification assertion is
+        // meaningless if nothing staged; this proves the call succeeded first.
+        assert.match(result, /Queued extract-distill for 1 target/, result)
+
+        assert.equal(toasts.length, 1, "exactly one notification for one agent decision")
+        assert.match(toasts[0], /Queued extract-distill/, toasts[0])
+        assert.match(toasts[0], /msg0002-task_result/, toasts[0])
+    })
+
+    it("DISCRIMINATING CONTROL: a REFUSED region sends no notification at all", async () => {
+        // Without this, the test above cannot distinguish "the notification follows staged work"
+        // from "the notification fires whenever the tool is called".
+        const s = scenario({ promote: false })
+        const { result, toasts } = await distillCapturing(s.state, s.messages, [
+            { id: REGION_REF, distillation: "core" },
+        ])
+
+        assert.match(result, /failed/i, result)
+        assert.equal(toasts.length, 0, "no work staged, so no notification")
+    })
+
+    it("a MIXED call reports BOTH domains in ONE notification", async () => {
+        const s = scenario({ withToolOutput: true })
+        const { result, toasts } = await distillCapturing(s.state, s.messages, [
+            { id: TOOL_REF, distillation: "tool core" },
+            { id: REGION_REF, distillation: "region core" },
+        ])
+
+        assert.match(result, /Queued extract-distill for 2 target/, result)
+        assert.equal(toasts.length, 1, "one call, one notification")
+        // The count is the discriminator: the omission reported the callID targets only, so this
+        // read "1 target" while two had staged.
+        assert.match(toasts[0], /2 targets/, toasts[0])
+        assert.match(toasts[0], /msg0002-task_result/, toasts[0])
+    })
+})
+
+describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsumption note", () => {
+    it("the note fires when the queued compress folds the callback's own message", async () => {
+        const s = scenario()
+        stageCompressFolding(s.state, [s.callbackId])
+
+        const result = await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: "core" },
+        ])
+
+        assert.match(result, /Queued extract-distill for 1 target/, result)
+        assert.match(result, /^Note: msg0002-task_result sits in a callback message/m, result)
+    })
+
+    it("the note names the MESSAGE ref for preserve — the argument compress actually takes", async () => {
+        const s = scenario()
+        stageCompressFolding(s.state, [s.callbackId])
+
+        const result = await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: "core" },
+        ])
+        const note = result.split("\n").find((line) => line.startsWith("Note:"))
+        assert.ok(note, `expected a subsumption note in:\n${result}`)
+
+        assert.match(note!, /add msg0002 to the compress's preserve/, note!)
+        // The failure this discriminates against: reusing the tool-output note verbatim would
+        // have told the agent to preserve the REGION ref, which compress rejects outright.
+        assert.doesNotMatch(note!, /add msg0002-task_result to/, note!)
+    })
+
+    it("PINS THE REASON: compress's preserve cannot resolve a region ref", async () => {
+        // The note's wording rests on this and nothing else. `preserve` sends a non-message ref
+        // to `manageableIdMap`, which is callID-valued; a region lives in its own domain, so the
+        // lookup misses and compress throws "preserve ref … not found in range". If a later
+        // change ever admits region refs there, this fails and the note text must be revisited.
+        const s = scenario()
+        assert.equal(isMessageRef(REGION_REF), false, "a region ref is not a message ref")
+        assert.equal(
+            s.state.manageableIdMap.get(REGION_REF),
+            undefined,
+            "and it is absent from the callID map preserve consults",
+        )
+        // Positive control on the same map, so the assertion above cannot pass by the map simply
+        // being empty.
+        const t = scenario({ withToolOutput: true })
+        assert.equal(t.state.manageableIdMap.get(TOOL_REF), TOOL_CALL)
+    })
+
+    it("DISCRIMINATING CONTROL: a compress that does NOT fold the callback emits no note", async () => {
+        const s = scenario()
+        // Precondition asserted, not assumed: a compress IS staged — it just folds an earlier
+        // message rather than the callback. Without this the absence below could equally mean
+        // "no compress was staged at all" (DNH-26).
+        stageCompressFolding(s.state, [s.messages[1].info.id])
+        assert.equal(
+            s.state.stagedOps.filter((op: any) => op.tool === "compress").length,
+            1,
+            "precondition: a compress record is staged",
+        )
+
+        const result = await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: "core" },
+        ])
+
+        assert.match(result, /Queued extract-distill for 1 target/, result)
+        assert.doesNotMatch(result, /^Note:/m, result)
+    })
+
+    it("prune carries the same note — the omission reached that caller too", async () => {
+        const s = scenario()
+        stageCompressFolding(s.state, [s.callbackId])
+
+        const result = await prune(s.state, s.messages, [REGION_REF])
+
+        assert.match(result, /Queued prune for 1 target/, result)
+        assert.match(result, /^Note: msg0002-task_result sits in a callback message/m, result)
+        // Prune's advice differs from extract-distill's, as it does for tool outputs: there is no
+        // distilled product to keep, so the note reports redundancy rather than offering preserve.
+        assert.match(result, /redundant within the range/, result)
     })
 })

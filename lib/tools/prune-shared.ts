@@ -440,10 +440,18 @@ export async function executePruneOperation(
         `Planned reduction: ~${formatTokenCount(tokensSaved + regionPlanned)}.`,
         ...buildQueuedProjectionLines(state, config),
         ...formatSupersessionNotes(superseded, refsByCallID),
+        // CP-040 §3.5.2 — the region arm carried here too. The predecessor relay located this
+        // omission only in `distill.ts`, but the root cause is shared — region successes were
+        // never routed into the result helpers — and it reaches this caller identically: a
+        // staged region prune inside a compress range that folds its callback said nothing.
         ...formatQueuedCompressSubsumptionNotes(
             state,
             pruneToolIds.map((callID) => ({ ref: refsByCallID.get(callID) ?? callID, callID })),
             "prune",
+            regions.map((target) => ({
+                ref: target.ref,
+                parentMessageId: target.parentMessageId,
+            })),
         ),
     ]
     // The partial half of the same change. The former note named a count and then a bare ref

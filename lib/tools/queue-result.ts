@@ -10,10 +10,24 @@ import {
 import { formatTokenCount } from "../messages/inject"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
+import { parseCompoundRef } from "../messages/utils"
 
 export interface QueueResultTarget {
     ref: string
     callID: string
+}
+
+/**
+ * CP-040 §3.5.2 — the sibling of `QueueResultTarget` for the subsumption note.
+ *
+ * It carries `parentMessageId` rather than a call ID because that is what the question is
+ * actually about: a region is subsumed when the compress folds its CONTAINING MESSAGE, so
+ * membership is decided in the message domain (`manageableMessageIds`), never the callID one.
+ */
+export interface QueueResultRegionTarget {
+    ref: string
+    /** Durable raw `msg_…` of the callback message the region lives in. */
+    parentMessageId: string
 }
 
 export type PrimaryQueueTool = "prune" | "extract-distill"
@@ -133,10 +147,26 @@ export function formatSupersessionNotes(
     })
 }
 
+/**
+ * CP-040 §3.5.2 — regions arrive as their OWN collection, for the reason `ManagedTarget`'s
+ * docblock gives: a region has no call ID, so joining `targets` would mean synthesizing one, and
+ * `isInsideStagedCompressRange` would then look it up in a list of call IDs that can never hold
+ * it. The result was silence — a staged region extract-distill inside a compress range that will
+ * fold it warned the agent about nothing.
+ *
+ * THE REGION NOTE IS NOT THE TOOL-OUTPUT NOTE WITH A DIFFERENT REF, and reusing that text would
+ * have been worse than the silence it replaced. The tool-output note ends *"add it to the
+ * compress's preserve"* — advice compress REJECTS for a region: `preserve` resolves a non-message
+ * ref through `manageableIdMap`, which is callID-valued, so `msg0042-task_result` throws
+ * `preserve ref … not found in range` (`compress.ts` preserve loop). What retains a promoted
+ * callback is its MESSAGE ref, which the same loop routes to `preserveMessageIds` and step 3 of
+ * §4.6's anchor order honours. So the note names `msgNNNN` — the argument that works.
+ */
 export function formatQueuedCompressSubsumptionNotes(
     state: SessionState,
     targets: QueueResultTarget[],
     tool: PrimaryQueueTool,
+    regionTargets: readonly QueueResultRegionTarget[] = [],
 ): string[] {
     const notes: string[] = []
     for (const target of targets) {
@@ -150,6 +180,29 @@ export function formatQueuedCompressSubsumptionNotes(
         } else {
             notes.push(
                 `Note: ${target.ref} falls inside a queued compress range — the range removal will subsume it; add it to the compress's preserve to keep the distilled output.`,
+            )
+        }
+    }
+    for (const target of regionTargets) {
+        if (!isFoldedByStagedCompress(state.stagedOps, target.parentMessageId)) {
+            continue
+        }
+        // The preserve argument is SPLIT FROM THE REGION REF ITSELF, not looked up in
+        // `messageRefs.byRawId`. Both would usually agree — `assignMessageRefs` writes the two
+        // directions together — but this derivation is guaranteed rather than usually right: a
+        // region ref IS `msgNNNN-<tag>` (§3.2), and the agent typed it moments ago, so its left
+        // half is exactly the message ref that resolves in preserve. A second map is a second
+        // thing that can be stale, absent, or disagree with the ref this very note is reporting;
+        // splitting cannot. The fallback below is for an unparseable ref only, which
+        // `StagedRegionTarget.ref` excludes by construction.
+        const messageRef = parseCompoundRef(target.ref)?.messageRef
+        if (tool === "prune") {
+            notes.push(
+                `Note: ${target.ref} sits in a callback message a queued compress range folds — the range removes the whole message anyway; this prune is redundant within the range.`,
+            )
+        } else {
+            notes.push(
+                `Note: ${target.ref} sits in a callback message a queued compress range folds — the range removal will subsume it; add ${messageRef ?? target.parentMessageId} to the compress's preserve to keep the distilled output.`,
             )
         }
     }
@@ -270,6 +323,20 @@ export function formatGroupedExecutionLines(summaries: AppliedStagedOperationSum
 
 function isInsideStagedCompressRange(ops: StagedOperation[], callID: string): boolean {
     return ops.some((op) => op.tool === "compress" && op.manageableToolIds.includes(callID))
+}
+
+/**
+ * CP-040 §3.5.2 — the region's membership test, and it is deliberately keyed on
+ * `manageableMessageIds` rather than on range span.
+ *
+ * That list holds the messages the compress will REMOVE, after §4.6's anchor order has already
+ * run. A callback that anchors — unpromoted and Task-protected, explicitly `preserve`d, held by a
+ * protected co-part, or in the `retryable` window — never reaches it. So this fires exactly when
+ * the region will actually be subsumed, and stays silent when the range merely spans a callback
+ * that survives it. Testing span instead would warn on every compress crossing any callback.
+ */
+function isFoldedByStagedCompress(ops: StagedOperation[], messageId: string): boolean {
+    return ops.some((op) => op.tool === "compress" && op.manageableMessageIds.includes(messageId))
 }
 
 function stagedPrimaryToolFor(
