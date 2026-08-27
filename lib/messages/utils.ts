@@ -279,13 +279,33 @@ export const isIcmGeneratedMessage = (message: WithParts): boolean =>
  * (`isVisibleHostUserMessage`, `isUserAuthoredMessage`) already sit below for the same reason,
  * so the file now reads ownership-first, then the three predicates that consume it.
  *
+ * WHAT THIS RETURNS, stated before what it is used for — because the two are not the same and an
+ * earlier revision of this block conflated them. It answers *"should an ICM selector skip this
+ * user message?"*, and it says SKIP in three cases: the message is ICM-generated, it holds no
+ * parts, or every part is `.ignored`.
+ *
  * SCOPE, after this lane. Two consumers remain, both ACCOUNTING sites inside an undo/restoration
- * charge asking *"would this message contribute tokens to the next request?"*
- * (`apply-management.ts`, `journal-reconciliation.ts`). The redefinition is what gives them the
- * right answer — a host callback's synthetic parts DO serialize to the model, so it genuinely
- * contributes those tokens and must be charged. Neither needs substituting for a different
- * helper; either would compute the identical result by a longer route (§4.1's note on the two
- * unlisted invocations).
+ * charge asking a DIFFERENT question — *"would this message contribute tokens to the next
+ * request?"* (`apply-management.ts`, `journal-reconciliation.ts`). The two questions agree on the
+ * last two branches and on host callbacks: a host callback's synthetic parts DO serialize to the
+ * model, so it genuinely contributes those tokens and must be charged, and the redefinition is
+ * what gives these sites that answer.
+ *
+ * THEY DISAGREE ON THE FIRST BRANCH, and the disagreement is real rather than pedantic. ICM's own
+ * U1/U2 messages DO contribute tokens to the next request, and this function returns skip for
+ * them — so read as an answer to the accounting question, that branch is simply wrong.
+ *
+ * It is nonetheless INERT AT BOTH SITES, by construction rather than by luck: each resolves its
+ * message through `raw.messagesById.get(...)` and `continue`s when absent, and ICM's messages are
+ * transform-time injections that never reach raw storage. The ICM branch is therefore unreachable
+ * from either caller, and both compute the right charge.
+ *
+ * WHAT THAT COSTS A FUTURE READER, which is the whole reason this is written out: a THIRD
+ * consumer added over a transform-time array — where ICM's own messages ARE present — would
+ * inherit the wrong answer silently, because the structural predicate stands in for a semantic
+ * question it only accidentally matches here. Such a consumer needs an explicit
+ * contributes-tokens test, not this one. Neither existing site needs substituting; either would
+ * compute the identical result by a longer route (§4.1's note on the two unlisted invocations).
  *
  * NO LONGER a turn selector's predicate: `getLastUserMessage` was routed to
  * `isIcmTurnBoundaryMessage` in the same commit, deliberately and atomically, because this

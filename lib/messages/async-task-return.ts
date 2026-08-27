@@ -589,10 +589,24 @@ export const classifyAsyncTaskReturnPart = (
     const admission = admitStructuralCandidate(message, part)
     if (admission.kind === "rejected") return { kind: "not-classified", reason: admission.reason }
 
-    // A second part that INDEPENDENTLY satisfies the full callback conjunction is ambiguous and
-    // fails the message closed (§4.3). Nonmatching co-parts — appended reminders, expansion
-    // wrappers — remain byte-preserved and independently governed, so only a genuine second
-    // admission counts here.
+    // A second callback-shaped part is ambiguous and fails the message closed (§4.3).
+    // Nonmatching co-parts — appended reminders, expansion wrappers — remain byte-preserved and
+    // independently governed, so only a genuine second admission counts here.
+    //
+    // DELIBERATELY STRICTER THAN THE CP, recorded because the comment that stood here claimed
+    // otherwise. §4.3 specifies the full callback/correlation conjunction as the bar for a
+    // disqualifying second part; this gate applies STEP 1 STRUCTURAL ADMISSION ALONE. Structural
+    // admission is the weaker bar, so strictly more co-parts trip it: a part that looks like a
+    // callback but would fail correlation still fails the whole message closed here, where the
+    // CP's reading would have classified it.
+    //
+    // KEPT, not loosened. The divergence is entirely in the fail-closed direction, and the
+    // alternative is worse in a way that matters: deciding a second part by the full conjunction
+    // means running correlation on a candidate whose own identity is already in doubt, and a
+    // wrong ANSWER there grants region authority over the wrong body. Refusing an ambiguous
+    // message costs the agent one message-scale compress it can still perform; admitting one
+    // wrongly costs a silent mis-grant. The CP is amended to match this behaviour rather than
+    // the behaviour amended to match the CP.
     const parts = Array.isArray(message.parts) ? message.parts : []
     for (let i = 1; i < parts.length; i++) {
         if (admitStructuralCandidate({ ...message, parts: [parts[i]] } as WithParts, parts[i]).kind === "admitted") {
