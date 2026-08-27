@@ -129,6 +129,7 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
+    state.asyncRegionListMap = new Map()
     state.extractDistillReplacements = new Map<string, string>()
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()

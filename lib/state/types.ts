@@ -9,6 +9,7 @@ import type { ContextCountUpdate } from "./context-count"
 import type {
     AsyncRegionJournal,
     AsyncRegionKey,
+    AsyncRegionListMap,
     AsyncRegionRevision,
     AsyncRegionTarget,
     AsyncRegionTargetEvidence,
@@ -578,6 +579,11 @@ export interface SessionState {
     /** True when manageableIdMap has been frozen for the current management phase.
      *  Distinguishes "not yet built" from "built and legitimately empty." */
     manageableIdMapFrozen: boolean
+    /** CP-040 §4.2 — region ref → promoted async region. The sibling enumeration `manageableIdMap`
+     *  cannot hold, because a region has no callID. Appended by `icm-cmd promote`, never at entry:
+     *  a region's eligibility only ever ARRIVES mid-phase, so it is structurally delta-only.
+     *  Process-local; cleared wherever `manageableIdMap` is. */
+    asyncRegionListMap: AsyncRegionListMap
     /** Extract-distill replacements (callID → distillation text) re-applied each transform by
      *  apply-management.ts. PERSISTED (DD-2/B1): a reconstruction overlay so a restart re-applies the
      *  distillation instead of downgrading the item to the removal stub — NOT a retrieval store. */

@@ -80,6 +80,7 @@ export function createSessionState(): SessionState {
         toolIdList: [],
         manageableIdMap: new Map<string, string>(),
         manageableIdMapFrozen: false,
+        asyncRegionListMap: new Map(),
         extractDistillReplacements: new Map<string, string>(),
         stagedOps: [],
         // CQ-10: the resting/closed value, never an absence.
@@ -213,6 +214,7 @@ export function resetSessionState(state: SessionState): void {
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
+    state.asyncRegionListMap = new Map()
     state.extractDistillReplacements = new Map<string, string>()
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()

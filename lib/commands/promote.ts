@@ -53,6 +53,8 @@ import {
     classifyAsyncCallbacks,
     isClassifiedAsyncCallback,
     DECLINED_PRIOR_OUTPUT,
+    asyncRegionKey,
+    asyncRegionTargetFor,
     type AsyncCallbackClassificationMap,
     type AsyncTaskReturnClassification,
     type CooperativePluginWitness,
@@ -648,6 +650,36 @@ function promoteAsyncCallbackMessage(
     const text: string = typeof (part as any)?.text === "string" ? (part as any).text : ""
     const tokens = estimateTokensBatch([text.slice(classification.bodyStart, classification.bodyEnd)])
     const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
+
+    // CP-040 §4.2 — APPEND THE ENUMERATION, so a capacity/overflow phase's delta can surface this
+    // region exactly where it surfaces a promoted callID. This is the one write that closes the
+    // asymmetry: `capacityUnsurfaced` walks `manageableIdMap`, a region has no callID and is
+    // absent from it, so a promoted region had no path to the delta at all.
+    //
+    // ONLY the capacity delta consumes this. There is no promotion-triggered rebuild of the
+    // entry-frozen list base for EITHER class — see `buildManageableItemsList` — and building one
+    // for regions alone would give them a better discovery surface than promoted protected tool
+    // outputs, in a CP whose thesis is parity.
+    //
+    // The description is read from the CORRELATED SOURCE TASK, not from the callback: it is the
+    // same `description` parameter a synchronous `task` output's line shows, so the two classes
+    // render identically. A source Task aged out of the tool cache yields `""` and the line falls
+    // back to the bare tool name — the same degradation a synchronous `task` call with no
+    // description already has.
+    const regionTarget = asyncRegionTargetFor({
+        parentMessageId: msg.info.id,
+        partId: witness.partId,
+        region: classification.regionTag,
+    })
+    if (regionTarget) {
+        const sourceTask = state.toolParameters.get(classification.sourceTaskCallId)
+        state.asyncRegionListMap.set(`${msgRef}-${classification.regionTag}`, {
+            regionKey: asyncRegionKey(regionTarget),
+            messageRef: msgRef,
+            description: sourceTask ? extractParameterKey("task", sourceTask.parameters) : "",
+            tokens,
+        })
+    }
     // CP-040 lane B2 — THE ADDRESS RETURNS, because it is now usable.
     //
     // Wave-end fix 3 withdrew the compound form from these lines and said exactly why: it was

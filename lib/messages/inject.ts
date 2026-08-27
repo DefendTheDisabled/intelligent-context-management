@@ -26,7 +26,9 @@ import {
     stayOpenManagementPhase,
 } from "../state/phase-lifecycle"
 import { markPersistPending } from "../state/persistence"
-import { stagedTotals } from "../state/staged-queue"
+import { stagedTotals, stagedRegionToolFor } from "../state/staged-queue"
+import { classifyCompoundRefFragment } from "../ref-grammar"
+import type { AsyncRegionListEntry } from "./async-task-return"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
@@ -431,10 +433,16 @@ function growManageableIdMap(
 }
 
 // Display candidate (decoupled from ToolParameterEntry to avoid a type import).
+//
+// CP-040 §4.2: `description` is the RENDERED text after `extractParameterKey`, not the raw
+// parameters. Two classes now feed this — tool outputs, whose description comes from their own
+// parameters, and promoted async regions, whose description comes from the CORRELATED SOURCE TASK
+// (a region has no parameters of its own). Resolving it at collection keeps the renderer single
+// and class-blind; carrying `parameters` would force the renderer to know which class it holds.
 interface ManageableDisplayCandidate {
     ref: string
     tool: string
-    parameters: any
+    description: string
     tokenCount: number | undefined
     messageIdx: number
 }
@@ -466,8 +474,34 @@ function messageIndexOf(state: SessionState, ref: string, messages: WithParts[])
     return messages.findIndex((m) => m.info.id === rawId)
 }
 
-// Collect renderable candidates for the given refs (via the shared renderableCallID gate),
-// preserving the given ref order.
+// CP-040 §4.2 — the region sibling of `renderableCallID`, arm for arm, and the arms are what make
+// it a sibling rather than a lookalike:
+//
+//   in `manageableIdMap`     → in `asyncRegionListMap` (a region has no callID; §11 B2 keeps that
+//                              map callID-valued, so the enumeration lives beside it)
+//   not `stagedPrimaryTargets` → not `stagedRegionToolFor` (the queue's own region domain)
+//   not `manage.toolIds`      → no surviving region revision (the class-local managed set)
+//   in `toolIdList`           → the callback message still resolves in this array
+//   in `toolParameters`       → covered by map membership; regions are not in the tool cache, so
+//                              there is no FIFO eviction to defend against here
+//
+// Returns the entry iff renderable, else null — the same shape, so the two walks read alike.
+function renderableRegionRef(
+    state: SessionState,
+    ref: string,
+    messages: WithParts[],
+): AsyncRegionListEntry | null {
+    const entry = state.asyncRegionListMap.get(ref)
+    if (!entry) return null
+    if (stagedRegionToolFor(state, entry.regionKey)) return null
+    if ((state.manage.regionRevisions[entry.regionKey]?.length ?? 0) > 0) return null
+    if (messageIndexOf(state, ref, messages) < 0) return null
+    return entry
+}
+
+// Collect renderable candidates for the given refs, preserving the given ref order. Dispatches on
+// the ref's own form — `classifyCompoundRefFragment` is the same discriminator the body tools use,
+// so the list cannot disagree with them about what a ref names.
 function collectDisplayCandidates(
     state: SessionState,
     refs: Iterable<string>,
@@ -475,13 +509,26 @@ function collectDisplayCandidates(
 ): ManageableDisplayCandidate[] {
     const out: ManageableDisplayCandidate[] = []
     for (const ref of refs) {
+        const parsed = parseCompoundRef(ref)
+        if (parsed && classifyCompoundRefFragment(parsed.fragment) === "region") {
+            const entry = renderableRegionRef(state, ref, messages)
+            if (!entry) continue
+            out.push({
+                ref,
+                tool: "task",
+                description: entry.description,
+                tokenCount: entry.tokens,
+                messageIdx: messageIndexOf(state, ref, messages),
+            })
+            continue
+        }
         const callID = renderableCallID(state, ref)
         if (!callID) continue
         const entry = state.toolParameters.get(callID)!
         out.push({
             ref,
             tool: entry.tool,
-            parameters: entry.parameters,
+            description: extractParameterKey(entry.tool, entry.parameters),
             tokenCount: entry.tokenCount,
             messageIdx: messageIndexOf(state, ref, messages),
         })
@@ -495,8 +542,7 @@ function renderManageableLine(
     messages: WithParts[],
     config: PluginConfig,
 ): string {
-    const paramKey = extractParameterKey(c.tool, c.parameters)
-    const description = paramKey ? `${c.tool}, ${paramKey}` : c.tool
+    const description = c.description ? `${c.tool}, ${c.description}` : c.tool
     const tokenSuffix = c.tokenCount !== undefined ? ` (~${c.tokenCount} tokens)` : ""
     const hint = getItemHint(c.tool, c.tokenCount)
     const hintSuffix = hint ? ` [${hint}]` : ""
@@ -942,6 +988,16 @@ export const insertManagementContext = (
         for (const ref of state.manageableIdMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
             if (!renderableCallID(state, ref)) continue
+            capacityUnsurfaced.push(ref)
+        }
+        // CP-040 §4.2 — promoted async regions, walked second and gated by the same rules. This
+        // is the ONLY surface on which a promoted region reaches the list, and it is exactly the
+        // surface on which a promoted callID reaches it: the two walks are parity, not a new
+        // affordance. A region can never be in the ENTRY snapshot, because its eligibility only
+        // ever arrives mid-phase from `icm-cmd promote` — so it is structurally delta-only.
+        for (const ref of state.asyncRegionListMap.keys()) {
+            if (state.manageableListSurfacedRefs.has(ref)) continue
+            if (!renderableRegionRef(state, ref, messages)) continue
             capacityUnsurfaced.push(ref)
         }
     }

@@ -44,6 +44,10 @@ export function exitManagementPhase(state: SessionState): void {
     state.phaseReason = null
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
+    // CP-040 §4.2 — the region enumeration rests with the grants that produced it. It is
+    // appended only from `promotedCallIds`, cleared two lines above, so leaving it would keep
+    // refs whose authority is gone.
+    state.asyncRegionListMap.clear()
     state.lastExitTier = null
     state.phaseHadManagementTool = false
     state.managementListInitialized = false

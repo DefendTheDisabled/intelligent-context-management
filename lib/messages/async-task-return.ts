@@ -894,12 +894,40 @@ export type AsyncRegionJournal = Record<AsyncRegionKey, AsyncRegionRevision[]>
 export type AsyncRegionTargetEvidenceStore = Record<AsyncRegionKey, AsyncRegionTargetEvidence>
 
 /**
+ * The value beside the durable key. Every field is a RENDER slot, computed once at the grant and
+ * never re-derived: the entry exists only for the capacity delta's line, and a region drops out of
+ * that line the moment it is staged or managed (`inject.ts` `renderableRegionRef`), so no consumer
+ * can read a count the body has since moved past.
+ *
+ * `description` fills the same slot a SYNCHRONOUS `task` output's line fills — the correlated
+ * source Task's `description` parameter, read through `extractParameterKey` — because parity is
+ * this CP's thesis and an async return should read like the sync one. `""` when the source Task
+ * part has aged out of the tool cache; the renderer then shows the bare tool name, exactly as it
+ * does for a synchronous `task` call with no description.
+ */
+export type AsyncRegionListEntry = {
+    readonly regionKey: AsyncRegionKey
+    /** `msgNNNN` of the CALLBACK message — the compress boundary and position-hint base. */
+    readonly messageRef: string
+    readonly description: string
+    /** The REGION's own token count, not the part's: the envelope survives every body op. */
+    readonly tokens: number
+}
+
+/**
  * PROCESS-LOCAL, and never persisted — the sibling of `manageableIdMap`, which is likewise
  * rebuilt each phase rather than restored. It maps the rendered compound ref an agent types to
  * the durable key, so exactly one direction of the label/key split is cached and the label never
  * enters durable state (§3.3).
+ *
+ * IT IS ALSO THE ENUMERATION, which is why the value grew past the bare key. `manageableIdMap` is
+ * what `capacityUnsurfaced` walks to find promoted callIDs (`inject.ts`); a region has no callID
+ * and is absent from that map (§11 B2), so without a sibling enumeration a promoted region could
+ * never reach the capacity delta at all. Appending here at the grant is what closes that gap —
+ * and appending is all it does: the map is never rebuilt mid-phase, so an in-flight ref stays
+ * valid for the whole phase exactly as a callID ref does.
  */
-export type AsyncRegionListMap = Map<string, AsyncRegionKey>
+export type AsyncRegionListMap = Map<string, AsyncRegionListEntry>
 
 /* ============================================================================================ *
  * RESOLVER — a compound ref to a structural target (CP-040 §3.3 / §3.4 / §3.5.1)

@@ -137,6 +137,9 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // intact, so managed/auto-removed content is correctly excluded.
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
+    // CP-040 §4.2 — cleared with the grants below for the same reason `manageableIdMap` is
+    // cleared with them: it is grant-derived, and a retarget re-grants from scratch.
+    state.asyncRegionListMap.clear()
     state.promotedCallIds.clear()
     // F-6 (§13.5 design audit, INFO) — DISMISSED, source-verified. Entry deliberately does NOT
     // clear `manageableListSurfacedRefs`, `capacitySurfaceCounter` or `capacityRearmCount`,
