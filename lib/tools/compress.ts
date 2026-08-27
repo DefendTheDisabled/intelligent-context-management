@@ -306,6 +306,37 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     // here. A decorated callback carrying genuine typed user text reaches the
                     // user-role veto and is held there; a purely synthetic reminder co-part
                     // leaves it all-synthetic, so the veto does not fire and it folds (§4.6).
+                } else if (asyncOutcome?.kind === "retryable" && compressProtectsTask) {
+                    // CP-040 wave-end fix 4 — THE PRE-CLASSIFICATION WINDOW, held closed.
+                    //
+                    // `retryable` is the fast-callback race (§4.3): the callback has arrived but
+                    // the Task start claiming its child session is still in flight in THIS
+                    // snapshot. Without this branch the window inverted the CP's whole regime for
+                    // the newest message in the session — the callback is all-synthetic, so it
+                    // fails the user-role veto below, and it carries no tool part, so it reaches
+                    // `manageableMessageIds` and folds with NO promotion act; meanwhile `promote`
+                    // refuses it (`promote.ts`, "has not finalized yet"). Unprotected AND
+                    // unpromotable is the exact opposite of protected-by-default,
+                    // manageable-by-promotion, and §0.7 does not authorize it: it describes
+                    // protection as following successful 1:1 pairing and is silent here.
+                    //
+                    // REACHABLE, traced rather than assumed. `ctx.metadata()` stamps
+                    // `sessionId`/`parentSessionId` onto the still-running Task part before the
+                    // tool returns (OpenCode `tool/task.ts:591-602`), which is precisely the
+                    // in-flight shape the classifier keys `retryable` on; and
+                    // `injectBackgroundResult` delivers the callback by PROMPTING the parent
+                    // session (`:883-895`), which opens a turn and therefore a transform. The two
+                    // paths are independent, so a snapshot holding both is not excluded by
+                    // construction. Unreachability could not be shown, and the classifier carries
+                    // a dedicated branch for this state — so the fail-closed reading governs.
+                    //
+                    // NO PROMOTION ESCAPE, deliberately: there is nothing to promote yet. A
+                    // region key needs a validated witness and region tag, and `retryable` has
+                    // neither. `allPromoted` does not release it either, for the same reason —
+                    // it means every PROMOTABLE occurrence is promoted, and this one is not.
+                    // The hold is transient by construction: it lifts the moment the source
+                    // finalizes, exactly as step protection does.
+                    continue
                 }
 
                 // Step 3 — explicit `preserve` for the callback's own `msgNNNN`. Placed after

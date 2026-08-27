@@ -579,13 +579,15 @@ const stagedCompress = (state: any): any =>
  *  - an EARLIER human message, which anchors under C-3 and therefore proves the range is being
  *    filtered rather than wholly admitted.
  */
-const compressConversation = (over: { extraParts?: any[]; trailing?: any[] } = {}) => {
+const compressConversation = (
+    over: { extraParts?: any[]; trailing?: any[]; status?: string } = {},
+) => {
     const filler = asstText("FILLER REPLY ".repeat(40))
     const callback = callbackMessage(bytes("completed.plain"), { extraParts: over.extraParts })
     const messages = [
         humanMessage("EARLIER INSTRUCTION"),
         filler,
-        taskStartMessage(),
+        taskStartMessage({ status: over.status }),
         callback,
         ...(over.trailing ?? []),
         // Aged AFTER the range end, so the callback is manageable without enlarging the range.
@@ -696,6 +698,47 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
             true,
             "§3.1.3 default: visible and accounted, NOT covered by protectedUserMessages",
         )
+    })
+
+    it("row 6 — a RETRYABLE callback anchors: the pre-classification window is held closed", async () => {
+        // The fast-callback race (§4.3): the callback has landed, its Task start is still in
+        // flight in this snapshot. Before wave-end fix 4 this message was unprotected AND
+        // unpromotable at once — it folded here with no promotion act, while `promote` refused
+        // it. That inverts the CP's regime for the newest message in the session.
+        const { messages, state, callbackId, fillerId } = compressConversation({ status: "running" })
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        const op = stagedCompress(state)
+        assert.equal(op.manageableMessageIds.includes(callbackId), false, "must anchor")
+        assert.equal(op.manageableMessageIds.includes(fillerId), true, "control: filler folded")
+    })
+
+    it("row 6 — the retryable hold has no promotion escape, because there is nothing to promote", async () => {
+        // `allPromoted` is the widest grant ICM has, and it still must not release this: it
+        // means every PROMOTABLE occurrence is promoted, and a retryable callback is not one —
+        // `promote` refuses it for want of a validated witness and region tag.
+        const { messages, state, callbackId, fillerId } = compressConversation({ status: "running" })
+        state.allPromoted = true
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(stagedCompress(state).manageableMessageIds.includes(callbackId), false)
+        assert.equal(
+            stagedCompress(state).manageableMessageIds.includes(fillerId),
+            true,
+            "control: allPromoted did not simply anchor everything",
+        )
+    })
+
+    it("POSITIVE CONTROL: the hold is TRANSIENT — the same fixture folds once the source finalizes", async () => {
+        // The whole justification for an escape-less hold is that it lifts by itself. If a
+        // finalized source did not fold on promotion, the branch would be a permanent refusal
+        // wearing a transient's rationale — and this fixture is identical but for the status.
+        const { messages, state, callbackRef, callbackId } = compressConversation()
+        const config = makeConfig()
+        await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+        const r = await runCompress(state, messages, config, "msg0000", "msg0003")
+        assert.equal(r.ok, true, `compress threw: ${r.error}`)
+        assert.equal(stagedCompress(state).manageableMessageIds.includes(callbackId), true)
     })
 
     it("a preserve message ref outside the range is rejected, naming the ref", async () => {
