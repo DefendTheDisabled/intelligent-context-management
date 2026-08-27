@@ -203,10 +203,7 @@ const humanMessage = (text: string): any => ({
 const recordedAlways: PersistenceMembershipEvidence = { hostRecorded: () => true }
 const recordedNever: PersistenceMembershipEvidence = { hostRecorded: () => false }
 
-const noWithholding: AsyncRegionWithholdingView = {
-    withheldRegionKeys: new Set(),
-    storageOnlyRegionKeys: new Set(),
-}
+const noWithholding: AsyncRegionWithholdingView = { withheldRegionKeys: new Set() }
 
 /** `commitSurvives` takes this as a parameter; a deterministic join is sufficient here. */
 const fingerprintOrderedPartIds = (partIds: readonly string[]): string => partIds.join("|")
@@ -530,21 +527,20 @@ describe("CP-040 §3.5.1 — materializing the complete canonical callback part"
         assert.equal(withJournal.kind === "bodyless" && withJournal.reason, "callback-parent-omitted")
     })
 
-    it("reports the other three bodyless causes on their own keys", () => {
+    it("reports the other two bodyless causes on their own keys", () => {
         const e = episode()
         const r = resolveIn(e)
         assert.equal(r.kind, "present")
         if (r.kind !== "present") return
 
         const withheld = materializeIn(e, {
-            withholding: { withheldRegionKeys: new Set([r.key]), storageOnlyRegionKeys: new Set() },
+            withholding: { withheldRegionKeys: new Set([r.key]) },
         })
         assert.equal(withheld.kind === "bodyless" && withheld.reason, "overflow-withheld")
 
-        const storage = materializeIn(e, {
-            withholding: { withheldRegionKeys: new Set(), storageOnlyRegionKeys: new Set([r.key]) },
-        })
-        assert.equal(storage.kind === "bodyless" && storage.reason, "storage-only")
+        // `storage-only` has NO arm and no producer (B7b). DR-7 fixes every region candidate at
+        // that tier, so a second withholding set could only be populated for every region — which
+        // would blank the whole class. The union member stays declared; the input is gone.
 
         // Native compaction is MESSAGE-level here because `compactedCallIds` is itself derived
         // from `isMessageCompacted(state, parent)` per CallID; the callback's equivalent is that
@@ -553,7 +549,7 @@ describe("CP-040 §3.5.1 — materializing the complete canonical callback part"
         assert.equal(compacted.kind === "bodyless" && compacted.reason, "native-compacted")
 
         // POSITIVE CONTROL: a withholding set keyed on a DIFFERENT region does not blank this
-        // one, so the three assertions above are key-discriminating rather than set-nonempty.
+        // one, so the assertions above are key-discriminating rather than set-nonempty.
         const other = asyncRegionKey({
             kind: "async-task-return-region",
             parentMessageId: "msg_other",
@@ -561,7 +557,7 @@ describe("CP-040 §3.5.1 — materializing the complete canonical callback part"
             region: "task_result",
         })
         const untouched = materializeIn(e, {
-            withholding: { withheldRegionKeys: new Set([other]), storageOnlyRegionKeys: new Set() },
+            withholding: { withheldRegionKeys: new Set([other]) },
         })
         assert.equal(untouched.kind, "raw")
     })

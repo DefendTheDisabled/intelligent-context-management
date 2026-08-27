@@ -1346,12 +1346,32 @@ export const reconcileRestoredRegionEvidence = (
 
 /**
  * Region-keyed, and that is the whole point: `WithholdingView` is CallID-keyed
- * (`types.ts:1140-1143`) and a region has no CallID, so the sibling carries its own sets rather
- * than widening CP-038's. Lane B7 populates them; at B1 an empty view is the honest state.
+ * (`types.ts:1140-1143`) and a region has no CallID, so the sibling carries its own set rather
+ * than widening CP-038's.
+ *
+ * ONE SET, AND THE SECOND WAS RETIRED RATHER THAN LEFT RESERVED (lane B7b). B1 declared a
+ * companion `storageOnlyRegionKeys` to feed the materializer's `storage-only` arm, and B7a left
+ * it producerless on the ground that DR-7 fixes every region candidate at the `storage-only`
+ * TIER, so the tier cannot discriminate two sets. B7b closes it the other way, because no
+ * coherent producer exists AND the shape was a live mis-wiring hazard:
+ *
+ *   - the only non-arbitrary population rule available is "every region", since every classified
+ *     callback is a `task` return and therefore R3 — and populating it that way would make every
+ *     region permanently `bodyless`, silently removing the whole capability;
+ *   - a key that IS withheld already belongs in `withheldRegionKeys`, and the materializer checks
+ *     that arm first, so a second membership could only ever be dead;
+ *   - CP-040 §3.5.5's own operation matrix collapses "overflow-withheld / storage-only bodyless"
+ *     into ONE row, so the CP does not ask for two producers.
+ *
+ * `storage-only` SURVIVES IN `AsyncRegionBodylessReason`, which is CP-040 §3.5.1's declared union
+ * and not this view's to narrow. It is reserved there in exactly the sense
+ * `AsyncRegionAbsenceReason`'s `integrity-mismatch`/`fork-filtered` are — a stable union member
+ * with no producer. That is the cheap, safe form of reserved vocabulary: a union member cannot be
+ * mis-wired, whereas a reserved SET is a parameter every caller must construct and any caller
+ * could populate.
  */
 export type AsyncRegionWithholdingView = {
     readonly withheldRegionKeys: ReadonlySet<AsyncRegionKey>
-    readonly storageOnlyRegionKeys: ReadonlySet<AsyncRegionKey>
 }
 
 /**
@@ -1361,23 +1381,18 @@ export type AsyncRegionWithholdingView = {
  * hard-coded empty view, a withheld region could never report `bodyless` at all, so every body
  * tool would have gone on serving the raw interior of content ICM had already withheld from the
  * request. Nothing populated the state then; the wiring still had to exist before anything could.
- *
- * ONLY `withheldRegionKeys` HAS A PRODUCER, and that is a determination, not an omission. DR-7
- * fixes every region candidate at the `storage-only` TIER (logical tool `task`), so this class has
- * exactly one tier and one notice template — the tier cannot discriminate two sets. What the two
- * sets discriminate in the materializer is the bodyless REASON, and `overflow-withheld` is the
- * true one for an act ICM performed. `storageOnlyRegionKeys` is therefore reserved vocabulary in
- * the same sense as `AsyncRegionAbsenceReason`'s `integrity-mismatch`/`fork-filtered`: declared so
- * the union is stable, with no producer until a class exists that needs it. Do not populate both
- * for one key — the materializer checks withheld first, so the second would be dead anyway.
  */
 export const asyncRegionWithholdingView = (
     withheldRegionKeys: ReadonlySet<string>,
 ): AsyncRegionWithholdingView => ({
     withheldRegionKeys: withheldRegionKeys as ReadonlySet<AsyncRegionKey>,
-    storageOnlyRegionKeys: new Set(),
 })
 
+/**
+ * CP-040 §3.5.1's declared union, carried whole. `storage-only` is RESERVED and has no producer —
+ * it names the same condition `overflow-withheld` does for this class, and §3.5.5's matrix gives
+ * the two one row. See `AsyncRegionWithholdingView`.
+ */
 export type AsyncRegionBodylessReason =
     | "overflow-withheld"
     | "storage-only"
@@ -1412,10 +1427,12 @@ export type ActiveAsyncRegion =
  * callback's equivalent is that predicate on the callback message, expressed as a MessageID set.
  *
  * Precedence mirrors AM-5 exactly on the arms both classes share:
- *   absent → compressed-parent → overflow-withheld → storage-only → native-compacted
+ *   absent → compressed-parent → overflow-withheld → native-compacted
  *          → latest surviving revision → raw.
  * There is no nonterminal arm (`admitStructuralCandidate` rejects `running`, so a classified
- * callback is terminal by construction) and no legacy arm (this class has no v3 baseline).
+ * callback is terminal by construction), no legacy arm (this class has no v3 baseline), and no
+ * `storage-only` arm — see `AsyncRegionWithholdingView` for why that reason has no producer and
+ * why retiring its SET while keeping the union member is the safe form of reserved vocabulary.
  */
 export type AsyncRegionMaterializationInput = {
     readonly resolution: AsyncRegionResolution
@@ -1455,7 +1472,6 @@ export const materializeActiveAsyncRegion = (input: AsyncRegionMaterializationIn
         return { kind: "bodyless", target, reason: "callback-parent-omitted" }
     }
     if (withholding.withheldRegionKeys.has(key)) return { kind: "bodyless", target, reason: "overflow-withheld" }
-    if (withholding.storageOnlyRegionKeys.has(key)) return { kind: "bodyless", target, reason: "storage-only" }
     if (nativeCompactedMessageIds.has(target.parentMessageId)) {
         return { kind: "bodyless", target, reason: "native-compacted" }
     }

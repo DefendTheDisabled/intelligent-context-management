@@ -666,14 +666,18 @@ describe("CP-040 §4.7 — a withheld region is bodyless to the canonical writer
         )
     })
 
-    it("`storageOnlyRegionKeys` has no producer — one tier, one arm (DR-7)", () => {
+    it("the view carries ONE set — the `storage-only` companion was retired, not reserved (DR-7)", () => {
         const view = asyncRegionWithholdingView(new Set(["k"]))
         assert.equal(view.withheldRegionKeys.has("k" as any), true)
-        assert.equal(
-            view.storageOnlyRegionKeys.size,
-            0,
-            "DR-7 fixes every region candidate at storage-only, so the tier cannot discriminate " +
-                "two sets; the reserved arm must stay empty rather than be populated in parallel",
+        // B7b's determination, pinned so a successor cannot re-add the set without meeting it.
+        // DR-7 fixes every region candidate at the `storage-only` TIER, so the only non-arbitrary
+        // population rule for a second set is "every region" — which would make every region
+        // permanently bodyless. `storage-only` survives in `AsyncRegionBodylessReason` (CP-040
+        // §3.5.1's declared union) as reserved vocabulary that cannot be mis-wired.
+        assert.deepEqual(
+            Object.keys(view),
+            ["withheldRegionKeys"],
+            "a second withholding set is a mis-wiring hazard with no coherent producer",
         )
     })
 })

@@ -273,10 +273,7 @@ export function buildAsyncRegionContext(
         membership: membershipFromPersistedMessages(raw),
         journal: state.manage.regionRevisions,
         compressionView,
-        withholding: {
-            withheldRegionKeys: EMPTY_REGION_KEYS,
-            storageOnlyRegionKeys: EMPTY_REGION_KEYS,
-        },
+        withholding: { withheldRegionKeys: EMPTY_REGION_KEYS },
         nativeCompactedMessageIds,
         fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
     }
