@@ -7,6 +7,11 @@ import { dirname, join } from "node:path"
 import { createSessionState } from "../lib/state/state.js"
 import { applyManagement, REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/apply-management.js"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
+import { executePruneOperation } from "../lib/tools/prune-shared.js"
+import { installStagedQueue, isRegionPrune, prepareStagedQueue } from "../lib/state/staged-queue.js"
+import { bindPreparedQueue } from "../lib/state/bind.js"
+import { regionGrantKey } from "../lib/messages/utils.js"
+import { countTokens } from "../lib/token-utils.js"
 
 /**
  * CP-040 §4.5 (lane B5) — THE CANONICAL ASYNC-REGION WRITER, proved at the byte level.
@@ -408,6 +413,176 @@ describe("CP-040 §3.5.1 — a stored body cannot migrate onto changed bytes", (
 /* ============================================================================================= *
  * 5. IDEMPOTENCE — no envelope nesting on a repeated transform (§12.2 "offset applied twice").
  * ============================================================================================= */
+
+describe("CP-040 B5 — END TO END: agent ref → real tool → real compile → bind → install → bytes", () => {
+    const REGION_REF = "msg0002-task_result"
+
+    const toolConfig: any = {
+        manageNotification: "none",
+        manageNotificationType: "chat",
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        compactionAuto: false,
+        stepProtection: { enabled: false, steps: 4 },
+        commands: { enabled: true, protectedTools: [] },
+        contextAwareness: {
+            enabled: true,
+            hardFloor: { enabled: false, retentionPct: 0.5 },
+            stepProtection: 0,
+            promotion: { enabled: true },
+        },
+        tools: {
+            settings: { protectedTools: [] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: [] },
+            prune: { permission: "allow" },
+        },
+    }
+
+    /** No pre-written journal anywhere: everything below is produced by the real machinery. */
+    function e2eScene() {
+        const raw = bytes("completed.evidence_line")
+        const human = {
+            info: { id: nextId("msg_human"), role: "user", sessionID: PARENT, time: { created: 1 } },
+            parts: [{ id: nextId("prt_"), type: "text", text: "THE ACTUAL INSTRUCTION" }],
+        }
+        const start = taskStartMessage(`toolu_start${++seq}`)
+        const callbackId = nextId("msg_callback")
+        const callbackPartId = nextId("prt_cb")
+        const callback = {
+            info: {
+                id: callbackId,
+                role: "user",
+                sessionID: PARENT,
+                time: { created: 1_756_000_100_000 },
+            },
+            parts: [{ id: callbackPartId, type: "text", synthetic: true, text: raw }],
+        }
+        const authoringPartId = nextId("prt_auth")
+        const authoringCallId = `toolu_auth${++seq}`
+        const authoring = authoringMessage(authoringPartId, authoringCallId)
+        const messages: any[] = [human, start, callback, authoring]
+
+        const state: any = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.lastTokenCount = 800
+        state.contextAwareness.usableCapacity = 1_000
+        state.modelContextLimit = 1_000
+        state.modelInputLimit = 1_000
+        state.managementEntryTokenCount = 800
+        state.messageRefs.byRef.set("msg0002", callbackId)
+        state.manageableIdMapFrozen = true
+        // `allPromoted` means every PROMOTABLE occurrence; a region enters reach by being
+        // promotable, through the ONE grant datum co-homed at `regionGrantKey`.
+        state.promotedCallIds.add(regionGrantKey(callbackId, callbackPartId, "task_result"))
+
+        return { messages, state, callbackId, callbackPartId, raw, authoring, authoringPartId, authoringCallId }
+    }
+
+    it("THE FULL CHAIN: a promoted region ref pruned through the real tool changes the request", async () => {
+        const s = e2eScene()
+
+        // Preconditions, stated so a failure below names its own cause rather than surfacing as
+        // an opaque "no message with that ref".
+        assert.equal(s.state.messageRefs.byRef.get("msg0002"), s.callbackId, "the ref is seeded")
+        assert.equal(
+            classifyAsyncCallbacks(s.messages as any).get(s.callbackId)?.kind,
+            "classified",
+            "the callback classifies in this scene",
+        )
+
+        // 1. STAGE — through the real body tool, from the ref an agent would actually type.
+        await executePruneOperation(
+            {
+                client: {
+                    session: { messages: async () => ({ data: s.messages }), prompt: async () => {} },
+                    tui: { showToast: async () => {} },
+                },
+                config: toolConfig,
+                workingDirectory: "",
+                logger: noopLogger,
+                getState: () => s.state,
+            } as any,
+            // TWO DELIBERATE CHOICES, and both were learned the hard way.
+            //
+            // `messageID` is the AUTHORING message, not a blank. §2.14's authored key resolves
+            // against the assistant step carrying this prune call, and `compileQueue` gates every
+            // tool on having one — a draft without it is unorderable, so bind refuses the whole
+            // queue and returns null. The body-tool suites pass a blank because they assert
+            // STAGING only; an end-to-end commit cannot.
+            //
+            // `sessionID` is NULL on purpose, which looks wrong for an end-to-end test and is not.
+            // `executePruneOperation` calls `ensureSessionInitialized(state, sessionId, ...)`,
+            // which early-returns only when `state.sessionId === sessionId`. A fresh
+            // `createSessionState()` carries `sessionId: null`, so passing a real one instead
+            // takes the `restoreFromPersistence` branch — which REPLACES `state.messageRefs` and
+            // wipes the `msg0002` seed this scene depends on, surfacing as an opaque "no message
+            // with that ref". Null matches, returns early, and leaves the seed intact. Every
+            // region body-tool suite in this repo passes null for the same reason.
+            { sessionID: null as any, messageID: s.authoring.info.id },
+            [REGION_REF],
+            "noise",
+            "Prune",
+        )
+
+        assert.equal(s.state.stagedOps.length, 1, "the tool staged exactly one operation")
+        assert.ok(isRegionPrune(s.state.stagedOps[0]), "and it is a region prune, not a call-ID one")
+
+        // 2. COMPILE + BIND + INSTALL — the real path, with a real tool-call boundary.
+        const prepared = prepareStagedQueue(s.state, s.messages as any, noopLogger)
+        const bound = bindPreparedQueue({
+            state: s.state,
+            messages: s.messages as any,
+            prepared,
+            currency: {
+                ordinaryCounterId: "provider-usage",
+                reading: { kind: "provider-reading" },
+                overflowCounterId: "overflow-o200k",
+                provider: "openai",
+                model: "gpt-5.5",
+                tokenizer: "o200k",
+            } as any,
+            commitBoundary: {
+                kind: "tool-call",
+                messageId: s.authoring.info.id,
+                partId: s.authoringPartId,
+                callId: s.authoringCallId,
+            },
+            countSummaryTokens: (summary: string) => countTokens(summary),
+            path: "execute-management",
+            logger: noopLogger,
+        })
+        assert.ok(bound, "the queue bound — compileQueue's region arm is open")
+        installStagedQueue(s.state, prepared, bound)
+
+        // 3. THE DURABLE GRAPH — proves the draft survived compile and reached install. This is
+        //    the half B3/B4 built; on its own it is exactly the coherent-but-false state lane B3
+        //    measured, which is why it is asserted as an intermediate and not as the result.
+        const keys = Object.keys(s.state.manage.regionRevisions)
+        assert.equal(keys.length, 1, "one region revision was installed")
+        assert.equal(s.state.manage.regionRevisions[keys[0]].length, 1)
+        assert.equal(s.state.manage.regionRevisions[keys[0]][0].representation.kind, "prune")
+        assert.ok(s.state.manage.regionEvidence[keys[0]], "with its durable target evidence beside it")
+
+        // 4. THE RESULT — bytes, on the array the provider would receive.
+        const partBefore = s.messages
+            .find((m) => m.info.id === s.callbackId)!
+            .parts.find((p: any) => p.id === s.callbackPartId)!
+        assert.equal(partBefore.text, s.raw, "nothing has touched the request yet")
+
+        applyManagement(s.state, noopLogger, config, s.messages as any)
+
+        const partAfter = s.messages
+            .find((m) => m.info.id === s.callbackId)!
+            .parts.find((p: any) => p.id === s.callbackPartId)!
+        assert.equal(
+            partAfter.text,
+            expectedSubstitution(s.raw, REMOVED_TOOL_OUTPUT_REPLACEMENT),
+            "the full chain rendered the exact substitution",
+        )
+        assert.notEqual(partAfter.text, s.raw, "BYTES MOVED, end to end")
+    })
+})
 
 describe("CP-040 §12.2 — a second application in one process nests nothing", () => {
     it("re-rendering the same array leaves the already-written part unchanged", () => {

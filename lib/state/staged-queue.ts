@@ -1490,6 +1490,7 @@ export function compileQueue(
         const outputRevisionDrafts: BoundaryFreeCommitDraft["outputRevisionDrafts"] = []
         const compressBlockDrafts: BoundaryFreeCompressDraft[] = []
         const blockRemovalDrafts: BoundaryFreeBlockRemovalDraft[] = []
+        const regionRevisionDrafts: BoundaryFreeRegionRevisionDraft[] = []
         const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
         const overflowPerIntent: OverflowCurrencyEffects["perIntent"] = {}
 
@@ -1547,7 +1548,26 @@ export function compileQueue(
             }
 
             if (isRegionPrune(op) || isRegionExtractDistill(op)) {
-                // CP-040 §3.5.2 — LANE BOUNDARY, FAILING CLOSED ON PURPOSE.
+                // CP-040 §3.5.2 — the sibling domain's drafts.
+                //
+                // A LANE BOUNDARY STOOD HERE and refused to compile any region operation. Both
+                // halves of its deletion condition are now met — B4 persists the v6 region graph
+                // with resume reconciliation, and lane B5's
+                // `apply-management.ts#writeCanonicalAsyncRegions` renders the complete canonical
+                // callback part on every transform — so the refusal is replaced by real drafting.
+                //
+                // `regionRevisionDraftsFor` THROWS on an unmintable target rather than skipping,
+                // and `compileQueue` is a total compiler that converts a throw into
+                // `{valid:false}`. That is deliberate and is the same guarantee the refusal gave:
+                // a region operation contributing no draft while `finalSignedDelta` still counts
+                // its `plannedDelta` is the phantom-saving defect by a quieter route.
+                //
+                // ────────── HISTORICAL, retained because the reasoning still governs ──────────
+                // The account below is why the boundary existed. It is kept verbatim rather than
+                // deleted: it is the clearest statement of what goes wrong if a region operation
+                // is ever allowed to commit without a writer behind it, and a future lane that
+                // adds a THIRD occurrence class will face the identical trap. Read its
+                // present-tense claims as describing the pre-B5 build.
                 //
                 // ⚠ ITS PRECONDITION MOVED IN B3, SO READ THIS BEFORE DELETING IT. B2 wrote
                 // "delete this arm in lane B3, which adds `regionRevisionDrafts`…". B3 added them:
@@ -1588,18 +1608,8 @@ export function compileQueue(
                 // decisions and can `icm-cmd queue-clear` them; nothing is applied and nothing
                 // is lost. An intermediate that refuses loudly is the honest shape for a lane
                 // boundary; one that drops the work quietly is not.
-                errors.push({
-                    seq: op.seq,
-                    code: "region-revision-unsupported",
-                    message:
-                        `Staged ${op.tool} (seq ${op.seq}) targets an async Task callback region, ` +
-                        `which this build cannot yet commit. Run \`icm-cmd queue-clear ${op.tool}\` ` +
-                        `and re-queue without the region ref.`,
-                })
-                continue
-            }
-
-            if (op.tool === "compress") {
+                regionRevisionDrafts.push(...regionRevisionDraftsFor(op, authoredKey))
+            } else if (op.tool === "compress") {
                 compressBlockDrafts.push(compressDraftFor(op, authoredKey, parentOf))
             } else if (isBlockPrune(op)) {
                 // CP-033 §4.5 — a block prune drafts a REMOVAL, never an output revision.
@@ -1687,12 +1697,12 @@ export function compileQueue(
                 outputRevisionDrafts,
                 compressBlockDrafts,
                 blockRemovalDrafts,
-                // CP-040 §3.5.2 — ALWAYS EMPTY on this build, because the region arm above
-                // refuses before reaching a draft. `regionRevisionDraftsFor` is what will fill
-                // it when B4+B5 open that gate; the field is present now so bind, the
-                // fingerprint, and install can be built and tested against a real plan shape
-                // rather than being retrofitted onto one later.
-                regionRevisionDrafts: [],
+                // CP-040 §3.5.2 — LIVE as of lane B5. The region arm above now drafts through
+                // `regionRevisionDraftsFor`, so this carries real revisions into bind, the
+                // fingerprint, and install. The field was landed empty by B3 precisely so those
+                // three could be built and tested against the real plan shape rather than being
+                // retrofitted onto one here.
+                regionRevisionDrafts,
                 statsDrafts: {
                     managedOutputTargetEvents,
                     tokenCredit: nonnegativeManagedCredit,

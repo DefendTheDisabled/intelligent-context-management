@@ -420,10 +420,25 @@ describe("CP-040 B2a — the region key never enters the call-ID datum", () => {
 })
 
 /* ------------------------------------------------------------------------------------------ *
- * 5. compileQueue fails CLOSED — the lane boundary
+ * 5. compileQueue DRAFTS a region revision — the lane boundary, opened
+ *
+ * These five replace the four that pinned the lane boundary's refusal. The refusal was never the
+ * property worth keeping; the property was "a region operation never reaches commit without a
+ * draft behind it", and B2a enforced it by refusing everything because no draft could yet be
+ * honoured. Lane B5 satisfies the same property the other way round — every region operation now
+ * produces a real revision draft that bind, the fingerprint and install carry, and that
+ * `apply-management.ts#writeCanonicalAsyncRegions` renders into the request.
+ *
+ * The one that did NOT change is the positive control, and it is still load-bearing for the same
+ * reason: it proves the compiler reaches a valid plan through this exact fixture, so a verdict
+ * about the region half is about the region and not about a broken currency or empty view.
+ *
+ * The fail-closed guarantee survives too, at its proper scope — the last test below. An
+ * UNMINTABLE region target still disables the whole plan, because `regionRevisionDraftsFor`
+ * throws rather than skipping and `compileQueue` is a total compiler.
  * ------------------------------------------------------------------------------------------ */
 
-describe("CP-040 B2a — a region intent disables the plan rather than vanishing from it", () => {
+describe("CP-040 B5 — a region intent drafts a revision the commit can carry", () => {
     const regionOp = (seq: number) =>
         ({
             ...regionPruneDraft(seq, [
@@ -432,26 +447,42 @@ describe("CP-040 B2a — a region intent disables the plan rather than vanishing
             seq,
         }) as StagedOperation
 
-    it("a region prune compiles to an error carrying its seq and cause", () => {
+    it("a region prune compiles to a valid plan carrying a prune revision draft", () => {
         const result = compileQueue([], view([]), [regionOp(1)], currency as any)
 
-        assert.equal(result.valid, false)
-        if (result.valid) return
-        assert.equal(result.errors.length, 1)
-        assert.equal(result.errors[0].code, "region-revision-unsupported")
-        assert.equal(result.errors[0].seq, 1)
+        assert.equal(result.valid, true, "the lane boundary is open — a region op now compiles")
+        if (!result.valid || result.empty) assert.fail("a region-only queue must produce a plan")
+
+        const drafts = result.plan.commitDraft.regionRevisionDrafts
+        assert.equal(drafts.length, 1, "exactly one draft per region target")
+        assert.equal(drafts[0].target.parentMessageId, "msg_a")
+        assert.equal(drafts[0].target.partId, "prt_a")
+        assert.equal(drafts[0].target.region, "task_result")
+        assert.equal(drafts[0].representation.kind, "prune")
+        assert.equal(drafts[0].source, "prune")
+        // The authored key is what bind sorts by and CJ-1 replays from; a draft without one is
+        // unorderable, which is why compileQueue gates every tool on it before this arm.
+        assert.ok(drafts[0].authoredKey, "the draft carries its §2.14 authored key")
     })
 
-    it("a region extract-distill does the same", () => {
+    it("a region extract-distill drafts its replacement text", () => {
         const op = {
             ...regionDistillDraft(1, regionTarget("msg_a", "prt_a", "task_result", { before: 900, after: 120 })),
             seq: 1,
         } as StagedOperation
         const result = compileQueue([], view([]), [op], currency as any)
 
-        assert.equal(result.valid, false)
-        if (result.valid) return
-        assert.equal(result.errors[0].code, "region-revision-unsupported")
+        assert.equal(result.valid, true)
+        if (!result.valid || result.empty) assert.fail("a region-only queue must produce a plan")
+
+        const drafts = result.plan.commitDraft.regionRevisionDrafts
+        assert.equal(drafts.length, 1)
+        assert.equal(drafts[0].representation.kind, "extract-distill")
+        assert.equal(drafts[0].source, "extract-distill")
+        assert.ok(
+            typeof (drafts[0].representation as { text?: string }).text === "string",
+            "an extract-distill revision carries the authored body, not a stub",
+        )
     })
 
     it("POSITIVE CONTROL: the same fixture with a call-ID prune compiles and drafts a revision", () => {
@@ -469,10 +500,11 @@ describe("CP-040 B2a — a region intent disables the plan rather than vanishing
         assert.equal(result.plan.commitDraft.outputRevisionDrafts[0].callID, "c1")
     })
 
-    it("a MIXED queue is disabled whole — the call-ID half is not committed alongside the refusal", () => {
-        // The remainder is retained EXECUTION-DISABLED (6.1's total compiler), never partially
-        // applied. This is what makes the boundary safe: the agent keeps every staged decision
-        // and can clear or re-queue, and nothing lands.
+    it("a MIXED queue commits BOTH halves in one plan, under one boundary", () => {
+        // The inverse of what this fixture used to assert, and the more valuable property now:
+        // 10.5 requires a mixed tool-output + async-body execution to share ONE apply boundary
+        // and replay whole. Both drafts land in the SAME `commitDraft`, so bind gives them the
+        // same batch boundary and install applies them as one transformation.
         const result = compileQueue(
             [],
             view([["c1", "msg_a"]]),
@@ -480,20 +512,43 @@ describe("CP-040 B2a — a region intent disables the plan rather than vanishing
             currency as any,
         )
 
-        assert.equal(result.valid, false)
-        if (result.valid) return
-        assert.equal(result.errors.length, 1)
-        assert.equal(result.errors[0].seq, 2)
-        assert.ok(!("plan" in result), "an invalid result carries no plan to partially apply")
+        assert.equal(result.valid, true)
+        if (!result.valid || result.empty) assert.fail("a mixed queue must produce a plan")
+
+        assert.equal(
+            result.plan.commitDraft.outputRevisionDrafts.length,
+            1,
+            "the call-ID half drafts an output revision",
+        )
+        assert.equal(
+            result.plan.commitDraft.regionRevisionDrafts.length,
+            1,
+            "the region half drafts a region revision - in the SAME commit draft",
+        )
     })
 
-    it("the refusal names a recovery the agent can actually perform", () => {
-        // A rejection that misdirects is worse than a bare refusal — the defect the wave-end
-        // audit repaired at the promotion surface. `queue-clear prune` is a real command that
-        // really clears this operation.
-        const result = compileQueue([], view([]), [regionOp(1)], currency as any)
-        assert.equal(result.valid, false)
+    it("FAIL-CLOSED SURVIVES: an unmintable region target still disables the whole plan", () => {
+        // The lane boundary's actual guarantee, at its proper scope. The boundary was never worth
+        // keeping for its own sake - the property was "a region operation never reaches commit
+        // without a draft behind it", and this is where that property still bites.
+        //
+        // `regionRevisionDraftsFor` THROWS on a target naming a tag outside the exposed set rather
+        // than skipping it, and compileQueue is a total compiler that converts the throw into
+        // `{valid:false}`. Skipping would be the phantom-saving defect by a quieter route:
+        // `finalSignedDelta` still counts the operation's `plannedDelta`, so the agent would be
+        // credited a saving no record can deliver - which is exactly what B3 measured when the arm
+        // was removed prematurely.
+        const unmintable = {
+            ...regionPruneDraft(1, [
+                regionTarget("msg_a", "prt_a", "not_a_real_tag" as any, { before: 900, after: 120 }),
+            ]),
+            seq: 1,
+        } as StagedOperation
+
+        const result = compileQueue([], view([]), [unmintable], currency as any)
+
+        assert.equal(result.valid, false, "an unmintable target cannot reach commit")
         if (result.valid) return
-        assert.match(result.errors[0].message, /icm-cmd queue-clear prune/)
+        assert.ok(!("plan" in result), "an invalid result carries no plan to partially apply")
     })
 })
