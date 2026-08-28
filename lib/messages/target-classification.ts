@@ -11,6 +11,8 @@ import type {
     AsyncCallbackRegionTag,
     AsyncRegionJournal,
     AsyncRegionResolution,
+    AsyncRegionRevision,
+    AsyncRegionTargetEvidenceStore,
     AsyncRegionWithholdingView,
     PersistenceMembershipEvidence,
 } from "./async-task-return"
@@ -177,6 +179,40 @@ export function membershipFromPersistedMessages(
 }
 
 /**
+ * Membership proven by ICM's OWN DURABLE REGION EVIDENCE — the gate for a journal-driven consumer.
+ *
+ * WHY THE PERSISTED-MESSAGES FACTORY CANNOT SERVE HERE. `membershipFromPersistedMessages` carries
+ * its safety property in its INPUT: it is a real predicate only when handed an array that came
+ * from a storage read. `computeJournalReconciliation` runs inside the transform, on the transform
+ * view, which contains request-only messages and ICM's own overlays — precisely the case that
+ * factory's docblock names when it says do not reuse it there. Handing it that array would
+ * produce the vacuous gate B1 warned about.
+ *
+ * WHAT THIS ASKS INSTEAD, and why it is genuinely discriminating. A journal-driven consumer does
+ * not scan messages for candidates; it walks targets ICM already recorded, each of which reached
+ * `regionEvidence` through a body tool that resolved it against a storage read. So the question
+ * "did the host record this message and part?" is already answered for exactly these targets, and
+ * this predicate answers it from that record. It returns FALSE for every message and part not in
+ * the store — including any ICM overlay — so it is not `() => true` wearing a different name.
+ *
+ * The scope limit, stated because it bounds reuse: this is sound ONLY for a consumer whose
+ * candidates come from the evidence store itself. Pointed at an arbitrary message it would answer
+ * "not recorded" for genuine host content that simply has no region, which is the wrong answer to
+ * a different question.
+ */
+export function membershipFromRegionEvidence(
+    evidence: AsyncRegionTargetEvidenceStore,
+): PersistenceMembershipEvidence {
+    return {
+        hostRecorded: (messageId: string, partId: string): boolean =>
+            Object.values(evidence).some(
+                (entry) =>
+                    entry.target.parentMessageId === messageId && entry.target.partId === partId,
+            ),
+    }
+}
+
+/**
  * The prepared views one tool call resolves every region ref against — assembled once (AM-7),
  * then handed to the class home's resolver and materializer unchanged.
  */
@@ -327,8 +363,53 @@ export function materializeRegionRef(
     const parsed = parseCompoundRef(ref)
     if (!parsed || classifyCompoundRefFragment(parsed.fragment) !== "region") return null
 
+    return materializeRegionAt(context, rawMessageId, parsed.fragment as AsyncCallbackRegionTag, ref)
+}
+
+/**
+ * Resolve and materialize a region from its TARGET COORDINATES rather than from an agent-typed
+ * ref — the entry point the accounting consumers need, and the one assembly site both entry
+ * points share.
+ *
+ * WHY THE REF-BASED ENTRY DOES NOT SERVE THEM. `parseCompoundRef` requires a canonical `msgNNNN`
+ * message component (`ref-grammar.ts`), which is an ICM-allocated session-local LABEL. An
+ * accounting consumer holds a raw `msg_…` id and a classification, not a label — `/icm context`
+ * never touches `state.messageRefs`, and `computeJournalReconciliation` walks a durable journal
+ * keyed by `AsyncRegionKey`. Synthesizing a label to satisfy the parser would fabricate an
+ * agent-facing address for a consumer that has no agent, and would fail outright for a callback
+ * that has no allocated ref. Coordinates are what these callers actually have, so coordinates are
+ * what this takes.
+ *
+ * IT IS NOT A SECOND DERIVATION SITE. `materializeRegionRef` now delegates here, so there remains
+ * exactly one place that pairs `resolveAsyncRegion` with `materializeActiveAsyncRegion` — which is
+ * what §3.5.4 requires of a shared consumer: dispatch once, consume an already-resolved value,
+ * never reconstruct canonical text independently.
+ */
+export function materializeRegionAt(
+    context: AsyncRegionContext,
+    rawMessageId: string | undefined,
+    region: AsyncCallbackRegionTag,
+    /**
+     * Echoed into an `absent` outcome so an agent-facing rejection can name the ref that was
+     * typed. Accounting consumers never surface the outcome and pass the diagnostic form
+     * `<rawMessageId>:<region>` — deliberately NOT ref-shaped, so a diagnostic string can never be
+     * mistaken for, or copied as, a real compound ref.
+     */
+    compoundRef: string,
+    /**
+     * Value this region at a SPECIFIC slice of its revision list rather than at its current one.
+     *
+     * Only an accounting consumer needs this: `computeJournalReconciliation` must compare the form
+     * the provider reading was denominated against with the form the next request will carry, and
+     * those are two slices of one journal. `undefined` means "use the context's journal", which is
+     * what every ordinary caller wants; an EMPTY ARRAY is a distinct, meaningful override meaning
+     * "no revisions apply" — hence the explicit `!== undefined` test rather than a falsy check,
+     * which would silently collapse the two.
+     */
+    journalOverride?: readonly AsyncRegionRevision[],
+): { resolution: AsyncRegionResolution; active: ActiveAsyncRegion } {
     const resolution = resolveAsyncRegion({
-        request: { compoundRef: ref, region: parsed.fragment as AsyncCallbackRegionTag },
+        request: { compoundRef, region },
         rawMessageId,
         raw: context.raw,
         classifications: context.classifications,
@@ -341,7 +422,12 @@ export function materializeRegionRef(
         // `?.` would state a possibility the type has ruled out. The index access can still be
         // `undefined` — that is "this region has no revisions", which the materializer's input
         // type admits on purpose.
-        journal: resolution.kind === "present" ? context.journal[resolution.key] : undefined,
+        journal:
+            journalOverride !== undefined
+                ? journalOverride
+                : resolution.kind === "present"
+                  ? context.journal[resolution.key]
+                  : undefined,
         raw: context.raw,
         compressionView: context.compressionView,
         withholding: context.withholding,
@@ -351,6 +437,10 @@ export function materializeRegionRef(
 
     return { resolution, active }
 }
+
+/** The diagnostic echo an accounting consumer passes to `materializeRegionAt`. */
+export const accountingRegionEcho = (rawMessageId: string, region: string): string =>
+    `${rawMessageId}:${region}`
 
 /**
  * Total accessor: a callID the view was not built for resolves `absent` rather than

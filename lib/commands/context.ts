@@ -46,7 +46,14 @@ import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageCompacted } from "../shared-utils"
 import { isVisibleHostUserMessage } from "../messages/utils"
-import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
+import { getActiveRegionPartText, isClassifiedAsyncCallback } from "../messages/async-task-return"
+import type { AsyncCallbackRegionTag } from "../messages/async-task-return"
+import {
+    accountingRegionEcho,
+    buildAsyncRegionContext,
+    materializeRegionAt,
+} from "../messages/target-classification"
+import type { AsyncRegionContext } from "../messages/target-classification"
 import { countTokens, getCurrentParams, hasTokenizedAssistantUsage } from "../token-utils"
 import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 
@@ -66,8 +73,51 @@ interface TokenBreakdown {
     toolCount: number
     managedTokens: number
     managedToolCount: number
+    /**
+     * CP-040 §4.8 bullet 6 — the active managed-output-target count for async regions, kept
+     * SEPARATE from `managedToolCount` because bullet 7 forbids a region key from entering
+     * `manage.toolIds`, whose unique-tool subtraction assumes callIDs and would go negative.
+     *
+     * Counted from the region journal's keys, which mirrors how `manage.toolIds` behaves for the
+     * sibling class: both are monotone records of what has been managed, not survival-filtered
+     * views of what is still managed. Deriving one of them differently would make the two lines
+     * of the same summary mean different things.
+     */
+    managedRegionCount: number
     managedMessageCount: number
     total: number
+}
+
+/**
+ * The bytes a classified callback part actually contributes to the next request.
+ *
+ * WHY THE STORED TEXT IS THE WRONG ANSWER once a region has been managed. `/icm context` reads
+ * messages straight from session storage, where the callback part still holds its ORIGINAL body —
+ * ICM never rewrites host storage. After a region prune or extract-distill the model sees the
+ * materialized canonical part instead, so counting `part.text` reports the pre-management size and
+ * silently overstates Tools by the whole amount the agent removed. §3.5.3 requires this surface to
+ * consume "the sibling materializer's complete active callback text", and §10.6's accounting
+ * mutation control fails a build that "reads stored raw callback text after a revision".
+ *
+ * THE FALLBACK IS PARITY, NOT A GAP. A bodyless form (overflow-withheld, compressed parent,
+ * natively compacted) exposes no canonical part, and there the stored text is returned unchanged —
+ * exactly what the tool-output arm below does, which counts a withheld output's raw
+ * `state.output` because overflow's replacement is transform-local and never reaches storage.
+ * Modelling withholding here would diverge from the sibling, not correct it.
+ */
+function activeCallbackPartText(
+    context: AsyncRegionContext,
+    rawMessageId: string,
+    region: AsyncCallbackRegionTag,
+    storedText: string,
+): string {
+    const { active } = materializeRegionAt(
+        context,
+        rawMessageId,
+        region,
+        accountingRegionEcho(rawMessageId, region),
+    )
+    return getActiveRegionPartText(active) ?? storedText
 }
 
 /**
@@ -86,6 +136,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         toolCount: 0,
         managedTokens: state.stats.totalManageTokens,
         managedToolCount: state.manage.toolIds.size,
+        managedRegionCount: Object.keys(state.manage.regionRevisions).length,
         managedMessageCount: state.manage.messageIds.size,
         total: 0,
     }
@@ -140,7 +191,22 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // fails closed to `not-classified` and its bytes stay under User — the same interim
     // direction lane 4a accepted, now confined to the case where correlation genuinely cannot
     // be established rather than applying to every callback.
-    const asyncCallbacks = classifyAsyncCallbacks(messages)
+    //
+    // LANE B6 widens this from a bare classification pass to the full region context, because the
+    // category question ("whose bytes are these?") and the quantity question ("how many bytes are
+    // there NOW?") need different machinery and the second was missing. The context carries the
+    // same `classifications` map this used before — one pass per invocation, AM-7 — plus the
+    // journal, compression, withholding and compaction views the materializer needs.
+    //
+    // PASSING `messages` HERE IS SOUND, and it is worth stating why because the same call is a
+    // defect elsewhere. `buildAsyncRegionContext` builds the §3.1.2-rule-2 addressability gate
+    // from the array it is given, so the gate is only real if that array came from storage. This
+    // command's did: `hooks.ts` fetches it with `client.session.messages({ path: { id } })`, a
+    // database read. The factory's own docblock names the consumers that must NOT reuse it — the
+    // `inject.ts` manageable-outputs list and overflow's candidate scan, which work from the
+    // TRANSFORM view where request-only messages (ICM's own included) would satisfy the gate
+    // vacuously. `/icm context` is not one of them.
+    const regionContext = buildAsyncRegionContext(state, messages)
 
     for (const msg of messages) {
         const parts = Array.isArray(msg.parts) ? msg.parts : []
@@ -168,9 +234,14 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         // independently governed`), and the FMEA row whose named failure is `co-content loses
         // independent protection/accounting`. The classifier already resolves the exact part, so
         // the correction is to consume the `partId` it returns instead of discarding it.
-        const callbackOutcome = asyncCallbacks.get(msg.info.id)
+        const callbackOutcome = regionContext.classifications.get(msg.info.id)
         const callbackPartId = isClassifiedAsyncCallback(callbackOutcome)
             ? callbackOutcome.witness.partId
+            : null
+        // The tag rides along from the same classification the partId came from, so the category
+        // decision and the quantity decision can never disagree about which region is in play.
+        const callbackRegion = isClassifiedAsyncCallback(callbackOutcome)
+            ? callbackOutcome.value.regionTag
             : null
         const isTaskOutputMessage = callbackPartId !== null
 
@@ -212,13 +283,23 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
             ) {
                 const textPart = part as TextPart
                 const text = textPart.text || ""
-                if (callbackPartId !== null && (part as any).id === callbackPartId) {
+                if (
+                    callbackPartId !== null &&
+                    callbackRegion !== null &&
+                    (part as any).id === callbackPartId
+                ) {
                     // §4.8 — Tools, not User. This DISCHARGES lane 4a's interim category; the
                     // total was already right, and the category now is too. Scoped to the ONE
                     // part the classifier admitted: a co-part riding the same Task-delivered
                     // message is not this operation's output, and DR-8 bullet 3 keeps its bytes
                     // in User while it is present.
-                    toolOutputParts.push(text)
+                    //
+                    // LANE B6 — and the ACTIVE part, not `text`. Everything above decides the
+                    // CATEGORY; this decides the QUANTITY, and storage still holds the raw body
+                    // however much of it the agent has since removed.
+                    toolOutputParts.push(
+                        activeCallbackPartText(regionContext, msg.info.id, callbackRegion, text),
+                    )
                 } else {
                     userTextParts.push(text)
                     if (!foundFirstUser) {
@@ -314,6 +395,17 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
         const withoutManagement = breakdown.total + breakdown.managedTokens
         const managed = []
         if (breakdown.managedToolCount > 0) managed.push(`${breakdown.managedToolCount} tools`)
+        // CP-040 §4.8 bullet 6 — regions are named beside tools because both are output targets,
+        // and BEFORE messages, which are the message-scale class.
+        //
+        // THIS ALSO CLOSES A RENDER DEFECT, not merely an omission. `manageTokenCounter` is
+        // credited per applied candidate without regard to occurrence class, so a region prune
+        // moves `totalManageTokens` while adding nothing to `manage.toolIds` or
+        // `manage.messageIds`. A region-only session therefore entered this branch with an EMPTY
+        // `managed` array and rendered `Managed:          (~5.2K)` — a figure attributed to
+        // nothing at all. Naming the class is what makes the tokens accountable.
+        if (breakdown.managedRegionCount > 0)
+            managed.push(`${breakdown.managedRegionCount} regions`)
         if (breakdown.managedMessageCount > 0)
             managed.push(`${breakdown.managedMessageCount} messages`)
         lines.push(

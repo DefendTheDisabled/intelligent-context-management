@@ -1496,7 +1496,6 @@ export function compileQueue(
 
         let finalSignedDelta = 0
         let nonnegativeManagedCredit = 0
-        let managedOutputTargetEvents = 0
 
         for (const op of ops) {
             const targets = targetsOf(op)
@@ -1637,7 +1636,6 @@ export function compileQueue(
                         representation: representationFor(op),
                         source: op.tool,
                     })
-                    managedOutputTargetEvents++
                 }
             }
 
@@ -1710,10 +1708,6 @@ export function compileQueue(
                 // three could be built and tested against the real plan shape rather than being
                 // retrofitted onto one here.
                 regionRevisionDrafts,
-                statsDrafts: {
-                    managedOutputTargetEvents,
-                    tokenCredit: nonnegativeManagedCredit,
-                },
             },
         }
 

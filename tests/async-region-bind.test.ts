@@ -257,7 +257,6 @@ const planWith = (drafts: BoundaryFreeRegionRevisionDraft[]): UnboundComposedQue
             compressBlockDrafts: [],
             blockRemovalDrafts: [],
             regionRevisionDrafts: drafts,
-            statsDrafts: { managedOutputTargetEvents: 0, tokenCredit: 0 },
         },
     }) as unknown as UnboundComposedQueuePlan
 

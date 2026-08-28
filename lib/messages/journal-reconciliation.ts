@@ -17,6 +17,18 @@ import {
     resolveTargetIdentity,
     selectSurvivingRevision,
 } from "./active-representation"
+import type { AsyncRegionKey, AsyncRegionRevision, AsyncRegionTarget } from "./async-task-return"
+import {
+    asyncRegionWithholdingView,
+    classifyAsyncCallbacks,
+    getActiveRegionPartText,
+} from "./async-task-return"
+import type { AsyncRegionContext } from "./target-classification"
+import {
+    accountingRegionEcho,
+    materializeRegionAt,
+    membershipFromRegionEvidence,
+} from "./target-classification"
 import {
     composeCompressionJournal,
     deriveCompressedParentCallIds,
@@ -83,6 +95,23 @@ export interface JournalReconciliationResult {
      */
     postReadingOutputGrowth: number
     /**
+     * The same quantity for ASYNC REGIONS (CP-040 §3.5.3, audit F-1) — positive growth from
+     * region revisions the reading does not reflect.
+     *
+     * A SEPARATE FIELD rather than a widening of `postReadingOutputGrowth`, for two reasons. The
+     * two are denominated over different units — a tool output's canonical BODY against a
+     * region's complete canonical PART (§3.5.3 forbids counting a region body in isolation,
+     * because the prefix/body tokenizer boundary belongs to the delta) — so summing them inside
+     * one producer would hide which unit produced what. And a distinct field is what makes the
+     * arm's absence observable: a mutation that stops charging regions drives this to zero while
+     * leaving its sibling untouched, where a merged field would only shift a number that has
+     * other legitimate reasons to move.
+     *
+     * Self-clearing on the same mechanism as its sibling: once a newer reading exists, the
+     * revision classifies `included-in-reading` and the term returns to zero on its own.
+     */
+    postReadingRegionGrowth: number
+    /**
      * Positive growth from compression records whose commit no longer survives — the skip IS
      * the undo (CJ-1), so whatever the record suppressed is live again. Charged by the caller
      * only while the effective count is a CARRIED estimate; see `computeReconciliation`.
@@ -93,6 +122,7 @@ export interface JournalReconciliationResult {
 const EMPTY_RESULT: JournalReconciliationResult = {
     changes: [],
     postReadingOutputGrowth: 0,
+    postReadingRegionGrowth: 0,
     compressionUndoGrowth: 0,
 }
 
@@ -158,36 +188,68 @@ function bodySize(
 }
 
 /**
- * TOOL REVISIONS ONLY — async task-return REGIONS ARE NOT CHARGED HERE, AND THAT IS A RECORDED
- * DEFERRAL RATHER THAN A COMPLETED SCOPE (CP-040 §3.5.3, deferred 2026-08-27 after the Tier-B
- * wave-end audit's F-1).
+ * Visible size of one ASYNC REGION under a given slice of its revision list — the sibling of
+ * `bodySize`, and deliberately NOT the same measurement.
+ *
+ * IT COUNTS THE COMPLETE CANONICAL PART, not the body in isolation. §3.5.3 is explicit: *"Do not
+ * widen tool-only `calculateTokensSaved` or count the body in isolation: prefix/body tokenizer
+ * boundaries are part of the complete-part delta."* A region's envelope survives every body
+ * operation, so the prefix and suffix are constant across `before` and `after` and contribute
+ * nothing to the difference — except at the tokenizer boundary where prefix meets body, which is
+ * exactly the byte the complete-part measurement captures and a body-only one loses.
+ *
+ * A bodyless form — overflow-withheld, compressed parent, natively compacted — exposes no part and
+ * contributes zero. That is stable across both slices, because withholding and compression views
+ * do not vary with the journal, so a bodyless region yields `0 - 0` rather than a spurious charge.
+ */
+function regionPartSize(
+    context: AsyncRegionContext,
+    target: AsyncRegionTarget,
+    revisions: readonly AsyncRegionRevision[],
+    counter: OverflowTokenCounter,
+): number {
+    const { active } = materializeRegionAt(
+        context,
+        target.parentMessageId,
+        target.region,
+        accountingRegionEcho(target.parentMessageId, target.region),
+        revisions,
+    )
+    const text = getActiveRegionPartText(active)
+    return text === null ? 0 : counter.count(text)
+}
+
+/**
+ * BOTH OCCURRENCE CLASSES ARE CHARGED HERE — tool revisions and async task-return regions.
+ * The region arm closes the Tier-B wave-end audit's **F-1** (CP-040 §3.5.3), landed in lane B6.
  *
  * WHY AN EXPLICIT TERM IS OWED AT ALL. The overflow projection base is READING-DERIVED, not
  * re-serialized: `getProjectionBase` starts from `lastTokenCount` — a number from the last
  * provider reading — and adds `growthCharge`, which only this function produces. So any content
  * change since that reading must be charged HERE or the projection silently under-states. Each
- * other occurrence class has its term: tool outputs `postReadingOutputGrowth`, compression
- * `compressionUndoGrowth`, render-time suppression `computeSuppressionCharge`. The region class
- * has none, in any pass. Note also the early return below: `callIDs` is
- * `Object.keys(state.manage.revisions)` — the TOOL journal — so a session whose only management
- * is region work returns `EMPTY_RESULT` and contributes a structurally-zero charge.
+ * occurrence class needs its own term: tool outputs `postReadingOutputGrowth`, compression
+ * `compressionUndoGrowth`, render-time suppression `computeSuppressionCharge`, and now regions
+ * `postReadingRegionGrowth`. DIRECTION OF THE ERROR IT PREVENTS: under-projection against the
+ * hard model input limit — the one direction §9.4's prefer-overestimation stance cannot absorb.
  *
- * DIRECTION OF ERROR: under-projection against the hard model input limit — the one direction
- * §9.4's prefer-overestimation stance cannot absorb.
+ * TWO STRUCTURAL ZEROES HAD TO MOVE, not just the loop, and this is the part worth remembering.
+ * Both early returns keyed on `callIDs` — `Object.keys(state.manage.revisions)`, the TOOL journal
+ * — so a session whose only management was region work returned before any region could be
+ * valued. An arm added without moving them would have been dead code that tested green against a
+ * mixed fixture and charged nothing in the case it was written for.
  *
- * WHY IT WAS DEFERRED, so the next lane inherits the reasoning rather than re-deriving it. The
- * exposure is narrow: `requiresFullCurrentViewProjection` is NOT a general absorbing fallback
- * (it fires only for a resumed/inherited session), and plain `/undo` is partly self-correcting
- * because the reading anchor falls back to a pre-management reading already denominated against
- * the raw region. What survives inspection is the OVERFLOW-PREFLIGHT QUEUE-APPLICATION path,
- * which deliberately does not arm the sticky baseline — a region operation applied there is
- * charged by the baseline on that step and by no reconciliation term on any later one. A region
- * extract-distill whose replacement exceeds the raw body is a real growth case, since the
- * distillation is model-authored text of arbitrary length.
- *
- * OWNER: the lane that closes B6 / DD-11 accounting. It must either add the region arm or record
- * here why the class needs no growth term. Do not read this function's silence as evidence that
- * the question was asked and answered.
+ * WHAT THE RESIDUAL ACTUALLY WAS, corrected against the deferral note this replaces. That note
+ * claimed plain `/undo` is "partly self-correcting because the reading anchor falls back to a
+ * pre-management reading". **That mechanism is wrong**: `validateRestoredBaseline` fires only when
+ * `postManagementBaselineNeedsValidation` is set, which happens on RESTORE alone, so in a live
+ * session an undo that removes the anchor message leaves the sticky baseline HOLDING its
+ * post-management estimate rather than falling back. The fallback happens only when no baseline is
+ * armed. Separately, undo-restoration is uncharged for BOTH classes by construction — a dead
+ * commit makes `from` and `to` both null and the target is skipped — so that gap is class-neutral
+ * and pre-existing, not something this arm creates or closes. What this arm does close is the
+ * post-reading growth case, whose live path is overflow-preflight queue application: it applies a
+ * staged region operation without arming the sticky baseline, so nothing else would have charged
+ * it on any later step.
  */
 export function computeJournalReconciliation(input: {
     state: SessionState
@@ -200,11 +262,21 @@ export function computeJournalReconciliation(input: {
     const { state, messages, counter, cutoff } = input
 
     const callIDs = Object.keys(state.manage.revisions ?? {})
+    // Cast because `Object.keys` is typed `string[]` while the store is keyed by the branded
+    // `AsyncRegionKey`. The brand is a compile-time nominal tag over `string` with no runtime
+    // representation, so the keys of a `Record<AsyncRegionKey, T>` genuinely carry it — this
+    // states a fact TypeScript cannot express, rather than suppressing a real mismatch.
+    const regionKeys = Object.keys(state.manage.regionRevisions ?? {}) as AsyncRegionKey[]
     const journal = composeCompressionJournal(state)
     // Nothing has ever been managed in this session: no revision can have changed and no
     // record can have been undone. Skipping the raw index here keeps the ordinary
     // never-managed session exactly as cheap as it was before this producer existed.
-    if (callIDs.length === 0 && journal.length === 0) return EMPTY_RESULT
+    //
+    // `regionKeys` JOINS THIS TEST, and its absence was half of audit F-1. The guard read
+    // `callIDs.length === 0 && journal.length === 0`, where `callIDs` is the TOOL journal alone —
+    // so a session whose only management was region work took this return and contributed a
+    // structurally-zero charge, no matter how much a distillation had grown the region.
+    if (callIDs.length === 0 && regionKeys.length === 0 && journal.length === 0) return EMPTY_RESULT
 
     const raw = buildRawMessageIndex(messages)
     const survives = (commit: CommitBoundary): boolean =>
@@ -290,8 +362,19 @@ export function computeJournalReconciliation(input: {
         // exactly why neither can be folded into the other.
     }
 
-    if (callIDs.length === 0) {
-        return { changes: [], postReadingOutputGrowth: 0, compressionUndoGrowth }
+    // THE SECOND HALF OF F-1. This returned on the tool journal alone, so a region-only session
+    // that got past the first guard (because a compression record existed) still skipped the
+    // region arm below. Both halves had to move for the charge to be reachable at all.
+    //
+    // The loops below are naturally inert when their own key list is empty, so admitting one class
+    // costs the other nothing and no restructuring is needed.
+    if (callIDs.length === 0 && regionKeys.length === 0) {
+        return {
+            changes: [],
+            postReadingOutputGrowth: 0,
+            postReadingRegionGrowth: 0,
+            compressionUndoGrowth,
+        }
     }
 
     // --- output half: what the reading saw vs what is active now -------------
@@ -304,7 +387,14 @@ export function computeJournalReconciliation(input: {
         // The reading's own message is not in the array reconciliation was handed. Nothing
         // can be classified against it, and inventing a position would manufacture
         // relations. Compression growth stands on its own — it never consults the reading.
-        return { changes: [], postReadingOutputGrowth: 0, compressionUndoGrowth }
+        // Regions are classified against the same ordinal, so they are equally unclassifiable
+        // here and take the same zero rather than a guessed charge.
+        return {
+            changes: [],
+            postReadingOutputGrowth: 0,
+            postReadingRegionGrowth: 0,
+            compressionUndoGrowth,
+        }
     }
 
     const compressionView: DerivedCompressionView = {
@@ -388,5 +478,92 @@ export function computeJournalReconciliation(input: {
         }
     }
 
-    return { changes, postReadingOutputGrowth, compressionUndoGrowth }
+    // --- region half: the same question, for async task-return regions ------
+    //
+    // AUDIT F-1, CLOSED. The projection base is READING-DERIVED — `getProjectionBase` starts from
+    // `lastTokenCount`, a number from the last provider reading, and adds only what this producer
+    // and `computeSuppressionCharge` supply — so any content change since that reading must be
+    // charged explicitly or the projection silently under-states. Tool outputs had
+    // `postReadingOutputGrowth`, compression had `compressionUndoGrowth`, render-time suppression
+    // had `computeSuppressionCharge`; the region class had NONE, in any pass, and the error
+    // direction was UNDER-projection against the hard model input limit — the one direction
+    // §9.4's prefer-overestimation stance cannot absorb.
+    //
+    // The growth case is not hypothetical: an extract-distill replacement is model-authored text
+    // of arbitrary length, so a region can finish larger than the raw body it replaced.
+    //
+    // REGIONS ARE DELIBERATELY ABSENT FROM `changes`. `SelectedRevisionChange` carries a mandatory
+    // `callID`, and a region has none; putting a region key there would be the same category error
+    // §4.8 bullet 7 forbids at `manage.toolIds`. F-1's obligation is the growth CHARGE, and PA-2's
+    // change list remains the tool-output diagnostic it was defined as.
+    let postReadingRegionGrowth = 0
+    if (regionKeys.length > 0) {
+        // Restricted to the valued targets, exactly as `compactedCallIds` is above: the
+        // materializer consults this only for the region it is resolving.
+        const nativeCompactedMessageIds = new Set<string>()
+        for (const key of regionKeys) {
+            const target = state.manage.regionEvidence[key]?.target
+            if (!target) continue
+            const parent = raw.messagesById.get(target.parentMessageId)
+            if (parent && isMessageCompacted(state, parent as WithParts)) {
+                nativeCompactedMessageIds.add(target.parentMessageId)
+            }
+        }
+
+        const regionContext: AsyncRegionContext = {
+            raw,
+            classifications: classifyAsyncCallbacks(messages),
+            // NOT `membershipFromPersistedMessages`. That factory carries its safety property in
+            // its input and is only a real gate over a storage read; this producer runs inside the
+            // transform, over the transform view, which is the case its docblock names as the
+            // vacuous one. Candidates here come from the durable evidence store, so membership is
+            // answered from that store.
+            membership: membershipFromRegionEvidence(state.manage.regionEvidence),
+            journal: state.manage.regionRevisions,
+            compressionView: { omittedMessageIds: actual.omittedMessageIds },
+            withholding: asyncRegionWithholdingView(state.overflowWithheldRegionKeys),
+            nativeCompactedMessageIds,
+            fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
+        }
+
+        for (const key of regionKeys) {
+            const revisions = state.manage.regionRevisions[key]
+            if (!revisions?.length) continue
+            const evidence = state.manage.regionEvidence[key]
+            // No evidence means no target coordinates. Reconstructing them from the key would
+            // re-derive identity outside the class home, so a quarantined or absent entry
+            // contributes nothing rather than a guess.
+            if (!evidence) continue
+
+            // What the reading was denominated against: the newest revision whose commit the
+            // reading's request already carried. The SAME discriminator as the sibling above, over
+            // the same `CommitBoundary` — a region revision carries the batch's existing
+            // `tool-call` or `request-tail` boundary rather than a kind of its own (§3.5.2), which
+            // is precisely what lets one `classifyRelation` serve both classes.
+            let fromIndex = -1
+            for (let i = revisions.length - 1; i >= 0; i--) {
+                if (
+                    classifyRelation(revisions[i].commit, ordinalById, readingOrdinal) ===
+                    "included-in-reading"
+                ) {
+                    fromIndex = i
+                    break
+                }
+            }
+
+            const before = regionPartSize(
+                regionContext,
+                evidence.target,
+                fromIndex >= 0 ? revisions.slice(0, fromIndex + 1) : [],
+                counter,
+            )
+            const after = regionPartSize(regionContext, evidence.target, revisions, counter)
+            // §9.4 "prefer overestimation": charge growth, never credit shrinkage. A post-reading
+            // prune shrinks the view, and crediting it here would lower the projection base on the
+            // strength of an operation the next request has not yet been measured with (§9.5).
+            postReadingRegionGrowth += Math.max(0, after - before)
+        }
+    }
+
+    return { changes, postReadingOutputGrowth, postReadingRegionGrowth, compressionUndoGrowth }
 }

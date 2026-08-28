@@ -1825,7 +1825,6 @@ export interface BoundaryFreeCommitDraft {
      *  "region work unknown" are different plans, and bind must be able to tell them apart. */
     regionRevisionDrafts: BoundaryFreeRegionRevisionDraft[]
     derivedMarkDrafts?: { toolIds: string[]; messageIds: string[] }
-    statsDrafts: { managedOutputTargetEvents: number; tokenCredit: number }
 }
 
 /** How one staged intent resolves in the composed plan (CQ-3/CQ-6, §6.2). */

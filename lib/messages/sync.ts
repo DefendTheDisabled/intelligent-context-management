@@ -571,6 +571,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const journal = journalReconciliation?.(semanticRequestCutoff) ?? {
         changes: [],
         postReadingOutputGrowth: 0,
+        postReadingRegionGrowth: 0,
         compressionUndoGrowth: 0,
     }
     // The compression term is charged ONLY while the effective count is a CARRIED estimate,
@@ -630,9 +631,17 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // Deliberately not improvised beside the existing rule while the lane that owns the
     // charge's denomination was still open — two scoping rules written independently is how
     // they drift. Owed BEFORE §15 step 9, which unmasks the larger (source-message) half.
+    // The REGION term is summed unconditionally, exactly like its tool-output sibling and unlike
+    // the compression term. The distinction is the one drawn two paragraphs above: the compression
+    // charge needs `provenance === "derived"` scoping because a dead commit never revives and
+    // charging on top of a surviving MEASURED reading would over-project permanently. A region
+    // revision carries no such asymmetry — `relation` already scopes it, and the revision
+    // classifies `included-in-reading` as soon as a newer reading exists, so the term returns to
+    // zero on its own without anyone clearing it (CP-040 §3.5.3, audit F-1).
     const growthCharge = Math.max(
         0,
         journal.postReadingOutputGrowth +
+            journal.postReadingRegionGrowth +
             (provenance === "derived" ? journal.compressionUndoGrowth : 0),
     )
 

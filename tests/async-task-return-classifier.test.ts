@@ -811,9 +811,28 @@ describe("CP-040 4b — §4.8 category: a classified callback's bytes are Tools,
                 },
             },
         }
+        // WIDENED FOR CP-040 lane B6. `/icm context` no longer classifies callbacks from the
+        // message array alone — it builds the full async-region view, because a MANAGED region
+        // must be counted at its active size rather than at the raw bytes session storage still
+        // holds. That view replays the compression journal and consults the region stores, so a
+        // literal carrying only what the old `analyzeTokens` read is no longer a `SessionState`
+        // this command can run against.
+        //
+        // The fields are added HERE rather than defended in `composeCompressionJournal`, which
+        // takes `compressJournal` undefended by design while defending `compressSummaries` with
+        // `?? []` — that asymmetry is the shared machinery's own statement about which fields are
+        // core. Loosening it for a test literal would tolerate malformed state everywhere, and
+        // could mask real corruption, to spare one fixture four lines.
         const state: any = {
             stats: { totalManageTokens: 0 },
-            manage: { toolIds: new Set<string>(), messageIds: new Set<string>() },
+            manage: {
+                toolIds: new Set<string>(),
+                messageIds: new Set<string>(),
+                regionRevisions: {},
+                regionEvidence: {},
+            },
+            compressJournal: [],
+            overflowWithheldRegionKeys: new Set<string>(),
             compaction: undefined,
         }
         const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
