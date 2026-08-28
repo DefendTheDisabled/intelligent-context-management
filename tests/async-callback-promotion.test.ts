@@ -36,6 +36,11 @@ import {
     messageGrantKey,
     regionGrantKey,
 } from "../lib/messages/utils.js"
+import { asyncRegionKey, asyncRegionTargetFor } from "../lib/messages/async-task-return.js"
+import {
+    buildAsyncRegionContext,
+    materializeRegionAt,
+} from "../lib/messages/target-classification.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -193,6 +198,146 @@ describe("CP-040 4c — fixture and config faithfulness", () => {
 // ===========================================================================
 // 1. The grant — one call, one canonical key, keyed on durable identity
 // ===========================================================================
+
+/**
+ * SF-1 (Tier A audit), applied to the region class — promotion must state what the ACTIVE FORM
+ * supports, never hand back an address every consumer denies.
+ *
+ * THE DEFECT THESE PIN. The region success line named `msgNNNN-<tag>` unconditionally, without
+ * consulting the materializer. After a native compaction every pre-compaction callback resolves
+ * `bodyless{native-compacted}` — still present in raw history, so still classifiable and still
+ * promotable — and `classifyAsyncRegionOperation` rejects BOTH body operations on every bodyless
+ * form. So promotion SUCCEEDED while advertising an address guaranteed to fail: SF-1's exact
+ * shape, one class over.
+ *
+ * WHAT IS NOT CHANGED, asserted here so a later reader does not "fix" it: the bodyless gate is
+ * correct, and the grant is still MINTED. The grant is what releases the callback's logical Task
+ * hold at compress's own decision surface, so on a bodyless-but-live message it buys a real reach
+ * — which the third test drives rather than asserts.
+ *
+ * EVERY NEGATIVE RENDERS BOTH WAYS, per this file's standing doctrine: `doesNotMatch(/manage it
+ * as/)` cannot distinguish "the address was correctly withheld" from "the line changed shape", so
+ * the live arm renders the same scene with the address present.
+ */
+describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix rejects", () => {
+    it("natively compacted: withholds the address and states the compress reach; live keeps it", async () => {
+        // CONTROL ARM — the same scene with nothing compacted. Without this the negative below
+        // would pass equally if the address had simply been deleted from the line outright.
+        const live = conversation(bytes("completed.plain"))
+        const liveResult = await handlePromote(
+            cmdCtx(live.state, makeConfig(), live.messages, [live.callbackRef]),
+        )
+        assert.equal(liveResult.success, true, liveResult.message)
+        assert.match(
+            liveResult.message,
+            /manage it as `msg0002-task_result`/,
+            "a live region still teaches the addressable shape",
+        )
+
+        // COMPACTED ARM.
+        const c = conversation(bytes("completed.plain"))
+        const callback = c.messages[2]
+        // The finding's own scene: native compaction. `isMessageCompacted` reads this against
+        // each message's creation time, so one field reproduces it for the whole pre-compaction
+        // span exactly as production does.
+        c.state.lastCompaction = 1_756_000_200_000
+
+        // ASSERT THE FIXTURE'S OWN PREMISE. Without it this test would still pass if the region
+        // resolved `raw` and the address vanished for an unrelated reason — it would then be
+        // asserting the absence of a string rather than the handling of a bodyless form.
+        const { active } = materializeRegionAt(
+            buildAsyncRegionContext(c.state, c.messages),
+            callback.info.id,
+            "task_result",
+            `${c.callbackRef}-task_result`,
+        )
+        assert.equal(active.kind, "bodyless", "premise: the region must be bodyless in this scene")
+        assert.equal((active as any).reason, "native-compacted", "premise: and for THIS reason")
+
+        const result = await handlePromote(
+            cmdCtx(c.state, makeConfig(), c.messages, [c.callbackRef]),
+        )
+        assert.equal(result.success, true, result.message)
+        assert.doesNotMatch(
+            result.message,
+            /manage it as/,
+            "both body operations reject this form — the address must not be offered",
+        )
+        assert.match(result.message, /no live body: removed by native compaction/)
+        assert.match(result.message, /compress folds the whole message/, "the reach that remains")
+
+        // STILL MINTED. The grant is not withheld with the address: it is what compress reads.
+        assert.equal(
+            c.state.promotedCallIds.has(
+                regionGrantKey(callback.info.id, callback.parts[0].id, "task_result"),
+            ),
+            true,
+            "a bodyless region is still worth granting — compress consumes the key",
+        )
+    })
+
+    it("overflow-withheld: names the withholding rather than an address", async () => {
+        const c = conversation(bytes("completed.plain"))
+        const callback = c.messages[2]
+        const target = asyncRegionTargetFor({
+            parentMessageId: callback.info.id,
+            partId: callback.parts[0].id,
+            region: "task_result",
+        })
+        assert.ok(target, "the fixture callback must mint a region target")
+        c.state.overflowWithheldRegionKeys.add(asyncRegionKey(target!))
+
+        const result = await handlePromote(
+            cmdCtx(c.state, makeConfig(), c.messages, [c.callbackRef]),
+        )
+        assert.equal(result.success, true, result.message)
+        assert.doesNotMatch(result.message, /manage it as/)
+        // Wording borrowed from `regionMatrixReject`'s own arm — one vocabulary for one condition,
+        // so promoting a withheld region and then distilling it read the same way.
+        assert.match(result.message, /no live body: withheld to keep the request sendable/)
+        assert.match(result.message, /compress folds the whole message/)
+    })
+
+    it("the grant retained on a bodyless region is not empty — compress folds it, unpromoted holds", async () => {
+        // This is the justification for minting at all, DRIVEN rather than asserted. If the grant
+        // bought nothing on a bodyless form, the honest disposition would be a reject.
+        const withheldKey = (s: any, msgs: any[], callbackId: string): void => {
+            const cb = msgs.find((m) => m.info.id === callbackId)
+            const t = asyncRegionTargetFor({
+                parentMessageId: cb.info.id,
+                partId: cb.parts[0].id,
+                region: "task_result",
+            })
+            assert.ok(t, "region target")
+            s.overflowWithheldRegionKeys.add(asyncRegionKey(t!))
+        }
+
+        // UNPROMOTED ARM — the Task hold stands, so the callback anchors.
+        const a = compressConversation()
+        withheldKey(a.state, a.messages, a.callbackId)
+        const r1 = await runCompress(a.state, a.messages, makeConfig(), "msg0000", "msg0003")
+        assert.equal(r1.ok, true, `compress threw: ${r1.error}`)
+        assert.equal(
+            stagedCompress(a.state).manageableMessageIds.includes(a.callbackId),
+            false,
+            "without the grant the callback is held",
+        )
+
+        // PROMOTED ARM — same bodyless scene, grant minted, callback now folds.
+        const b = compressConversation()
+        withheldKey(b.state, b.messages, b.callbackId)
+        const p = await handlePromote(cmdCtx(b.state, makeConfig(), b.messages, [b.callbackRef]))
+        assert.equal(p.success, true, p.message)
+        assert.doesNotMatch(p.message, /manage it as/, "premise: this region really is bodyless")
+        const r2 = await runCompress(b.state, b.messages, makeConfig(), "msg0000", "msg0003")
+        assert.equal(r2.ok, true, `compress threw: ${r2.error}`)
+        assert.equal(
+            stagedCompress(b.state).manageableMessageIds.includes(b.callbackId),
+            true,
+            "the retained grant releases the Task hold — so it was worth minting",
+        )
+    })
+})
 
 describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one region", () => {
     it("inserts exactly one key, and it is the region key over raw MessageID/PartID", async () => {

@@ -55,13 +55,20 @@ import {
     DECLINED_PRIOR_OUTPUT,
     asyncRegionKey,
     asyncRegionTargetFor,
+    type ActiveAsyncRegion,
     type AsyncCallbackClassificationMap,
+    type AsyncRegionBodylessReason,
     type AsyncTaskReturnClassification,
     type CooperativePluginWitness,
 } from "../messages/async-task-return"
 import { estimateTokensBatch } from "../token-utils"
 import { isStepProtected, stepChronology } from "../state/utils"
-import { activeOutputFor, buildManagementActiveView } from "../messages/target-classification"
+import {
+    activeOutputFor,
+    buildAsyncRegionContext,
+    buildManagementActiveView,
+    materializeRegionAt,
+} from "../messages/target-classification"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import type { ActiveOutput } from "../state/types"
 import type { CommandResult } from "./types"
@@ -549,6 +556,100 @@ function promoteBlockRef(
 }
 
 /**
+ * §4.15.5's REGION SIBLING — the SF-1 disposition applied to `ActiveAsyncRegion`.
+ *
+ * SF-1 (Tier A audit) fixed promotion handing back an address every consumer denies, by making
+ * the success line state what the active form ACTUALLY supports; `promoteBranch` is that fix for
+ * CallID-keyed occurrences. This is the same fix for regions, needed for the same reason: the
+ * region line named `msgNNNN-<tag>` UNCONDITIONALLY, so a region whose active form is bodyless
+ * advertised an address `classifyAsyncRegionOperation` rejects for BOTH body operations —
+ * reproducing exactly the failure SF-1 closed, one class over. Native compaction is the ordinary
+ * way in: `nativeCompactedMessageIds` is `isMessageCompacted` per message, so after any native
+ * compaction every pre-compaction callback resolves `bodyless{native-compacted}` while remaining
+ * present in raw history and therefore still promotable.
+ *
+ * THE BODYLESS GATE ITSELF IS CORRECT AND IS NOT TOUCHED. Compacted or withheld content should
+ * not be body-managed. Only the advertisement was wrong.
+ *
+ * WHY A BODYLESS REGION IS STILL WORTH GRANTING rather than refused outright: the grant is what
+ * releases the callback's logical Task hold at compress's OWN decision surface, which reads
+ * `regionGrantKey` and `continue`s without it (`compress.ts`, §4.6 steps 1-2). So on every
+ * bodyless form whose containing message is still live, the grant buys a real reach that is
+ * otherwise unavailable. `callback-parent-omitted` is the one exception — that message is
+ * already folded into a block, so nothing remains for compress to fold and the grant would buy
+ * nothing. That asymmetry is `promoteBranch`'s `compressed-parent` arm exactly, for the
+ * identical reason, and it is why this returns a two-armed result rather than only a tail.
+ *
+ * Reason wording is BORROWED from `manage-rejects.ts`'s region arms rather than paraphrased: an
+ * agent that promotes a withheld region and then tries to distill it should meet one vocabulary,
+ * not two sentences for one condition.
+ */
+type RegionPromoteBranch =
+    | { kind: "grant"; tail: string }
+    | { kind: "reject"; message: string }
+
+function regionPromoteBranch(
+    msgRef: string,
+    regionRef: string,
+    active: ActiveAsyncRegion,
+): RegionPromoteBranch {
+    // The address is named ONLY where a body tool can actually take it. The wording is kept from
+    // the pre-existing line because that craft is what teaches the §6.1 S40-2 scale asymmetry —
+    // grant with `msgNNNN`, manage with `msgNNNN-<tag>` — at the moment the second ref is needed.
+    const addressable = (note: string): RegionPromoteBranch => ({
+        kind: "grant",
+        tail: ` — manage it as \`${regionRef}\`${note}; compress folds the whole message.`,
+    })
+    // No address: the matrix denies both body operations on this form, so naming the compound ref
+    // would hand back a handle that fails — the SF-1 defect itself.
+    const compressOnly = (why: string): RegionPromoteBranch => ({
+        kind: "grant",
+        tail: ` (${why}) — compress folds the whole message.`,
+    })
+
+    switch (active.kind) {
+        case "absent":
+            // Defensive, not expected: this runs only on a CLASSIFIED callback, so resolution
+            // located the part moments ago. Kept because the mapping must be TOTAL — an `absent`
+            // that did occur must not fall through to an advertised address.
+            return {
+                kind: "reject",
+                message: `${msgRef}: its region is no longer resolvable in this snapshot.`,
+            }
+        case "bodyless": {
+            // Bound before switching, matching `regionMatrixReject`: exhausting the four reasons
+            // narrows `active` itself to `never`, so a later `active.reason` would fail on the
+            // property access rather than on the exhaustiveness it is there to assert.
+            const reason: AsyncRegionBodylessReason = active.reason
+            switch (reason) {
+                case "callback-parent-omitted":
+                    return {
+                        kind: "reject",
+                        message: `${msgRef}: nothing to promote — no live body, and its message is already folded into a compressed block.`,
+                    }
+                case "native-compacted":
+                    return compressOnly("no live body: removed by native compaction")
+                case "overflow-withheld":
+                    return compressOnly("no live body: withheld to keep the request sendable")
+                case "storage-only":
+                    return compressOnly("no live body: in storage only")
+            }
+        }
+        // eslint-disable-next-line no-fallthrough -- every reason above returns
+        case "journal-prune":
+            // Prune is idempotent here and extract-distill rejects `no-body`, so the address buys
+            // nothing a body tool would accept. Mirrors `promoteBranch`'s pruned-stub arm.
+            return compressOnly("already a stub")
+        case "journal-body":
+            // An extract-distilled region is re-refinable FROM ITS ACTIVE TEXT and prunable, so
+            // the address is live. Mirrors `promoteBranch`'s "managed content re-eligible".
+            return addressable(" (managed content re-eligible)")
+        case "raw":
+            return addressable("")
+    }
+}
+
+/**
  * CP-040 §4.2/§4.4 — the async-callback promotion branch.
  *
  * `icm-cmd promote msgNNNN` on a classified callback grants THE ONE REGION the envelope
@@ -586,6 +687,7 @@ function promoteAsyncCallbackMessage(
     witness: CooperativePluginWitness,
     state: SessionState,
     config: PluginConfig,
+    messages: WithParts[],
     deliveryStep: number,
 ): { successes: string[]; failures: string[] } {
     // CP-040 wave-end fix 3 — EVERY line below is keyed on `msgRef`, the ref the agent actually
@@ -641,6 +743,28 @@ function promoteAsyncCallbackMessage(
     if (state.promotedCallIds.has(key)) {
         return { successes: [], failures: [`${msgRef}: ${region} is already eligible`] }
     }
+
+    // SF-1 — CONSULT THE ACTIVE FORM BEFORE PROMISING AN ADDRESS, and before minting the grant,
+    // because one arm declines to mint at all.
+    //
+    // The context is BUILT HERE rather than threaded. `promote` is a once-per-invocation CLI
+    // command, not a per-transform path, and `distill.ts`/`prune-shared.ts` build the same
+    // context lazily at their own entry for the same reason. It re-derives classifications this
+    // branch already holds — an accepted duplication at CLI cost, taken over threading a
+    // half-built context down the message-ref path, which would put a second assembly site
+    // beside the single one §3.5.4 requires.
+    const regionRef = `${msgRef}-${classification.regionTag}`
+    const { active } = materializeRegionAt(
+        buildAsyncRegionContext(state, messages),
+        msg.info.id,
+        classification.regionTag,
+        regionRef,
+    )
+    const branch = regionPromoteBranch(msgRef, regionRef, active)
+    if (branch.kind === "reject") {
+        return { successes: [], failures: [branch.message] }
+    }
+
     state.promotedCallIds.add(key)
 
     // The region's OWN token count, not the whole part's: the envelope survives every body
@@ -695,10 +819,14 @@ function promoteAsyncCallbackMessage(
     // message-scale and management is region-scale, so the agent types `msg0042` to grant and
     // `msg0042-task_result` to manage. S40-2 states that asymmetry in standing prose; here it is
     // shown with the two real refs, at the moment the agent needs the second one.
+    //
+    // SF-1 QUALIFIES THAT, IT DOES NOT REVERSE IT. The tail now comes from `regionPromoteBranch`,
+    // so the address is still shown wherever a body tool can take it — the live `raw` form, which
+    // is the overwhelmingly common case and the one the teaching is for — and is withheld only on
+    // the forms the matrix rejects. Naming an address there taught the shape with an instance that
+    // fails, which teaches the shape and then falsifies it.
     return {
-        successes: [
-            `${msgRef}: task return, ${region}${tokenStr} — manage it as \`${msgRef}-${classification.regionTag}\`; compress folds the whole message.`,
-        ],
+        successes: [`${msgRef}: task return, ${region}${tokenStr}${branch.tail}`],
         failures: [],
     }
 }
@@ -766,6 +894,9 @@ function promoteMessageRef(
             asyncOutcome.witness,
             state,
             config,
+            // Needed for the SF-1 active-form check: the region context is derived from the
+            // live snapshot, so the branch cannot advertise an address against a stale view.
+            messages,
             // Re-derived from the current snapshot every time, never stored (§4.4). A message
             // absent from the chronology was compacted away, and 0 is the correct floor: the
             // whole pre-compaction span is old, not recent.
