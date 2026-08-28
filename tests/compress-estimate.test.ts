@@ -184,6 +184,139 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         )
     })
 
+    /**
+     * CP-040 §3.5.2 / adversarial audit F2 — a compress range covering a callback with a STAGED
+     * region operation must price that callback POST-operation, or the queue's summed
+     * `plannedTokens` claims the same bytes twice (measured 2,420 + 2,392 = 4,812 for a true
+     * saving of 2,420).
+     *
+     * THE FIXTURE IS DELIBERATELY NOT CLASSIFIED, and that is the assertion behind the assertion.
+     * The seed the tool-output side uses would need the canonical writer to classify this
+     * callback, which `computeLiveRemoved`'s removed-message subset cannot guarantee. The credit
+     * is a subtraction of the operation's own carried pair, so it must hold with no Task-start
+     * stub, no correlation, and no envelope parsing anywhere in reach.
+     *
+     * EXACT DIFFERENCE, NOT "LESS THAN RAW". Two runs of the identical scene, differing only in
+     * whether the operation is staged, must differ by exactly `beforeTokens − afterTokens`. A
+     * `<` assertion would pass on any credit at all, including a wrong one, and would also pass
+     * if both sides degraded together.
+     */
+    // THE PAIR IS DERIVED FROM THE SCENE, NOT PICKED. A first draft hard-coded the incident's
+    // real 2,420/28 against a fixture body worth ~816 tokens; the subtraction went negative, the
+    // zero floor absorbed it, and the assertion failed against CORRECT production code. A staged
+    // pair that does not describe the fixture it is staged against tests nothing — so the
+    // `beforeTokens` here IS this callback part's measured weight, and every case below asserts
+    // that premise before trusting the difference.
+    const CALLBACK_PART_TEXT = "ASYNC RETURN BODY ".repeat(160)
+    const REGION_AFTER_TOKENS = 28
+
+    const regionTarget = (over: any = {}) => ({
+        regionKey: "region:3:cb1:6:prt_cb:11:task_result",
+        parentMessageId: "cb1",
+        partId: "prt_cb",
+        region: "task_result",
+        ref: "msg0002-task_result",
+        beforeTokens: countTokens(CALLBACK_PART_TEXT),
+        afterTokens: REGION_AFTER_TOKENS,
+        ...over,
+    })
+
+    const callbackScene = () => [
+        msg("a0", "assistant", 1000, [text("preamble")]),
+        msg("cb1", "user", 2000, [text(CALLBACK_PART_TEXT)]),
+    ]
+
+    /** The floor in `computeLiveRemoved` must never be what produces the observed difference. */
+    const assertCreditIsNotFloored = (uncredited: number, target: ReturnType<typeof regionTarget>) =>
+        assert.ok(
+            uncredited >= target.beforeTokens,
+            `fixture premise: the uncredited estimate (${uncredited}) must carry the region's ` +
+                `full weight (${target.beforeTokens}), or the zero floor decides the result`,
+        )
+
+    it("a staged region PRUNE inside the range is credited exactly once", () => {
+        const target = regionTarget()
+
+        const bare = createSessionState()
+        const withoutOp = computeLiveRemoved(bare, noConfig, callbackScene() as any, ["cb1"], [])
+
+        const staged = createSessionState()
+        stageOperation(staged, {
+            tool: "prune",
+            regions: [target],
+            plannedDelta: target.beforeTokens - target.afterTokens,
+            origins: new Map(),
+        } as any)
+        const withOp = computeLiveRemoved(staged, noConfig, callbackScene() as any, ["cb1"], [])
+
+        assert.ok(bare && staged && withoutOp && withOp)
+        assertCreditIsNotFloored(withoutOp!.liveRemoved, target)
+        assert.equal(
+            withoutOp!.liveRemoved - withOp!.liveRemoved,
+            target.beforeTokens - target.afterTokens,
+            "the compress no longer counts bytes the staged region op already claims",
+        )
+        assert.equal(staged.stagedOps.length, 1, "the estimate did not disturb the queue")
+    })
+
+    it("a staged region EXTRACT-DISTILL is credited identically — verified, not assumed", () => {
+        // The Principal's open question. `StagedRegionExtractDistillOperation` carries ONE
+        // `StagedRegionTarget` where the prune variant carries an array, and the before/after
+        // pair is defined on that shared target type — so this is the same carried measurement
+        // rather than a lookalike that happens to work. Asserted behaviourally because a type
+        // sharing a field is not evidence that a consumer reads it.
+        const target = regionTarget()
+
+        const bare = createSessionState()
+        const withoutOp = computeLiveRemoved(bare, noConfig, callbackScene() as any, ["cb1"], [])
+
+        const staged = createSessionState()
+        stageOperation(staged, {
+            tool: "extract-distill",
+            region: target,
+            replacementText: "kept fragment",
+            plannedDelta: target.beforeTokens - target.afterTokens,
+            origins: new Map(),
+        } as any)
+        const withOp = computeLiveRemoved(staged, noConfig, callbackScene() as any, ["cb1"], [])
+
+        assert.ok(withoutOp && withOp)
+        assertCreditIsNotFloored(withoutOp!.liveRemoved, target)
+        assert.equal(
+            withoutOp!.liveRemoved - withOp!.liveRemoved,
+            target.beforeTokens - target.afterTokens,
+            "both region variants are credited through the same carried pair",
+        )
+    })
+
+    it("a staged region OUTSIDE the range keeps its full delta — the scoping arm", () => {
+        // Without this, "subtract every staged region" would pass both tests above and silently
+        // under-report every compress that does not cover the callback.
+        const target = regionTarget({ parentMessageId: "cb_elsewhere" })
+
+        const bare = createSessionState()
+        const withoutOp = computeLiveRemoved(bare, noConfig, callbackScene() as any, ["cb1"], [])
+
+        const staged = createSessionState()
+        stageOperation(staged, {
+            tool: "prune",
+            regions: [target],
+            plannedDelta: target.beforeTokens - target.afterTokens,
+            origins: new Map(),
+        } as any)
+        const withOp = computeLiveRemoved(staged, noConfig, callbackScene() as any, ["cb1"], [])
+
+        assert.ok(withoutOp && withOp)
+        // A DEGRADING EQUALITY WITHOUT THIS. Both sides floored to zero would compare equal and
+        // "prove" the scoping arm while the credit was in fact swallowing the whole estimate.
+        assertCreditIsNotFloored(withoutOp!.liveRemoved, target)
+        assert.equal(
+            withOp!.liveRemoved,
+            withoutOp!.liveRemoved,
+            "a callback this compress does not remove is not double counted by it",
+        )
+    })
+
     it("T15 log silence: estimate path completes with a disabled logger (no session-log pollution)", () => {
         // The internal applyManagement() pass runs with `new Logger(false)`. A removed message that anchors a
         // prior summary triggers filterCompressedRanges' logger.info path inside the clone — which

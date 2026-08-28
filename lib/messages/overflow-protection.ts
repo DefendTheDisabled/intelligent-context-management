@@ -504,14 +504,53 @@ ${actionLines}
 ${closingLine}`
 }
 
+/**
+ * CP-040 §4.7 — WHY THIS TAKES TWO VIEWS OF THE CONVERSATION.
+ *
+ * `messages` is the POST-management array the provider will actually receive; every byte this
+ * function writes lands there. `rawClassificationMessages` is the PRE-management snapshot, and it
+ * exists for exactly one job: async-callback CORRELATION.
+ *
+ * A callback classifies only when its notification-owning Task-start stub is in the scanned
+ * array (`buildRawBackgroundTaskIndex`). `applyManagement` runs immediately before this function
+ * and folds compressed messages out of `messages` in place, so a compress covering the stub's
+ * message removes the correlation source from the presented view while the callback body stays
+ * in it. Classifying the presented array then reports `not-classified` for a callback that is
+ * still being sent — a RENDERED-VIEW FACT MASQUERADING AS A CORRELATION FACT, in the words lane
+ * B5 already used when it split these same two views for the canonical region writer
+ * (`apply-management.ts`, `preFilterMessages`). B7b landed the withholding walks outside that
+ * split; this parameter closes them into it, so one rule governs every region consumer.
+ *
+ * THE SPLIT IS ASYMMETRIC ON PURPOSE, and the asymmetry is what keeps the clear conditions
+ * intact. PRESENCE is judged over `messages` — both walks iterate it — so a callback whose own
+ * message was folded is absent, never enters `seen`, and the trailing sweep still clears its
+ * withholding. Only the classification MAP is drawn from the raw view. Widening presence too
+ * would strand withholding for a body that is no longer in the request at all.
+ *
+ * DEFAULTS TO `messages`, and the default is a documented degradation rather than a convenience:
+ * `buildRawBackgroundTaskIndex` states that "where a caller can only supply the presented view,
+ * an absent notification owner yields `not-classified` — fail-closed". A caller with no
+ * pre-management snapshot (a standalone projection, a test that never compresses) gets exactly
+ * that cost. The production transform has the snapshot and passes it.
+ *
+ * KNOWN BOUND, stated so it is not read as wider than it is. The snapshot the transform supplies
+ * is a shallow array copy, so it preserves message MEMBERSHIP, not part CONTENT: it shares part
+ * objects with `messages`, and `applyManagement`'s in-place mutators are visible through it. An
+ * ordinary prune of the Task-start stub's own tool OUTPUT therefore still breaks correlation,
+ * because `finalized` reads `state.output.startsWith(taskStartStubPrefix(...))`. That bound is
+ * lane B5's too — the canonical writer's `preFilterMessages` is the same shallow copy — and it is
+ * left shared deliberately: closing it for one consumer and not the other would recreate the
+ * split-rule this parameter exists to remove.
+ */
 export function applyOverflowProtection(
     state: SessionState,
     logger: Logger,
     config: PluginConfig,
     messages: WithParts[],
+    rawClassificationMessages: WithParts[] = messages,
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
-    reapplyWithheldNotices(state, logger, messages)
+    reapplyWithheldNotices(state, logger, messages, rawClassificationMessages)
 
     const cfg = getOverflowConfig(config)
     // §8: thread ONE provider-accurate counter through the projection (side a), the recovery
@@ -603,7 +642,13 @@ export function applyOverflowProtection(
         }
     }
 
-    const candidates = collectCandidates(state, config, messages, counter)
+    const candidates = collectCandidates(
+        state,
+        config,
+        messages,
+        rawClassificationMessages,
+        counter,
+    )
     const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
     if (selected.length === 0) {
         const projectedWithoutImageMedia = projectedBefore - projection.components.imageMediaTokens
@@ -878,7 +923,12 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     })
 }
 
-function reapplyWithheldNotices(state: SessionState, logger: Logger, messages: WithParts[]): void {
+function reapplyWithheldNotices(
+    state: SessionState,
+    logger: Logger,
+    messages: WithParts[],
+    rawClassificationMessages: WithParts[],
+): void {
     const hasOutputs = state.overflowWithheldOutputs.size > 0
     const hasRegions = state.overflowWithheldRegionKeys.size > 0
     if (!hasOutputs && !hasRegions) return
@@ -892,7 +942,8 @@ function reapplyWithheldNotices(state: SessionState, logger: Logger, messages: W
     // loop below. It keys on messages while that one keys on tool parts, and it needs a
     // classification pass the CallID path must not be made to pay for; separating them keeps the
     // existing arm semantics-equivalent and keeps the classification behind `hasRegions`.
-    if (hasRegions) collectRegionReapplyOperations(state, messages, operations)
+    if (hasRegions)
+        collectRegionReapplyOperations(state, messages, rawClassificationMessages, operations)
     if (hasOutputs) collectToolOutputReapplyOperations(state, messages, operations)
     applyRequestPresentation(messages, { operations }, logger)
 }
@@ -971,13 +1022,25 @@ function collectToolOutputReapplyOperations(
  * CallID sibling because a withheld tool output stores no locator to disagree with: the stored
  * recovery locator must match the freshly derived witness, or the region is cleared rather than
  * trusted (see the gate below).
+ *
+ * PRESENCE FROM `messages`, CORRELATION FROM `rawClassificationMessages`. The second clear
+ * condition above says "went away OR stopped classifying", and those two used to be
+ * indistinguishable here because a single array answered both questions. It cannot: a compress
+ * that folds the correlated Task-start stub takes the correlation source out of the presented
+ * view while leaving the callback body in the request, so the walk read a rendered-view fact as a
+ * correlation fact and swept a still-sent body's withholding away. `applyOverflowProtection`'s
+ * docblock states the split and its bounds; here the consequence is the invariant to preserve:
+ * this loop iterates `messages` (presence), and ONLY the classification map comes from the raw
+ * view. Iterating the raw view instead would put a folded callback's key into `seen` and strand
+ * withholding for a body the provider no longer receives.
  */
 function collectRegionReapplyOperations(
     state: SessionState,
     messages: WithParts[],
+    rawClassificationMessages: WithParts[],
     operations: RequestPresentationOperation[],
 ): void {
-    const classifications = classifyAsyncCallbacks(messages)
+    const classifications = classifyAsyncCallbacks(rawClassificationMessages)
     const seen = new Set<string>()
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) continue
@@ -1020,6 +1083,15 @@ function collectRegionReapplyOperations(
         // FAIL-CLOSED DIRECTION: clear, do not repair. A withheld region that clears renders RAW —
         // the agent sees more than transport last hid and the next projection re-fires overflow,
         // which is recoverable. Preferring the stored copy is not.
+        //
+        // "RECOVERABLE" IS SCOPED TO THIS CAUSE, and the scope is the correction. It holds
+        // BECAUSE fresh classification succeeded: the witness exists, so `regionCandidateFor`
+        // can re-select this region on the very next projection and the clear costs one step.
+        // It does NOT generalize to a clear caused by classification being UNAVAILABLE — there
+        // the same absent source blinds candidacy too, so the raw body re-enters the request
+        // with no lever able to take it back. That cause is now prevented upstream rather than
+        // absorbed here (see this function's docblock and `applyOverflowProtection`'s), which is
+        // why this sentence can stay: it is a claim about the locator gate it sits beside.
         const locatorAgrees =
             !!entry &&
             entry.parentSessionId === outcome.witness.parentSessionId &&
@@ -1248,6 +1320,7 @@ function collectCandidates(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
+    rawClassificationMessages: WithParts[],
     counter: OverflowTokenCounter,
 ): OverflowCandidate[] {
     const out: OverflowCandidate[] = []
@@ -1260,11 +1333,17 @@ function collectCandidates(
     // input to the reach window would make deep callbacks fail to classify and silently drop out
     // of candidacy — a reach bug wearing a classification bug's clothes.
     //
+    // THE RAW VIEW IS THE SAME CORRECTION ONE STEP FURTHER, and the sentence above is why it was
+    // owed: a stub folded out of the presented array by this step's compress is narrowing of
+    // exactly the kind that paragraph forbids, differing only in which mechanism removed it. The
+    // candidate loop still walks `messages` and slices ITS bytes; only the correlation index
+    // comes from the pre-management snapshot.
+    //
     // Paid only when `task` can actually be withheld, and only inside candidacy, which runs only
     // after the projection has already crossed the trigger. An ordinary step never pays for it.
     const classifications = excluded.has(ASYNC_REGION_LOGICAL_TOOL)
         ? undefined
-        : classifyAsyncCallbacks(messages)
+        : classifyAsyncCallbacks(rawClassificationMessages)
     for (let i = floorIdx; i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue

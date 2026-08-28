@@ -1767,6 +1767,22 @@ export function createChatMessageTransformHandler(
 
         applyQueueOnOverflowPreflight(state, config, slog, output.messages)
 
+        // CP-040 §4.7 — the pre-management snapshot overflow classifies against, captured on the
+        // line before the array stops being one. `applyManagement` folds compressed messages out
+        // of `output.messages` IN PLACE, and a compress covering an async callback's correlated
+        // Task-start stub would otherwise make that callback stop classifying at the overflow
+        // walks below — losing the transport floor's only lever over a body still in the request.
+        // `applyOverflowProtection`'s docblock carries the full rule and its bounds; this is the
+        // one site that can supply the view, because it is the last point at which the folded
+        // messages are still here.
+        //
+        // UNCONDITIONAL, unlike `applyManagement`'s own `preFilterMessages`. That one is gated on
+        // committed region revisions because its consumer is gated the same way. This one's
+        // consumers are not: the reapply walk needs it whenever a region is withheld, and
+        // candidacy needs it whenever a projection crosses the trigger — neither predictable from
+        // cheap state. The cost is one array-of-pointers copy per transform.
+        const preManagementMessages = [...output.messages]
+
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
         // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
@@ -1812,7 +1828,13 @@ export function createChatMessageTransformHandler(
             pendingUserWarnings.push({ message: buildUnrenderableBlocksWarning(blockIds) })
         }
 
-        const overflowResult = applyOverflowProtection(state, slog, config, output.messages)
+        const overflowResult = applyOverflowProtection(
+            state,
+            slog,
+            config,
+            output.messages,
+            preManagementMessages,
+        )
         pendingUserWarnings.push(...overflowResult.warnings)
 
         // CP-044 C-23 decision table: sample before insertion, which may consume an

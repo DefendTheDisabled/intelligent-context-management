@@ -1,7 +1,7 @@
 import { tool } from "@opencode-ai/plugin"
 import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
 import type { ManageToolContext } from "./types"
-import type { SessionState, WithParts } from "../state"
+import type { SessionState, StagedRegionTarget, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
 import { markPersistPending, saveSessionState } from "../state/persistence"
@@ -864,11 +864,68 @@ export function computeLiveRemoved(
     // outside it is out of scope rather than anchor loss (CJ-7 fires before model
     // conversion, and this is not that).
     applyManagement(estimateState, new Logger(false), config, removedCopy, { speculative: true })
-        const liveRemoved = sumRemovedMessages(estimateState, removedIds, removedCopy) + consumedSummaryTokens
+        const liveRemoved =
+            Math.max(
+                0,
+                sumRemovedMessages(estimateState, removedIds, removedCopy) -
+                    stagedRegionCreditWithin(state, removedIds),
+            ) + consumedSummaryTokens
         return { liveRemoved, consumedSummaryTokens }
     } catch {
         return null
     }
+}
+
+/**
+ * CP-040 §3.5.2 — the region half of "a compress values its range at the queue's post-staged-op
+ * representation" (adversarial audit F2).
+ *
+ * THE DOUBLE COUNT THIS REVERSES. A staged region operation's `plannedDelta` is the complete-part
+ * saving it will land (`prune-shared.ts`, `beforeTokens − afterTokens`). If a later compress range
+ * covers that callback's message, `sumRemovedMessages` counts the message's text part at its
+ * PRE-operation size, so the queue's summed `plannedTokens` claims the same bytes twice —
+ * measured at 2,420 + 2,392 = 4,812 for a true saving of 2,420. Direction is over-statement only
+ * and nothing about what is REMOVED changes, but the figure is read by an agent deciding whether a
+ * queue recovers enough capacity, which is exactly the judgment that must not be inflated.
+ *
+ * WHY THIS AND NOT AN `extractDistillReplacements`-STYLE SEED. The tool-output analogue closes by
+ * seeding the staged post-operation text so the speculative `applyManagement` pass renders it. A
+ * region cannot be seeded that way reliably: the canonical writer must CLASSIFY the callback
+ * first, and `computeLiveRemoved` clones only the messages the compress removes — so whenever the
+ * correlated Task-start stub sits outside that subset the seed would silently do nothing
+ * (`apply-management.ts`, KNOWN IMPRECISION). Subtracting the operation's own carried pair needs
+ * no correlation at all.
+ *
+ * IT REVERSES THE ADDITION RATHER THAN RE-MEASURING, the discipline `measureMessageTokensFor`
+ * already states: the credit is built from the very `beforeTokens`/`afterTokens` the operation's
+ * `plannedDelta` was derived from, so the compress term and the region term cannot disagree about
+ * what the region weighs, and partial supersession (`removeSupersededRegion`) moves both together.
+ *
+ * EXACT IN THE ORDINARY CASE, and bounded in the other. With no committed revision the clone
+ * counts the raw part text, which IS `beforeTokens`' basis, so the subtraction yields exactly
+ * `afterTokens`. With a committed revision the clone counts the canonical text only if the stub
+ * happened to fall inside the removed subset; where it did not, the residue is the already-
+ * disclosed imprecision above, and it remains an over-statement — never an under-statement.
+ *
+ * BOTH REGION VARIANTS, verified rather than assumed: `StagedRegionExtractDistillOperation` holds
+ * one `StagedRegionTarget` and `StagedRegionPruneOperation` holds an array of them, and the pair
+ * is defined on the shared target type — so extract-distill is not a lookalike that happens to
+ * work, it is the same carried measurement.
+ *
+ * SCOPED BY `parentMessageId`. A staged region whose callback is NOT in this compress's removal
+ * set is not double counted by it and must keep its full delta.
+ */
+function stagedRegionCreditWithin(state: SessionState, removedIds: Set<string>): number {
+    let credit = 0
+    const add = (target: StagedRegionTarget): void => {
+        if (!removedIds.has(target.parentMessageId)) return
+        credit += target.beforeTokens - target.afterTokens
+    }
+    for (const op of state.stagedOps) {
+        if (isRegionPrune(op)) op.regions.forEach(add)
+        else if (isRegionExtractDistill(op)) add(op.region)
+    }
+    return credit
 }
 
 function buildStagedEstimateState(state: SessionState): SessionState {
@@ -907,16 +964,20 @@ function buildStagedEstimateState(state: SessionState): SessionState {
             // scale. The callback message survives, its part survives, and only the interior of
             // one tag changes (§4.5).
             //
-            // WHAT IS DELIBERATELY LEFT OPEN, named here rather than discovered later. The
-            // `extractDistillReplacements` seed one line below exists so this speculative
-            // valuation prices a tool output at its POST-operation size. A region has no
-            // equivalent seed yet, so a compress range covering a callback with a staged region
-            // prune still prices that callback at its pre-operation size and over-reports its
-            // own `liveRemoved`. Closing it needs the sibling materializer to compose the
-            // post-operation canonical part — lane B5's `applyManagement` arm and lane B6's
-            // complete-text counting. Bounded: it can only ever OVER-state a compress saving for
-            // a callback that is both in range and separately staged, never under-state one, and
-            // never affects what is removed.
+            // THE VALUATION GAP THIS BLOCK USED TO DECLARE OPEN IS CLOSED — ELSEWHERE, and the
+            // "elsewhere" is the point. The `extractDistillReplacements` seed one line below
+            // prices a staged tool output at its POST-operation size by rendering it. A region
+            // cannot be priced that way from here: rendering it requires the canonical writer to
+            // CLASSIFY the callback, and `computeLiveRemoved` clones only the messages the
+            // compress removes, so a correlated Task-start stub outside that subset would make
+            // the seed silently inert. `computeLiveRemoved` therefore subtracts the operation's
+            // own carried `beforeTokens − afterTokens` instead — see `stagedRegionCreditWithin`,
+            // which needs no correlation and cannot disagree with the operation's `plannedDelta`.
+            //
+            // So this branch's first paragraph still stands exactly as written: a region
+            // operation belongs in NEITHER collection, because neither records anything a region
+            // op does. What is gone is the claim that its absence leaves the compress valuation
+            // over-stated.
         } else if (op.tool === "prune") {
             for (const callID of op.callIDs) {
                 manage.toolIds.add(callID)

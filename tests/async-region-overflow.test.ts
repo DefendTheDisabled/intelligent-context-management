@@ -523,6 +523,173 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
 })
 
 /* ============================================================================================= *
+ * B1b. The correlation view — a compress that folds the correlated Task stub
+ *
+ * THE DEFECT THESE PIN (adversarial audit F1, behaviourally confirmed at 663fc72). Both region
+ * walks classified the POST-management array. `applyManagement` folds compressed messages out of
+ * it in place, so a compress covering the Task-start stub's message removed the correlation
+ * source while leaving the callback body in the request. The callback then reported
+ * `not-classified`, its key never entered `seen`, the trailing sweep cleared the withholding, and
+ * the raw body re-entered the request — while candidacy shared the same blindness and could not
+ * take it back. Lane B5 had already split these two views for the canonical writer and named the
+ * failure ("a rendered-view fact masquerading as a correlation fact"); B7b's walks landed outside
+ * that split.
+ *
+ * WHY EACH TEST HAS A MATCHED CONTROL. "The withholding held" cannot on its own distinguish the
+ * fix from a walk that never ran, and "it cleared" cannot distinguish the defect from a scene
+ * that never withheld. Each case therefore renders ONE fixture two ways and asserts opposite
+ * outcomes — with and without the pre-management view, and with and without the stub present.
+ * ============================================================================================= */
+describe("CP-040 §4.7 — region withholding survives a compress that folds the Task-start stub", () => {
+    /**
+     * The array a compress leaves behind: the SAME message objects, minus the folded one. That
+     * identity-sharing is production's shape — `applyManagement` splices `output.messages` in
+     * place, and the transform's snapshot is a shallow copy — so a test that rebuilt the messages
+     * would be modelling a different conversation rather than a folded one.
+     */
+    const foldTaskStart = (raw: any[]): any[] => raw.filter((m) => m.info.id !== "a-start")
+
+    it("reapplies the notice when the pre-management view is supplied — and clears without it", () => {
+        // ── Arm A: the production wiring. Classification sees the stub; the write lands in the
+        //    presented array.
+        const held = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        applyOverflowProtection(held, noopLogger, makeConfig(), s.render())
+        assert.equal(held.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
+
+        const rawView = s.render()
+        const presented = foldTaskStart(rawView)
+        assert.equal(presented.length, rawView.length - 1, "precondition: the stub really is folded")
+        assert.equal(
+            presented.some((m) => m.info.id === s.callbackId),
+            true,
+            "precondition: the callback itself is still in the request",
+        )
+
+        applyOverflowProtection(held, noopLogger, makeConfig(), presented, rawView)
+
+        assert.equal(
+            held.overflowWithheldRegionKeys.has(s.key),
+            true,
+            "the record survives a fold of its correlation source",
+        )
+        assert.notEqual(
+            callbackText(presented),
+            s.rawText,
+            "and the notice is re-composed over the still-sent body",
+        )
+        assert.ok(callbackText(presented).includes("[ICM withheld this task return —"))
+
+        // ── Arm B: THE DISCRIMINATION CONTROL — same fixture, same fold, presented view only.
+        //    This is the documented degradation `buildRawBackgroundTaskIndex` describes, and it
+        //    is what the walks did unconditionally before this lane. Without this arm, Arm A
+        //    passes on a build that ignores the parameter entirely.
+        const swept = makeState(46_000, 50_000)
+        const s2 = scene(bigBody(2_000))
+        applyOverflowProtection(swept, noopLogger, makeConfig(), s2.render())
+        assert.equal(swept.overflowWithheldRegionKeys.has(s2.key), true, "precondition: withheld")
+
+        const presentedOnly = foldTaskStart(s2.render())
+        applyOverflowProtection(swept, noopLogger, makeConfig(), presentedOnly)
+
+        assert.equal(
+            swept.overflowWithheldRegionKeys.has(s2.key),
+            false,
+            "with no correlation view the sweep clears it",
+        )
+        assert.equal(
+            callbackText(presentedOnly),
+            s2.rawText,
+            "and the raw body is what re-enters the request",
+        )
+    })
+
+    it("re-withholds once the stub returns — the cause is the stub, not the callback", () => {
+        // ESTABLISHES CAUSE, not symptom. The two arms above show the correlation VIEW decides
+        // the outcome; this shows the stub's PRESENCE does, on the presented view alone. Without
+        // it, "supplying a wider array fixed it" is compatible with any number of differences
+        // between the two arrays.
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        assert.equal(state.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
+
+        const folded = foldTaskStart(s.render())
+        applyOverflowProtection(state, noopLogger, makeConfig(), folded)
+        assert.equal(state.overflowWithheldRegionKeys.has(s.key), false, "cleared while folded")
+        assert.equal(callbackText(folded), s.rawText, "and rendering raw")
+
+        // The stub comes back — a compression undo, or a range that no longer covers it.
+        // Withholding rewrote `lastTokenCount` on the way through, so restore the trigger or
+        // candidacy never runs and the assertion below would prove nothing.
+        state.contextAwareness.lastTokenCount = 46_000
+        const restored = s.render()
+        applyOverflowProtection(state, noopLogger, makeConfig(), restored)
+
+        assert.equal(
+            state.overflowWithheldRegionKeys.has(s.key),
+            true,
+            "the identical presented view re-withholds once its stub is back",
+        )
+        assert.notEqual(callbackText(restored), s.rawText, "and the body is out of the request again")
+    })
+
+    it("candidacy reaches a region whose stub was folded — and cannot without the raw view", () => {
+        // THE SECOND HALF OF F1. The sweep's clear was survivable in principle if the next
+        // projection could re-select the region; it could not, because candidacy classified the
+        // same blinded array. This asserts the lever exists at first withholding too, with no
+        // prior record in play.
+        const withRaw = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const rawView = s.render()
+        const presented = foldTaskStart(rawView)
+
+        const result = applyOverflowProtection(withRaw, noopLogger, makeConfig(), presented, rawView)
+
+        assert.equal(result.triggered, true, "the projection really crossed the trigger")
+        assert.equal(withRaw.overflowWithheldRegionKeys.has(s.key), true, "the region is withheld")
+        assert.equal(result.withheldCount, 1)
+
+        // CONTROL — identical scene and identical fold, presented view only.
+        const withoutRaw = makeState(46_000, 50_000)
+        const s2 = scene(bigBody(2_000))
+        const presentedOnly = foldTaskStart(s2.render())
+
+        const control = applyOverflowProtection(withoutRaw, noopLogger, makeConfig(), presentedOnly)
+
+        assert.equal(control.triggered, true, "the same projection crossed the same trigger")
+        assert.equal(
+            withoutRaw.overflowWithheldRegionKeys.has(s2.key),
+            false,
+            "but the region is unreachable to candidacy",
+        )
+        assert.equal(callbackText(presentedOnly), s2.rawText, "so its body stays in the request")
+    })
+
+    it("still clears when the CALLBACK's own message is folded, raw view or not", () => {
+        // THE INVARIANT THE FIX MUST NOT BREAK. Presence is judged over the presented array and
+        // only correlation comes from the raw view. If the raw view were used for presence too, a
+        // callback the provider no longer receives would keep its withholding forever — trading
+        // one leak for a permanent leak of state.
+        const state = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        assert.equal(state.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
+
+        const rawView = s.render()
+        const withoutCallback = rawView.filter((m) => m.info.id !== s.callbackId)
+        applyOverflowProtection(state, noopLogger, makeConfig(), withoutCallback, rawView)
+
+        assert.equal(
+            state.overflowWithheldRegionKeys.has(s.key),
+            false,
+            "the callback is gone from the request, so the record goes with it",
+        )
+        assert.equal(state.overflowWithheldRegions.has(s.key), false, "metadata too")
+    })
+})
+
+/* ============================================================================================= *
  * B2. The decode boundary — §5.2's fail-closed contract, which B7b's fields bypassed
  * ============================================================================================= */
 describe("CP-040 §5.2 — persisted region withholding is validated, not merely installed", () => {

@@ -167,13 +167,20 @@ export const applyManagement = (
  * the overflow projection also means overflow measures the MATERIALIZED region rather than the
  * raw body it no longer sends (§3.5.3).
  *
- * KNOWN IMPRECISION, on the speculative valuation path only. `computeLiveRemoved` clones just the
- * messages a compress would remove, so if that subset excludes the correlated Task-start stub the
- * callback does not classify and the estimate prices it at raw. Bounded: it can only OVER-state a
- * compress saving for a callback that is both in range and separately revised, never under-state
- * one, and it never affects what is removed. The sibling gap for a STAGED-but-uncommitted region
- * op is recorded at `compress.ts#buildStagedEstimateState`; both close with lane B6's
- * complete-text counting.
+ * KNOWN IMPRECISION, on the speculative valuation path only, and it is about COMMITTED revisions.
+ * `computeLiveRemoved` clones just the messages a compress would remove, so if that subset
+ * excludes the correlated Task-start stub the callback does not classify, this writer does not
+ * run on the clone, and the estimate prices that callback at raw. Bounded: it can only OVER-state
+ * a compress saving for a callback that is both in range and separately revised, never
+ * under-state one, and it never affects what is removed.
+ *
+ * THE STAGED-BUT-UNCOMMITTED SIBLING IS NOW CLOSED, and by a different mechanism — the earlier
+ * note here predicted both would close together with lane B6's complete-text counting, and that
+ * turned out to be wrong about this one. A staged region op cannot be closed by rendering,
+ * because rendering is what the missing correlation blocks; `computeLiveRemoved` subtracts the
+ * staged operation's own carried `beforeTokens − afterTokens` instead
+ * (`compress.ts#stagedRegionCreditWithin`), which needs no classification. The imprecision above
+ * survives precisely because a COMMITTED revision carries no such staged pair to subtract.
  */
 const writeCanonicalAsyncRegions = (
     state: SessionState,

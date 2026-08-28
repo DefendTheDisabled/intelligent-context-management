@@ -489,6 +489,24 @@ function messageIndexOf(state: SessionState, ref: string, messages: WithParts[])
 //   in `toolParameters`       → covered by map membership; regions are not in the tool cache, so
 //                              there is no FIFO eviction to defend against here
 //
+// ONE ARM HAS NO CALLID SIBLING, and the asymmetry is a class fact rather than an oversight
+// (adversarial audit F3). A withheld region is excluded; a withheld tool OUTPUT is not, and must
+// not be. The difference is what each class can still do while withheld:
+//
+//   tool output — the body tools fetch the raw body from host session storage, so a withheld
+//                 call stays genuinely manageable even though the agent sees a notice. Grounding
+//                 §7.6 records that as current, deliberate behaviour; excluding it here for
+//                 symmetry would withdraw a working affordance.
+//   region      — `materializeActiveAsyncRegion` reports a withheld region `bodyless`, and the
+//                 matrix rejects BOTH body operations on bodyless. There is no raw-resurrection
+//                 arm. Listing it therefore offers a target that can only reject, priced at
+//                 `entry.tokens` — the raw body size captured at promotion — for content the
+//                 model is currently paying a ~100-token notice for. Two wrong statements in one
+//                 line, on the surface an agent consults precisely when capacity is binding.
+//
+// Exclusion is not erasure: withholding clears whenever the region is managed, its source leaves,
+// or its locator stops agreeing, and the ref returns to the delta on the next surfacing step.
+//
 // Returns the entry iff renderable, else null — the same shape, so the two walks read alike.
 function renderableRegionRef(
     state: SessionState,
@@ -499,6 +517,7 @@ function renderableRegionRef(
     if (!entry) return null
     if (stagedRegionToolFor(state, entry.regionKey)) return null
     if ((state.manage.regionRevisions[entry.regionKey]?.length ?? 0) > 0) return null
+    if (state.overflowWithheldRegionKeys.has(entry.regionKey)) return null
     if (messageIndexOf(state, ref, messages) < 0) return null
     return entry
 }

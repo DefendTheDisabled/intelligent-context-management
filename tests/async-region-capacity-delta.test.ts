@@ -480,6 +480,36 @@ describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () 
         )
     })
 
+    /**
+     * Adversarial audit F3. `renderableRegionRef` filtered staged and revised regions but not
+     * WITHHELD ones, so during an overflow phase the delta advertised
+     * `msgNNNN-task_result … (~N tokens)` at the raw body size captured at promotion — for
+     * content the model was at that moment paying a ~100-token notice for — and any body
+     * operation on it rejected as bodyless. The exclusion is class-specific, NOT symmetry: a
+     * withheld tool OUTPUT stays listed and stays genuinely manageable, because the body tools
+     * read its raw bytes from host session storage. A region has no such arm.
+     */
+    it("does NOT render while overflow is withholding it — the bodyless arm", async () => {
+        assert.equal(await rendersRegion(), true, "control: it renders without the condition")
+        assert.equal(
+            await rendersRegion((s, ctx) => {
+                const entry = s.asyncRegionListMap.get(ctx.regionRef)
+                // Both halves, as §5.2 requires them to travel: a key with no metadata is a
+                // shape decode refuses, so seeding one alone would test an unreachable state.
+                s.overflowWithheldRegionKeys.add(entry.regionKey)
+                s.overflowWithheldRegions.set(entry.regionKey, {
+                    parentSessionId: PARENT,
+                    parentMessageId: ctx.messages[2].info.id,
+                    partId: ctx.messages[2].parts[0].id,
+                    region: "task_result",
+                    childSessionId: CHILD,
+                    estimatedTokens: entry.tokens,
+                })
+            }),
+            false,
+        )
+    })
+
     it("does NOT render when the callback message is gone — the presence arm", async () => {
         assert.equal(await rendersRegion(), true, "control: it renders without the condition")
         assert.equal(
