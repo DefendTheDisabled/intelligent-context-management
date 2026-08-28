@@ -125,6 +125,39 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // user-reachable either way.
     state.compressJournal = []
     state.manage.revisions = {}
+    // CP-040 §5.6 — THE REGION SIBLINGS RETIRE ON THE SAME EVENT, AND FOR F-19'S OWN REASON.
+    //
+    // F-19 above retired the CallID journal because "the flat caches were already cleared here,
+    // so the journals were the half that outlived the history they describe." The async-region
+    // domain is a SIBLING of that journal (§3.3), and every flat region cache around it is
+    // already cleared on this path — `asyncRegionListMap` below, and both overflow region stores
+    // — so `regionRevisions`/`regionEvidence` were the same surviving half, one class over. The
+    // requirement is stated outright at §5.6: *"Clear or retire async target/revision state whose
+    // raw evidence is no longer available"*, and §11's traceability row for this function
+    // already carried it as AT-RISK with the remedy named — "explicit target cleanup +
+    // persistence writeback". This is that cleanup; `checkSession` supplies the writeback by
+    // saving immediately after this returns.
+    //
+    // BOUNDED HONESTLY — this closes a gap that was INERT, not a live rendering defect. Every
+    // region consumer independently re-corroborates against fresh raw before it renders
+    // anything: `commitSurvives` gates `selectSurvivingRegionRevision`, the canonical writer
+    // needs a live classification in the CURRENT snapshot, and `reconcileRestoredRegionEvidence`
+    // drops or quarantines a restored record whose witness no longer matches. No stale-body
+    // rendering was established, and none is claimed. What WAS live is smaller and real: the
+    // retired graph was persisted into the sidecar by the save on compaction's own path, so it
+    // accumulated across every compaction, re-armed reconciliation on each restart to test
+    // records that can never match, and inflated `/icm context`'s `managedRegionCount` while the
+    // `managedToolCount` and `managedMessageCount` beside it correctly fell to zero. The reason
+    // to close it anyway is that inertness here is a property of OTHER components' gates, not of
+    // this state — which is exactly how an inert gap becomes a live one when a gate moves.
+    state.manage.regionRevisions = {}
+    state.manage.regionEvidence = {}
+    // Paired with the store it is DERIVED from: `restoreSessionState` sets this flag from
+    // `Object.keys(state.manage.regionEvidence).length > 0`. Leaving it armed over a graph that
+    // has just been emptied would schedule a reconciliation pass with nothing to reconcile, and
+    // — worse for diagnosis — would keep a compaction-retired session indistinguishable from a
+    // genuinely restored one at the `hooks.ts` reconciliation branch.
+    state.regionReconciliationPending = false
     state.legacyCompressedMessageIds = []
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()

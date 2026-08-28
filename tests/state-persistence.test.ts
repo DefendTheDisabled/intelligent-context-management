@@ -29,6 +29,11 @@ let handleInitManagement: any
 let stageOperation: any
 let setPhysicalWriteForTests: any
 let PERSISTED_VERSION: number
+// CP-040 §5.6 — the compaction-retirement lane. Dynamic like everything else here, because
+// `state.js` pulls `persistence.js` transitively and STORAGE_BASE is module-eval'd from the env.
+let checkSession: any
+let asyncRegionKey: any
+let asyncRegionTargetFor: any
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
@@ -83,6 +88,10 @@ before(async () => {
     } = await import("../lib/state/persistence.js"))
     const stateModule = await import("../lib/state/state.js")
     restoreFromPersistence = stateModule.restoreFromPersistence
+    checkSession = stateModule.checkSession
+    ;({ asyncRegionKey, asyncRegionTargetFor } = await import(
+        "../lib/messages/async-task-return.js"
+    ))
     createSessionState = () => {
         const state = stateModule.createSessionState()
         state.agentName = "test-agent"
@@ -488,6 +497,149 @@ function toolMessages(callID: string): any[] {
         },
     ]
 }
+
+/**
+ * CP-040 §5.6 — native compaction retires the async-region graph, and the sidecar records it.
+ *
+ * THE GAP THESE CLOSE. §5.6 requires compaction to "clear or retire async target/revision state
+ * whose raw evidence is no longer available", and §11's traceability row for `resetOnCompaction`
+ * carried it as AT-RISK with the remedy already named — "explicit target cleanup + persistence
+ * writeback". F-19 had retired the CallID journal on this path for a stated reason that transfers
+ * verbatim ("the flat caches were already cleared here, so the journals were the half that
+ * outlived the history they describe"), but the SIBLING region stores were never brought into it.
+ * `checkSession` then persisted the surviving graph, because its save runs on compaction's own
+ * path.
+ *
+ * SCOPED HONESTLY. This was an INERT gap, and these tests do not claim otherwise: every region
+ * consumer re-corroborates against fresh raw before rendering, so no stale body was reachable.
+ * What was live is what the second test asserts — the retired graph reached the sidecar,
+ * accumulated across compactions, and re-armed reconciliation on every restart.
+ */
+const REGION_PARENT_MSG = "msg_region00000000000000000000000"
+const REGION_PART = "prt_region0000000000000000000000"
+
+/** A graph that satisfies `validateRegionGraphShape`, so it survives a real save/restore. */
+function regionGraphFixture(): { key: string; evidence: any; revisions: any[] } {
+    const target = asyncRegionTargetFor({
+        parentMessageId: REGION_PARENT_MSG,
+        partId: REGION_PART,
+        region: "task_result",
+    })
+    assert.ok(target, "fixture must mint a region target")
+    return {
+        key: asyncRegionKey(target),
+        evidence: {
+            target,
+            witness: {
+                parentSessionId: "ses_parent0000000000000000000000000",
+                parentMessageId: REGION_PARENT_MSG,
+                partId: REGION_PART,
+                childSessionId: "ses_child00000000000000000000000000",
+                sourceTaskCallId: "toolu_regionsource0001",
+                canonicalTextSha256: "a".repeat(64),
+                pairing: "one-to-one",
+                trustBoundary: "cooperative-plugin",
+            },
+            sourceDescription: "run the analysis",
+        },
+        revisions: [
+            {
+                representation: { kind: "prune" },
+                commit: { kind: "tool-call" },
+                authoredKey: {
+                    kind: "async-task-return-region",
+                    parentMessageId: REGION_PARENT_MSG,
+                    partId: REGION_PART,
+                    region: "task_result",
+                },
+            },
+        ],
+    }
+}
+
+/** What `findLastCompactionTimestamp` actually looks for: an assistant message with `summary`. */
+const compactionMarker = (created: number): any => ({
+    info: { id: "msg_compaction0001", role: "assistant", summary: true, time: { created } },
+    parts: [],
+})
+
+describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
+    it("resetOnCompaction clears evidence, journal and the reconciliation flag", () => {
+        const s = createSessionState()
+        const g = regionGraphFixture()
+        s.manage.regionEvidence[g.key] = g.evidence
+        s.manage.regionRevisions[g.key] = g.revisions
+        s.regionReconciliationPending = true
+        // The CallID sibling, populated alongside so its retirement can prove the function
+        // actually ran — without it, a `resetOnCompaction` that did nothing at all would still
+        // have to be told apart from one that retired the region stores correctly.
+        s.manage.revisions["call-1"] = [{ representation: { kind: "prune" } }]
+        s.manage.toolIds.add("call-1")
+
+        // PREMISE: the fixture really populated all three region fields.
+        assert.equal(Object.keys(s.manage.regionEvidence).length, 1)
+        assert.equal(Object.keys(s.manage.regionRevisions).length, 1)
+        assert.equal(s.regionReconciliationPending, true)
+
+        resetOnCompaction(s)
+
+        assert.deepEqual(s.manage.regionEvidence, {}, "target evidence retired")
+        assert.deepEqual(s.manage.regionRevisions, {}, "region journal retired")
+        assert.equal(s.regionReconciliationPending, false, "reconciliation disarmed")
+        // The pre-existing siblings, proving execution rather than a vacuous pass.
+        assert.deepEqual(s.manage.revisions, {}, "control: the CallID journal still retires")
+        assert.equal(s.manage.toolIds.size, 0, "control: the flat cache still clears")
+    })
+
+    it("checkSession persists the RETIRED graph, and a restart does not re-arm over it", async () => {
+        const g = regionGraphFixture()
+
+        // CONTROL — with no compaction the graph round-trips intact and DOES re-arm
+        // reconciliation. Without this arm, "restored empty" below could not be told apart from
+        // region stores that never persist at all, and "pending false" could not be told apart
+        // from a flag that is never set.
+        const keep = createSessionState()
+        keep.sessionId = "region-retire-control"
+        keep.contextAwareness.activated = true
+        keep.manage.regionEvidence[g.key] = g.evidence
+        keep.manage.regionRevisions[g.key] = g.revisions
+        assert.equal(await saveSessionState(keep, noopLogger), true)
+
+        const kept = createSessionState()
+        await restoreFromPersistence(kept, "region-retire-control", noopLogger)
+        assert.equal(
+            Object.keys(kept.manage.regionEvidence).length,
+            1,
+            "control: the graph does persist and restore",
+        )
+        assert.equal(
+            kept.regionReconciliationPending,
+            true,
+            "control: a restored graph DOES arm reconciliation",
+        )
+
+        // COMPACTED — `checkSession` clears and then saves on the same path, so the sidecar must
+        // hold the retirement. This drives `checkSession` rather than composing the two calls by
+        // hand, because the ordering is the thing at issue: a save hoisted above the clear would
+        // still pass a composition test while persisting the stale graph.
+        const s = createSessionState()
+        s.sessionId = "region-retire-compacted"
+        s.contextAwareness.activated = true
+        s.manage.regionEvidence[g.key] = g.evidence
+        s.manage.regionRevisions[g.key] = g.revisions
+        await checkSession(s, noopLogger, [compactionMarker(9_000_000_000_000)])
+
+        const back = createSessionState()
+        await restoreFromPersistence(back, "region-retire-compacted", noopLogger)
+        assert.deepEqual(back.manage.regionEvidence, {}, "the sidecar holds retired evidence")
+        assert.deepEqual(back.manage.regionRevisions, {}, "the sidecar holds a retired journal")
+        assert.equal(
+            back.regionReconciliationPending,
+            false,
+            "and the restart has nothing to reconcile",
+        )
+    })
+})
 
 describe("extractDistillReplacements persistence (DD-2/B1)", () => {
     it("round-trips the callID -> distillation map, paired with manage.toolIds", async () => {
