@@ -29,7 +29,9 @@ import {
     asyncRegionTargetFor,
     callbackEnvelopePrefix,
     callbackEnvelopeSuffix,
+    classifyAsyncCallbacks,
 } from "../lib/messages/async-task-return.js"
+import { applyManagement, REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/apply-management.js"
 import { buildAsyncRegionContext, materializeRegionRef } from "../lib/messages/target-classification.js"
 import { classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
 import { snapshotPersistedSessionState, PERSISTED_VERSION } from "../lib/state/persistence.js"
@@ -566,7 +568,7 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
             "precondition: the callback itself is still in the request",
         )
 
-        applyOverflowProtection(held, noopLogger, makeConfig(), presented, rawView)
+        applyOverflowProtection(held, noopLogger, makeConfig(), presented, classifyAsyncCallbacks(rawView))
 
         assert.equal(
             held.overflowWithheldRegionKeys.has(s.key),
@@ -644,7 +646,13 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
         const rawView = s.render()
         const presented = foldTaskStart(rawView)
 
-        const result = applyOverflowProtection(withRaw, noopLogger, makeConfig(), presented, rawView)
+        const result = applyOverflowProtection(
+            withRaw,
+            noopLogger,
+            makeConfig(),
+            presented,
+            classifyAsyncCallbacks(rawView),
+        )
 
         assert.equal(result.triggered, true, "the projection really crossed the trigger")
         assert.equal(withRaw.overflowWithheldRegionKeys.has(s.key), true, "the region is withheld")
@@ -678,7 +686,13 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
 
         const rawView = s.render()
         const withoutCallback = rawView.filter((m) => m.info.id !== s.callbackId)
-        applyOverflowProtection(state, noopLogger, makeConfig(), withoutCallback, rawView)
+        applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig(),
+            withoutCallback,
+            classifyAsyncCallbacks(rawView),
+        )
 
         assert.equal(
             state.overflowWithheldRegionKeys.has(s.key),
@@ -686,6 +700,139 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
             "the callback is gone from the request, so the record goes with it",
         )
         assert.equal(state.overflowWithheldRegions.has(s.key), false, "metadata too")
+    })
+})
+
+/* ============================================================================================= *
+ * B1b. THE SAME CORRELATION LOSS BY A DIFFERENT MECHANISM — an ordinary PRUNE of the stub.
+ *
+ * WHAT THE PREVIOUS FIX REACHED, AND WHAT IT DID NOT. Passing a pre-management SNAPSHOT closed
+ * the compress case: a folded stub is absent from the presented array but present in the
+ * snapshot. It closed nothing else, because the snapshot was `[...output.messages]` — a shallow
+ * array copy that shares part OBJECTS with the array `applyManagement` then mutates in place.
+ * `removeManagedToolOutputs` writes `part.state.output`, `finalized` reads
+ * `state.output.startsWith(taskStartStubPrefix(...))`, and `task` is not among the
+ * `question | edit | write` tools that mutator skips. So promoting and pruning a Task stub —
+ * an ordinary, reachable operation — reproduced F1 exactly, through the snapshot.
+ *
+ * The remedy is to pass the finished CORRELATION VERDICT rather than an array to classify later.
+ * These tests drive production's real mutator (`applyManagement`) rather than hand-writing the
+ * replacement bytes, so the scene cannot model a prune the runtime does not perform.
+ *
+ * EVERY ARM IS MATCHED. The only variable between a passing and failing arm is WHEN the verdict
+ * is taken, and each control asserts its own premise — that a post-prune verdict genuinely stops
+ * classifying — so a control that silently still classified could not be mistaken for evidence.
+ * ============================================================================================= */
+describe("CP-040 §4.7 — region withholding survives a prune of the Task-start stub's output", () => {
+    /** The notification-owning stub's CallID, read off the rendered array. */
+    const stubCallId = (msgs: any[]): string => {
+        for (const m of msgs) {
+            for (const p of m.parts ?? []) {
+                if (p.type === "tool" && p.tool === "task" && p.callID) return p.callID
+            }
+        }
+        assert.fail("precondition — the scene carries a notification-owning Task stub")
+    }
+
+    /** One transform: classify, then let production's own mutator prune the stub in place. */
+    const stepWithPrunedStub = (state: any, msgs: any[]) => {
+        state.manage.toolIds.add(stubCallId(msgs))
+        const verdict = classifyAsyncCallbacks(msgs)
+        applyManagement(state, noopLogger, makeConfig(), msgs)
+        const stub = msgs.flatMap((m: any) => m.parts ?? []).find((p: any) => p.tool === "task")
+        assert.equal(
+            stub.state.output,
+            REMOVED_TOOL_OUTPUT_REPLACEMENT,
+            "premise — the correlation source's own output really was replaced",
+        )
+        return verdict
+    }
+
+    it("reapply holds the notice with the pre-management verdict — and sweeps with a post-prune one", () => {
+        // ── Arm A: production wiring. The verdict is taken before `applyManagement` mutates.
+        const held = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        applyOverflowProtection(held, noopLogger, makeConfig(), s.render())
+        assert.equal(held.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
+
+        const presented = s.render()
+        const verdict = stepWithPrunedStub(held, presented)
+        applyOverflowProtection(held, noopLogger, makeConfig(), presented, verdict)
+
+        assert.equal(
+            held.overflowWithheldRegionKeys.has(s.key),
+            true,
+            "the record survives a prune of its correlation source",
+        )
+        assert.ok(
+            callbackText(presented).includes("[ICM withheld this task return —"),
+            "and the notice is re-composed over the still-sent body",
+        )
+
+        // ── Arm B: THE DISCRIMINATION CONTROL — same fixture, same prune, verdict taken after.
+        const swept = makeState(46_000, 50_000)
+        const s2 = scene(bigBody(2_000))
+        applyOverflowProtection(swept, noopLogger, makeConfig(), s2.render())
+        assert.equal(swept.overflowWithheldRegionKeys.has(s2.key), true, "precondition: withheld")
+
+        const presentedOnly = s2.render()
+        stepWithPrunedStub(swept, presentedOnly)
+        const lateVerdict = classifyAsyncCallbacks(presentedOnly)
+        assert.notEqual(
+            (lateVerdict.get(s2.callbackId) as any)?.kind,
+            "classified",
+            "premise of this control — a post-prune verdict genuinely loses the correlation",
+        )
+
+        applyOverflowProtection(swept, noopLogger, makeConfig(), presentedOnly, lateVerdict)
+
+        assert.equal(
+            swept.overflowWithheldRegionKeys.has(s2.key),
+            false,
+            "with the old timing the sweep clears it",
+        )
+        assert.equal(
+            callbackText(presentedOnly),
+            s2.rawText,
+            "and the raw body is what re-enters the request",
+        )
+    })
+
+    it("candidacy reaches a region whose stub was pruned — and cannot with a post-prune verdict", () => {
+        // THE SECOND HALF, with no prior record in play: the lever must exist at FIRST withholding
+        // too, or a swept region could never be re-taken.
+        const withVerdict = makeState(46_000, 50_000)
+        const s = scene(bigBody(2_000))
+        const presented = s.render()
+        const verdict = stepWithPrunedStub(withVerdict, presented)
+
+        const result = applyOverflowProtection(withVerdict, noopLogger, makeConfig(), presented, verdict)
+
+        assert.equal(result.triggered, true, "the projection really crossed the trigger")
+        assert.equal(withVerdict.overflowWithheldRegionKeys.has(s.key), true, "the region is withheld")
+        assert.equal(result.withheldCount, 1)
+
+        // CONTROL — identical scene, identical prune, verdict taken after the mutation.
+        const withoutVerdict = makeState(46_000, 50_000)
+        const s2 = scene(bigBody(2_000))
+        const presentedOnly = s2.render()
+        stepWithPrunedStub(withoutVerdict, presentedOnly)
+
+        const control = applyOverflowProtection(
+            withoutVerdict,
+            noopLogger,
+            makeConfig(),
+            presentedOnly,
+            classifyAsyncCallbacks(presentedOnly),
+        )
+
+        assert.equal(control.triggered, true, "the same projection crossed the same trigger")
+        assert.equal(
+            withoutVerdict.overflowWithheldRegionKeys.has(s2.key),
+            false,
+            "but the region is unreachable to candidacy",
+        )
+        assert.equal(callbackText(presentedOnly), s2.rawText, "so its body stays in the request")
     })
 })
 

@@ -508,8 +508,8 @@ ${closingLine}`
  * CP-040 §4.7 — WHY THIS TAKES TWO VIEWS OF THE CONVERSATION.
  *
  * `messages` is the POST-management array the provider will actually receive; every byte this
- * function writes lands there. `rawClassificationMessages` is the PRE-management snapshot, and it
- * exists for exactly one job: async-callback CORRELATION.
+ * function writes lands there. `preManagementClassifications` is the PRE-management CORRELATION
+ * VERDICT — the finished output of `classifyAsyncCallbacks`, not a view of the conversation.
  *
  * A callback classifies only when its notification-owning Task-start stub is in the scanned
  * array (`buildRawBackgroundTaskIndex`). `applyManagement` runs immediately before this function
@@ -518,39 +518,54 @@ ${closingLine}`
  * in it. Classifying the presented array then reports `not-classified` for a callback that is
  * still being sent — a RENDERED-VIEW FACT MASQUERADING AS A CORRELATION FACT, in the words lane
  * B5 already used when it split these same two views for the canonical region writer
- * (`apply-management.ts`, `preFilterMessages`). B7b landed the withholding walks outside that
- * split; this parameter closes them into it, so one rule governs every region consumer.
+ * (`apply-management.ts`). B7b landed the withholding walks outside that split; this parameter
+ * closes them into it, so one rule governs every region consumer.
+ *
+ * A VERDICT, NOT AN ARRAY — and that is the whole repair over Revision 20. Revision 20 passed a
+ * PRE-MANAGEMENT SNAPSHOT here, obtained as `[...output.messages]`. A shallow array copy
+ * preserves message MEMBERSHIP but not part CONTENT: it shares part objects with `messages`, so
+ * `applyManagement`'s in-place mutators wrote straight through it. An ordinary prune of the
+ * Task-start stub's own tool OUTPUT therefore still broke correlation — `finalized` reads
+ * `state.output.startsWith(taskStartStubPrefix(...))` — and `task` is not among the
+ * `question | edit | write` tools `removeManagedToolOutputs` skips, so that is a reachable
+ * operation and not a corner. Passing the FINISHED classification instead removes the aliasing
+ * question rather than answering it: a map of already-decided verdicts cannot be written through,
+ * whatever a future mutator learns to touch. The alternative — copying deeply enough to survive
+ * mutation — would have to stay deep enough forever, which is the same defect with a longer fuse.
  *
  * THE SPLIT IS ASYMMETRIC ON PURPOSE, and the asymmetry is what keeps the clear conditions
  * intact. PRESENCE is judged over `messages` — both walks iterate it — so a callback whose own
  * message was folded is absent, never enters `seen`, and the trailing sweep still clears its
- * withholding. Only the classification MAP is drawn from the raw view. Widening presence too
+ * withholding. Only the classification MAP comes from before management. Widening presence too
  * would strand withholding for a body that is no longer in the request at all.
  *
- * DEFAULTS TO `messages`, and the default is a documented degradation rather than a convenience:
- * `buildRawBackgroundTaskIndex` states that "where a caller can only supply the presented view,
- * an absent notification owner yields `not-classified` — fail-closed". A caller with no
- * pre-management snapshot (a standalone projection, a test that never compresses) gets exactly
- * that cost. The production transform has the snapshot and passes it.
+ * OMITTING IT IS A DOCUMENTED DEGRADATION rather than a convenience: the fallback classifies
+ * `messages`, the post-management array, and `buildRawBackgroundTaskIndex` states the cost —
+ * "where a caller can only supply the presented view, an absent notification owner yields
+ * `not-classified` — fail-closed". A caller with no pre-management verdict (a standalone
+ * projection, a test that never manages) gets exactly that. The production transform computes one
+ * and passes it.
  *
- * KNOWN BOUND, stated so it is not read as wider than it is. The snapshot the transform supplies
- * is a shallow array copy, so it preserves message MEMBERSHIP, not part CONTENT: it shares part
- * objects with `messages`, and `applyManagement`'s in-place mutators are visible through it. An
- * ordinary prune of the Task-start stub's own tool OUTPUT therefore still breaks correlation,
- * because `finalized` reads `state.output.startsWith(taskStartStubPrefix(...))`. That bound is
- * lane B5's too — the canonical writer's `preFilterMessages` is the same shallow copy — and it is
- * left shared deliberately: closing it for one consumer and not the other would recreate the
- * split-rule this parameter exists to remove.
+ * THE FALLBACK IS LAZY AND MEMOISED, which preserves a cost property the candidate walk's own
+ * comment records: classification is "paid only when `task` can actually be withheld, and only
+ * inside candidacy, which runs only after the projection has already crossed the trigger." A
+ * caller that supplies the verdict pays nothing here; a caller that does not pays at most once,
+ * where today's code could classify twice in one call.
  */
 export function applyOverflowProtection(
     state: SessionState,
     logger: Logger,
     config: PluginConfig,
     messages: WithParts[],
-    rawClassificationMessages: WithParts[] = messages,
+    preManagementClassifications?: AsyncCallbackClassificationMap,
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
-    reapplyWithheldNotices(state, logger, messages, rawClassificationMessages)
+    // One resolver, threaded to both region walks. Returns the caller's pre-management verdict
+    // when there is one; otherwise classifies the presented array ONCE, on first demand.
+    let fallback: AsyncCallbackClassificationMap | undefined
+    const resolveClassifications = (): AsyncCallbackClassificationMap =>
+        preManagementClassifications ?? (fallback ??= classifyAsyncCallbacks(messages))
+    reapplyWithheldNotices(state, logger, messages, resolveClassifications)
 
     const cfg = getOverflowConfig(config)
     // §8: thread ONE provider-accurate counter through the projection (side a), the recovery
@@ -646,7 +661,7 @@ export function applyOverflowProtection(
         state,
         config,
         messages,
-        rawClassificationMessages,
+        resolveClassifications,
         counter,
     )
     const selected = selectCandidates(candidates, projectedBefore - recoveryTarget, cfg)
@@ -927,7 +942,7 @@ function reapplyWithheldNotices(
     state: SessionState,
     logger: Logger,
     messages: WithParts[],
-    rawClassificationMessages: WithParts[],
+    resolveClassifications: () => AsyncCallbackClassificationMap,
 ): void {
     const hasOutputs = state.overflowWithheldOutputs.size > 0
     const hasRegions = state.overflowWithheldRegionKeys.size > 0
@@ -943,7 +958,7 @@ function reapplyWithheldNotices(
     // classification pass the CallID path must not be made to pay for; separating them keeps the
     // existing arm semantics-equivalent and keeps the classification behind `hasRegions`.
     if (hasRegions)
-        collectRegionReapplyOperations(state, messages, rawClassificationMessages, operations)
+        collectRegionReapplyOperations(state, messages, resolveClassifications, operations)
     if (hasOutputs) collectToolOutputReapplyOperations(state, messages, operations)
     applyRequestPresentation(messages, { operations }, logger)
 }
@@ -1023,24 +1038,26 @@ function collectToolOutputReapplyOperations(
  * recovery locator must match the freshly derived witness, or the region is cleared rather than
  * trusted (see the gate below).
  *
- * PRESENCE FROM `messages`, CORRELATION FROM `rawClassificationMessages`. The second clear
+ * PRESENCE FROM `messages`, CORRELATION FROM THE PRE-MANAGEMENT VERDICT. The second clear
  * condition above says "went away OR stopped classifying", and those two used to be
  * indistinguishable here because a single array answered both questions. It cannot: a compress
  * that folds the correlated Task-start stub takes the correlation source out of the presented
- * view while leaving the callback body in the request, so the walk read a rendered-view fact as a
- * correlation fact and swept a still-sent body's withholding away. `applyOverflowProtection`'s
- * docblock states the split and its bounds; here the consequence is the invariant to preserve:
- * this loop iterates `messages` (presence), and ONLY the classification map comes from the raw
- * view. Iterating the raw view instead would put a folded callback's key into `seen` and strand
- * withholding for a body the provider no longer receives.
+ * view while leaving the callback body in the request, and an ordinary prune of that stub's own
+ * tool output does the same to its bytes — so the walk read a rendered-view fact as a correlation
+ * fact and swept a still-sent body's withholding away. `applyOverflowProtection`'s docblock
+ * states the split and why the verdict is passed rather than a snapshot; here the consequence is
+ * the invariant to preserve: this loop iterates `messages` (presence), and ONLY the
+ * classification map is resolved from before management. Deriving presence from that map instead
+ * would put a folded callback's key into `seen` and strand withholding for a body the provider no
+ * longer receives.
  */
 function collectRegionReapplyOperations(
     state: SessionState,
     messages: WithParts[],
-    rawClassificationMessages: WithParts[],
+    resolveClassifications: () => AsyncCallbackClassificationMap,
     operations: RequestPresentationOperation[],
 ): void {
-    const classifications = classifyAsyncCallbacks(rawClassificationMessages)
+    const classifications = resolveClassifications()
     const seen = new Set<string>()
     for (const msg of messages) {
         if (isMessageCompacted(state, msg)) continue
@@ -1320,7 +1337,7 @@ function collectCandidates(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
-    rawClassificationMessages: WithParts[],
+    resolveClassifications: () => AsyncCallbackClassificationMap,
     counter: OverflowTokenCounter,
 ): OverflowCandidate[] {
     const out: OverflowCandidate[] = []
@@ -1333,17 +1350,19 @@ function collectCandidates(
     // input to the reach window would make deep callbacks fail to classify and silently drop out
     // of candidacy — a reach bug wearing a classification bug's clothes.
     //
-    // THE RAW VIEW IS THE SAME CORRECTION ONE STEP FURTHER, and the sentence above is why it was
-    // owed: a stub folded out of the presented array by this step's compress is narrowing of
-    // exactly the kind that paragraph forbids, differing only in which mechanism removed it. The
-    // candidate loop still walks `messages` and slices ITS bytes; only the correlation index
-    // comes from the pre-management snapshot.
+    // THE PRE-MANAGEMENT VERDICT IS THE SAME CORRECTION ONE STEP FURTHER, and the sentence above
+    // is why it was owed: a stub folded out of the presented array by this step's compress — or a
+    // stub whose own tool output this step's prune replaced — is narrowing of exactly the kind
+    // that paragraph forbids, differing only in which mechanism removed it. The candidate loop
+    // still walks `messages` and slices ITS bytes; only the correlation index is resolved from
+    // before management.
     //
-    // Paid only when `task` can actually be withheld, and only inside candidacy, which runs only
-    // after the projection has already crossed the trigger. An ordinary step never pays for it.
+    // Still paid only when `task` can actually be withheld, and only inside candidacy, which runs
+    // only after the projection has already crossed the trigger. Where the caller supplies the
+    // verdict this costs nothing; where it does not, the resolver classifies at most once.
     const classifications = excluded.has(ASYNC_REGION_LOGICAL_TOOL)
         ? undefined
-        : classifyAsyncCallbacks(rawClassificationMessages)
+        : resolveClassifications()
     for (let i = floorIdx; i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageCompacted(state, msg)) continue

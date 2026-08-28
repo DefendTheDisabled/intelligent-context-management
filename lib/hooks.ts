@@ -1767,28 +1767,39 @@ export function createChatMessageTransformHandler(
 
         applyQueueOnOverflowPreflight(state, config, slog, output.messages)
 
-        // CP-040 §4.7 — the pre-management snapshot overflow classifies against, captured on the
-        // line before the array stops being one. `applyManagement` folds compressed messages out
-        // of `output.messages` IN PLACE, and a compress covering an async callback's correlated
-        // Task-start stub would otherwise make that callback stop classifying at the overflow
-        // walks below — losing the transport floor's only lever over a body still in the request.
-        // `applyOverflowProtection`'s docblock carries the full rule and its bounds; this is the
-        // one site that can supply the view, because it is the last point at which the folded
-        // messages are still here.
+        // CP-040 §4.7 — the pre-management CORRELATION VERDICT, resolved on the last line at
+        // which `output.messages` still holds the conversation the host recorded. Below this,
+        // `applyManagement` folds compressed messages out of the array IN PLACE and rewrites part
+        // bodies in place; either one can take a callback's correlated Task-start stub out of
+        // reach — a compress removes its message, an ordinary prune replaces its tool output —
+        // and the callback then stops classifying at the region consumers, losing the transport
+        // floor's only lever over a body still in the request.
         //
-        // UNCONDITIONAL, unlike `applyManagement`'s own `preFilterMessages`. That one is gated on
-        // committed region revisions because its consumer is gated the same way. This one's
-        // consumers are not: the reapply walk needs it whenever a region is withheld, and
-        // candidacy needs it whenever a projection crosses the trigger — neither predictable from
-        // cheap state. The cost is one array-of-pointers copy per transform.
-        const preManagementMessages = [...output.messages]
+        // THE VERDICT, NOT A SNAPSHOT. This line was `[...output.messages]`, and a shallow array
+        // copy preserves message MEMBERSHIP while sharing part objects — so the prune case wrote
+        // straight through it and the fix reached only the compress case. Classifying HERE and
+        // passing the finished map closes both, for both consumers, with no question about how
+        // deep a copy would have had to be. `applyOverflowProtection`'s docblock carries the full
+        // rule.
+        //
+        // UNCONDITIONAL, and the cost is bounded by the classifier's own shape: with no admitted
+        // callback candidate it returns before building the correlation index at all
+        // (`async-task-return.ts`, `classifyAsyncCallbacks`), and structural admission rejects an
+        // assistant message on its first property read. A session that HAS callbacks pays one
+        // pass where the consumers could previously run up to three, against a transform that
+        // already tokenizes the whole conversation for the overflow projection every step. It
+        // cannot be gated: the reapply walk needs it whenever a region is withheld and candidacy
+        // whenever a projection crosses the trigger — the second is not predictable from cheap
+        // state, and a heuristic that guessed wrong would silently restore the defect on the
+        // survival path.
+        const preManagementClassifications = classifyAsyncCallbacks(output.messages)
 
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
         // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
         // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress / sweep are now
         // the only sources of management marks, so there is no work-phase history mutation to gate.
-        applyManagement(state, slog, config, output.messages)
+        applyManagement(state, slog, config, output.messages, { preManagementClassifications })
 
         const pendingUserWarnings: Pick<OverflowWarning, "message">[] = []
         if (config.compactionAuto !== false && !state.compactionMisconfigWarned) {
@@ -1833,7 +1844,7 @@ export function createChatMessageTransformHandler(
             slog,
             config,
             output.messages,
-            preManagementMessages,
+            preManagementClassifications,
         )
         pendingUserWarnings.push(...overflowResult.warnings)
 

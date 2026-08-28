@@ -16,7 +16,7 @@ import { resolveStepOverflowCounter } from "./overflow-protection"
 import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 import { asyncRegionWithholdingView, canonicalRegionWriteFor, classifyAsyncCallbacks } from "./async-task-return"
-import type { AsyncRegionKey } from "./async-task-return"
+import type { AsyncCallbackClassificationMap, AsyncRegionKey } from "./async-task-return"
 
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
@@ -48,8 +48,14 @@ export const applyManagement = (
      * clone) rather than the authoritative transform. It relaxes CJ-7's anchor fail-closed,
      * which is defined against the whole post-cleanup conversation; see
      * `deriveCompressionView`.
+     *
+     * `preManagementClassifications` is the transform's own correlation verdict, computed on the
+     * line before this call and shared with `applyOverflowProtection` so ONE pass serves both
+     * region consumers. Omitting it is correct, not degraded: the fallback below classifies at
+     * the same pre-mutation point inside this function. It is a parameter only to spare the
+     * second pass.
      */
-    options: { speculative?: boolean } = {},
+    options: { speculative?: boolean; preManagementClassifications?: AsyncCallbackClassificationMap } = {},
 ): void => {
     // CQ-11: rendering derives from CJ-1 survival-filtered replay, not from flat state.
     // `compressSummaries` and the compress-induced portion of `manage.messageIds` become
@@ -69,20 +75,41 @@ export const applyManagement = (
     const raw = buildRawMessageIndex(messages)
     const speculative = options.speculative === true
 
-    // CP-040 §4.5 (lane B5) — captured BEFORE `filterCompressedRanges` rebuilds `messages`.
+    // CP-040 §4.5 (lane B5) — resolved BEFORE `filterCompressedRanges` rebuilds `messages` and
+    // before the five mutators below rewrite part bodies in place.
     //
     // The region writer at the bottom of this function needs two different views and they stop
-    // being the same array here. Classification and correlation must run over FRESH RAW — the
-    // conversation as the host recorded it, including a Task-start stub the compression view may
-    // omit from the rendered request — while the WRITE has to land in the post-filter array the
-    // provider will actually see. Reusing the post-filter array for classification would make a
-    // callback stop classifying because its correlated start was compressed away, which is a
+    // being the same conversation here. Classification and correlation must run over FRESH RAW —
+    // the conversation as the host recorded it, including a Task-start stub the compression view
+    // may omit from the rendered request — while the WRITE has to land in the post-filter array
+    // the provider will actually see. Reusing the post-filter array for classification would make
+    // a callback stop classifying because its correlated start was compressed away, which is a
     // rendered-view fact masquerading as a correlation fact.
     //
-    // Captured conditionally: a session with no region revisions is every session until a region
-    // op is executed, and it pays one `Object.keys` rather than an array copy.
+    // TWO FINISHED VALUES, NOT AN ARRAY, and that is this pass's repair. Lane B5 captured
+    // `[...messages]`, which preserves message MEMBERSHIP but shares part objects — so
+    // `removeManagedToolOutputs` and `applyExtractDistillReplacements` below wrote straight
+    // through the "pre-filter" snapshot. An ordinary prune of the Task-start stub's own tool
+    // output therefore broke correlation exactly as a compress of its message did, silently,
+    // because `finalized` reads `state.output.startsWith(taskStartStubPrefix(...))` and `task` is
+    // not among the `question | edit | write` tools that mutator skips. Resolving the CLASSIFI-
+    // CATION here rather than an array to classify later removes the aliasing question instead of
+    // answering it: a decided verdict cannot be written through, however the mutator set grows.
+    // A deeper copy would work only for as long as it stayed deep enough.
+    //
+    // The compacted-ID set is the other half, and it is deliberately a `Set<string>` for the same
+    // reason: it reads only `info.id`/`info.time.created`, which no mutator touches, but leaving
+    // an array in scope is an invitation to read content off it later.
+    //
+    // Resolved conditionally: a session with no region revisions is every session until a region
+    // op is executed, and it pays one `Object.keys` rather than a classification pass.
     const regionRevisionKeys = Object.keys(state.manage.regionRevisions)
-    const preFilterMessages = regionRevisionKeys.length > 0 ? [...messages] : null
+    const preFilterClassifications =
+        regionRevisionKeys.length > 0
+            ? (options.preManagementClassifications ?? classifyAsyncCallbacks(messages))
+            : null
+    const preFilterCompactedMessageIds =
+        regionRevisionKeys.length > 0 ? collectCompactedMessageIds(state, messages) : null
     const { view: compressionView, suppressed } = deriveRenderableCompressionView(
         state,
         logger,
@@ -113,17 +140,32 @@ export const applyManagement = (
     removeManagedToolInputs(state, logger, messages)
     removeManagedToolErrors(state, logger, messages)
 
-    if (preFilterMessages) {
+    if (preFilterClassifications && preFilterCompactedMessageIds) {
         writeCanonicalAsyncRegions(
             state,
             logger,
             messages,
             raw,
             compressionView,
-            preFilterMessages,
+            preFilterClassifications,
+            preFilterCompactedMessageIds,
             regionRevisionKeys,
         )
     }
+}
+
+/**
+ * The pre-filter natively-compacted message IDs, resolved at the same point as the correlation
+ * verdict. Membership and `info.time.created` are all this reads — no mutator writes either — but
+ * it is materialised as a set rather than left as an array so no later reader can take CONTENT
+ * off a "pre-management" array that no longer holds any.
+ */
+const collectCompactedMessageIds = (state: SessionState, messages: WithParts[]): ReadonlySet<string> => {
+    const ids = new Set<string>()
+    for (const message of messages) {
+        if (isMessageCompacted(state, message)) ids.add(message.info.id)
+    }
+    return ids
 }
 
 
@@ -188,16 +230,10 @@ const writeCanonicalAsyncRegions = (
     messages: WithParts[],
     raw: ReturnType<typeof buildRawMessageIndex>,
     compressionView: DerivedCompressionView,
-    preFilterMessages: WithParts[],
+    classifications: AsyncCallbackClassificationMap,
+    nativeCompactedMessageIds: ReadonlySet<string>,
     regionRevisionKeys: string[],
 ): void => {
-    const classifications = classifyAsyncCallbacks(preFilterMessages)
-
-    const nativeCompactedMessageIds = new Set<string>()
-    for (const message of preFilterMessages) {
-        if (isMessageCompacted(state, message)) nativeCompactedMessageIds.add(message.info.id)
-    }
-
     // Indexed over the POST-filter array on purpose: a callback whose message the compression
     // view omitted is not in `messages` at all, so there is no part to write and the lookup
     // correctly finds nothing. The materializer independently reports that case `bodyless`.

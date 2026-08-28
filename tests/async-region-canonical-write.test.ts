@@ -303,6 +303,128 @@ describe("CP-040 §4.5 — a committed region revision changes the rendered requ
 })
 
 /* ============================================================================================= *
+ * 1b. THE CONTENT-ALIASING DEFECT — a prune of the Task-start stub's OWN tool output.
+ *
+ * WHAT WENT WRONG AND WHY IT LOOKED CLOSED. Lane B5 correctly recognised that classification must
+ * run over the conversation as the host recorded it, and captured `[...messages]` before
+ * `filterCompressedRanges` rebuilt the array. A shallow array copy preserves message MEMBERSHIP
+ * and shares part OBJECTS — so the copy defended against a compress that FOLDS the stub's message
+ * and against nothing else. `removeManagedToolOutputs` runs two lines later and writes
+ * `part.state.output` in place, straight through the "pre-filter" snapshot, and `finalized` reads
+ * `state.output.startsWith(taskStartStubPrefix(...))`. `task` is not among the
+ * `question | edit | write` tools that mutator skips, so pruning a promoted Task stub is an
+ * ORDINARY reachable operation, not a corner.
+ *
+ * The consequence is provider-rendering lever failure, not target loss: the durable
+ * `regionEvidence`/`regionRevisions` survive untouched, and a fresh storage read still resolves
+ * them. But the callback renders its FULL RAW BODY while the agent's committed revision says
+ * otherwise, and the next transform meets the same mutation — so management is defeated for as
+ * long as the stub stays pruned.
+ *
+ * WHY EACH TEST CARRIES A MATCHED CONTROL. "The revision rendered" cannot on its own distinguish
+ * the fix from a scene where the prune never mattered. Each case therefore runs ONE scene twice,
+ * varying exactly one thing — WHEN the correlation verdict is taken — and asserts opposite
+ * outcomes. The control's own premise is asserted rather than assumed: a verdict taken after the
+ * mutation must actually fail to classify, or it would be testing nothing.
+ * ============================================================================================= */
+
+describe("CP-040 §4.5 — a pruned Task-start stub does not defeat the region writer", () => {
+    /** The notification-owning stub's CallID, read off the scene rather than reconstructed. */
+    const taskStartCallId = (s: Scene): string => {
+        const part = s.messages[0].parts.find((p: any) => p.type === "tool" && p.tool === "task")
+        assert.ok(part?.callID, "precondition — the scene carries a notification-owning Task stub")
+        return part.callID
+    }
+
+    it("renders the committed revision when the stub's output is pruned in the same pass", () => {
+        const s = scene("completed.evidence_line", { kind: "prune" })
+        const stubCallId = taskStartCallId(s)
+
+        // POSITIVE CONTROL, and it is not self-referential: the classifier — not this test's idea
+        // of it — reports the scene classifiable while the stub is intact. Without this, a later
+        // fixture drift that stopped the scene classifying would make the negative below pass for
+        // the wrong reason.
+        assert.equal(
+            (classifyAsyncCallbacks(s.messages as any).get(s.callbackId) as any)?.kind,
+            "classified",
+            "precondition — the scene classifies while the stub carries its started bytes",
+        )
+
+        // The ordinary operation: the agent promoted the Task stub and pruned it. This is the
+        // REAL mutator — `applyManagement` rewrites `state.output` itself — not a hand-written
+        // replacement that might model the wrong bytes.
+        s.state.manage.toolIds.add(stubCallId)
+
+        render(s)
+
+        assert.equal(
+            s.rendered(),
+            expectedSubstitution(s.raw, REMOVED_TOOL_OUTPUT_REPLACEMENT),
+            "the committed region revision still reaches the request",
+        )
+        assert.notEqual(s.rendered(), s.raw, "BYTES MOVED — the callback is not rendering raw")
+
+        // The stub itself really was pruned in this pass, so the scene is the one it claims to be.
+        const stub = s.messages[0].parts.find((p: any) => p.tool === "task")
+        assert.equal(
+            stub.state.output,
+            REMOVED_TOOL_OUTPUT_REPLACEMENT,
+            "premise — the correlation source's own output was replaced by this same render",
+        )
+    })
+
+    it("CONTROL: a verdict taken after the mutation classifies nothing, and the region renders raw", () => {
+        // THE DISCRIMINATOR. Identical scene, identical prune; the ONLY variable is when the
+        // correlation verdict is taken. This is precisely what a shallow array copy delivered —
+        // an array read after the mutators had written through it — so this arm reproduces the
+        // defect through the public surface without reverting any code.
+        const s = scene("completed.evidence_line", { kind: "prune" })
+        const stub = s.messages[0].parts.find((p: any) => p.type === "tool" && p.tool === "task")
+        const startedBytes = stub.state.output
+
+        stub.state.output = REMOVED_TOOL_OUTPUT_REPLACEMENT
+        const lateVerdict = classifyAsyncCallbacks(s.messages as any)
+        stub.state.output = startedBytes // reverted, so the two arms differ in one thing only
+
+        assert.notEqual(
+            (lateVerdict.get(s.callbackId) as any)?.kind,
+            "classified",
+            "premise of this control — a post-mutation verdict genuinely loses the correlation",
+        )
+
+        s.state.manage.toolIds.add(stub.callID)
+        applyManagement(s.state, noopLogger, config, s.messages as any, {
+            preManagementClassifications: lateVerdict,
+        })
+
+        assert.equal(
+            s.rendered(),
+            s.raw,
+            "with the old timing the agent's committed revision never reaches the request",
+        )
+    })
+
+    it("an extract-distill revision survives the same prune", () => {
+        // The sibling representation, because a fix that reached only the prune arm would be a
+        // split rule of exactly the kind this change exists to remove.
+        const s = scene("completed.evidence_line", { kind: "extract-distill", text: "DISTILLED BODY" })
+        s.state.manage.toolIds.add(taskStartCallId(s))
+        render(s)
+        assert.equal(s.rendered(), expectedSubstitution(s.raw, "DISTILLED BODY"))
+    })
+
+    it("the durable record is untouched either way — this was lever failure, not target loss", () => {
+        // Bounds the claim. The defect never lost the evidence; it lost the ability to render it.
+        // Asserting this stops a later reader treating the fix as recovery of destroyed state.
+        const s = scene("completed.evidence_line", { kind: "prune" })
+        s.state.manage.toolIds.add(taskStartCallId(s))
+        render(s)
+        assert.ok(s.state.manage.regionEvidence[s.key], "evidence survives")
+        assert.equal(s.state.manage.regionRevisions[s.key].length, 1, "and so does the revision")
+    })
+})
+
+/* ============================================================================================= *
  * 2. ENVELOPE PRESERVATION — §4.5's goldens, across all three terminal states.
  * ============================================================================================= */
 
