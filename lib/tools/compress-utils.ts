@@ -71,6 +71,30 @@ export function formatBlockPlaceholder(blockId: number): string {
 }
 
 export function validateCompressArgs(args: CompressToolArgs): void {
+    // OpenCode validates a stripped parse but executes the original object; reject known nested keys.
+    const content: unknown = args.content
+    if (typeof content === "object" && content !== null) {
+        const misplaced = ["replace", "preserve"].filter((field) =>
+            Object.prototype.hasOwnProperty.call(content, field),
+        )
+
+        if (misplaced.length === 2) {
+            throw new Error(
+                "Compress failed: `content.replace` and `content.preserve` are misplaced; both are top-level arguments. Move them outside `content` and retry. No changes applied.",
+            )
+        }
+        if (misplaced[0] === "replace") {
+            throw new Error(
+                "Compress failed: `content.replace` is misplaced; `replace` is a top-level argument. Move it outside `content` and retry. No changes applied.",
+            )
+        }
+        if (misplaced[0] === "preserve") {
+            throw new Error(
+                "Compress failed: `content.preserve` is misplaced; `preserve` is a top-level argument. Move it outside `content` and retry. No changes applied.",
+            )
+        }
+    }
+
     if (typeof args.topic !== "string" || args.topic.trim().length === 0) {
         throw new Error("topic is required and must be a non-empty string")
     }

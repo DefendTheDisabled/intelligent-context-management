@@ -1297,6 +1297,335 @@ function blockFixture(anchorParts: any[] = [text("anchor message")]) {
     return { state, messages }
 }
 
+const MISPLACED_REPLACE_ERROR =
+    "Compress failed: `content.replace` is misplaced; `replace` is a top-level argument. Move it outside `content` and retry. No changes applied."
+const MISPLACED_PRESERVE_ERROR =
+    "Compress failed: `content.preserve` is misplaced; `preserve` is a top-level argument. Move it outside `content` and retry. No changes applied."
+const MISPLACED_BOTH_ERROR =
+    "Compress failed: `content.replace` and `content.preserve` are misplaced; both are top-level arguments. Move them outside `content` and retry. No changes applied."
+
+function compressShapeHarness(
+    state: any,
+    args: any,
+    options: { permissionError?: Error } = {},
+): {
+    execute: () => Promise<unknown>
+    observed: { permissionRequests: number; messageFetches: number }
+} {
+    const observed = { permissionRequests: 0, messageFetches: 0 }
+    const messages = compressMessages()
+    const client = {
+        session: {
+            messages: async () => {
+                observed.messageFetches++
+                return { data: messages }
+            },
+            prompt: async () => {},
+        },
+        tui: { showToast: async () => {} },
+    }
+    const tool = createCompressTool(context(state, client, makeConfig())) as any
+
+    return {
+        observed,
+        execute: () =>
+            tool.execute(args, {
+                sessionID: "ses_tool_staging",
+                messageID: "",
+                ask: async () => {
+                    observed.permissionRequests++
+                    if (options.permissionError) throw options.permissionError
+                },
+            }),
+    }
+}
+
+async function expectCompressShapeError(
+    harness: ReturnType<typeof compressShapeHarness>,
+    expected: string,
+): Promise<void> {
+    await assert.rejects(
+        () => harness.execute(),
+        (error: Error) => {
+            assert.equal(error.message, expected)
+            return true
+        },
+    )
+}
+
+function seedCompressShapeSentinelQueue(state: any): any[] {
+    stageOperation(state, {
+        tool: "prune",
+        callIDs: ["sentinel-call-a", "sentinel-call-b"],
+        plannedDelta: 31,
+        origins: new Map(),
+    })
+    stageOperation(state, {
+        tool: "extract-distill",
+        callID: "sentinel-call-c",
+        replacementText: "sentinel replacement",
+        originalTokens: 29,
+        replacementTokens: 7,
+        plannedDelta: 22,
+        origins: new Map(),
+    })
+    assert.deepEqual(
+        state.stagedOps.map((op: any) => ({
+            seq: op.seq,
+            tool: op.tool,
+            targets: op.callIDs ?? [op.callID],
+            plannedDelta: op.plannedDelta,
+        })),
+        [
+            {
+                seq: 1,
+                tool: "prune",
+                targets: ["sentinel-call-a", "sentinel-call-b"],
+                plannedDelta: 31,
+            },
+            {
+                seq: 2,
+                tool: "extract-distill",
+                targets: ["sentinel-call-c"],
+                plannedDelta: 22,
+            },
+        ],
+        "positive control: sentinel queue carries ordered targets and distinct planned deltas",
+    )
+    return structuredClone(state.stagedOps)
+}
+
+describe("CP-ctx-048 — compress argument-shape validation at the real tool entry", () => {
+    it("rejects nested nonempty replace before fetch or staging and keeps failure bookkeeping truthful", async () => {
+        const state = makeState()
+        state.lastManagementSucceeded = true
+        state.turnHasUnresolvedManagementRetry = false
+        const harness = compressShapeHarness(state, {
+            topic: "Misplaced replace",
+            content: {
+                startId: "msg0001",
+                endId: "msg0002",
+                summary: "summary",
+                replace: ["b1"],
+            },
+        })
+
+        await expectCompressShapeError(harness, MISPLACED_REPLACE_ERROR)
+
+        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.messageFetches, 0)
+        assert.equal(state.stagedOps.length, 0, "no operation staged")
+        assert.equal(
+            state.lastManagementSucceeded,
+            false,
+            "incumbent failure latch remains truthful",
+        )
+        assert.equal(
+            state.turnHasUnresolvedManagementRetry,
+            true,
+            "incumbent retry bookkeeping remains truthful",
+        )
+    })
+
+    it("rejects nested nonempty preserve without disturbing a pre-existing queue", async () => {
+        const state = makeState()
+        const queueBefore = seedCompressShapeSentinelQueue(state)
+        const harness = compressShapeHarness(state, {
+            topic: "Misplaced preserve",
+            content: {
+                startId: "msg0001",
+                endId: "msg0002",
+                summary: "summary",
+                preserve: ["msg0001-read01"],
+            },
+        })
+
+        await expectCompressShapeError(harness, MISPLACED_PRESERVE_ERROR)
+
+        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.messageFetches, 0)
+        assert.deepEqual(state.stagedOps, queueBefore, "sentinel queue survives byte-for-structure")
+    })
+
+    for (const [field, expected] of [
+        ["replace", MISPLACED_REPLACE_ERROR],
+        ["preserve", MISPLACED_PRESERVE_ERROR],
+    ] as const) {
+        it(`rejects an own nested empty ${field} array by presence, not length`, async () => {
+            const state = makeState()
+            const content: any = {
+                startId: "msg0001",
+                endId: "msg0002",
+                summary: "summary",
+            }
+            content[field] = []
+            const harness = compressShapeHarness(state, { topic: "Empty nested field", content })
+
+            await expectCompressShapeError(harness, expected)
+
+            assert.equal(harness.observed.permissionRequests, 1)
+            assert.equal(harness.observed.messageFetches, 0)
+            assert.equal(state.stagedOps.length, 0)
+        })
+    }
+
+    it("ignores inherited nested keys and continues to incumbent required-field validation", async () => {
+        const state = makeState()
+        const content = Object.assign(
+            Object.create({ replace: ["b1"], preserve: ["msg0001-read01"] }),
+            { startId: "msg0001", endId: "msg0002" },
+        )
+        const harness = compressShapeHarness(state, { topic: "Inherited fields", content })
+
+        await expectCompressShapeError(
+            harness,
+            "content.summary is required and must be a non-empty string",
+        )
+
+        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.messageFetches, 0)
+        assert.equal(state.stagedOps.length, 0)
+    })
+
+    it("reports both nested fields in deterministic replace-then-preserve order", async () => {
+        const state = makeState()
+        const content: any = {
+            startId: "msg0001",
+            endId: "msg0002",
+            summary: "summary",
+        }
+        content.preserve = ["msg0001-read01"]
+        content.replace = ["b1"]
+        assert.deepEqual(
+            Object.keys(content).slice(-2),
+            ["preserve", "replace"],
+            "positive control: input insertion order is the opposite of error order",
+        )
+        const harness = compressShapeHarness(state, { topic: "Both misplaced", content })
+
+        await expectCompressShapeError(harness, MISPLACED_BOTH_ERROR)
+
+        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.messageFetches, 0)
+        assert.equal(state.stagedOps.length, 0)
+    })
+
+    for (const [field, nestedValue, topLevelValue, expected] of [
+        ["replace", ["b1"], ["b1"], MISPLACED_REPLACE_ERROR],
+        ["preserve", ["msg0001-read01"], ["msg0001-read01"], MISPLACED_PRESERVE_ERROR],
+    ] as const) {
+        it(`rejects nested ${field} even when the same top-level field is present`, async () => {
+            const state = makeState()
+            const queueBefore = seedCompressShapeSentinelQueue(state)
+            const content: any = {
+                startId: "msg0001",
+                endId: "msg0002",
+                summary: "summary",
+            }
+            content[field] = nestedValue
+            const harness = compressShapeHarness(state, {
+                topic: "Duplicate location",
+                content,
+                [field]: topLevelValue,
+            })
+
+            await expectCompressShapeError(harness, expected)
+
+            assert.equal(harness.observed.permissionRequests, 1)
+            assert.equal(harness.observed.messageFetches, 0)
+            assert.deepEqual(
+                state.stagedOps,
+                queueBefore,
+                "duplicate location does not alter queue",
+            )
+        })
+    }
+
+    for (const [label, args, expected] of [
+        [
+            "missing topic",
+            {
+                content: {
+                    startId: "msg0001",
+                    endId: "msg0002",
+                    summary: "summary",
+                    replace: ["b1"],
+                },
+            },
+            MISPLACED_REPLACE_ERROR,
+        ],
+        [
+            "missing summary",
+            {
+                topic: "Missing summary",
+                content: {
+                    startId: "msg0001",
+                    endId: "msg0002",
+                    preserve: ["msg0001-read01"],
+                },
+            },
+            MISPLACED_PRESERVE_ERROR,
+        ],
+    ] as const) {
+        it(`shape rejection precedes incumbent required-field validation when ${label}`, async () => {
+            const state = makeState()
+            const harness = compressShapeHarness(state, args)
+
+            await expectCompressShapeError(harness, expected)
+
+            assert.equal(harness.observed.permissionRequests, 1)
+            assert.equal(harness.observed.messageFetches, 0)
+            assert.equal(state.stagedOps.length, 0)
+        })
+    }
+
+    it("keeps the phase gate ahead of permission and shape validation", async () => {
+        const state = makeState()
+        state.contextAwareness.managementPhaseActive = false
+        const harness = compressShapeHarness(state, {
+            topic: "Outside management",
+            content: {
+                startId: "msg0001",
+                endId: "msg0002",
+                summary: "summary",
+                replace: ["b1"],
+            },
+        })
+
+        await expectCompressShapeError(harness, "Invalid ICM tool use; respect phase boundaries.")
+
+        assert.equal(harness.observed.permissionRequests, 0)
+        assert.equal(harness.observed.messageFetches, 0)
+        assert.equal(state.stagedOps.length, 0)
+    })
+
+    it("keeps permission refusal ahead of shape validation and fetch", async () => {
+        const state = makeState()
+        const permissionError = new Error("compress permission denied")
+        const harness = compressShapeHarness(
+            state,
+            {
+                topic: "Permission refused",
+                content: {
+                    startId: "msg0001",
+                    endId: "msg0002",
+                    summary: "summary",
+                    preserve: ["msg0001-read01"],
+                },
+            },
+            { permissionError },
+        )
+
+        await expectCompressShapeError(harness, permissionError.message)
+
+        assert.equal(harness.observed.permissionRequests, 1)
+        assert.equal(harness.observed.messageFetches, 0)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.lastManagementSucceeded, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+    })
+})
+
 describe("CP-033 §4.7 — semantic effect guard at the compress tool", () => {
     it("rejects an operation that would only re-wrap one carried block", async () => {
         const { state, messages } = blockFixture()

@@ -87,10 +87,10 @@ describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7)", () => {
     })
 })
 
-describe("CP-038 4.15.2 - compress.md (C-0..C-10)", () => {
+describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
     const compress = () => loadPrompt("compress-tool-spec")
 
-    it("POS: every proposed compress.md span landed", () => {
+    it("POS: every surviving proposed compress.md span landed", () => {
         const c = compress()
         assert.ok(c.includes("replacing the messages in the range"), "C-0")
         assert.ok(c.includes("identified by message or compressed-block IDs."), "C-8")
@@ -100,8 +100,24 @@ describe("CP-038 4.15.2 - compress.md (C-0..C-10)", () => {
         assert.ok(c.includes("whole containing message"), "C-3 preserve unit")
         assert.ok(c.includes("where its text belongs"), "C-9")
         assert.ok(c.includes("boundary must resolve"), "C-10")
-        assert.ok(c.includes("replacing the range's eligible messages."), "C-7")
-        assert.ok(c.includes("protected task returns pass through as anchors regardless"), "C-6")
+    })
+
+    it("CP-ctx-048 removes the duplicate format rendering without losing prompt or schema homes", () => {
+        const c = compress()
+        assert.ok(!c.includes("THE FORMAT OF COMPRESS"))
+        assert.ok(!c.includes("`topic`: Short label"))
+        assert.ok(!c.includes("To preserve specific tool outputs within a range"))
+
+        // Retained prompt method: protected anchors and compressed-block disposition remain taught.
+        assert.ok(c.includes("Protected anchors are retained"))
+        assert.ok(c.includes("When your compress range contains previously compressed blocks"))
+        assert.ok(c.includes("include `(bN)` where its text belongs"))
+
+        // Registered schema remains the argument-shape home; these are top-level siblings in source.
+        const schema = src("lib/tools/compress.ts")
+        assert.ok(schema.includes("content: tool.schema"))
+        assert.ok(schema.includes("preserve: tool.schema"))
+        assert.ok(schema.includes("replace: tool.schema"))
     })
 
     it("NEG: every superseded compress.md form is absent", () => {
@@ -167,6 +183,7 @@ describe("CP-038 4.15.3 / 4.15.4 - prune.md (P-1) and extract-distill.md (E-1, E
 describe("CP-038 4.15.9 - compress argument-schema describes", () => {
     it("summary and preserve describes carry the settled text", () => {
         const s = src("lib/tools/compress.ts")
+        // Behavior pin only: the deleted prose sentence was not byte-identical to this describe.
         assert.ok(s.includes("Complete technical summary replacing the range's eligible messages"))
         assert.ok(
             s.includes(

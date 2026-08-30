@@ -81,19 +81,3 @@ Compression summaries are vulnerable to false coherence — a smoothly written s
 **Fidelity sets a summary's size — not reduction.** Compress is a faithful high-signal transformation; its aim is capability, not capacity. A signal-dense range becomes a substantial, dense comprehensive summary. Crushing a rich range into a thin index is a capacity-framing error that sheds signal you may later need. Prioritize fidelity: retaining more can be safely re-managed later, but signal lost is *irreversible*.
 
 An efficiency to recognize: when a range's detail already lives in a durable artifact you created — a file you wrote, a state entry — the summary may point to where it lives rather than reproduce content you won't immediately need. That is a pointer to *existing* durable storage, **not a reason to externalize**: the high-signal you *will* need belongs in the summary itself.
-
-THE FORMAT OF COMPRESS
-`topic`: Short label (3-5 words) for display — e.g., "Auth System Exploration"
-`content`: Object containing:
-  `startId`: Message or block ID marking the start of the range (e.g., `msg0003` or `b1`)
-  `endId`: Message or block ID marking the end of the range (e.g., `msg0015` or `b2`)
-  `summary`: Your complete summary replacing the range's eligible messages. Include `(bN)` for any block whose text you carry.
-  `replace`: Optional array of eligible block IDs within the range (e.g., `["b3"]`) — their stored text is not carried into the summary.
-  `preserve`: Optional array of compound refs (e.g., `["msg0005-01NFqK"]`). Tool outputs
-  matching these refs survive alongside the summary in their containing messages. Adds to
-  automatic protection — protected task returns pass through as anchors regardless. Use when a range is
-  trajectory-complete but contains specific outputs worth retaining.
-
-To preserve specific tool outputs within a range, include their compound refs in the
-`preserve` parameter. Preserved outputs stay in context alongside the summary — the range is
-compressed around them.
