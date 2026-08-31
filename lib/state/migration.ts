@@ -150,8 +150,16 @@ function isPlainRecord(value: unknown): value is Record<string, any> {
  * Recompute a record's current-integrity fingerprint exactly as `sealLegacyRecord` computes
  * it: the record minus its own fingerprint, minus the three fields that are named
  * separately. Excluding its own field is what makes the value well-founded.
+ *
+ * EXPORTED for CP-ctx-050 §5.4. The fork projection reseals every carried record after
+ * remapping its identities and appending a lineage hop, and it must use THIS formula rather
+ * than a third inline destructure: `sealLegacyRecord` is the adoption-time helper that can
+ * also mint a missing legacy origin proof, which a forked record — already carrying a valid
+ * origin proof — must never do. Two reseal formulas that have to agree is precisely the
+ * defect this file's single-homing discipline exists to prevent. Behaviour is unchanged; only
+ * the visibility moved.
  */
-function recomputeRecordIntegrity(record: CompressJournalRecord): string {
+export function recomputeRecordIntegrity(record: CompressJournalRecord): string {
     const { recordIntegrityFingerprint, originProof, forkLineage, commit, ...currentTopology } =
         record
     void recordIntegrityFingerprint

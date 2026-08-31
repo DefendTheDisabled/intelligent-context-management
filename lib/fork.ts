@@ -6,7 +6,15 @@ import {
     savePersistedSessionState,
     snapshotPersistedSessionState,
 } from "./state/persistence"
-import { sealLegacyRecord } from "./state/compress-journal"
+import {
+    composeCompressionJournal,
+    deriveCompressionView,
+    legacyOmitFloor,
+    sealLegacyRecord,
+    validateCompressionGraph,
+} from "./state/compress-journal"
+import { recomputeRecordIntegrity } from "./state/migration"
+import { buildRawMessageIndex, commitSurvives } from "./messages/active-representation"
 import {
     asyncRegionKey,
     asyncRegionTargetFor,
@@ -22,12 +30,18 @@ import { inheritedReadingCutoffFor } from "./token-utils"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./state/fingerprints"
 import type {
     AuthoredMutationKey,
+    BlockRemovalRecord,
     CommitBoundary,
     CompressJournal,
+    CompressJournalRecord,
+    CompressSummary,
+    ConsumedBlockEvidence,
+    ExactCompressCommitRecord,
     ForkLineageHop,
     InitControlRecord,
     LegacyCompressRecord,
     OverflowWithheldRegionEntry,
+    RawMessageIndex,
     SessionState,
     ToolRevision,
     ToolRevisionJournal,
@@ -52,9 +66,17 @@ export interface ForkVerificationResult {
     hard: string[]
     soft: string[]
     /**
-     * §4.11's unbuilt half. The remap is sound; the source simply holds compression history
-     * this fork cannot express in the target. Distinct from `hard` because the response is
-     * different: carry everything else and leave compression behind, loudly.
+     * The remap is sound, but THIS source's compression could not be projected into the target.
+     * Distinct from `hard` because the response is different: carry everything else and leave
+     * compression behind, loudly.
+     *
+     * CP-ctx-050 changed what can land here, and the change is the point. This used to be
+     * §4.11's *unbuilt half* — a whole class verdict, returned for every non-legacy record kind
+     * and for every whole-session fork, because the projection did not exist. It is now the
+     * residue of an attempt that was actually made: an identity a CARRIED record needs and the
+     * copied prefix does not contain, or a projected graph that did not validate against target
+     * raw. A record whose commit simply lies outside the copied prefix is a legitimate temporal
+     * drop and never reaches here.
      */
     compressionCarry: string[]
 }
@@ -84,21 +106,29 @@ export function createSessionForkedHandler(
             return
         }
 
-        const remapped = remapForkedState(source, input, targetMessages)
-        const verification = verifyRemappedState(remapped, input, targetMessages, source)
+        // CP-ctx-050 C-1 — computed ONCE. The projection is the only thing that knows both the
+        // carry reasons and the view-repair delta, and running it separately for the remap and
+        // the verification would replay the graph twice for one fork.
+        const projection = projectForkedCompression(source, input, targetMessages)
+        const remapped = remapForkedState(source, input, targetMessages, projection)
+        const verification = verifyRemappedState(remapped, input, targetMessages, source, projection)
         if (verification.hard.length > 0) {
             // Still a total refusal, and still correct: a `hard` failure says the REMAP is
             // unsound, so there is no subset that is safe to keep. What changes is that it can
             // no longer pass for a fresh session — the target's absent sidecar now has a stated
             // cause on a surface a user actually sees.
+            //
+            // CP-ctx-050 C-5a — the user text leads with the CONSEQUENCE and the diagnostic
+            // reasons stay in `detail.errors`. Joining internal reason strings into a toast told
+            // the user what ICM's checks are called, not what has happened to their session.
             await announceForkOutcome(
                 client,
                 slog,
                 "error",
-                "ICM: forked session did not inherit context management",
-                "ICM did not migrate context-management state into this forked session: " +
-                    `${verification.hard.join("; ")}. This session starts with no ICM state. ` +
-                    "The original session's state is untouched.",
+                "ICM: forked session starts without inherited ICM state",
+                "This forked session starts without inherited ICM state. ICM could not verify a safe " +
+                    "state transfer, so it wrote no inherited state. The original session is untouched. " +
+                    "See the ICM log for diagnostic details.",
                 {
                     sourceSessionID: input.sourceSessionID,
                     targetSessionID: input.targetSessionID,
@@ -136,20 +166,44 @@ export function createSessionForkedHandler(
         // the early return is the only truthful placement there. Same function, opposite
         // ordering, because the two announcements make opposite claims.
         if (!compressionCarried) {
+            // CP-ctx-050 C-5b — same seam, consequence-first register. `detail.reasons` keeps
+            // the record kinds, counts and section references, so nothing diagnostic is lost.
             await announceForkOutcome(
                 client,
                 slog,
                 "warning",
-                "ICM: forked session did not inherit compression history",
-                "ICM migrated this forked session's context-management state but could not carry " +
-                    `its compression history: ${verification.compressionCarry.join("; ")}. ` +
-                    "Conversation that was compressed in the original session appears here in full, " +
-                    "so this session may be substantially larger than the one it was forked from. " +
-                    "Output revisions, withholding metadata and statistics were carried.",
+                "ICM: forked session has expanded context",
+                "Previously compressed conversation appears in full in this forked session, so its " +
+                    "context may be substantially larger than the source. ICM carried the other verified " +
+                    "context-management state. The original session is untouched. See the ICM log for " +
+                    "diagnostic details.",
                 {
                     sourceSessionID: input.sourceSessionID,
                     targetSessionID: input.targetSessionID,
                     reasons: verification.compressionCarry,
+                },
+            )
+        } else if (projection.viewRepairMessageIds.length > 0) {
+            // CP-ctx-050 C-5c/DD-8 — a SUCCESSFUL carry that intentionally differs from its
+            // source. Replay honours the journal's authority, so a message the source hides only
+            // through stale flat-cache residue no surviving record owns is not hidden in the
+            // child. That is the defect this CP's cache derivation exists to avoid, not a carry
+            // failure — but it makes the child larger than the source, so it is disclosed rather
+            // than left for the user to discover. The toast never lists raw IDs; the log does.
+            await announceForkOutcome(
+                client,
+                slog,
+                "warning",
+                "ICM: forked session restored hidden source messages",
+                "This forked session restored messages that stale compression state still hides in the " +
+                    "source, so it may be larger than the source. Valid compression history was carried, " +
+                    "and the original session is untouched. See the ICM log for the restored-message count " +
+                    "and diagnostic details.",
+                {
+                    sourceSessionID: input.sourceSessionID,
+                    targetSessionID: input.targetSessionID,
+                    viewRepairMessageIds: projection.viewRepairMessageIds,
+                    viewRepairMessageCount: projection.viewRepairMessageIds.length,
                 },
             )
         }
@@ -202,6 +256,11 @@ export function remapForkedState(
     source: PersistedSessionState,
     input: SessionForkInfo,
     targetMessages: WithParts[],
+    // CP-ctx-050 C-1. The projection is a parameter with a default rather than an unconditional
+    // internal call so the handler can compute it ONCE and read its `viewRepairMessageIds` and
+    // carry reasons, without this function growing a second return channel or the pipeline
+    // running twice. Existing three-argument callers are unaffected.
+    projection: ForkCompressionProjection = projectForkedCompression(source, input, targetMessages),
 ): PersistedSessionState {
     const copiedCallIDs = new Set(input.copiedCallIDs)
     const target = buildForkTargetIndex(targetMessages)
@@ -209,22 +268,17 @@ export function remapForkedState(
         ? remapPostManagementBaseline(source.contextAwareness.postManagementBaseline, input, target.createdById)
         : undefined
 
-    const compressSummaries = (source.compressSummaries ?? [])
-        .map((summary) => {
-            const anchorMessageId = input.messageIDMap[summary.anchorMessageId]
-            if (!anchorMessageId) return undefined
-            return { ...summary, anchorMessageId }
-        })
-        .filter((summary): summary is NonNullable<typeof summary> => summary !== undefined)
-
-    // v4 (§4.11/§4.12). These four fields are the reason a fork cannot simply stamp the
-    // current PERSISTED_VERSION over a v3-shaped literal: §4.12 reads a v4 file carrying an
-    // empty journal AND an empty floor as authoritatively empty and NEVER remigrates it from
-    // the flat fields, so a target written without them loses every block and the whole omit
-    // floor permanently, and silently. Legacy records fork here; an exact record does not —
-    // `verifyRemappedState` fails the whole fork closed on one (see `forkedCompressJournal`).
-    const legacyCompressedMessageIds = uniqueMap(source.legacyCompressedMessageIds ?? [], input.messageIDMap)
-    const compressJournal = forkedCompressJournal(source.compressJournal ?? [], input, legacyCompressedMessageIds)
+    // CP-ctx-050 C-1/DD-5 — these four are REPLAY PRODUCTS, never independently mapped caches.
+    //
+    // Mapping `compressSummaries` and the compression-owned half of `manage.messageIds` side by
+    // side was the shape that let the two disagree: a record legitimately dropped at a partial
+    // boundary took its summary with it while its omission IDs stayed behind in the flat cache,
+    // hiding messages with no active block standing in for them. The projected journal and the
+    // mapped persistent legacy field are authority; everything here is derived from the replay
+    // that validated against target raw.
+    const compressSummaries = projection.compressSummaries
+    const legacyCompressedMessageIds = projection.legacyCompressedMessageIds
+    const compressJournal = projection.compressJournal
     const initControlRecord = forkedInitControlRecord(source.initControlRecord, input, target)
     // CP-040 §5.5 (v6). Computed as a PAIR because the journal is keyed by the evidence's key:
     // carrying one without the other would leave a revision history addressed to a target the
@@ -244,7 +298,12 @@ export function remapForkedState(
     return {
         manage: {
             toolIds: unique((source.manage.toolIds ?? []).filter((id) => copiedCallIDs.has(id))),
-            messageIds: uniqueMap(source.manage.messageIds ?? [], input.messageIDMap),
+            // CP-ctx-050 DD-5 — the replay's own omitted set, NOT `uniqueMap` over the source's
+            // flat cache. Its live semantic writer is compression alone (re-swept at
+            // implementation entry: the sole `.add` reaches it from `installQueueApplication`'s
+            // compress branch, `staged-queue.ts:922,963-964`), so replacing it wholesale carries
+            // no other management class away with it.
+            messageIds: projection.manageMessageIds,
             origins: remapOrigins(source.manage.origins ?? {}, input, copiedCallIDs),
             ...(source.manage.revisions
                 ? { revisions: remapForkedRevisions(source.manage.revisions, input, target, copiedCallIDs) }
@@ -259,11 +318,7 @@ export function remapForkedState(
         // bridge: the source high-water alone is wrong if a block outlives a stale counter,
         // and max-active+1 alone re-issues the ID of a consumed or undone block. A fork copies
         // its source high-water (§4.13) and may only ever raise it.
-        nextCompressBlockId: Math.max(
-            source.nextCompressBlockId ?? 1,
-            ...compressSummaries.map((summary) => summary.blockId + 1),
-            ...compressJournal.map((record) => record.createdBlockId + 1),
-        ),
+        nextCompressBlockId: projection.nextCompressBlockId,
         extractDistillReplacements: filterRecordByKeys(source.extractDistillReplacements ?? {}, copiedCallIDs),
         overflowWithheldCallIds: unique((source.overflowWithheldCallIds ?? []).filter((id) => copiedCallIDs.has(id))),
         overflowWithheldOutputs: filterRecordByKeys(source.overflowWithheldOutputs ?? {}, copiedCallIDs),
@@ -377,10 +432,14 @@ export function verifyRemappedState(
     input: SessionForkInfo,
     targetMessages: WithParts[],
     source: PersistedSessionState,
+    // CP-ctx-050 C-1. Defaulted so existing four-argument callers keep working; the handler
+    // passes the projection it already computed rather than paying for a second one.
+    projection: ForkCompressionProjection = projectForkedCompression(source, input, targetMessages),
 ): ForkVerificationResult {
     const hard: string[] = []
     const soft: string[] = []
-    const compressionCarry: string[] = []
+    const compressionCarry: string[] = [...projection.reasons]
+    for (const diagnostic of projection.soft) soft.push(diagnostic)
 
     // v4 fork completeness (§4.11). A dropped record must never reach disk under a v4 stamp:
     // §4.12 reads an empty journal + empty floor as authoritative and never remigrates, so
@@ -396,49 +455,20 @@ export function verifyRemappedState(
     // so refusing everything bought nothing and cost the rest. What the old rationale was
     // actually protecting against — a HALF-forked journal read as authoritative — is preserved
     // by carrying no compression state at all rather than some of it.
-    const sourceJournal = source.compressJournal ?? []
-    // CP-033 §4.5 — counted as "NOT forkable-legacy" rather than as a list of kinds, and the
-    // direction is the point. `forkedCompressJournal` can express exactly one thing: a
-    // `legacy-compress` record whose anchor maps. It filters to that kind and drops everything
-    // else silently. Naming the complement makes any NEW record kind un-forkable by default —
-    // the safe direction — where an enumeration would let one through the first time someone
-    // forgot to extend it.
+    // CP-ctx-050 C-1 — the kind-counting refusals that used to live here are GONE, and their
+    // absence is the repair. They encoded the unbuilt half of §4.11 as policy: every non-legacy
+    // record was declared inexpressible, and a whole-session fork was refused outright for want
+    // of a `forkPoint` that is EXCLUSIVE and legitimately absent. `projectForkedCompression`
+    // now answers the same question by construction — it projects each record, validates the
+    // complete target graph, and replays it against target raw — so what reaches here is the
+    // outcome of that attempt rather than a prediction made from record kinds.
     //
-    // Concretely for this CP: dropping a `block-removal` record while carrying the legacy record
-    // it removed would RESURRECT a block the agent had pruned, which is the silent-resurrection
-    // class the fork carry-forward fix closed in the other direction. Any carry note here makes
-    // the caller strip the whole compression history (`withoutCompressionHistory`), so the
-    // forked session renders full uncompressed history and nothing can come back wrongly.
-    const unforkable = sourceJournal.filter((record) => record.kind !== "legacy-compress")
-    if (unforkable.length > 0) {
-        const kinds = [...new Set(unforkable.map((record) => record.kind))].sort().join(", ")
-        compressionCarry.push(
-            `source carries ${unforkable.length} record(s) this fork cannot express (${kinds}); ` +
-                `forking a non-legacy topology is the unbuilt half of §4.11, so no compression ` +
-                `history is carried`,
-        )
-    }
-    const forkableLegacy = sourceJournal.filter(
-        (record) => record.kind === "legacy-compress" && Boolean(input.messageIDMap[record.anchorMessageId]),
-    ).length
-    if (forkableLegacy > 0 && !input.forkPoint) {
-        compressionCarry.push(
-            `source carries ${forkableLegacy} forkable legacy record(s) but the fork boundary is ` +
-                `absent, so no lineage hop can be authenticated (§4.11 missing map evidence)`,
-        )
-    }
-    if ((state.compressJournal ?? []).length !== forkableLegacy) {
-        compressionCarry.push(
-            `forked journal holds ${(state.compressJournal ?? []).length} record(s) where ` +
-                `${forkableLegacy} were forkable; refusing to write an incomplete v4 journal`,
-        )
-    }
-    // The floor is authority under v4 and is never re-derived, so an entry lost here silently
-    // resurrects a message the source had compressed away.
-    const forkableFloor = uniqueMap(source.legacyCompressedMessageIds ?? [], input.messageIDMap)
-    if ((state.legacyCompressedMessageIds ?? []).length !== forkableFloor.length) {
-        compressionCarry.push("forked legacy compression floor does not match the remappable source floor")
-    }
+    // The floor and journal COUNT comparisons are gone with them for the same reason. Both
+    // presumed a one-to-one relation between source records and target records, which is exactly
+    // what a partial fork must not have: a record whose commit lies past the boundary is a
+    // legitimate temporal drop, and counting it as a shortfall would refuse every correct
+    // partial fork.
+    //
     // The version test is invariant-TRUE by construction and deliberately left in place: this
     // inspects the literal `remapForkedState` just stamped, so it always carries the current
     // constant and the guard reduces to its high-water check. It costs nothing and it moves
@@ -516,6 +546,40 @@ export function verifyRemappedState(
         }
     }
     checkMessageIDs("manage.revisions", revisionMessageIds, targetMessageIDs, sourceMessageIDs, hard)
+
+    // CP-ctx-050 FMC-5 — the same discriminating check, over every IDENTITY-BEARING field a
+    // projected compression record carries. A record carried byte-unchanged is exactly a set of
+    // SOURCE message IDs sitting in a target sidecar, and without this sweep that defect is
+    // invisible to verification: the graph would validate against itself and only fail later,
+    // at render, against target raw.
+    //
+    // `forkLineage` is EXCLUDED, and the exclusion is the three-way classification rather than
+    // an oversight. A hop's `sourceForkBoundary.lastCopiedMessageId` is REQUIRED to be a source
+    // coordinate — it names the boundary in the source's own address space — so sweeping it
+    // would fail every correct fork. `storedSummary` is excluded on the other ground: it is
+    // opaque prose that may quote ID-shaped text, which stays byte-identical and is reported by
+    // the soft pass below.
+    const journalMessageIds: string[] = []
+    for (const record of state.compressJournal ?? []) {
+        if (record.kind !== "block-removal") journalMessageIds.push(record.anchorMessageId)
+        if (record.kind === "exact-compress") {
+            journalMessageIds.push(
+                ...record.selectedSourceMessageIds,
+                ...record.removableMessageIds,
+                ...record.omittedMessageIds,
+                ...record.retainedMessageIds,
+                ...record.marginallyNewlyOmittedMessageIds,
+                ...record.preserveEvidence.map((evidence) => evidence.parentMessageId),
+            )
+        }
+        if (record.kind === "exact-compress" || record.kind === "block-removal") {
+            journalMessageIds.push(record.authoredKey.messageId)
+        }
+        const commitMessageId = messageIdOfCommit(record.commit)
+        if (commitMessageId) journalMessageIds.push(commitMessageId)
+        for (const edge of record.consumedBlocks ?? []) journalMessageIds.push(edge.anchorMessageId)
+    }
+    checkMessageIDs("compressJournal", journalMessageIds, targetMessageIDs, sourceMessageIDs, hard)
 
     checkCallIDs("manage.toolIds", state.manage.toolIds, copiedCallIDs, targetCallIDs, hard)
     checkCallIDs("manage.origins", Object.keys(state.manage.origins ?? {}), copiedCallIDs, targetCallIDs, hard)
@@ -657,62 +721,535 @@ async function loadTargetMessages(client: any, sessionID: string, logger: Logger
 }
 
 /**
- * Forks the compression journal (§4.11 content contract, legacy half).
+ * CP-ctx-050 — the projected target compression state.
  *
- * Only `legacy-compress` records fork here. An `exact-compress` record carries a full
- * topology — five message-ID arrays, `inducedOutputIds`, `preserveEvidence`, a real
- * `commit` and an `authoredKey` — and remapping it is the unbuilt half of §4.11; dropping
- * one silently would be the very data loss this function exists to stop, so
- * `verifyRemappedState` fails the entire fork closed when the source holds one and the
- * handler writes no sidecar at all.
- *
- * A legacy record whose anchor was not copied is a LEGITIMATE drop — the same rule
- * `compressSummaries` already applies, and §5.2's "target callID not copied → journal
- * dropped" row. A mapped anchor with no fork boundary is NOT: that is §4.11's "missing map
- * evidence", and it is reported rather than papered over.
+ * `outcome` is a three-way disposition rather than a boolean because the three cases call for
+ * three different responses, and collapsing any pair loses a user-visible distinction:
+ *   - `none`    — there was nothing to carry (no source compression, or an empty copied
+ *                 prefix). Silent, and NOT a failure; §5.5.
+ *   - `carried` — the target holds the source's journal-authorized managed view. Silent unless
+ *                 `viewRepairMessageIds` is non-empty (DD-8/C-5c).
+ *   - `reduced` — the remap is sound but this compression history cannot be expressed in the
+ *                 target. `reasons` says why, and the caller strips compression WHOLE.
  */
-function forkedCompressJournal(
-    journal: CompressJournal,
+export interface ForkCompressionProjection {
+    outcome: "carried" | "none" | "reduced"
+    compressJournal: CompressJournal
+    legacyCompressedMessageIds: string[]
+    compressSummaries: CompressSummary[]
+    manageMessageIds: string[]
+    nextCompressBlockId: number
+    /**
+     * DD-8 — the mapped source RENDER floor minus replay's omit set: message IDs the source
+     * still hides through stale flat-cache authority no surviving record owns. Reported, never
+     * installed; installing it would propagate B1-FLAT into the child.
+     */
+    viewRepairMessageIds: string[]
+    /** Compression-carry reasons; non-empty exactly when `outcome === "reduced"`. */
+    reasons: string[]
+    /** Ordinary attrition and prose diagnostics. Never a carry failure. */
+    soft: string[]
+    /** DD-2's authenticated boundary — the real last copied SOURCE message id. */
+    lastCopiedSourceMessageId: string | null
+}
+
+/**
+ * DD-2/C-2 — the copied boundary derived from evidence that was actually copied.
+ *
+ * `forkPoint` is EXCLUSIVE: opencode breaks before copying it (`session.ts:971-976`), and it is
+ * absent entirely on a whole-session fork. The previous implementation authenticated the
+ * excluded marker as `lastCopiedMessageId` and refused whole-session forks outright for want of
+ * one. The maps plus target order are the controlling evidence in both cases, so this inverts
+ * `messageIDMap` and takes the last target message that some source message maps onto.
+ *
+ * Returns null for an empty copied prefix, which is ordinary empty-prefix disposition — no
+ * record, no floor entry and no minted lineage — rather than an error or a fabricated boundary.
+ */
+function deriveLastCopiedSourceMessageId(input: SessionForkInfo, targetMessages: WithParts[]): string | null {
+    const sourceByTarget = new Map<string, string>()
+    for (const [sourceId, targetId] of Object.entries(input.messageIDMap ?? {})) {
+        if (typeof targetId === "string" && targetId) sourceByTarget.set(targetId, sourceId)
+    }
+    for (let index = targetMessages.length - 1; index >= 0; index--) {
+        const targetId = targetMessages[index]?.info?.id
+        if (typeof targetId !== "string" || !targetId) continue
+        const sourceId = sourceByTarget.get(targetId)
+        if (sourceId) return sourceId
+    }
+    return null
+}
+
+type RecordProjection =
+    /** Expressible in the target. */
+    | { status: "carried"; record: CompressJournalRecord }
+    /** §5.2/FMC-2 — the operation's commit lies outside the copied prefix. Correct, not a loss. */
+    | { status: "dropped" }
+    /** The remap is sound but this record cannot be expressed. Compression carry fails WHOLE. */
+    | { status: "failed"; reason: string }
+
+interface ProjectionContext {
+    input: SessionForkInfo
+    target: ForkTargetIndex
+    copiedCallIDs: Set<string>
+    soft: string[]
+    mapId: (sourceId: string) => string | null
+    hopFor: (record: CompressJournalRecord) => ForkLineageHop
+}
+
+/**
+ * §5.2's coupled-field rule, as ONE disposition over a global predicate.
+ *
+ * Every coupled array is filtered by the same "is this source ID in `messageIDMap`" test and
+ * then mapped, preserving relative order and uniqueness. Doing it per field with an independent
+ * dropping mapper is what manufactures an invalid graph: `omittedMessageIds` is an EQUALITY
+ * against `removableMessageIds` unioned with each exact producer's own omissions
+ * (`compress-journal.ts:555-584`), so a producer and its consumer must lose the SAME inherited
+ * element. A global predicate gives that for free — filtering distributes over the union — while
+ * a per-field `uniqueMap()` does not.
+ */
+function mapCoupledIds(ids: readonly string[], ctx: ProjectionContext): string[] {
+    const out: string[] = []
+    for (const id of ids) {
+        const mapped = ctx.mapId(id)
+        if (mapped) out.push(mapped)
+    }
+    return out
+}
+
+/**
+ * §5.2 — consumed-edge anchors move through the same mapping as the producer's own anchor.
+ *
+ * Returns null when an edge anchor cannot be expressed. The caller turns that into a carry
+ * failure rather than dropping the edge: dropping it is the silent block-resurrection defect
+ * (`compress-journal.ts:243-285,889-943`), and the edge anchor is validated for equality against
+ * the producer's, so an unmappable one means the producer is unmappable too.
+ */
+function mapConsumedEdges(
+    edges: readonly ConsumedBlockEvidence[] | undefined,
+    ctx: ProjectionContext,
+): ConsumedBlockEvidence[] | null {
+    const out: ConsumedBlockEvidence[] = []
+    for (const edge of edges ?? []) {
+        const anchorMessageId = ctx.mapId(edge.anchorMessageId)
+        if (!anchorMessageId) return null
+        // Numeric ID, producer kind and stored-summary fingerprint are IDENTITY, not host
+        // coordinates, and are preserved verbatim (FMC-4).
+        out.push({ ...edge, anchorMessageId })
+    }
+    return out
+}
+
+function projectExactRecord(record: ExactCompressCommitRecord, ctx: ProjectionContext): RecordProjection {
+    // Commit survival FIRST (DD-3). A commit outside the copied prefix is a legitimate temporal
+    // drop, and replay then makes the predecessor or raw form active in the target. Only after
+    // it survives does an absent identity mean the projection is incomplete rather than that the
+    // operation simply has not happened in this timeline.
+    const commit = remapCommitBoundary(record.commit, ctx.input, ctx.target)
+    if (!commit) return { status: "dropped" }
+
+    const authoredKey = remapAuthoredKey(record.authoredKey, ctx.input, ctx.target)
+    if (!authoredKey) {
+        return {
+            status: "failed",
+            reason: `exact record b${record.createdBlockId} survives the copied prefix but its authored key cannot be expressed in the target`,
+        }
+    }
+    // §5.2 — the anchor has a stronger role than an array member: it names the block and appears
+    // in consumed-edge evidence, so a CARRIED producer must have one. Synthesizing it would
+    // fabricate evidence; keeping the source coordinate would violate FMC-5.
+    const anchorMessageId = ctx.mapId(record.anchorMessageId)
+    if (!anchorMessageId) {
+        return {
+            status: "failed",
+            reason: `exact record b${record.createdBlockId} survives the copied prefix but its anchor message was not copied`,
+        }
+    }
+
+    const consumedBlocks = mapConsumedEdges(record.consumedBlocks, ctx)
+    if (!consumedBlocks) {
+        return {
+            status: "failed",
+            reason: `exact record b${record.createdBlockId} consumes a block whose anchor evidence cannot be expressed in the target`,
+        }
+    }
+
+    // Retained callIDs are byte-identical (FMC-5) — opencode preserves them verbatim — so these
+    // are FILTERED, never mapped. Absence is ordinary post-cleanup attrition and is logged
+    // softly rather than failing carry: CJ-4.3 already tolerates an induced call absent from raw.
+    const inducedOutputIds = record.inducedOutputIds.filter((callId) => ctx.copiedCallIDs.has(callId))
+    const preserveEvidence = record.preserveEvidence
+        .filter((evidence) => ctx.copiedCallIDs.has(evidence.callId) && ctx.mapId(evidence.parentMessageId))
+        .map((evidence) => ({ ...evidence, parentMessageId: ctx.mapId(evidence.parentMessageId)! }))
+    const droppedInduced = record.inducedOutputIds.length - inducedOutputIds.length
+    const droppedEvidence = record.preserveEvidence.length - preserveEvidence.length
+    if (droppedInduced > 0) {
+        ctx.soft.push(`b${record.createdBlockId}: ${droppedInduced} induced output call(s) not copied`)
+    }
+    if (droppedEvidence > 0) {
+        ctx.soft.push(`b${record.createdBlockId}: ${droppedEvidence} preserve-evidence entr(ies) not copied`)
+    }
+
+    return {
+        status: "carried",
+        record: {
+            ...record,
+            commit,
+            authoredKey,
+            anchorMessageId,
+            selectedSourceMessageIds: mapCoupledIds(record.selectedSourceMessageIds, ctx),
+            removableMessageIds: mapCoupledIds(record.removableMessageIds, ctx),
+            omittedMessageIds: mapCoupledIds(record.omittedMessageIds, ctx),
+            retainedMessageIds: mapCoupledIds(record.retainedMessageIds, ctx),
+            marginallyNewlyOmittedMessageIds: mapCoupledIds(record.marginallyNewlyOmittedMessageIds, ctx),
+            inducedOutputIds,
+            preserveEvidence,
+            consumedBlocks,
+            forkLineage: [...record.forkLineage, ctx.hopFor(record)],
+        },
+    }
+}
+
+/**
+ * A legacy record always survives (`legacy-unanchored` carries no commit proof to test), so its
+ * only expressibility question is its anchor. An unmapped anchor DROPS the record; §5.3's
+ * dependency-closure pass then turns that into a carry failure if some carried record consumed
+ * it, which is the "drops only when no carried dependent requires it" half of §5.2's matrix.
+ */
+function projectLegacyRecord(record: LegacyCompressRecord, ctx: ProjectionContext): RecordProjection {
+    const anchorMessageId = ctx.mapId(record.anchorMessageId)
+    if (!anchorMessageId) return { status: "dropped" }
+
+    const consumedBlocks = record.consumedBlocks ? mapConsumedEdges(record.consumedBlocks, ctx) : undefined
+    if (record.consumedBlocks && !consumedBlocks) {
+        return {
+            status: "failed",
+            reason: `legacy record b${record.createdBlockId} consumes a block whose anchor evidence cannot be expressed in the target`,
+        }
+    }
+
+    return {
+        status: "carried",
+        record: {
+            ...record,
+            anchorMessageId,
+            ...(consumedBlocks ? { consumedBlocks } : {}),
+            forkLineage: [...record.forkLineage, ctx.hopFor(record)],
+        },
+    }
+}
+
+/**
+ * CP-033 §4.5 — the non-creating arm. It anchors nothing and stores nothing, so there is no
+ * anchor or summary to map and none may be fabricated; its whole topology is its consumed edges.
+ * Skipping it must reactivate its consumed predecessor, which is exactly what replay does when
+ * its commit does not survive — so a removal drops and carries by the same rule an exact record
+ * does.
+ */
+function projectRemovalRecord(record: BlockRemovalRecord, ctx: ProjectionContext): RecordProjection {
+    const commit = remapCommitBoundary(record.commit, ctx.input, ctx.target)
+    if (!commit) return { status: "dropped" }
+
+    const authoredKey = remapAuthoredKey(record.authoredKey, ctx.input, ctx.target)
+    if (!authoredKey) {
+        return {
+            status: "failed",
+            reason: `block-removal record b${record.createdBlockId} survives the copied prefix but its authored key cannot be expressed in the target`,
+        }
+    }
+    const consumedBlocks = mapConsumedEdges(record.consumedBlocks, ctx)
+    if (!consumedBlocks) {
+        return {
+            status: "failed",
+            reason: `block-removal record b${record.createdBlockId} removes a block whose anchor evidence cannot be expressed in the target`,
+        }
+    }
+
+    return {
+        status: "carried",
+        record: { ...record, commit, authoredKey, consumedBlocks, forkLineage: [...record.forkLineage, ctx.hopFor(record)] },
+    }
+}
+
+/**
+ * §6.3's mixed-grade ancestry walk, over EXISTING consumed edges only — it creates no causal
+ * relation. A CB-3 degraded legacy successor can consume an exact predecessor whose inherited
+ * omissions must remain in the floor while the legacy summary survives, and a legacy→legacy→exact
+ * chain has to be walked through the legacy links to reach the exact owner. Reaching an exact
+ * ancestor terminates that branch: its `omittedMessageIds` already includes its own inherited
+ * exact omissions.
+ */
+function collectLegacyExactAncestry(
+    sourceJournal: CompressJournal,
+    carriedLegacyBlockIds: ReadonlySet<number>,
+): { ids: string[]; missingBlockIds: number[] } {
+    const byBlockId = new Map(sourceJournal.map((record) => [record.createdBlockId, record]))
+    const ids: string[] = []
+    const missingBlockIds: number[] = []
+    const seen = new Set<number>()
+
+    const walk = (blockId: number): void => {
+        if (seen.has(blockId)) return
+        seen.add(blockId)
+        const producer = byBlockId.get(blockId)
+        if (!producer) {
+            missingBlockIds.push(blockId)
+            return
+        }
+        if (producer.kind === "exact-compress") {
+            for (const messageId of producer.omittedMessageIds) ids.push(messageId)
+            return
+        }
+        for (const edge of producer.consumedBlocks ?? []) walk(edge.blockId)
+    }
+
+    for (const record of sourceJournal) {
+        if (record.kind !== "legacy-compress") continue
+        if (!carriedLegacyBlockIds.has(record.createdBlockId)) continue
+        for (const edge of record.consumedBlocks ?? []) walk(edge.blockId)
+    }
+    return { ids, missingBlockIds }
+}
+
+/**
+ * CP-ctx-050 §5-§6 — project the source's managed compressed view into target host coordinates,
+ * validate it, replay it, and derive the target's render caches from that replay.
+ *
+ * This replaces the legacy-only half of CP-038 §4.11 that was never built. The shape of the
+ * repair is that the JOURNAL is authority and the flat caches are outputs: records are projected
+ * and validated as a graph, replayed against target raw, and only then do `compressSummaries`,
+ * `manage.messageIds` and the high-water fall out of the result. Mapping those caches
+ * independently — which is what the code before this did — is what let a legitimately dropped
+ * record leave its omissions behind after its summary disappeared.
+ */
+export function projectForkedCompression(
+    source: PersistedSessionState,
     input: SessionForkInfo,
-    legacyFloorEvidence: readonly string[],
-): CompressJournal {
-    const legacy = journal.filter((record): record is LegacyCompressRecord => record.kind === "legacy-compress")
-    if (legacy.length === 0) return []
-    // Without a fork boundary no hop can be authenticated, so nothing is forked and the
-    // count mismatch makes verification fail closed rather than emitting unauthenticated
-    // lineage.
-    if (!input.forkPoint) return []
+    targetMessages: WithParts[],
+): ForkCompressionProjection {
+    // §5.1 step 2 — the SAME composition the live renderer and bind consume, so fork agrees with
+    // renderer authority about what the source's managed view is. A residual bridged summary
+    // arrives as an explicitly legacy-grade record, which makes the grade branch below
+    // conservative by construction instead of letting an unrecorded summary pass as exact-only.
+    const sourceJournal = composeCompressionJournal({
+        compressJournal: source.compressJournal ?? [],
+        compressSummaries: source.compressSummaries ?? [],
+    })
+    const sourceFloorField = source.legacyCompressedMessageIds ?? []
+    const sourceFlatFloor = source.manage?.messageIds ?? []
+    // CJ-2: a fork copies its source high-water and may only ever raise it, so a block ID is
+    // never re-issued across a lineage — including the IDs of consumed, removed and undone
+    // blocks, which is why this is computed over the whole SOURCE journal rather than the
+    // carried subset.
+    const nextCompressBlockId = Math.max(
+        source.nextCompressBlockId ?? 1,
+        ...(source.compressSummaries ?? []).map((summary) => summary.blockId + 1),
+        ...sourceJournal.map((record) => record.createdBlockId + 1),
+    )
+
+    const soft: string[] = []
+    const nothingToCarry = (
+        outcome: "none" | "reduced",
+        reasons: string[],
+        lastCopiedSourceMessageId: string | null,
+    ): ForkCompressionProjection => ({
+        outcome,
+        compressJournal: [],
+        legacyCompressedMessageIds: [],
+        compressSummaries: [],
+        manageMessageIds: [],
+        nextCompressBlockId,
+        viewRepairMessageIds: [],
+        reasons,
+        soft,
+        lastCopiedSourceMessageId,
+    })
+
+    // §5.5 — an empty source journal AND floor is ordinary no-compression behaviour, not a
+    // failure, and emits no warning.
+    if (sourceJournal.length === 0 && sourceFloorField.length === 0) return nothingToCarry("none", [], null)
+
+    const lastCopiedSourceMessageId = deriveLastCopiedSourceMessageId(input, targetMessages)
+    // §5.5 / DD-2 — an empty copied prefix carries no record and mints no lineage boundary.
+    if (lastCopiedSourceMessageId === null) return nothingToCarry("none", [], null)
 
     const mappingFingerprint = computeForkMappingFingerprint({
         sourceSessionId: input.sourceSessionID,
         targetSessionId: input.targetSessionID,
-        sourceForkBoundary: { lastCopiedMessageId: input.forkPoint },
+        sourceForkBoundary: { lastCopiedMessageId: lastCopiedSourceMessageId },
         messageIDMap: input.messageIDMap,
         partIDMap: input.partIDMap,
         copiedCallIDs: input.copiedCallIDs,
     })
 
-    const forked: CompressJournal = []
-    for (const record of legacy) {
-        const anchorMessageId = input.messageIDMap[record.anchorMessageId]
-        if (!anchorMessageId) continue
-        const hop: ForkLineageHop = {
+    const ctx: ProjectionContext = {
+        input,
+        target: buildForkTargetIndex(targetMessages),
+        copiedCallIDs: new Set(input.copiedCallIDs),
+        soft,
+        mapId: (sourceId) => {
+            const mapped = input.messageIDMap[sourceId]
+            return typeof mapped === "string" && mapped ? mapped : null
+        },
+        hopFor: (record) => ({
             sourceSessionId: input.sourceSessionID,
             targetSessionId: input.targetSessionID,
             sourceRecordIntegrityFingerprint: record.recordIntegrityFingerprint,
-            sourceForkBoundary: { lastCopiedMessageId: input.forkPoint, mappingFingerprint },
+            // FMC-6 — the newest hop names THIS fork's actual source boundary. Earlier hops are
+            // prior provenance and stay byte-identical.
+            sourceForkBoundary: { lastCopiedMessageId: lastCopiedSourceMessageId, mappingFingerprint },
+        }),
+    }
+
+    // §5.3 — ascending `createdBlockId`, which CJ-1 makes the causal order.
+    const ordered = [...sourceJournal].sort((a, b) => a.createdBlockId - b.createdBlockId)
+    const reasons: string[] = []
+    const carried: CompressJournalRecord[] = []
+    const carriedBlockIds = new Set<number>()
+    const carriedLegacyBlockIds = new Set<number>()
+
+    for (const record of ordered) {
+        const projected =
+            record.kind === "exact-compress"
+                ? projectExactRecord(record, ctx)
+                : record.kind === "block-removal"
+                  ? projectRemovalRecord(record, ctx)
+                  : projectLegacyRecord(record, ctx)
+        if (projected.status === "failed") reasons.push(projected.reason)
+        if (projected.status !== "carried") continue
+        carried.push(projected.record)
+        carriedBlockIds.add(projected.record.createdBlockId)
+        if (projected.record.kind === "legacy-compress") carriedLegacyBlockIds.add(projected.record.createdBlockId)
+    }
+
+    // §5.3's dependency closure. A consumer legitimately dropped by commit survival imposes no
+    // target dependency, but a CARRIED consumer whose producer is unprojectable is a carry
+    // failure — never an edge to quietly remove, which would resurrect the consumed block.
+    for (const record of carried) {
+        for (const edge of record.consumedBlocks ?? []) {
+            if (carriedBlockIds.has(edge.blockId)) continue
+            reasons.push(
+                `carried block b${record.createdBlockId} consumes b${edge.blockId}, which this fork cannot express`,
+            )
         }
-        // Numeric graph, stored summary bytes and the immutable origin proof are preserved
-        // verbatim (§4.11); `sealLegacyRecord` leaves an already-sealed origin alone and
-        // recomputes ONLY the current-integrity fingerprint, now over the appended hop.
-        forked.push(
-            sealLegacyRecord(
-                { ...record, anchorMessageId, forkLineage: [...record.forkLineage, hop] },
-                legacyFloorEvidence,
-            ),
+    }
+    if (reasons.length > 0) return nothingToCarry("reduced", reasons, lastCopiedSourceMessageId)
+
+    // §5.4 — reseal AFTER mapping, over the projected topology, commit and appended lineage.
+    //
+    // A legacy record goes through `sealLegacyRecord` rather than the bare recomputation, and
+    // the difference is load-bearing for a pre-v4 source: `composeCompressionJournal` bridges an
+    // unjournaled summary into a record carrying an EMPTY `originMigrationFingerprint`, and
+    // `validateJournalRecordShape` rejects an empty migration proof outright — so writing one to
+    // the target sidecar would produce a file the target itself cannot load. `sealLegacyRecord`
+    // mints the missing origin and then computes current integrity through the same
+    // `computeRecordIntegrityFingerprint` call `recomputeRecordIntegrity` uses, so this is the
+    // existing pair of helpers rather than a third reseal formula.
+    const legacyFloorEvidence = mapCoupledIds(sourceFloorField, ctx)
+    const sealed: CompressJournal = carried.map((record) =>
+        record.kind === "legacy-compress"
+            ? sealLegacyRecord(record, legacyFloorEvidence)
+            : { ...record, recordIntegrityFingerprint: recomputeRecordIntegrity(record) },
+    )
+
+    // §6 — the replay base, selected by the COMPOSED journal's grade. The common exact-only
+    // whole fork takes the direct path: no `exactOwned` subtraction, no legacy-ancestry walk.
+    const hasLegacyRecord = sealed.some((record) => record.kind === "legacy-compress")
+    const hasNonLegacyRecord = sealed.some((record) => record.kind !== "legacy-compress")
+    let replayBase: string[]
+    if (!hasLegacyRecord && sourceFloorField.length === 0) {
+        // §6.1 — replayed exact records own their omission sets outright, and the source's flat
+        // cache is exactly the stale authority B1-FLAT is meant to demote. It is NOT target
+        // authority here.
+        replayBase = []
+    } else if (!hasNonLegacyRecord) {
+        // §6.2 — no exact record exists whose legitimate drop could strand a flat entry, so the
+        // whole flat residue maps without an ownership subtraction.
+        replayBase = unique([...mapCoupledIds(sourceFloorField, ctx), ...mapCoupledIds(sourceFlatFloor, ctx)])
+    } else {
+        // §6.3 — mixed. Mapping the whole flat cache is unsafe because it also holds omissions
+        // owned only by exact records that may legitimately drop at the boundary.
+        const exactOwned = new Set<string>()
+        for (const record of sourceJournal) {
+            if (record.kind === "exact-compress") {
+                for (const messageId of record.omittedMessageIds) exactOwned.add(messageId)
+            }
+        }
+        const directLegacyResidue = sourceFlatFloor.filter((messageId) => !exactOwned.has(messageId))
+        const ancestry = collectLegacyExactAncestry(sourceJournal, carriedLegacyBlockIds)
+        if (ancestry.missingBlockIds.length > 0) {
+            // A missing required ancestor is a carry failure, never permission to fabricate
+            // floor entries.
+            return nothingToCarry(
+                "reduced",
+                [
+                    `a carried legacy record inherits omissions from block(s) ` +
+                        `${ancestry.missingBlockIds.map((id) => `b${id}`).join(", ")}, which the source journal does not hold`,
+                ],
+                lastCopiedSourceMessageId,
+            )
+        }
+        replayBase = unique([
+            ...mapCoupledIds(sourceFloorField, ctx),
+            ...mapCoupledIds(directLegacyResidue, ctx),
+            ...mapCoupledIds(ancestry.ids, ctx),
+        ])
+    }
+
+    // §5.4 — validate the COMPLETE projected graph before replay, then replay and enforce
+    // renderability against target raw. The two answer different questions: graph integrity
+    // versus an executable target view.
+    const targetRaw: RawMessageIndex = buildRawMessageIndex(targetMessages)
+    const survives = (commit: CommitBoundary): boolean =>
+        commitSurvives(commit, targetRaw, computeOrderedPartIdsFingerprint)
+    let view
+    try {
+        validateCompressionGraph(sealed, { nextCompressBlockId, raw: targetRaw, commitSurvives: survives })
+        view = deriveCompressionView({
+            journal: sealed,
+            legacyCompressedMessageIds: replayBase,
+            raw: targetRaw,
+            commitSurvives: survives,
+            enforceRenderability: true,
+        })
+    } catch (error: any) {
+        return nothingToCarry(
+            "reduced",
+            [`the projected target compression graph did not validate: ${error?.message ?? String(error)}`],
+            lastCopiedSourceMessageId,
         )
     }
-    return forked
+
+    // §6/DD-5 — the caches are replay PRODUCTS in stable numeric order, never independently
+    // mapped authority.
+    const compressSummaries = [...view.activeBlocks.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map((entry) => entry[1])
+
+    // DD-8/§6.4 — the whole-fork view-repair delta. A partial fork does not run this: its
+    // divergence from the source's current full-session view is FMC-2's expected timeline
+    // behaviour, and the handler holds only TARGET raw, so it cannot distinguish "undone in the
+    // source" from "after the partial boundary" without source raw. Message-ID order cannot
+    // substitute — opencode records that the 2026-08-14 ID wrap broke lexical/chronological
+    // correspondence (`session.ts:972-975`).
+    const viewRepairMessageIds = input.forkPoint
+        ? []
+        : mapCoupledIds(legacyOmitFloor(source), ctx).filter((messageId) => !view.omittedMessageIds.has(messageId))
+
+    return {
+        outcome: "carried",
+        compressJournal: sealed,
+        // The MAPPED persistent field, not the complete replay result: the direct residue stays
+        // in `manage.messageIds`, matching the current persisted-field division rather than being
+        // promoted into the migration-only legacy field.
+        legacyCompressedMessageIds: legacyFloorEvidence,
+        compressSummaries,
+        manageMessageIds: [...view.omittedMessageIds],
+        nextCompressBlockId,
+        viewRepairMessageIds,
+        reasons: [],
+        soft,
+        lastCopiedSourceMessageId,
+    }
 }
 
 /**
@@ -1156,10 +1693,6 @@ function filterRecordByKeys<T>(record: Record<string, T>, keep: Set<string>): Re
 
 function unique<T>(items: T[]): T[] {
     return [...new Set(items)]
-}
-
-function uniqueMap(items: string[], map: Record<string, string>): string[] {
-    return unique(items.map((item) => map[item]).filter((item): item is string => typeof item === "string"))
 }
 
 function collectCallIDs(messages: WithParts[]): Set<string> {

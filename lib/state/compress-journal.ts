@@ -668,9 +668,17 @@ function validateExactRecordTopology(
  * `manage.messageIds` finishes its demotion to a process-local cache. Until then the flat
  * field is the only place the floor exists, so it is what both sides read.
  */
-export function legacyOmitFloor(
-    state: Pick<SessionState, "manage"> & Partial<Pick<SessionState, "legacyCompressedMessageIds">>,
-): string[] {
+export function legacyOmitFloor(state: {
+    // CP-ctx-050 §5's fork projection needs this floor from a PERSISTED source, whose
+    // `manage.messageIds` is a `string[]` where a live `SessionState`'s is a `Set<string>`.
+    // The input is therefore stated as the minimal shared structural shape — an ITERABLE of
+    // message IDs — rather than as a `Pick<SessionState, …>`, so the one single-homed union
+    // serves both callers without a cast at the fork site or a second copy of the formula.
+    // Widening the parameter accepts strictly more; every existing caller still typechecks,
+    // and the implementation and behaviour below are unchanged.
+    manage?: { messageIds?: Iterable<string> }
+    legacyCompressedMessageIds?: readonly string[]
+}): string[] {
     // §15 step 8 switched the SOURCE, and switched it to a UNION rather than a replacement.
     //
     // `legacyCompressedMessageIds` is authority for the v3-era floor: seeded once by the
