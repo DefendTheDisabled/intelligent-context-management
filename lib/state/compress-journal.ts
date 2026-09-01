@@ -678,9 +678,11 @@ export function legacyOmitFloor(state: {
     //
     // `manage.messageIds` is REQUIRED, and the requirement is the useful half of the widening.
     // Both real shapes always carry it; making it optional would let a future caller compile
-    // against `{}` and receive a silently EMPTY floor — a floor that under-reports omissions
-    // reads as "nothing is compressed", which is the direction that hides messages rather than
-    // the direction that shows them. `legacyCompressedMessageIds` stays optional because a
+    // against `{}` and receive a silently EMPTY floor. The failure direction is worth stating
+    // exactly, because it is the opposite of the intuitive reading: a floor that under-reports
+    // omissions omits too LITTLE, so raw messages a compression already replaced render again
+    // ALONGSIDE their summary — duplicated content and a larger request, never hidden content.
+    // `legacyCompressedMessageIds` stays optional because a
     // pre-migration state genuinely has no such field. The `?? []` guards below are retained
     // deliberately: the type constrains callers, it does not validate JSON that reaches this
     // through an `as any` boundary.
