@@ -153,11 +153,18 @@ function isPlainRecord(value: unknown): value is Record<string, any> {
  *
  * EXPORTED for CP-ctx-050 §5.4. The fork projection reseals every carried record after
  * remapping its identities and appending a lineage hop, and it must use THIS formula rather
- * than a third inline destructure: `sealLegacyRecord` is the adoption-time helper that can
- * also mint a missing legacy origin proof, which a forked record — already carrying a valid
- * origin proof — must never do. Two reseal formulas that have to agree is precisely the
+ * than a third inline destructure. Two reseal formulas that have to agree is precisely the
  * defect this file's single-homing discipline exists to prevent. Behaviour is unchanged; only
  * the visibility moved.
+ *
+ * The division of labour with `sealLegacyRecord` is by WHAT IS MISSING, not by call site.
+ * `sealLegacyRecord` is the adoption-time helper that can also mint a legacy origin proof, and
+ * fork uses it for exactly one record — the unjournaled-summary bridge, which arrives with no
+ * origin at all — and uses it BEFORE projection, in source coordinates, so the minted origin
+ * attests the original (`fork.ts`'s `sealSourceBridgeRecords`). Every record that already has
+ * an origin, at every stage, goes through THIS helper, which recomputes current integrity and
+ * passes `originProof` through untouched: origin proof is immutable across forks
+ * (`types.ts:1167-1170`), so no post-remap step may ever mint one.
  */
 export function recomputeRecordIntegrity(record: CompressJournalRecord): string {
     const { recordIntegrityFingerprint, originProof, forkLineage, commit, ...currentTopology } =

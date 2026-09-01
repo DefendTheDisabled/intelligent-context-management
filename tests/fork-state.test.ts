@@ -24,6 +24,9 @@ let buildRawMessageIndex: any
 let commitSurvives: any
 let computeOrderedPartIdsFingerprint: any
 let computeStoredSummaryFingerprint: any
+let computeForkMappingFingerprint: any
+let legacyOmitFloor: any
+let composeCompressionJournal: any
 let applyManagement: any
 let defaultConfig: any
 let deepCloneConfig: any
@@ -58,9 +61,9 @@ before(async () => {
     ;({ projectForkedCompression } = await import("../lib/fork.js"))
     ;({ deriveCompressionView } = await import("../lib/state/compress-journal.js"))
     ;({ buildRawMessageIndex, commitSurvives } = await import("../lib/messages/active-representation.js"))
-    ;({ computeOrderedPartIdsFingerprint, computeStoredSummaryFingerprint } = await import(
-        "../lib/state/fingerprints.js"
-    ))
+    ;({ computeOrderedPartIdsFingerprint, computeStoredSummaryFingerprint, computeForkMappingFingerprint } =
+        await import("../lib/state/fingerprints.js"))
+    ;({ legacyOmitFloor, composeCompressionJournal } = await import("../lib/state/compress-journal.js"))
     ;({ applyManagement } = await import("../lib/messages/apply-management.js"))
     ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
     ;({ restoreFromPersistence } = await import("../lib/state/state.js"))
@@ -673,7 +676,22 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         assert.equal(forked.forkLineage[0].sourceSessionId, "source")
         assert.equal(forked.forkLineage[0].targetSessionId, "target")
         assert.equal(forked.forkLineage[0].sourceRecordIntegrityFingerprint, before.recordIntegrityFingerprint)
-        assert.ok(forked.forkLineage[0].sourceForkBoundary.mappingFingerprint.length > 0)
+        // EXACT equality, not `length > 0` (S-3) — and this is the PARTIAL-fork arm of that
+        // check. `v4Payload` carries a `forkPoint`, yet the boundary the hop must name is the
+        // last message actually COPIED, derived from the maps and target order. A
+        // nonempty-string assertion would pass just as happily over the excluded marker, which
+        // is the exact defect C-2 repaired.
+        assert.equal(
+            forked.forkLineage[0].sourceForkBoundary.mappingFingerprint,
+            computeForkMappingFingerprint({
+                sourceSessionId: "source",
+                targetSessionId: "target",
+                sourceForkBoundary: { lastCopiedMessageId: "msg-source-1" },
+                messageIDMap: v4Payload.messageIDMap,
+                partIDMap: v4Payload.partIDMap,
+                copiedCallIDs: v4Payload.copiedCallIDs,
+            }),
+        )
         // Immutable across forks (§4.11) — while the CURRENT integrity legitimately moves,
         // because the anchor was remapped and a hop was appended.
         assert.deepEqual(forked.originProof, before.originProof)
@@ -909,7 +927,9 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
                 tui: { showToast: async () => {} },
             }
             const handler = createSessionForkedHandler(client, new Map(), noopLogger)
-            // No forkPoint → the legacy hop cannot be authenticated → REDUCED CARRY.
+            // The absent `forkPoint` is NOT the cause and has not been since C-2 — it is an
+            // ordinary whole-session fork. Reduced carry here comes from `unprojectableSource()`,
+            // whose carried record needs an identity the copied prefix does not contain.
             await handler({ ...payload, sourceSessionID: "source-fp", targetSessionID: "target-fp" })
 
             // The latch survives the sidecar round trip — which is the whole reason it is
@@ -1827,7 +1847,22 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         assert.equal(projection.lastCopiedSourceMessageId, "sc3")
         const hop = projection.compressJournal[0].forkLineage.at(-1)
         assert.equal(hop.sourceForkBoundary.lastCopiedMessageId, "sc3")
-        assert.ok(hop.sourceForkBoundary.mappingFingerprint.length > 0, "the hop is authenticated")
+        // EXACT equality, not `length > 0` (S-3). A nonempty-string assertion passes for any
+        // fingerprint whatever — including one computed over the wrong boundary or a partial
+        // map, which is precisely the defect FMC-6 exists to prevent. Recomputing it here binds
+        // the hop to THIS fork's boundary and to the COMPLETE message/part/call evidence.
+        assert.equal(
+            hop.sourceForkBoundary.mappingFingerprint,
+            computeForkMappingFingerprint({
+                sourceSessionId: "src",
+                targetSessionId: "tgt",
+                sourceForkBoundary: { lastCopiedMessageId: "sc3" },
+                messageIDMap: widePayload.messageIDMap,
+                partIDMap: widePayload.partIDMap,
+                copiedCallIDs: widePayload.copiedCallIDs,
+            }),
+            "the hop is authenticated over the derived boundary and the whole map",
+        )
         assert.deepEqual(projection.legacyCompressedMessageIds, ["t2"], "the legacy view carries")
     })
 
@@ -2032,6 +2067,95 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         assert.equal(secondRecord.anchorMessageId, "u1")
     })
 
+    // -------------------------------------------------------- FT-8 / S-1
+    //
+    // The one record that reaches a fork WITHOUT an origin: a summary no journal record covers,
+    // which `composeCompressionJournal` bridges into a `legacy-compress` record carrying an empty
+    // `originMigrationFingerprint` and an empty `recordIntegrityFingerprint`. It has to be sealed
+    // before it can persist — and sealing it AFTER projection minted an "origin" over target
+    // coordinates and the mapped target floor, while the hop, minted from the still-unsealed
+    // record, authenticated nothing.
+    it("FT-8/S-1: an unsealed bridge record is sealed in SOURCE coordinates, so its first hop and its origin both attest the source", async () => {
+        const source = wideSourceState({
+            compressJournal: [],
+            compressSummaries: [
+                {
+                    blockId: 3,
+                    anchorMessageId: "s5",
+                    summary: "[Compressed conversation block b3]\n\nbridged body",
+                },
+            ],
+            legacyCompressedMessageIds: [],
+            // The pre-v4 flat floor that ACCOMPANIES the bridge. It lives in `manage.messageIds`,
+            // not in `legacyCompressedMessageIds` — which is empty for exactly the pre-v4 source a
+            // bridge comes from — so binding the seal to the `legacyCompressedMessageIds` half
+            // binds it to nothing.
+            manage: { toolIds: [], messageIds: ["s2"], origins: {} },
+        })
+
+        // What a correct source-coordinate seal produces, computed independently through the
+        // same two public helpers the implementation uses.
+        const bridged = composeCompressionJournal({ compressJournal: [], compressSummaries: source.compressSummaries })
+        assert.equal(bridged.length, 1, "the summary is bridged, not journaled")
+        assert.equal(bridged[0].recordIntegrityFingerprint, "", "and it arrives UNSEALED")
+        const expected: any = sealLegacyRecord(bridged[0], legacyOmitFloor(source))
+        assert.notEqual(expected.originProof.originMigrationFingerprint, "")
+
+        const first: any = projectForkedCompression(source, widePayload, wideTarget())
+        const firstRecord = first.compressJournal[0]
+
+        assert.equal(firstRecord.anchorMessageId, "t5", "the record itself IS projected")
+        assert.deepEqual(
+            firstRecord.originProof,
+            expected.originProof,
+            "the origin binds the SOURCE anchor, source bytes and the source floor union",
+        )
+        assert.equal(firstRecord.forkLineage.length, 1)
+        assert.notEqual(
+            firstRecord.forkLineage[0].sourceRecordIntegrityFingerprint,
+            "",
+            "the first hop is authenticated — it was empty when the seal ran after the hop",
+        )
+        assert.equal(
+            firstRecord.forkLineage[0].sourceRecordIntegrityFingerprint,
+            expected.recordIntegrityFingerprint,
+            "and it names the source-sealed record, not the projected one",
+        )
+
+        // Immutable across forks: a SECOND fork carries the same origin byte-for-byte, because
+        // nothing past the source seal may mint one.
+        const secondTarget = wideTarget().map((msg) => ({
+            info: { ...msg.info, id: String(msg.info.id).replace(/^t/, "u"), sessionID: "gtgt" },
+            parts: msg.parts.map((part: any) => ({ ...part, id: String(part.id).replace(/^pt/, "pu") })),
+        }))
+        const child = wideSourceState({
+            compressJournal: first.compressJournal,
+            manage: { toolIds: [], messageIds: [...first.manageMessageIds], origins: {} },
+        })
+        const second: any = projectForkedCompression(
+            child,
+            {
+                sourceSessionID: "tgt",
+                targetSessionID: "gtgt",
+                messageIDMap: Object.fromEntries(Object.values(MESSAGE_MAP).map((id) => [id, id.replace(/^t/, "u")])),
+                partIDMap: Object.fromEntries(Object.values(PART_MAP).map((id) => [id, id.replace(/^pt/, "pu")])),
+                copiedCallIDs: [...CALLS],
+            },
+            secondTarget,
+        )
+        assert.deepEqual(second.compressJournal[0].originProof, expected.originProof)
+        assert.equal(second.compressJournal[0].forkLineage.length, 2)
+
+        // And the sealed record is loadable: `validateJournalRecordShape` rejects an empty
+        // migration proof outright, so a target sidecar carrying an unsealed bridge would be a
+        // file the target itself could not read.
+        const targetState = remapForkedState(source, widePayload, wideTarget(), first)
+        await savePersistedSessionState("s1-bridge-tgt", targetState, noopLogger)
+        const reloaded: any = await loadSessionState("s1-bridge-tgt", noopLogger)
+        assert.equal(reloaded?.compressJournal?.length, 1, "the target sidecar saves and reloads")
+        assert.deepEqual(reloaded.compressJournal[0].originProof, expected.originProof)
+    })
+
     // ---------------------------------------------------------------- FT-9
     it("FT-9: numeric identity, summary bytes and the high-water are preserved", () => {
         const active = exactRec({ createdBlockId: 4, anchorMessageId: "s1" })
@@ -2186,6 +2310,128 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         assert.deepEqual(source.manage.messageIds, ["s2", "s5"])
     })
 
+    // ------------------------------------------------------- FT-12 / B-1
+    //
+    // The audit blocker. FT-12 above exercises the delta with an exact-ONLY journal, where the
+    // grade branch is the same whichever journal it is read from — so it could not see that the
+    // branch was being chosen from the CARRIED SUBSET rather than the composed source journal.
+    //
+    // The discriminating source is MIXED: a migrated legacy block that always survives, plus a
+    // later exact compression that was undone and therefore legitimately drops. Grading on the
+    // carried subset then sees "legacy only", maps the WHOLE flat cache as legacy-grade residue,
+    // and silently inherits the dropped record's omission. Its second-order effect is what makes
+    // it a blocker rather than a nuisance: replay already contains the wrongly inherited ID, so
+    // the DD-8 delta comes out EMPTY and the disclosure is suppressed at exactly the fork that
+    // needs it.
+    it("B-1: the grade branch reads the SOURCE journal, so a dropped exact record's omissions cannot ride in behind a surviving legacy block", () => {
+        const legacy = legacyRec({ createdBlockId: 1, anchorMessageId: "s1" })
+        // Undone in the source: its commit message is gone, so the host never copies it and it
+        // is absent from `messageIDMap`. Only the flat cache still remembers that it hid s5.
+        const undoneExact = exactRec({
+            createdBlockId: 2,
+            anchorMessageId: "s3",
+            selectedSourceMessageIds: ["s5"],
+            removableMessageIds: ["s5"],
+            omittedMessageIds: ["s5"],
+            marginallyNewlyOmittedMessageIds: ["s5"],
+            commit: TOOL_COMMIT("sc-deleted", "psc-deleted", "call-deleted"),
+        })
+        const source = wideSourceState({
+            compressJournal: [legacy, undoneExact],
+            legacyCompressedMessageIds: [],
+            manage: { toolIds: [], messageIds: ["s5"], origins: {} },
+        })
+
+        const projection: any = projectForkedCompression(source, widePayload, wideTarget())
+
+        assert.equal(projection.outcome, "carried")
+        assert.deepEqual(
+            projection.compressJournal.map((record: any) => [record.createdBlockId, record.kind]),
+            [[1, "legacy-compress"]],
+            "the legacy block carries; the undone exact record legitimately drops",
+        )
+        assert.deepEqual(
+            projection.manageMessageIds,
+            [],
+            "the exact-owned omission has no surviving authority and must not be inherited",
+        )
+        assert.deepEqual(
+            projection.viewRepairMessageIds,
+            ["t5"],
+            "and DD-8 discloses it — the branch that suppressed this disclosure is the defect",
+        )
+
+        // The VIEW-LEVEL assertion, through the union the renderer actually reads. Asserting on
+        // `manageMessageIds` alone would still pass if the ID were smuggled into the other half
+        // of the floor, because `legacyOmitFloor` unions both fields and only the union renders.
+        const targetState: any = remapForkedState(source, widePayload, wideTarget(), projection)
+        assert.equal(
+            legacyOmitFloor(targetState).includes("t5"),
+            false,
+            "t5 is hidden by neither half of the target's omit floor",
+        )
+        const targetRaw = buildRawMessageIndex(wideTarget())
+        const targetView = deriveCompressionView({
+            journal: targetState.compressJournal,
+            legacyCompressedMessageIds: legacyOmitFloor(targetState),
+            raw: targetRaw,
+            commitSurvives: (commit: any) => commitSurvives(commit, targetRaw, computeOrderedPartIdsFingerprint),
+        })
+        assert.equal(targetView.omittedMessageIds.has("t5"), false, "and the rendered view shows it")
+
+        // Source untouched (FMC-10).
+        assert.deepEqual(source.manage.messageIds, ["s5"])
+    })
+
+    it("B-1: a partial fork's dropped exact record does not leak its omissions backward through the flat floor", () => {
+        const keep = ["s1", "s2", "s3", "s4", "s5", "sc1"]
+        const legacy = legacyRec({ createdBlockId: 1, anchorMessageId: "s1" })
+        // Committed on sc2, which lies AFTER the partial boundary and is not copied — FMC-2's
+        // legitimate temporal drop. Its omission of s4 belongs to the source's later timeline
+        // and must not reach the child.
+        const laterExact = exactRec({
+            createdBlockId: 2,
+            anchorMessageId: "s3",
+            selectedSourceMessageIds: ["s4"],
+            removableMessageIds: ["s4"],
+            omittedMessageIds: ["s4"],
+            marginallyNewlyOmittedMessageIds: ["s4"],
+            commit: TOOL_COMMIT("sc2", "psc2", "call-c2"),
+            authoredKey: {
+                messageOrdinal: 6,
+                messageCreatedAt: 70,
+                messageId: "sc2",
+                partIndex: 0,
+                partId: "psc2",
+                callId: "call-c2",
+            },
+        })
+        const source = wideSourceState({
+            compressJournal: [legacy, laterExact],
+            legacyCompressedMessageIds: [],
+            manage: { toolIds: [], messageIds: ["s4"], origins: {} },
+        })
+
+        const projection: any = projectForkedCompression(
+            source,
+            partialPayload(keep, ["call-a", "call-b", "call-c1"]),
+            partialTarget(keep),
+        )
+
+        assert.equal(projection.outcome, "carried")
+        assert.deepEqual(
+            projection.compressJournal.map((record: any) => record.createdBlockId),
+            [1],
+            "only the legacy block survives the boundary",
+        )
+        assert.deepEqual(projection.manageMessageIds, [], "t4 is visible in the child, as its timeline requires")
+        assert.deepEqual(
+            projection.viewRepairMessageIds,
+            [],
+            "a partial fork runs no parity warning — divergence here is FMC-2, not repair",
+        )
+    })
+
     // --------------------------------------------------------------- FT-13
     it("FT-13: the source state is byte-unchanged by a fork", () => {
         const source = wideSourceState({
@@ -2228,6 +2474,88 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             targetSessionID: "ft14-tgt",
         })
         assert.equal(existsSync(join(ICM_DIR, "ft14-tgt.json")), false, "no target sidecar is written")
+        assert.equal(toasts[0].body.variant, "error")
+    })
+
+    // ------------------------------------------------------- FT-14 / S-2
+    //
+    // §7's other FT-14 arm — "duplicate/colliding target mapping … hard refusal, no target
+    // write" — which the first implementation did not have.
+    //
+    // The fixture is built to be DISCRIMINATING: the collision's only visible consequence is in
+    // compression (two records whose distinct source anchors alias onto one target message, so
+    // two active blocks land on one anchor and CJ-4.4 fails the graph closed). That is precisely
+    // the shape that used to degrade instead of refusing — the projection returned `reduced`, the
+    // compression fields were cleared, and every sweep that reads the resulting STATE then saw a
+    // clean literal and reported `hard: []`. A target was written.
+    //
+    // The check therefore interrogates the input maps rather than the state built from them: a
+    // non-injective map is untrustworthy evidence for every field, not a source ICM cannot
+    // express.
+    it("FT-14/S-2: a colliding target mapping is a HARD refusal, not a quiet compression downgrade", async () => {
+        const source = wideSourceState({
+            compressJournal: [
+                exactRec({ createdBlockId: 1, anchorMessageId: "s1" }),
+                exactRec({
+                    createdBlockId: 2,
+                    anchorMessageId: "s2",
+                    commit: TOOL_COMMIT("sc2", "psc2", "call-c2"),
+                    authoredKey: {
+                        messageOrdinal: 6,
+                        messageCreatedAt: 70,
+                        messageId: "sc2",
+                        partIndex: 0,
+                        partId: "psc2",
+                        callId: "call-c2",
+                    },
+                }),
+            ],
+        })
+        // s1 and s2 both land on t1.
+        const colliding = { ...widePayload, messageIDMap: { ...MESSAGE_MAP, s2: "t1" } }
+
+        const projection: any = projectForkedCompression(source, colliding, wideTarget())
+        const state = remapForkedState(source, colliding, wideTarget(), projection)
+        const verification = verifyRemappedState(state, colliding, wideTarget(), source, projection)
+
+        // The discriminator: the collision is classified by the EVIDENCE, so it survives the
+        // reduced-carry clearing that used to hide it.
+        assert.equal(projection.outcome, "reduced", "the graph does not validate, as before")
+        assert.deepEqual(state.compressJournal ?? [], [], "and the compression fields are cleared, as before")
+        assert.equal(verification.hard.length > 0, true, "but the fork now REFUSES rather than downgrading")
+        assert.match(verification.hard.join(" "), /messageIDMap maps more than one source ID to target ID t1/)
+
+        // Part maps and copied-call input are covered by the same gate.
+        const partCollision = verifyRemappedState(
+            state,
+            { ...widePayload, partIDMap: { ...PART_MAP, ps2: "pt1" } },
+            wideTarget(),
+            source,
+            projection,
+        )
+        assert.match(partCollision.hard.join(" "), /partIDMap maps more than one source ID to target ID pt1/)
+        const callCollision = verifyRemappedState(
+            state,
+            { ...widePayload, copiedCallIDs: [...CALLS, "call-a"] },
+            wideTarget(),
+            source,
+            projection,
+        )
+        assert.match(callCollision.hard.join(" "), /copiedCallIDs contains duplicate IDs/)
+
+        // And the handler's response is refusal: no sidecar, error toast.
+        await savePersistedSessionState("ft14b-src", source, noopLogger)
+        const toasts: any[] = []
+        const client = {
+            session: { messages: async () => ({ data: wideTarget() }) },
+            tui: { showToast: async (args: any) => toasts.push(args) },
+        }
+        await createSessionForkedHandler(client, new Map(), noopLogger)({
+            ...colliding,
+            sourceSessionID: "ft14b-src",
+            targetSessionID: "ft14b-tgt",
+        })
+        assert.equal(existsSync(join(ICM_DIR, "ft14b-tgt.json")), false, "no target sidecar is written")
         assert.equal(toasts[0].body.variant, "error")
     })
 
@@ -2457,7 +2785,28 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
     })
 
     // ---------------------------------------------------------- FT-22/FT-25
-    it("FT-22/FT-25: grade selects the branch — exact-only ignores the flat cache, a migrated floor does not", () => {
+    //
+    // FT-22's CONTRACT IS RESTATED HERE, and the restatement is deliberate (S-3).
+    //
+    // The CP's FT-22 row asks for "exact-only common-path instrumentation/control | mixed
+    // ancestry helper is not called; one replay yields target caches". This test does not
+    // establish either of those two claims: it observes the OUTCOME of branch selection, and an
+    // implementation that walked the ancestry needlessly, or replayed twice, would still pass
+    // it. What it does establish is the property DD-4 exists to protect and the one a user can
+    // actually feel — that grade selects the replay base, so an exact-only journal's flat cache
+    // is not target authority while a migrated floor beside exact records is.
+    //
+    // Instrumentation was considered and DECLINED. Both original claims are true, and both are
+    // pinned STRUCTURALLY rather than by assertion: `collectLegacyExactAncestry` has exactly one
+    // call site (`fork.ts:1255`), inside the mixed `else` arm opened at `:1245`, so it is
+    // unreachable on the exact-only path; and `deriveCompressionView` has exactly one call site
+    // (`:1284`), outside all three branches, so replay runs once whatever the grade. Observing a
+    // call COUNT would require exporting a module-internal helper purely for a test, or adding a
+    // spy seam this suite does not have — machinery whose cost exceeds what it retires, for a
+    // property one grep pins and whose consequence is already tested below. If a future change
+    // makes call count a real requirement rather than an implementation detail, add the seam
+    // then, with that requirement named.
+    it("FT-22/FT-25: grade selects the replay base — exact-only ignores the flat cache, a migrated floor does not", () => {
         const record = exactRec({
             createdBlockId: 1,
             anchorMessageId: "s1",
@@ -2493,10 +2842,69 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
     })
 
     // --------------------------------------------------------------- FT-24
-    it("FT-24: the target's derived VIEW equals the mapped source view, not merely its fields", () => {
+    //
+    // Widened on audit (S-3). The first version used four exact records and fed only
+    // `projection.legacyCompressedMessageIds` into the target replay, which made it narrower
+    // than its own claim in two ways: the population had no legacy or removal record and no
+    // direct legacy residue, and the floor it derived the view from was ONE HALF of the union
+    // the renderer reads. `legacyOmitFloor` unions `legacyCompressedMessageIds` with
+    // `manage.messageIds` (`apply-management.ts:353,449`), so a target that hid a message
+    // through the other half would have rendered differently while this test still passed.
+    //
+    // Both sides now derive through `legacyOmitFloor` on their own state, over the CP's full
+    // exact/legacy/removal population.
+    it("FT-24: the target's rendered VIEW equals the mapped source view, derived through the floor union the renderer actually reads", () => {
+        const b1 = exactRec({
+            createdBlockId: 1,
+            anchorMessageId: "s1",
+            selectedSourceMessageIds: ["s2"],
+            removableMessageIds: ["s2"],
+            omittedMessageIds: ["s2"],
+            marginallyNewlyOmittedMessageIds: ["s2"],
+            commit: TOOL_COMMIT("sc1", "psc1", "call-c1"),
+        })
+        const b2 = exactRec({
+            createdBlockId: 2,
+            anchorMessageId: "s3",
+            selectedSourceMessageIds: ["s4"],
+            removableMessageIds: ["s4"],
+            omittedMessageIds: ["s4"],
+            marginallyNewlyOmittedMessageIds: ["s4"],
+            commit: TOOL_COMMIT("sc2", "psc2", "call-c2"),
+            authoredKey: {
+                messageOrdinal: 6,
+                messageCreatedAt: 70,
+                messageId: "sc2",
+                partIndex: 0,
+                partId: "psc2",
+                callId: "call-c2",
+            },
+        })
+        const b3 = legacyRec({ createdBlockId: 3, anchorMessageId: "s5" })
+        // The removal consumes b2, so b2's block disappears while its omissions stay — CP §6.1's
+        // "replay applies the removal edge, creates no block, and keeps the exact producer's
+        // inherited omissions".
+        const b9 = removalRec({
+            createdBlockId: 9,
+            consumedBlocks: [edgeTo(b2)],
+            commit: TOOL_COMMIT("sc3", "psc3", "call-c3"),
+            authoredKey: {
+                messageOrdinal: 7,
+                messageCreatedAt: 80,
+                messageId: "sc3",
+                partIndex: 0,
+                partId: "psc3",
+                callId: "call-c3",
+            },
+        })
         const source = wideSourceState({
-            compressJournal: fourExactRecords(),
-            manage: { toolIds: [], messageIds: ["s2", "s4"], origins: {} },
+            compressJournal: [b1, b2, b3, b9],
+            legacyCompressedMessageIds: [],
+            // s2/s4 are exact-owned; sc1 is DIRECT LEGACY RESIDUE — an omission that lives only
+            // in the flat half of the floor and belongs to the legacy grade. Without it, the
+            // union and its `legacyCompressedMessageIds` half are the same set and the widened
+            // derivation proves nothing the narrow one did not.
+            manage: { toolIds: [], messageIds: ["s2", "s4", "sc1"], origins: {} },
         })
         const sourceMessages = wideSource()
         const targetMessagesWide = wideTarget()
@@ -2504,30 +2912,41 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         const sourceRaw = buildRawMessageIndex(sourceMessages)
         const sourceView = deriveCompressionView({
             journal: source.compressJournal,
-            legacyCompressedMessageIds: [],
+            legacyCompressedMessageIds: legacyOmitFloor(source),
             raw: sourceRaw,
             commitSurvives: (commit: any) => commitSurvives(commit, sourceRaw, computeOrderedPartIdsFingerprint),
         })
 
         const projection: any = projectForkedCompression(source, widePayload, targetMessagesWide)
+        assert.equal(projection.outcome, "carried")
+        const targetState: any = remapForkedState(source, widePayload, targetMessagesWide, projection)
         const targetRaw = buildRawMessageIndex(targetMessagesWide)
         const targetView = deriveCompressionView({
-            journal: projection.compressJournal,
-            legacyCompressedMessageIds: projection.legacyCompressedMessageIds,
+            journal: targetState.compressJournal,
+            legacyCompressedMessageIds: legacyOmitFloor(targetState),
             raw: targetRaw,
             commitSurvives: (commit: any) => commitSurvives(commit, targetRaw, computeOrderedPartIdsFingerprint),
         })
 
+        // The population is actually exercised, so the equality below is not vacuous.
+        assert.deepEqual(
+            [...sourceView.activeBlocks.keys()].sort(),
+            [1, 3],
+            "b2 was removed by b9 and b3 is legacy — this is not four independent exact blocks",
+        )
+        assert.equal(sourceView.omittedMessageIds.has("sc1"), true, "and direct legacy residue is in the source view")
+
         assert.deepEqual(
             [...sourceView.omittedMessageIds].map((id) => MESSAGE_MAP[id]).sort(),
             [...targetView.omittedMessageIds].sort(),
-            "the omitted SET maps one-to-one",
+            "the omitted SET maps one-to-one, residue and exact omissions alike",
         )
         assert.deepEqual(
             [...sourceView.activeBlocks.entries()].map(([id, summary]) => [id, MESSAGE_MAP[summary.anchorMessageId]]),
             [...targetView.activeBlocks.entries()].map(([id, summary]) => [id, summary.anchorMessageId]),
             "and so does every active block's identity and anchor",
         )
+        assert.deepEqual(projection.viewRepairMessageIds, [], "no repair delta, so the fork stays silent")
     })
 
     // --------------------------------------------------------------- FT-26

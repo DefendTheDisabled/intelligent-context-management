@@ -486,6 +486,25 @@ export function verifyRemappedState(
     const sourceMessageIDs = new Set(Object.keys(input.messageIDMap))
     const copiedCallIDs = new Set(input.copiedCallIDs)
 
+    // §7 / FT-14 — "duplicate/colliding target mapping … hard refusal, no target write". This
+    // interrogates the EVIDENCE, not the state built from it, and that is the whole point of
+    // its placement.
+    //
+    // A collision confined to compression used to degrade instead of refusing: the projected
+    // graph failed validation, the projection returned `reduced`, the compression fields were
+    // therefore cleared — and every sweep below, which reads the state literal, then saw nothing
+    // wrong and reported `hard: []`. The fork wrote a target. A non-injective map is not a
+    // source ICM cannot express; it is evidence that cannot be trusted for ANY field, so it is
+    // classified by the input rather than by whichever consumer happens to notice.
+    //
+    // opencode mints a fresh ID per copied message and part (`session.ts:907-1000`), so this is
+    // structurally unlikely rather than an ordinary field hazard. It is checked because the
+    // fail-safe direction has to hold when the host's invariant does not — an aliased target ID
+    // would silently merge two source messages' evidence into one.
+    checkInjective("messageIDMap", Object.values(input.messageIDMap), hard)
+    checkInjective("partIDMap", Object.values(input.partIDMap), hard)
+    checkUnique("copiedCallIDs", input.copiedCallIDs, hard)
+
     checkUnique("manage.messageIds", state.manage.messageIds, hard)
     checkUnique("manage.toolIds", state.manage.toolIds, hard)
     checkUnique("overflowWithheldCallIds", state.overflowWithheldCallIds ?? [], hard)
@@ -1011,6 +1030,47 @@ function collectLegacyExactAncestry(
 }
 
 /**
+ * §5.4 — seal an UNSEALED bridge record in SOURCE coordinates, before any projection.
+ *
+ * `composeCompressionJournal` bridges a summary that no record covers into a `legacy-compress`
+ * record carrying an EMPTY `originMigrationFingerprint` and an empty `recordIntegrityFingerprint`
+ * (`compress-journal.ts:1137-1155`): the in-memory bridge has no floor evidence to bind and never
+ * persists, so it declines to fabricate an origin it cannot reproduce. A fork DOES persist it, so
+ * it has to be sealed — and WHERE it is sealed decides what the seal proves.
+ *
+ * Sealing after projection mints the "origin" over TARGET coordinates and the mapped target
+ * floor, and leaves the appended hop's `sourceRecordIntegrityFingerprint` empty, because the hop
+ * is minted from the record as it stood BEFORE sealing. Both are wrong in the same direction:
+ * `types.ts:1167-1170` states the origin proof is "Immutable across forks — proves the ORIGINAL
+ * candidate or migration", and an unauthenticated first hop proves nothing about where the record
+ * came from.
+ *
+ * Sealed here instead, the origin binds the SOURCE anchor, the source summary bytes and the
+ * pre-v4 flat floor that accompanies the bridge — `legacyOmitFloor`, the union the renderer reads,
+ * rather than the `legacyCompressedMessageIds` half, which is empty for exactly the pre-v4 source
+ * a bridge comes from. The hop then carries a real source fingerprint, and the origin survives
+ * every later fork byte-identically, because `recomputeRecordIntegrity` passes it through
+ * untouched.
+ *
+ * FMC-10 holds: `sealLegacyRecord` returns a new record and the source object is never mutated.
+ */
+function sealSourceBridgeRecords(journal: CompressJournal, source: PersistedSessionState): CompressJournal {
+    const sourceFloor = legacyOmitFloor(source)
+    return journal.map((record) => {
+        if (record.kind !== "legacy-compress") return record
+        // The bridge's exact signature. A PERSISTED legacy record can never look like this —
+        // `validateJournalRecordShape` rejects an empty migration proof outright
+        // (`migration.ts:208-215`) — so this reseals the bridge and nothing else. In particular
+        // it does not re-derive a sound record's fingerprint, which §6.5's residual 2 records as
+        // deliberately unchecked at fork time.
+        const unsealed =
+            record.recordIntegrityFingerprint === "" ||
+            (record.originProof.kind === "legacy-migration" && record.originProof.originMigrationFingerprint === "")
+        return unsealed ? sealLegacyRecord(record, sourceFloor) : record
+    })
+}
+
+/**
  * CP-ctx-050 §5-§6 — project the source's managed compressed view into target host coordinates,
  * validate it, replay it, and derive the target's render caches from that replay.
  *
@@ -1030,10 +1090,17 @@ export function projectForkedCompression(
     // renderer authority about what the source's managed view is. A residual bridged summary
     // arrives as an explicitly legacy-grade record, which makes the grade branch below
     // conservative by construction instead of letting an unrecorded summary pass as exact-only.
-    const sourceJournal = composeCompressionJournal({
-        compressJournal: source.compressJournal ?? [],
-        compressSummaries: source.compressSummaries ?? [],
-    })
+    //
+    // A bridged record arrives UNSEALED, and is sealed here — in source coordinates, before it is
+    // rewritten into the target's — so its origin proof and the lineage hop minted from it both
+    // attest the source. See `sealSourceBridgeRecords`.
+    const sourceJournal = sealSourceBridgeRecords(
+        composeCompressionJournal({
+            compressJournal: source.compressJournal ?? [],
+            compressSummaries: source.compressSummaries ?? [],
+        }),
+        source,
+    )
     const sourceFloorField = source.legacyCompressedMessageIds ?? []
     const sourceFlatFloor = source.manage?.messageIds ?? []
     // CJ-2: a fork copies its source high-water and may only ever raise it, so a block ID is
@@ -1136,32 +1203,42 @@ export function projectForkedCompression(
 
     // §5.4 — reseal AFTER mapping, over the projected topology, commit and appended lineage.
     //
-    // A legacy record goes through `sealLegacyRecord` rather than the bare recomputation, and
-    // the difference is load-bearing for a pre-v4 source: `composeCompressionJournal` bridges an
-    // unjournaled summary into a record carrying an EMPTY `originMigrationFingerprint`, and
-    // `validateJournalRecordShape` rejects an empty migration proof outright — so writing one to
-    // the target sidecar would produce a file the target itself cannot load. `sealLegacyRecord`
-    // mints the missing origin and then computes current integrity through the same
-    // `computeRecordIntegrityFingerprint` call `recomputeRecordIntegrity` uses, so this is the
-    // existing pair of helpers rather than a third reseal formula.
+    // ONE formula for all three kinds, and no origin minting here. Origin proof is immutable
+    // across forks (`types.ts:1167-1170`), so the only thing a fork may recompute is CURRENT
+    // integrity; `recomputeRecordIntegrity` passes `originProof` through untouched. The one
+    // record that arrives without an origin — the unjournaled-summary bridge — was sealed in
+    // source coordinates before projection, where its origin can still attest the original.
     const legacyFloorEvidence = mapCoupledIds(sourceFloorField, ctx)
-    const sealed: CompressJournal = carried.map((record) =>
-        record.kind === "legacy-compress"
-            ? sealLegacyRecord(record, legacyFloorEvidence)
-            : { ...record, recordIntegrityFingerprint: recomputeRecordIntegrity(record) },
-    )
+    const sealed: CompressJournal = carried.map((record) => ({
+        ...record,
+        recordIntegrityFingerprint: recomputeRecordIntegrity(record),
+    }))
 
-    // §6 — the replay base, selected by the COMPOSED journal's grade. The common exact-only
-    // whole fork takes the direct path: no `exactOwned` subtraction, no legacy-ancestry walk.
-    const hasLegacyRecord = sealed.some((record) => record.kind === "legacy-compress")
-    const hasNonLegacyRecord = sealed.some((record) => record.kind !== "legacy-compress")
+    // §6/DD-4 — the replay base, selected by the grade of the COMPOSED SOURCE JOURNAL. The
+    // common exact-only whole fork takes the direct path: no `exactOwned` subtraction, no
+    // legacy-ancestry walk.
+    //
+    // `sourceJournal`, NOT `sealed`, and the distinction is a defect this code already had.
+    // `sealed` is the CARRIED subset, so a source whose only surviving record is legacy — a
+    // migrated legacy block beside a later exact compression that was undone, and therefore
+    // legitimately drops — selected the legacy-only branch and mapped the WHOLE flat cache,
+    // inheriting the dropped record's stale omissions. Worse, it did so invisibly: replay then
+    // already contained those IDs, so `viewRepairMessageIds` came out empty and DD-8's
+    // disclosure was suppressed at exactly the fork it exists for. Grading on the composed
+    // source journal keeps the mixed branch's `exactOwned` subtraction in play whenever an
+    // exact record EXISTS, whether or not it survives — which is the case that needs it.
+    //
+    // The carried sets below stay carried: `carriedLegacyBlockIds` bounds the ancestry walk to
+    // legacy records that actually reached the target, which is reach, not grade.
+    const sourceHasLegacy = sourceJournal.some((record) => record.kind === "legacy-compress")
+    const sourceHasNonLegacy = sourceJournal.some((record) => record.kind !== "legacy-compress")
     let replayBase: string[]
-    if (!hasLegacyRecord && sourceFloorField.length === 0) {
+    if (!sourceHasLegacy && sourceFloorField.length === 0) {
         // §6.1 — replayed exact records own their omission sets outright, and the source's flat
         // cache is exactly the stale authority B1-FLAT is meant to demote. It is NOT target
         // authority here.
         replayBase = []
-    } else if (!hasNonLegacyRecord) {
+    } else if (!sourceHasNonLegacy) {
         // §6.2 — no exact record exists whose legitimate drop could strand a flat entry, so the
         // whole flat residue maps without an ownership subtraction.
         replayBase = unique([...mapCoupledIds(sourceFloorField, ctx), ...mapCoupledIds(sourceFlatFloor, ctx)])
@@ -1705,8 +1782,26 @@ function collectCallIDs(messages: WithParts[]): Set<string> {
     return result
 }
 
-function checkUnique(field: string, values: string[], hard: string[]): void {
+function checkUnique(field: string, values: readonly string[], hard: string[]): void {
     if (new Set(values).size !== values.length) hard.push(`${field} contains duplicate IDs`)
+}
+
+/**
+ * The map direction `checkUnique` does not cover. A map may legitimately repeat a KEY only in
+ * the sense that keys are unique by construction; what it must never do is send two source IDs
+ * to one target ID, which would alias two messages' or parts' evidence together. Each colliding
+ * target ID is named once, sorted, so the reason string is deterministic.
+ */
+function checkInjective(field: string, values: readonly string[], hard: string[]): void {
+    const seen = new Set<string>()
+    const collided = new Set<string>()
+    for (const value of values) {
+        if (seen.has(value)) collided.add(value)
+        seen.add(value)
+    }
+    for (const value of [...collided].sort()) {
+        hard.push(`${field} maps more than one source ID to target ID ${value}`)
+    }
 }
 
 function checkMessageIDs(

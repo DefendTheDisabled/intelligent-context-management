@@ -674,9 +674,17 @@ export function legacyOmitFloor(state: {
     // The input is therefore stated as the minimal shared structural shape — an ITERABLE of
     // message IDs — rather than as a `Pick<SessionState, …>`, so the one single-homed union
     // serves both callers without a cast at the fork site or a second copy of the formula.
-    // Widening the parameter accepts strictly more; every existing caller still typechecks,
-    // and the implementation and behaviour below are unchanged.
-    manage?: { messageIds?: Iterable<string> }
+    // The implementation and behaviour below are unchanged.
+    //
+    // `manage.messageIds` is REQUIRED, and the requirement is the useful half of the widening.
+    // Both real shapes always carry it; making it optional would let a future caller compile
+    // against `{}` and receive a silently EMPTY floor — a floor that under-reports omissions
+    // reads as "nothing is compressed", which is the direction that hides messages rather than
+    // the direction that shows them. `legacyCompressedMessageIds` stays optional because a
+    // pre-migration state genuinely has no such field. The `?? []` guards below are retained
+    // deliberately: the type constrains callers, it does not validate JSON that reaches this
+    // through an `as any` boundary.
+    manage: { messageIds: Iterable<string> }
     legacyCompressedMessageIds?: readonly string[]
 }): string[] {
     // §15 step 8 switched the SOURCE, and switched it to a UNION rather than a replacement.
