@@ -72,6 +72,50 @@ export interface StageOperationResult {
     plannedTotal: number
 }
 
+/** Explicit queue applications currently spanning prepare → persist → install, by live state. */
+const explicitQueueApplications = new WeakMap<SessionState, number>()
+
+/** A stage reached its commit point while explicit execute-management was applying the queue. */
+export class QueueApplicationInFlightError extends Error {
+    constructor() {
+        super(
+            "execute-management is applying the staged queue; this operation was not queued. " +
+                "Re-run it after execute-management finishes if management is still active.",
+        )
+        this.name = "QueueApplicationInFlightError"
+    }
+}
+
+/** True while one or more explicit queue applications hold this exact live state object. */
+export function isExplicitQueueApplicationInFlight(state: SessionState): boolean {
+    return (explicitQueueApplications.get(state) ?? 0) > 0
+}
+
+/**
+ * Hold the explicit-application fence across the supplied asynchronous interval.
+ *
+ * Ref-counting is load-bearing: two host-concurrent execute calls serialize inside the durable
+ * lane, but both raise this fence before joining it. Completion of the first must not admit a
+ * stage while the second still waits. The `WeakMap` is deliberately process-local and keyed by
+ * stable `SessionState` identity, so session retirement needs no second lifecycle registry.
+ */
+export async function runWithExplicitQueueApplicationFence<T>(
+    state: SessionState,
+    fn: () => Promise<T> | T,
+): Promise<T> {
+    explicitQueueApplications.set(state, (explicitQueueApplications.get(state) ?? 0) + 1)
+    try {
+        return await fn()
+    } finally {
+        const remaining = (explicitQueueApplications.get(state) ?? 1) - 1
+        if (remaining <= 0) {
+            explicitQueueApplications.delete(state)
+        } else {
+            explicitQueueApplications.set(state, remaining)
+        }
+    }
+}
+
 export interface AppliedStagedOperationSummary {
     seq: number
     tool: StagedManagementTool
@@ -332,6 +376,9 @@ export function stageOperation(
     draft: StagedOperationDraft,
 ): StageOperationResult {
     const normalized = normalizeDraft(draft)
+    if (isExplicitQueueApplicationInFlight(state)) {
+        throw new QueueApplicationInFlightError()
+    }
     const superseded: SupersededTarget[] = []
     const seq = nextSeq(state)
 

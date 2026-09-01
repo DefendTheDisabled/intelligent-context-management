@@ -1,19 +1,30 @@
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
-import { rm } from "node:fs/promises"
+import { readFile, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
 import { createSessionState } from "../lib/state/state.js"
 import {
     installStagedQueue,
+    isExplicitQueueApplicationInFlight,
     logQueueExecuted,
     prepareStagedQueue,
+    QueueApplicationInFlightError,
+    runWithExplicitQueueApplicationFence,
+    settleFailedManagementAttempt,
     stageOperation,
+    stagedTotals,
 } from "../lib/state/staged-queue.js"
-import { projectPostInstallState } from "../lib/tools/execute.js"
+import { createExecuteTool, projectPostInstallState } from "../lib/tools/execute.js"
+import { createDistillTool } from "../lib/tools/distill.js"
 import { runDurableMutation, runLocalMutation } from "../lib/state/mutation-lane.js"
 import { completeAppliedReset } from "../lib/state/phase-lifecycle.js"
-import { saveSessionState, snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import {
+    __setPhysicalWriteForTests,
+    saveSessionState,
+    snapshotPersistedSessionState,
+} from "../lib/state/persistence.js"
 import type { SessionState } from "../lib/state/types.js"
 import type { PreApplyEvidenceCapture } from "../lib/state/reset-eligibility.js"
 
@@ -73,12 +84,24 @@ const noopLogger: any = {
 
 function makeConfig(): any {
     return {
+        manageNotification: "detailed",
+        manageNotificationType: "chat",
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
         compactionAuto: false,
         contextAwareness: {
             enabled: true,
             hardFloor: { enabled: true, retentionPct: 0.5 },
             stepProtection: 0,
         },
+        tools: {
+            settings: { protectedTools: ["task", "write", "edit", "question"] },
+            distill: { permission: "allow", showDistillation: false },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+            prune: { permission: "allow" },
+        },
+        stepProtection: { enabled: false, steps: 4 },
+        commands: { enabled: true, protectedTools: [] },
     }
 }
 
@@ -107,6 +130,70 @@ function messages(): any[] {
             parts: [toolPart("c1"), toolPart("c2"), { type: "step-finish", id: "sf1" }],
         },
     ]
+}
+
+function toolClient(rawMessages: any[]): any {
+    return {
+        session: {
+            messages: async () => ({ data: rawMessages }),
+            prompt: async () => {},
+        },
+        tui: { showToast: async () => {} },
+    }
+}
+
+function manageToolContext(state: SessionState, rawMessages: any[]): any {
+    return {
+        client: toolClient(rawMessages),
+        config: makeConfig(),
+        workingDirectory: "",
+        logger: noopLogger,
+        getState: () => state,
+    }
+}
+
+function addManageableOutput(
+    state: SessionState,
+    rawMessages: any[],
+    callID: string,
+    ref: string,
+): void {
+    const assistant = rawMessages.find((message) => message.info?.role === "assistant")
+    const finish = assistant.parts.pop()
+    assistant.parts.push(toolPart(callID), finish)
+    state.manageableIdMap.set(ref, callID)
+    state.manageableIdMapFrozen = true
+    state.toolParameters.set(callID, {
+        tool: "read",
+        parameters: { filePath: `${callID}.txt` },
+        status: "completed",
+        step: 0,
+        tokenCount: 200,
+    })
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+        resolve = done
+    })
+    return { promise, resolve }
+}
+
+const FENCE_REJECTION =
+    "execute-management is applying the staged queue; this operation was not queued. " +
+    "Re-run it after execute-management finishes if management is still active."
+
+function queueCommitSnapshot(state: SessionState): unknown {
+    return {
+        stagedOps: structuredClone(state.stagedOps),
+        stagedPrimaryTargets: [...state.stagedPrimaryTargets].sort(),
+        totals: stagedTotals(state),
+        composedPlan: structuredClone(state.composedPlan),
+        planGeneration: state.planGeneration,
+        executeCompletedPendingExit: state.executeCompletedPendingExit,
+        managementActivityGeneration: state.managementActivityGeneration,
+    }
 }
 
 /** A session with a queue staged and enough accounting state that the baseline arms. */
@@ -154,6 +241,289 @@ function persistedBytes(state: SessionState): string {
     void lastUpdated
     return JSON.stringify(rest)
 }
+
+describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
+    it("rejects before every queue/generation/gate mutation and does not consume a seq", async () => {
+        const state = seeded("ses_bir1_direct")
+        state.executeCompletedPendingExit = true
+        const hold = deferred()
+        const fenced = runWithExplicitQueueApplicationFence(state, () => hold.promise)
+
+        assert.equal(
+            isExplicitQueueApplicationInFlight(state),
+            true,
+            "the holder raised synchronously",
+        )
+        const before = queueCommitSnapshot(state)
+
+        assert.throws(
+            () =>
+                stageOperation(state, {
+                    tool: "prune",
+                    callIDs: ["callb1"],
+                    plannedDelta: 100,
+                    origins: new Map(),
+                } as any),
+            (error: unknown) => {
+                assert.ok(error instanceof QueueApplicationInFlightError)
+                assert.equal(error.message, FENCE_REJECTION)
+                assert.equal(error.name, "QueueApplicationInFlightError")
+                return true
+            },
+        )
+        assert.deepEqual(
+            queueCommitSnapshot(state),
+            before,
+            "rejection must precede supersession, plan/gate writes, generation advance, and append",
+        )
+
+        hold.resolve()
+        await fenced
+        assert.equal(isExplicitQueueApplicationInFlight(state), false)
+
+        const accepted = stageOperation(state, {
+            tool: "prune",
+            callIDs: ["callb1"],
+            plannedDelta: 100,
+            origins: new Map(),
+        } as any)
+        assert.equal(
+            accepted.operation.seq,
+            3,
+            "the rejected attempt consumed no sequence position",
+        )
+    })
+
+    it("is ref-counted: one of two overlapping holders cannot reopen staging", async () => {
+        const state = createSessionState()
+        const firstHold = deferred()
+        const secondHold = deferred()
+        const first = runWithExplicitQueueApplicationFence(state, () => firstHold.promise)
+        const second = runWithExplicitQueueApplicationFence(state, () => secondHold.promise)
+
+        const attempt = () =>
+            stageOperation(state, {
+                tool: "prune",
+                callIDs: ["callb1"],
+                plannedDelta: 1,
+                origins: new Map(),
+            } as any)
+
+        assert.throws(attempt, QueueApplicationInFlightError)
+        firstHold.resolve()
+        await first
+        assert.equal(
+            isExplicitQueueApplicationInFlight(state),
+            true,
+            "the second holder still fences",
+        )
+        assert.throws(attempt, QueueApplicationInFlightError)
+
+        secondHold.resolve()
+        await second
+        assert.equal(isExplicitQueueApplicationInFlight(state), false)
+        assert.equal(attempt().operation.seq, 1, "staging reopens only after the final release")
+    })
+
+    it("releases on failure; a post-release stage survives subsequent failure settlement", async () => {
+        const state = seeded("ses_bir1_failed_holder")
+        const boom = new Error("prepare failed")
+
+        await assert.rejects(
+            runWithExplicitQueueApplicationFence(state, async () => {
+                throw boom
+            }),
+            (error: unknown) => error === boom,
+        )
+        assert.equal(
+            isExplicitQueueApplicationInFlight(state),
+            false,
+            "finally released the failed holder",
+        )
+
+        const accepted = stageOperation(state, {
+            tool: "prune",
+            callIDs: ["callb1"],
+            plannedDelta: 100,
+            origins: new Map(),
+        } as any)
+        settleFailedManagementAttempt(state, noopLogger, { stage: "persist", error: boom })
+
+        assert.deepEqual(
+            state.stagedOps.map((operation) => operation.seq),
+            [1, 2, accepted.operation.seq],
+            "failure settlement retains both the prepared queue and the tail admitted after release",
+        )
+        assert.equal(state.stagedPrimaryTargets.has("callb1"), true)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+    })
+
+    it("the real persist window rejects a two-target distill atomically, then reopens", async () => {
+        const sessionId = "ses_bir1_real_execute"
+        const state = seeded(sessionId)
+        const rawMessages = messages()
+        addManageableOutput(state, rawMessages, "callb1", "msg0001-callb1")
+        addManageableOutput(state, rawMessages, "callb2", "msg0001-callb2")
+        state.executeCompletedPendingExit = true
+
+        const persistEntered = deferred()
+        const releasePersist = deferred()
+        let executePromise: Promise<unknown> | null = null
+        __setPhysicalWriteForTests(async () => {
+            persistEntered.resolve()
+            await releasePersist.promise
+        })
+
+        try {
+            const ctx = manageToolContext(state, rawMessages)
+            const executeTool = createExecuteTool(ctx) as any
+            const distillTool = createDistillTool(ctx) as any
+            executePromise = executeTool.execute({}, { sessionID: sessionId, messageID: "" })
+            await persistEntered.promise
+
+            assert.equal(isExplicitQueueApplicationInFlight(state), true)
+            const beforeAttempt = queueCommitSnapshot(state)
+            await assert.rejects(
+                distillTool.execute(
+                    {
+                        targets: [
+                            { id: "msg0001-callb1", distillation: "first distilled body" },
+                            { id: "msg0001-callb2", distillation: "second distilled body" },
+                        ],
+                    },
+                    { sessionID: sessionId, messageID: "" },
+                ),
+                (error: unknown) => {
+                    assert.ok(error instanceof QueueApplicationInFlightError)
+                    assert.equal(error.message, FENCE_REJECTION)
+                    return true
+                },
+            )
+            assert.deepEqual(
+                queueCommitSnapshot(state),
+                beforeAttempt,
+                "the synchronous multi-target loop cannot leave a first target staged",
+            )
+            assert.equal(
+                state.lastManagementSucceeded,
+                false,
+                "the real tool catch reverses its optimistic pre-stage success assignment",
+            )
+
+            releasePersist.resolve()
+            await executePromise
+            executePromise = null
+            __setPhysicalWriteForTests(null)
+
+            assert.equal(isExplicitQueueApplicationInFlight(state), false)
+            assert.equal(state.manage.toolIds.has("c1"), true, "the pre-fence prune was applied")
+            assert.equal(
+                state.extractDistillReplacements.get("c2"),
+                "distilled",
+                "the pre-fence distill was applied",
+            )
+            assert.equal(state.stagedOps.length, 0, "only the prepared queue was consumed")
+
+            const retry = await distillTool.execute(
+                {
+                    targets: [
+                        { id: "msg0001-callb1", distillation: "first distilled body" },
+                        { id: "msg0001-callb2", distillation: "second distilled body" },
+                    ],
+                },
+                { sessionID: sessionId, messageID: "" },
+            )
+            assert.match(retry, /^Queued extract-distill for 2 target\(s\):/)
+            assert.deepEqual(
+                state.stagedOps.map((operation) => operation.seq),
+                [1, 2],
+                "the same batch stages normally after execute finishes",
+            )
+        } finally {
+            releasePersist.resolve()
+            if (executePromise) await executePromise.catch(() => undefined)
+            __setPhysicalWriteForTests(null)
+        }
+    })
+
+    it("the real explicit path releases the fence after persistence failure and retains the queue", async () => {
+        const sessionId = "ses_bir1_real_failure"
+        const state = seeded(sessionId)
+        const rawMessages = messages()
+        const physicalFailure = new Error("physical write failed")
+        __setPhysicalWriteForTests(async () => {
+            throw physicalFailure
+        })
+
+        try {
+            const executeTool = createExecuteTool(manageToolContext(state, rawMessages)) as any
+            await assert.rejects(
+                executeTool.execute({}, { sessionID: sessionId, messageID: "" }),
+                /Failed to persist the management queue candidate/,
+            )
+            assert.equal(isExplicitQueueApplicationInFlight(state), false)
+            assert.deepEqual(
+                state.stagedOps.map((operation) => operation.seq),
+                [1, 2],
+                "the failed application retained its entire prepared queue",
+            )
+
+            const tail = stageOperation(state, {
+                tool: "prune",
+                callIDs: ["callb1"],
+                plannedDelta: 100,
+                origins: new Map(),
+            } as any)
+            assert.equal(
+                tail.operation.seq,
+                3,
+                "staging is admitted after the failed execute releases",
+            )
+            assert.deepEqual(
+                state.stagedOps.map((operation) => operation.seq),
+                [1, 2, 3],
+            )
+        } finally {
+            __setPhysicalWriteForTests(null)
+        }
+    })
+
+    it("has one production wrapper caller, and overflow imports or calls none", async () => {
+        const libRoot = fileURLToPath(new URL("../lib", import.meta.url))
+        const sourceFiles: string[] = []
+        const collect = async (directory: string): Promise<void> => {
+            for (const entry of await readdir(directory, { withFileTypes: true })) {
+                const path = join(directory, entry.name)
+                if (entry.isDirectory()) await collect(path)
+                else if (entry.isFile() && entry.name.endsWith(".ts")) sourceFiles.push(path)
+            }
+        }
+        await collect(libRoot)
+
+        const callPattern = /\brunWithExplicitQueueApplicationFence\s*(?:<[^>]+>)?\s*\(/g
+        const countCalls = (source: string): number => [...source.matchAll(callPattern)].length
+        assert.equal(
+            countCalls("runWithExplicitQueueApplicationFence(state, fn)"),
+            1,
+            "positive control: the checker sees an invocation",
+        )
+        assert.equal(
+            countCalls("runWithExplicitQueueApplicationFence"),
+            0,
+            "negative control: an import/name mention is not a call",
+        )
+
+        const hits: Array<{ path: string; count: number }> = []
+        for (const path of sourceFiles) {
+            const count = countCalls(await readFile(path, "utf8"))
+            if (count > 0) hits.push({ path: relative(libRoot, path).replaceAll("\\", "/"), count })
+        }
+        assert.deepEqual(hits, [
+            { path: "state/staged-queue.ts", count: 1 },
+            { path: "tools/execute.ts", count: 1 },
+        ])
+    })
+})
 
 describe("persist-before-install: the persisted projection equals what install produces", () => {
     it("projected persisted bytes are byte-identical to live persisted bytes after install", () => {

@@ -41,21 +41,20 @@ import { AsyncLocalStorage } from "node:async_hooks"
  * staging tool calls `runLocalMutation`. Its only callers are `ipc-server.ts` (authority
  * commands) and `execute.ts` (the durable variant).
  *
- * That is an EXEMPTION, not an oversight, and it follows from the two components above:
- * staging performs no persist — QF-3 keeps the staged queue process-local — so (1) does not
- * apply, and (2) exists *because of* (1), so it does not apply either. A staged append is
- * synchronous and therefore atomic against the event loop by construction, which is the very
- * property the lane exists to restore for mutations that lost it by gaining an `await`.
- * Routing the append alone would be ceremony: it would serialize a write that is already
- * atomic while leaving the window below untouched.
+ * That is an EXEMPTION, not an oversight. The queue is process-local and agent-authored before
+ * application, and `stageOperation`'s commit is synchronous and therefore already atomic against
+ * the event loop. Routing only that append would serialize a write without serializing the
+ * asynchronous validation or valuation that produced it.
  *
- * The residual, stated so the exemption is not read as "no hazard": `compress.ts` values
- * asynchronously BEFORE it stages, so a read-modify-write spans an `await`, and an
- * `execute-management` landing inside that window applies and clears the queue while the
- * compress goes on to stage an operation computed against pre-execute state. That is ML-6's
- * case — already excluded above — and closing it would mean holding the lane across the
- * valuation, i.e. performing the excluded work. It waits on the same evidence gate: a
- * reproduced concurrency failure.
+ * CP-052 BIR-1 closes the actual explicit-path risk at the queue boundary. Explicit execute
+ * snapshots the queue, waits for persistence, then installs and clears that snapshot. A stage
+ * landing during the wait would be outside the prepared snapshot and then be erased. The
+ * queue-specific explicit-application fence spans lane wait, prepare, persist, and install;
+ * `stageOperation` checks it before queue mutation and rejects rather than reporting an accepted
+ * operation that can be lost. The fence does NOT make earlier asynchronous valuation
+ * transactionally fresh: work may still be spent before the commit-point rejection. Overflow
+ * preflight remains outside this mechanism because its queue application is synchronous and has
+ * no interleavable persistence await.
  *
  * A consequence worth stating, because it is the honest limit of the required half: this
  * lane guarantees **exclusion and ordered persistence**, not **authored order**. Arrival

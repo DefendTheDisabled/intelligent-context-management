@@ -8,6 +8,7 @@ import {
     logQueueExecuted,
     prepareStagedQueue,
     resolveAuthoredKey,
+    runWithExplicitQueueApplicationFence,
     settleFailedManagementAttempt,
 } from "../state/staged-queue"
 import type { BoundCommit } from "../state/bind"
@@ -37,6 +38,13 @@ import { loadPrompt } from "../prompts"
 import { formatGroupedExecutionLines } from "./queue-result"
 
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
+
+interface ExplicitQueueCandidate {
+    now: number
+    prepared: PreparedQueueApplication
+    bound: BoundCommit | null
+    projected: SessionState
+}
 
 export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof tool> {
     return tool({
@@ -99,7 +107,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         : (state.contextAwareness.lastUsagePct ?? 0)
 
                 // CP-038 §2.14 / DD-61 `required` half — ML-3 COMPLETE: prepare → persist →
-                // install, all inside the session's exclusive critical section.
+                // install, all inside the session's exclusive critical section. CP-052 BIR-1
+                // adds a queue-specific fence around this explicit interval: host-dispatched
+                // staging does not use the lane, so its synchronous commit must reject while
+                // this execute is waiting for the lane or persisting its detached candidate.
                 //
                 // All three ML-3 properties now hold:
                 //   · exclusion — one lane turn spans the persist `await`, so a concurrent
@@ -140,8 +151,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     "explicit",
                 )
 
-                const { applied, approx, completedReset } = await runDurableMutation(sessionId, {
-                    prepare: () => {
+                const durableMutation = {
+                    prepare: (): ExplicitQueueCandidate => {
                         const now = Date.now()
                         // CP-037 B-1F — the apply-time valuation of any message withheld by
                         // current-turn exclusion, so this path's accounting is restated from
@@ -254,7 +265,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw error
                         }
                     },
-                    persist: async ({ projected }) => {
+                    persist: async ({ projected }: ExplicitQueueCandidate) => {
                         // `saveSessionState` never rejects, so its boolean IS the signal — but
                         // that boolean is FALSE for two structurally different situations and
                         // only one of them is a durable-persistence failure:
@@ -278,7 +289,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             throw new QueuePersistFailedError(sessionId)
                         }
                     },
-                    install: ({ prepared, bound, now }) => {
+                    install: ({ prepared, bound, now }: ExplicitQueueCandidate) => {
                         // CP-037 B-1F — `effectiveOps`. On the degrade branch `withBoundEffects`
                         // reads `intentDispositions` to subtract subsumed intents, and a
                         // disposition describes what APPLIED: an intent swallowed by a compress
@@ -361,7 +372,11 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         }
                         return { applied, approx, completedReset: completesReset }
                     },
-                })
+                }
+                const { applied, approx, completedReset } =
+                    await runWithExplicitQueueApplicationFence(state, () =>
+                        runDurableMutation(sessionId, durableMutation),
+                    )
 
                 await sendExecuteNotification(
                     client,
