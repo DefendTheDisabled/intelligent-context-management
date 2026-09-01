@@ -75,9 +75,13 @@ export function handleQueueClear(
     // through that same one definition, so the redundant path is idempotent in everything
     // that matters (`planGeneration` is an identity, not a count of revisions). One
     // unconditional call cannot drift the way a guard would if either side later changes.
-    recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
+    const remainingPlan = recomposeStagedPlan(
+        state,
+        messages,
+        resolveQueueCurrencyIdentity(state, config, messages),
+    )
     state.managementActivityGeneration++
-    state.turnHasUnresolvedManagementRetry = false
+    state.turnHasUnresolvedManagementRetry = !remainingPlan.valid
     state.cliManagementOccurredLastStep = true
     state.managementStatusDueThisStep = true
 
@@ -87,7 +91,26 @@ export function handleQueueClear(
         plannedTokens,
         beforeCount: beforeOps.length,
         remainingCount: state.stagedOps.length,
+        remainingPlanValid: remainingPlan.valid,
+        ...(!remainingPlan.valid
+            ? {
+                  planErrors: remainingPlan.errors.map((error) => ({
+                      seq: error.seq,
+                      code: error.code,
+                      message: error.message,
+                  })),
+              }
+            : {}),
     })
+
+    if (!remainingPlan.valid) {
+        const errors = remainingPlan.errors.map((error) => error.message)
+        const message =
+            `Cleared ${targetOps.length} staged operation(s). ${state.stagedOps.length} operation(s) remain, ` +
+            `but the queue is invalid and cannot execute: ${errors.join("; ")}. Clear and re-queue the ` +
+            "affected operations, or run `icm-cmd queue-clear` with no argument to clear the whole queue."
+        return { success: true, message }
+    }
 
     const message =
         tool === undefined

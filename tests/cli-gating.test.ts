@@ -146,6 +146,7 @@ function stageQueueFixture(state = createSessionState()): any {
         callIDs: ["call-prune-a", "call-prune-b"],
         plannedDelta: 100,
         origins: new Map(),
+        authoredKey: authoredKey("call-author-prune"),
     })
     stageOperation(state, {
         tool: "extract-distill",
@@ -155,6 +156,7 @@ function stageQueueFixture(state = createSessionState()): any {
         replacementTokens: 20,
         plannedDelta: 180,
         origins: new Map(),
+        authoredKey: authoredKey("call-author-distill"),
     })
     stageOperation(state, {
         tool: "compress",
@@ -169,10 +171,48 @@ function stageQueueFixture(state = createSessionState()): any {
         liveRemoved: 100,
         plannedDelta: 90,
         origins: new Map(),
+        authoredKey: authoredKey("call-author-compress"),
     })
     state.cliManagementOccurredLastStep = false
     state.managementStatusDueThisStep = false
     return state
+}
+
+function authoredKey(callId: string): any {
+    return {
+        messageOrdinal: 1,
+        messageCreatedAt: 200,
+        messageId: "queue_author",
+        partIndex: 0,
+        partId: `part_${callId}`,
+        callId,
+    }
+}
+
+function queueTargetMessages(...callIDs: string[]): any[] {
+    return [
+        makeUserMessage("queue_user"),
+        makeAssistantMessage("queue_target", [
+            ...callIDs.map((callID) => ({
+                type: "tool",
+                id: `part_${callID}`,
+                callID,
+                tool: "read",
+                state: { status: "completed", output: "target output" },
+            })),
+        ]),
+    ]
+}
+
+function stagedQueueMessages(): any[] {
+    const messages = queueTargetMessages(
+        "call-prune-a",
+        "call-prune-b",
+        "call-distill",
+        "call-compress",
+    )
+    messages[1].info.id = "a1"
+    return messages
 }
 
 // ================================================================
@@ -1010,25 +1050,38 @@ describe("queue-clear CLI command", () => {
         assert.equal(state.managementActivityGeneration, 4, "three stages plus one nonempty clear")
     })
 
-    it("per-tool clear removes prune ops only and rebuilds stagedPrimaryTargets", () => {
+    it("per-tool clear removes prune ops only and recompiles the heterogeneous remainder", () => {
         const state = stageQueueFixture()
         state.contextAwareness.managementPhaseActive = true
 
-        const result = handleQueueClear(state, ["prune"], noopLogger, [], makeConfig())
+        const result = handleQueueClear(
+            state,
+            ["prune"],
+            noopLogger,
+            stagedQueueMessages(),
+            makeConfig(),
+        )
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 1 staged prune operation(s).")
         assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["extract-distill", "compress"])
         assert.deepEqual([...state.stagedPrimaryTargets], ["call-distill"])
-        assert.equal(state.cliManagementOccurredLastStep, true)
-        assert.equal(state.managementStatusDueThisStep, true)
+        assert.equal(state.composedPlan.valid, true)
+        assert.equal(state.composedPlan.empty, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
     })
 
-    it("per-tool clear removes compress ops only and preserves primary targets", () => {
+    it("per-tool clear removes compress ops only and preserves all primary targets", () => {
         const state = stageQueueFixture()
         state.contextAwareness.managementPhaseActive = true
 
-        const result = handleQueueClear(state, ["compress"], noopLogger, [], makeConfig())
+        const result = handleQueueClear(
+            state,
+            ["compress"],
+            noopLogger,
+            stagedQueueMessages(),
+            makeConfig(),
+        )
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 1 staged compress operation(s).")
@@ -1038,6 +1091,149 @@ describe("queue-clear CLI command", () => {
             "call-prune-a",
             "call-prune-b",
         ])
+        assert.equal(state.composedPlan.valid, true)
+        assert.equal(state.composedPlan.empty, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+    })
+
+    it("reports and retains an invalid scoped-clear remainder with every compiler error", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-visible-keyless"],
+            plannedDelta: 100,
+            origins: new Map(),
+        })
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "removed-anchor",
+            expandedSummary: "removed summary",
+            consumedBlockIds: [],
+            manageableToolIds: [],
+            manageableMessageIds: ["removed-anchor"],
+            preserveCallIds: [],
+            guardCurrentTurn: true,
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+            authoredKey: authoredKey("call-removed-compress"),
+        })
+        const logEntries: Array<{ message: string; details: any }> = []
+        const logger = {
+            ...noopLogger,
+            info(message: string, details: any) {
+                logEntries.push({ message, details })
+            },
+        }
+
+        const result = handleQueueClear(
+            state,
+            ["compress"],
+            logger,
+            queueTargetMessages("call-visible-keyless"),
+            makeConfig(),
+        )
+
+        assert.equal(result.success, true)
+        assert.equal(state.stagedOps.length, 1, "the invalid remainder is retained")
+        assert.equal(state.stagedOps[0]?.tool, "prune")
+        assert.deepEqual([...state.stagedPrimaryTargets], ["call-visible-keyless"])
+        assert.equal(state.composedPlan.valid, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.cliManagementOccurredLastStep, true)
+        assert.equal(state.managementStatusDueThisStep, true)
+        assert.equal(state.managementActivityGeneration, 3, "two stages plus the effective clear")
+
+        assert.equal(state.composedPlan.valid, false)
+        if (state.composedPlan.valid) assert.fail("fixture must retain an invalid plan")
+        const compilerMessages = state.composedPlan.errors.map((error: any) => error.message)
+        assert.deepEqual(compilerMessages, [
+            "Staged prune (seq 1) has no §2.14 authored key, so its record could not be ordered or identified at commit.",
+        ])
+        assert.equal(
+            result.message,
+            `Cleared 1 staged operation(s). 1 operation(s) remain, but the queue is invalid and cannot execute: ${compilerMessages.join("; ")}. Clear and re-queue the affected operations, or run \`icm-cmd queue-clear\` with no argument to clear the whole queue.`,
+        )
+        assert.doesNotMatch(result.message, /cleared nothing/i)
+        assert.match(result.message, /Clear and re-queue the affected operations/)
+        assert.match(result.message, /queue-clear` with no argument to clear the whole queue/)
+
+        const queueLog = logEntries.find((entry) => entry.message === "Queue cleared")
+        assert.ok(queueLog)
+        assert.equal(queueLog.details.remainingPlanValid, false)
+        assert.deepEqual(queueLog.details.planErrors, [
+            {
+                seq: 1,
+                code: "missing-authored-key",
+                message: compilerMessages[0],
+            },
+        ])
+    })
+
+    it("keeps the existing byte-exact result when a scoped clear leaves a valid remainder", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-valid-remainder"],
+            plannedDelta: 100,
+            origins: new Map(),
+            authoredKey: authoredKey("call-author-prune"),
+        })
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "removed-anchor",
+            expandedSummary: "removed summary",
+            consumedBlockIds: [],
+            manageableToolIds: [],
+            manageableMessageIds: ["removed-anchor"],
+            preserveCallIds: [],
+            guardCurrentTurn: true,
+            newSummaryTokens: 10,
+            liveRemoved: 100,
+            plannedDelta: 90,
+            origins: new Map(),
+            authoredKey: authoredKey("call-removed-compress"),
+        })
+
+        const result = handleQueueClear(
+            state,
+            ["compress"],
+            noopLogger,
+            queueTargetMessages("call-valid-remainder"),
+            makeConfig(),
+        )
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "Cleared 1 staged compress operation(s).")
+        assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["prune"])
+        assert.deepEqual([...state.stagedPrimaryTargets], ["call-valid-remainder"])
+        assert.equal(state.composedPlan.valid, true)
+        assert.equal(state.composedPlan.empty, false)
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
+    })
+
+    it("keeps the existing byte-exact valid branch when a scoped clear empties the queue", () => {
+        const state = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-only-prune"],
+            plannedDelta: 100,
+            origins: new Map(),
+        })
+        state.turnHasUnresolvedManagementRetry = true
+
+        const result = handleQueueClear(state, ["prune"], noopLogger, [], makeConfig())
+
+        assert.equal(result.success, true)
+        assert.equal(result.message, "Cleared 1 staged prune operation(s).")
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.stagedPrimaryTargets.size, 0)
+        assert.deepEqual(state.composedPlan, { valid: true, empty: true, displaySummaries: [] })
+        assert.equal(state.turnHasUnresolvedManagementRetry, false)
     })
 })
 
