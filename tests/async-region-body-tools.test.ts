@@ -7,7 +7,13 @@ import { dirname, join } from "node:path"
 import { createSessionState } from "../lib/state/state.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createDistillTool } from "../lib/tools/distill.js"
-import { isMessageRef, regionGrantKey } from "../lib/messages/utils.js"
+import { createCompressTool } from "../lib/tools/compress.js"
+import {
+    compoundRefFragmentKind,
+    isMessageRef,
+    parseCompoundRef,
+    regionGrantKey,
+} from "../lib/messages/utils.js"
 import {
     isRegionPrune,
     isRegionExtractDistill,
@@ -231,6 +237,36 @@ async function distill(state: any, messages: any[], targets: any[], config = mak
         return (await tool.execute({ targets }, { sessionID: null as any, messageID: "" })) as string
     } catch (e) {
         return (e as Error).message
+    }
+}
+
+async function compressPreserving(
+    state: any,
+    messages: any[],
+    preserve: string[],
+    startId = "msg0000",
+    endId = "msg0002",
+    config = makeConfig(),
+): Promise<{ ok: boolean; message: string }> {
+    const compress = createCompressTool(toolCtx(state, messages, config)) as any
+    try {
+        const message = await compress.execute(
+            {
+                topic: "Callback Summary",
+                content: {
+                    startId,
+                    endId,
+                    summary: "A faithful summary of the selected callback range.",
+                },
+                preserve,
+            },
+            // Keep the fixture process-local: null matches the fresh state's null sessionId,
+            // so initialization does not reset its grant and address maps; save remains a no-op.
+            { sessionID: null as any, messageID: "", ask: async () => {} },
+        )
+        return { ok: true, message }
+    } catch (error) {
+        return { ok: false, message: (error as Error).message }
     }
 }
 
@@ -790,22 +826,99 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
         assert.doesNotMatch(note!, /add msg0002-task_result to/, note!)
     })
 
-    it("PINS THE REASON: compress's preserve cannot resolve a region ref", async () => {
-        // The note's wording rests on this and nothing else. `preserve` sends a non-message ref
-        // to `manageableIdMap`, which is callID-valued; a region lives in its own domain, so the
-        // lookup misses and compress throws "preserve ref … not found in range". If a later
-        // change ever admits region refs there, this fails and the note text must be revisited.
+    it("rejects an in-range region preserve at its real whole-message scale (BIR-4)", async () => {
         const s = scenario()
+        const parsed = parseCompoundRef(REGION_REF)
         assert.equal(isMessageRef(REGION_REF), false, "a region ref is not a message ref")
+        assert.deepEqual(parsed, { messageRef: "msg0002", fragment: "task_result" })
+        assert.equal(
+            compoundRefFragmentKind(REGION_REF),
+            "region",
+            "the canonical grammar, not map absence, establishes the ref form",
+        )
         assert.equal(
             s.state.manageableIdMap.get(REGION_REF),
             undefined,
-            "and it is absent from the callID map preserve consults",
+            "the sibling region domain still does not enter the callID-valued map",
         )
-        // Positive control on the same map, so the assertion above cannot pass by the map simply
-        // being empty.
+
+        const before = {
+            stagedOps: [...s.state.stagedOps],
+            stagedPrimaryTargets: [...s.state.stagedPrimaryTargets],
+            managementActivityGeneration: s.state.managementActivityGeneration,
+            planGeneration: s.state.planGeneration,
+            composedPlan: s.state.composedPlan,
+        }
+        const result = await compressPreserving(s.state, s.messages, [REGION_REF])
+
+        assert.equal(result.ok, false)
+        assert.equal(
+            result.message,
+            "Compress failed: preserve ref msg0002-task_result has async-callback-region form, but compress preserves whole messages. Use msg0002 to keep the containing message. No changes applied.",
+        )
+        assert.deepEqual(s.state.stagedOps, before.stagedOps, "no region alias is staged")
+        assert.deepEqual([...s.state.stagedPrimaryTargets], before.stagedPrimaryTargets)
+        assert.equal(s.state.managementActivityGeneration, before.managementActivityGeneration)
+        assert.equal(s.state.planGeneration, before.planGeneration)
+        assert.equal(s.state.composedPlan, before.composedPlan)
+    })
+
+    it("keeps direct message preserve and callID-map preserve behavior intact", async () => {
+        const messageCase = scenario()
+        messageCase.messages.push(humanMessage())
+        const keptMessage = await compressPreserving(
+            messageCase.state,
+            messageCase.messages,
+            ["msg0002"],
+        )
+        assert.equal(keptMessage.ok, true, keptMessage.message)
+        const messageOp = messageCase.state.stagedOps.find((op: any) => op.tool === "compress")
+        assert.ok(messageOp, "message-preserve control must stage a real compress")
+        assert.equal(
+            messageOp.manageableMessageIds.includes(messageCase.callbackId),
+            false,
+            "the containing callback message is retained",
+        )
+
         const t = scenario({ withToolOutput: true })
         assert.equal(t.state.manageableIdMap.get(TOOL_REF), TOOL_CALL)
+        t.messages.push(humanMessage())
+        const keptTool = await compressPreserving(
+            t.state,
+            t.messages,
+            [TOOL_REF],
+            "msg0000",
+            "msg0003",
+        )
+        assert.equal(keptTool.ok, true, keptTool.message)
+        const toolOp = t.state.stagedOps.find((op: any) => op.tool === "compress")
+        assert.ok(toolOp, "tool-output preserve control must stage a real compress")
+        assert.deepEqual(toolOp.preserveCallIds, [TOOL_CALL])
+        assert.equal(toolOp.manageableToolIds.includes(TOOL_CALL), false)
+    })
+
+    it("keeps outside-range regions, malformed refs, and unresolved CallID refs on the generic error", async () => {
+        const generic = (ref: string) =>
+            `Compress failed: preserve ref ${ref} not found in range. No changes applied. Verify the compound ref exists within the specified range boundaries.`
+
+        const outside = scenario()
+        const outsideResult = await compressPreserving(
+            outside.state,
+            outside.messages,
+            [REGION_REF],
+            "msg0000",
+            "msg0001",
+        )
+        assert.equal(outsideResult.ok, false)
+        assert.equal(outsideResult.message, generic(REGION_REF))
+
+        for (const ref of ["not-a-canonical-ref", "msg0002-abcdef"] as const) {
+            const s = scenario()
+            const result = await compressPreserving(s.state, s.messages, [ref])
+            assert.equal(result.ok, false)
+            assert.equal(result.message, generic(ref))
+            assert.equal(s.state.stagedOps.length, 0)
+        }
     })
 
     it("DISCRIMINATING CONTROL: a compress that does NOT fold the callback emits no note", async () => {

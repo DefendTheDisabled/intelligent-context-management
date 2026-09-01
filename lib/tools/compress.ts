@@ -10,10 +10,12 @@ import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams 
 import { formatTokenCount } from "../messages/inject"
 import { isMessageCompacted } from "../shared-utils"
 import {
+    compoundRefFragmentKind,
     getInstructionBeingExecuted,
     isMessageRef,
     isUserAuthoredMessage,
     messageGrantKey,
+    parseCompoundRef,
     parseBlockRef,
     blockGrantKey,
     regionGrantKey,
@@ -202,6 +204,15 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                         }
                         preserveMessageIds.add(rawId)
                         continue
+                    }
+                    const parsed = parseCompoundRef(ref)
+                    if (parsed && compoundRefFragmentKind(ref) === "region") {
+                        const rawMessageId = state.messageRefs.byRef.get(parsed.messageRef)
+                        if (rawMessageId && rangeMessageIdSet.has(rawMessageId)) {
+                            throw new Error(
+                                `Compress failed: preserve ref ${ref} has async-callback-region form, but compress preserves whole messages. Use ${parsed.messageRef} to keep the containing message. No changes applied.`,
+                            )
+                        }
                     }
                     const callId = state.manageableIdMap.get(ref)
                     if (!callId || !rangeToolIdSet.has(callId)) {
