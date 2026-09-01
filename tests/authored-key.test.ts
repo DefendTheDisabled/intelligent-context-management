@@ -4,23 +4,18 @@ import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
-import {
-    MissingAuthoredKeyError,
-    requireAuthoredKey,
-    resolveAuthoredKey,
-} from "../lib/state/staged-queue.js"
-import type { StagedOperation, WithParts } from "../lib/state/types.js"
+import { resolveAuthoredKey } from "../lib/state/staged-queue.js"
+import type { WithParts } from "../lib/state/types.js"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
 /**
  * CP-038 §2.14 authored key — the Strain-1 split.
  *
- * The ruling makes `authoredKey` OPTIONAL on the staged intent and REQUIRED at bind.
- * Optionality is a real hazard: it lets an absent key type-check all the way to the
- * commit. These tests pin both halves — that the three handlers actually capture it in
- * practice (so optionality is never exercised by accident), and that bind fails closed
- * when it is nonetheless absent.
+ * `authoredKey` is optional on the staged intent because capture can fail closed. The three
+ * handlers should still capture it whenever raw identity is unambiguous; these tests pin that
+ * positive path and the resolver's ambiguity behavior. The compiler/bind integration tests
+ * separately pin the narrower gate: only counted/record-producing intents require a key.
  */
 
 // --- Handler capture scan (the positive half) --------------------------------
@@ -192,48 +187,5 @@ describe("resolveAuthoredKey (ML-1 / §4.2 CB-3)", () => {
     it("tolerates a message with no parts array", () => {
         const messages = [{ info: { id: "m0" } } as unknown as WithParts]
         assert.equal(resolveAuthoredKey(messages, "m0", "prune"), null)
-    })
-})
-
-// --- requireAuthoredKey (the fail-closed half) -------------------------------
-
-function stagedOp(seq: number, authoredKey?: unknown): StagedOperation {
-    return {
-        seq,
-        tool: "prune",
-        plannedDelta: 0,
-        origins: new Map(),
-        callIDs: ["c"],
-        ...(authoredKey === undefined ? {} : { authoredKey }),
-    } as unknown as StagedOperation
-}
-
-describe("requireAuthoredKey — bind fails closed on absence (Strain-1 negative half)", () => {
-    it("returns the key when the staged intent carries one", () => {
-        const key = {
-            messageOrdinal: 3,
-            messageCreatedAt: 99,
-            messageId: "m3",
-            partIndex: 1,
-            partId: "p",
-            callId: "c",
-        }
-        assert.deepEqual(requireAuthoredKey(stagedOp(7, key)), key)
-    })
-
-    it("throws MissingAuthoredKeyError when the key is absent", () => {
-        assert.throws(() => requireAuthoredKey(stagedOp(7)), MissingAuthoredKeyError)
-    })
-
-    it("names the seq and tool so the refused member is identifiable", () => {
-        try {
-            requireAuthoredKey(stagedOp(12))
-            assert.fail("expected requireAuthoredKey to throw")
-        } catch (error) {
-            assert.ok(error instanceof MissingAuthoredKeyError)
-            assert.equal(error.seq, 12)
-            assert.equal(error.tool, "prune")
-            assert.match(error.message, /seq 12/)
-        }
     })
 })

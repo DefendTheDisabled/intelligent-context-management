@@ -1018,10 +1018,10 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
             callIDs: ["call-read"],
             plannedDelta: 10,
             origins: new Map(),
-            // Required, not decorative: `compileQueue` is INVALID when any staged op lacks
-            // its §2.14 authored key, and an invalid compile makes `bindPreparedQueue`
-            // return null before the validator ever runs. Omitting it routes the fixture
-            // through the compile-invalid degrade instead of through bind.
+            // Required, not decorative: this prune is visible and record-producing, so
+            // `compileQueue` is INVALID if it lacks its §2.14 authored key. The invalid compile
+            // makes `bindPreparedQueue` return null before the validator ever runs; omitting
+            // the key routes this fixture through compile-invalid degrade instead of bind.
             authoredKey: {
                 messageOrdinal: 1,
                 messageCreatedAt: 200,

@@ -387,10 +387,10 @@ describe("staged queue state reset paths", () => {
  * otherwise fell through to `seq` — across the classes — which is intransitive.
  *
  * `Array.prototype.sort` with an inconsistent comparator is implementation-defined and may
- * return an arbitrary permutation. The blast radius was bounded (a keyless op makes
- * `compileQueue` invalid, so the commit degrades regardless) but the two things a degraded
- * batch still does are flat-store application order and BLOCK-ID ALLOCATION — and allocation
- * is persistent and required by CJ-2 to follow authored order.
+ * return an arbitrary permutation. A keyless counted/record-producing op makes `compileQueue`
+ * invalid, while a keyless subsumed op is valid because it emits no record. The comparator
+ * must total-order both: a degraded batch still performs flat-store application and BLOCK-ID
+ * ALLOCATION, and allocation is persistent and required by CJ-2 to follow authored order.
  */
 describe("compareStagedOps is a total order", () => {
     const keyed = (seq: number, partIndex: number): any => ({

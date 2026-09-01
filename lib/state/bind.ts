@@ -607,6 +607,11 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     const effectiveOps = prepared.effectiveOps
     const opBySeq = new Map<number, StagedOperation>(effectiveOps.map((op) => [op.seq, op]))
     const seqByKey = new Map<string, number>()
+    // The conditional is intentional. `bindPreparedQueue` compiles this SAME `effectiveOps`
+    // array and returns on `!compiled.valid` before this function's sole call. `compileQueue`
+    // skips subsumed intents before its authored-key gate, so every keyless member reaching
+    // here is necessarily subsumed and produces no draft or record. Counted/record-producing
+    // members are key-bearing; no key is fabricated for the rest.
     for (const op of effectiveOps) {
         if (op.authoredKey) seqByKey.set(authoredKeyId(op.authoredKey), op.seq)
     }
@@ -1204,9 +1209,9 @@ export function bindPreparedQueue(input: {
     // central promise never engages. Two preconditions can make that happen and neither is
     // discriminable from the suite, because every fixture supplies the authoring part:
     // `resolveAuthoredKey` needs a part `id` (execute logs its own success line), and compile
-    // is invalid unless EVERY staged op carries its authored key — which is what this line
-    // reads. `keyedOps`/`opCount` are emitted so a divergence is visible, not just the fact
-    // of success.
+    // is invalid unless EVERY counted/record-producing staged op carries its authored key.
+    // `opCount` also includes retained subsumed members, so `keyedOps` may truthfully be lower;
+    // both are emitted to make that composition visible, not just the fact of success.
     input.logger?.debug("Commit boundary bound", {
         path: input.path,
         boundaryKind: commitBoundary.kind,

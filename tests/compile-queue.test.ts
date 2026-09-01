@@ -263,7 +263,7 @@ describe("§6.2 composition dispositions", () => {
     })
 })
 
-describe("§2.14 authored key fails closed for EVERY tool", () => {
+describe("§2.14 authored key gates counted/record-producing operations", () => {
     it("an unkeyed compress is refused, not cast past the gate", () => {
         const unkeyed = { ...(compress(1) as any), authoredKey: undefined }
         const result = compile([unkeyed])
@@ -279,6 +279,66 @@ describe("§2.14 authored key fails closed for EVERY tool", () => {
     it("POSITIVE CONTROL: the same operations WITH keys compile valid", () => {
         assert.equal(compile([compress(1)]).valid, true)
         assert.equal(compile([prune(1, ["c1"])]).valid, true)
+    })
+
+    it("allows an unkeyed prune only when a keyed compress fully subsumes it", () => {
+        const unkeyed = { ...(prune(1, ["c1"]) as any), authoredKey: undefined }
+        const result = compile(
+            [unkeyed, compress(2, { manageableToolIds: ["c1"] })],
+            view([["c1", "m1"]]),
+        )
+
+        assert.equal(result.valid, true)
+        if (!result.valid || result.empty) assert.fail("the subsumed pair must produce a plan")
+        assert.equal(result.plan.intents.find((intent) => intent.seq === 1)?.disposition, "subsumed")
+        assert.equal(result.plan.ordinaryEffects.perIntent["1"].credit, 0)
+        assert.equal(
+            result.plan.commitDraft.outputRevisionDrafts.some((draft) => draft.callID === "c1"),
+            false,
+            "the subsumed prune emits no independent record draft",
+        )
+    })
+
+    it("the same unkeyed prune fails when it is preserved beside the compress", () => {
+        const unkeyed = { ...(prune(1, ["c1"]) as any), authoredKey: undefined }
+        const result = compile(
+            [unkeyed, compress(2, { manageableToolIds: ["c1"], preserveCallIds: ["c1"] })],
+            view([["c1", "m1"]]),
+        )
+
+        assert.equal(result.valid, false)
+        if (result.valid) assert.fail("a preserved keyless prune must invalidate the plan")
+        assert.deepEqual(
+            result.errors.map(({ seq, code }) => ({ seq, code })),
+            [{ seq: 1, code: "missing-authored-key" }],
+        )
+    })
+
+    it("several subsumed keyless members do not hide one visible keyless member", () => {
+        const subsumedPrune = { ...(prune(1, ["c1"]) as any), authoredKey: undefined }
+        const subsumedDistill = { ...(distill(2, "c2") as any), authoredKey: undefined }
+        const visiblePrune = { ...(prune(3, ["c3"]) as any), authoredKey: undefined }
+        const result = compile(
+            [
+                subsumedPrune,
+                subsumedDistill,
+                visiblePrune,
+                compress(4, { manageableToolIds: ["c1", "c2"] }),
+            ],
+            view([
+                ["c1", "m1"],
+                ["c2", "m2"],
+                ["c3", "m3"],
+            ]),
+        )
+
+        assert.equal(result.valid, false)
+        if (result.valid) assert.fail("the visible keyless member must invalidate the mixed plan")
+        assert.deepEqual(
+            result.errors.map(({ seq, code }) => ({ seq, code })),
+            [{ seq: 3, code: "missing-authored-key" }],
+            "only the counted/record-producing keyless member is an error",
+        )
     })
 })
 

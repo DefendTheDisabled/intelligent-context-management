@@ -343,11 +343,12 @@ export async function executePruneOperation(
         }
     }
 
-    // §2.14 authored position, captured at stage time (Strain-1: optional here, required at
-    // bind). Null on an absent authoring message or 0/≥2 matching parts. Resolved ONCE and
-    // shared by both records: it describes the AUTHORING act — this prune tool call — not the
-    // target, and one call authoring several records is already the norm (a multi-target
-    // extract-distill stages one record per target under one authored key).
+    // §2.14 authored position, captured at stage time (Strain-1: optional here; `compileQueue`
+    // requires it at record production only when this intent is counted). Null on an absent
+    // authoring message or 0/≥2 matching parts. Resolved ONCE and shared by both records: it
+    // describes the AUTHORING act — this prune tool call — not the target, and one call authoring
+    // several records is already the norm (a multi-target extract-distill stages one record per
+    // target under one authored key).
     const authoredKey = resolveAuthoredKey(messages, toolCtx.messageID, "prune") ?? undefined
 
     // CP-040 §3.5.2 — TWO RECORDS, NOT ONE MIXED RECORD. The payloads are

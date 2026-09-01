@@ -631,8 +631,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 manageableToolIds,
                 manageableMessageIds,
                 preserveCallIds: [...preserveCallIds],
-                // §2.14 authored position, captured at stage time (Strain-1: optional here,
-                // required at bind). Resolved against the same raw fetch this call used.
+                // §2.14 authored position, captured at stage time (Strain-1: optional here;
+                // `compileQueue` requires it at record production because every compress intent
+                // is counted). Resolved against the same raw fetch this call used.
                 authoredKey:
                     resolveAuthoredKey(rawMessages, toolCtx.messageID, "compress") ?? undefined,
                 newSummaryTokens,

@@ -640,10 +640,10 @@ describe("CP-040 B5 — END TO END: agent ref → real tool → real compile →
             // TWO DELIBERATE CHOICES, and both were learned the hard way.
             //
             // `messageID` is the AUTHORING message, not a blank. §2.14's authored key resolves
-            // against the assistant step carrying this prune call, and `compileQueue` gates every
-            // tool on having one — a draft without it is unorderable, so bind refuses the whole
-            // queue and returns null. The body-tool suites pass a blank because they assert
-            // STAGING only; an end-to-end commit cannot.
+            // against the assistant step carrying this prune call. For every counted/
+            // record-producing tool kind, `compileQueue` requires one — a draft without it is
+            // unorderable, so bind refuses the whole queue and returns null. The body-tool suites
+            // pass a blank because they assert STAGING only; an end-to-end commit cannot.
             //
             // `sessionID` is NULL on purpose, which looks wrong for an end-to-end test and is not.
             // `executePruneOperation` calls `ensureSessionInitialized(state, sessionId, ...)`,

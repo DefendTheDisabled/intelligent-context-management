@@ -201,24 +201,6 @@ export function regionTargetsOf(
 }
 
 /**
- * Bind refused a staged intent that carries no §2.14 authored key.
- *
- * The Strain-1 ruling makes the key optional at the intent and required here, so this is
- * the fail-closed half of that split. It is not a defensive nicety: §4.7 sorts the bound
- * candidate by authored key and CJ-1 uses the key as replay position and record identity,
- * so committing a member without one would produce an unordered, unidentifiable record.
- */
-export class MissingAuthoredKeyError extends Error {
-    constructor(readonly seq: number, readonly tool: StagedManagementTool) {
-        super(
-            `Staged ${tool} operation (seq ${seq}) has no authored key; ` +
-                `bind requires one to order and identify the committed record (§2.14, §4.7).`,
-        )
-        this.name = "MissingAuthoredKeyError"
-    }
-}
-
-/**
  * The tools whose own part this resolver can locate.
  *
  * Wider than `StagedManagementTool` because the same scan serves two callers with the same
@@ -294,7 +276,7 @@ export function resolveAuthoredKey(
  * `messageCreatedAt`/`messageId` validate the ordinal rather than ordering it.
  *
  * Homed here beside the other authored-key primitives (`resolveAuthoredKey`,
- * `requireAuthoredKey`) so bind depends on the queue module rather than the reverse.
+ * `authoredKeyId`) so bind depends on the queue module rather than the reverse.
  */
 export function compareAuthoredKeys(a: AuthoredMutationKey, b: AuthoredMutationKey): number {
     if (a.messageOrdinal !== b.messageOrdinal) return a.messageOrdinal - b.messageOrdinal
@@ -313,14 +295,6 @@ export function authoredKeyId(key: AuthoredMutationKey): string {
     return `${key.messageOrdinal}\u0000${key.partIndex}\u0000${key.partId}\u0000${key.callId}`
 }
 
-/** Bind-time gate for the Strain-1 split: required here, optional on the staged intent. */
-export function requireAuthoredKey(op: StagedOperation): AuthoredMutationKey {
-    if (!op.authoredKey) {
-        throw new MissingAuthoredKeyError(op.seq, op.tool)
-    }
-    return op.authoredKey
-}
-
 /**
  * §6.1 step (6) application order: **authored position governs; arrival order is the
  * fallback.**
@@ -333,8 +307,9 @@ export function requireAuthoredKey(op: StagedOperation): AuthoredMutationKey {
  *
  * The fallback is real, not defensive. `authoredKey` is OPTIONAL at the intent (Strain-1):
  * `resolveAuthoredKey` legitimately returns null when the authoring message is absent from
- * raw or when 0/≥2 candidate parts match (CB-3). Such an intent cannot reach a commit —
- * `compileQueue` fails it closed — but it can still sit in a queue being prepared, so the
+ * raw or when 0/≥2 candidate parts match (CB-3). A keyless intent can reach a commit only
+ * when it is subsumed and therefore emits no record; when it is counted/record-producing,
+ * `compileQueue` fails it closed. Either kind can sit in a queue being prepared, so the
  * comparator must total-order the mixed case rather than throw inside a sort.
  *
  * In ordinary operation the two orders AGREE: a tool call staged earlier in the same
@@ -356,12 +331,12 @@ export function compareStagedOps(a: StagedOperation, b: StagedOperation): number
     // gives B < A and C < B by seq — a cycle. `Array.prototype.sort` with an inconsistent
     // comparator is implementation-defined and may return an arbitrary permutation.
     //
-    // Keyless sorts LAST. The blast radius was bounded — a keyless op makes `compileQueue`
-    // invalid, so the whole commit degrades regardless — but the two things a degraded batch
-    // still does are flat-store application order and BLOCK-ID ALLOCATION, and allocation is
-    // persistent and required by CJ-2 to follow authored order. Sorting keyed ops ahead of
-    // keyless keeps every allocation in authored order even when an unorderable intent is
-    // sitting in the same queue.
+    // Keyless sorts LAST. When a keyless op is counted/record-producing, `compileQueue` is
+    // invalid and the whole commit degrades; a subsumed keyless op is valid precisely because
+    // it emits no draft or record. The two things a degraded batch still does are flat-store
+    // application order and BLOCK-ID ALLOCATION, and allocation is persistent and required by
+    // CJ-2 to follow authored order. Sorting keyed ops ahead of keyless keeps every allocation
+    // in authored order even when an unorderable intent sits in the same queue.
     if (a.authoredKey) return -1
     if (b.authoredKey) return 1
     return a.seq - b.seq
@@ -1576,11 +1551,11 @@ export function compileQueue(
                 continue
             }
 
-            // §2.14 fail-closed, and it must gate EVERY tool. Bind sorts drafts by authored
-            // key and CJ-1 uses that key as both replay position and record identity, so a
-            // compress record without one is exactly as unorderable as an output revision —
-            // reaching bind through a cast would defeat the Strain-1 split it exists to
-            // enforce.
+            // §2.14 fail-closed, and it must gate EVERY counted/record-producing tool kind.
+            // Bind sorts drafts by authored key and CJ-1 uses that key as both replay position
+            // and record identity, so a compress record without one is exactly as unorderable
+            // as an output revision. Subsumed operations continue above because they emit no
+            // record; reaching this gate without a key disables the plan.
             const authoredKey = op.authoredKey
             if (!authoredKey) {
                 errors.push({

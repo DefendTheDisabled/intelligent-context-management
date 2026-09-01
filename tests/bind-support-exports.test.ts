@@ -1,5 +1,9 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync, readdirSync } from "node:fs"
+import { dirname, join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
+import ts from "typescript"
 import {
     COMMIT_BOUNDARY_UNRESOLVED,
     bindPreparedQueue,
@@ -8,7 +12,12 @@ import {
     stagedTargetCallIds,
     toolCallBoundaryFromKey,
 } from "../lib/state/bind.js"
-import { prepareStagedQueue, stageOperation } from "../lib/state/staged-queue.js"
+import {
+    compileQueue,
+    prepareStagedQueue,
+    resolveAuthoredKey,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
 import { createSessionState } from "../lib/state/state.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import type {
@@ -17,6 +26,8 @@ import type {
     StagedOperationDraft,
     WithParts,
 } from "../lib/state/types.js"
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 
 /**
  * Direct exercise of `bind.ts`'s five support exports.
@@ -64,6 +75,28 @@ function baseMessages(): WithParts[] {
     ]
 }
 
+function messagesWithAmbiguousPruneAuthor(): WithParts[] {
+    return [
+        ...baseMessages(),
+        message("m4", 500, [
+            {
+                type: "tool",
+                id: "p_prune_first",
+                tool: "prune",
+                callID: "call_prune_first",
+                state: { status: "completed", output: "ok" },
+            },
+            {
+                type: "tool",
+                id: "p_prune_second",
+                tool: "prune",
+                callID: "call_prune_second",
+                state: { status: "completed", output: "ok" },
+            },
+        ]),
+    ]
+}
+
 const currency: any = {
     ordinaryCounterId: "provider-usage",
     reading: { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 },
@@ -78,6 +111,168 @@ const COMMIT: any = {
     messageId: "m3",
     partId: "prt_exec",
     callId: "call_exec",
+}
+
+function tsFilesUnder(directory: string): string[] {
+    const files: string[] = []
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name)
+        if (entry.isDirectory()) files.push(...tsFilesUnder(path))
+        else if (entry.isFile() && path.endsWith(".ts")) files.push(path)
+    }
+    return files
+}
+
+const productionTsFiles = (): string[] => tsFilesUnder(join(ROOT, "lib"))
+const testTsFiles = (): string[] => tsFilesUnder(join(ROOT, "tests"))
+
+function functionName(node: ts.Node): string | null {
+    for (let current: ts.Node | undefined = node; current; current = current.parent) {
+        if (ts.isFunctionDeclaration(current) && current.name) return current.name.text
+    }
+    return null
+}
+
+function callExpressionName(expression: ts.LeftHandSideExpression): string | null {
+    if (ts.isIdentifier(expression)) return expression.text
+    if (ts.isPropertyAccessExpression(expression)) return expression.name.text
+    return null
+}
+
+function callSitesInSource(source: string, file: string, callee: string) {
+    const sites: Array<{ file: string; owner: string | null }> = []
+    const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+    const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && callExpressionName(node.expression) === callee) {
+            sites.push({ file, owner: functionName(node) })
+        }
+        ts.forEachChild(node, visit)
+    }
+    visit(sourceFile)
+    return sites
+}
+
+function callSites(files: readonly string[], callee: string) {
+    const sites: Array<{ file: string; owner: string | null }> = []
+    for (const file of files) {
+        sites.push(
+            ...callSitesInSource(
+                readFileSync(file, "utf8"),
+                relative(ROOT, file).replaceAll("\\", "/"),
+                callee,
+            ),
+        )
+    }
+    return sites
+}
+
+function statementCalls(statement: ts.Node, callee: string): boolean {
+    let found = false
+    const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && callExpressionName(node.expression) === callee) {
+            found = true
+        }
+        if (!found) ts.forEachChild(node, visit)
+    }
+    visit(statement)
+    return found
+}
+
+function isCompiledAssignment(statement: ts.Statement): boolean {
+    if (!ts.isVariableStatement(statement)) return false
+    return statement.declarationList.declarations.some(
+        (declaration) =>
+            ts.isIdentifier(declaration.name) &&
+            declaration.name.text === "compiled" &&
+            declaration.initializer !== undefined &&
+            ts.isCallExpression(declaration.initializer) &&
+            ts.isIdentifier(declaration.initializer.expression) &&
+            declaration.initializer.expression.text === "compileQueue",
+    )
+}
+
+function isInvalidCompiledGuard(statement: ts.Statement): boolean {
+    if (!ts.isIfStatement(statement)) return false
+    const expression = statement.expression
+    if (
+        !ts.isPrefixUnaryExpression(expression) ||
+        expression.operator !== ts.SyntaxKind.ExclamationToken ||
+        !ts.isPropertyAccessExpression(expression.operand) ||
+        !ts.isIdentifier(expression.operand.expression) ||
+        expression.operand.expression.text !== "compiled" ||
+        expression.operand.name.text !== "valid"
+    ) {
+        return false
+    }
+    const body = ts.isBlock(statement.thenStatement)
+        ? statement.thenStatement.statements
+        : [statement.thenStatement]
+    const last = body.at(-1)
+    return (
+        last !== undefined &&
+        ts.isReturnStatement(last) &&
+        last.expression?.kind === ts.SyntaxKind.NullKeyword
+    )
+}
+
+function invalidCompileReturnDominatesBind(source: string): boolean {
+    const sourceFile = ts.createSourceFile("bind.ts", source, ts.ScriptTarget.Latest, true)
+    let target: ts.FunctionDeclaration | undefined
+    const visit = (node: ts.Node): void => {
+        if (ts.isFunctionDeclaration(node) && node.name?.text === "bindPreparedQueue") target = node
+        ts.forEachChild(node, visit)
+    }
+    visit(sourceFile)
+    if (!target?.body) return false
+
+    const statements = [...target.body.statements]
+    const compileIndex = statements.findIndex(isCompiledAssignment)
+    const guardIndex = statements.findIndex(isInvalidCompiledGuard)
+    const bindIndex = statements.findIndex((statement) => statementCalls(statement, "bindCommitCandidate"))
+    return compileIndex >= 0 && compileIndex < guardIndex && guardIndex < bindIndex
+}
+
+const retiredAuthoredKeySymbols = [
+    ["require", "Authored", "Key"].join(""),
+    ["Missing", "Authored", "Key", "Error"].join(""),
+]
+
+function retiredSymbolHits(source: string): string[] {
+    return retiredAuthoredKeySymbols.filter((symbol) => source.includes(symbol))
+}
+
+function completeTextLines(source: string): string[] {
+    return source
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+}
+
+const retiredUniversalPatterns = [
+    /\bauthoredKey\b.{0,140}\brequired\s+at\s+bind\b/i,
+    /\b(?:every|any)\b.{0,120}\b(?:staged\s+)?(?:op(?:eration)?|intent|tool|member)s?\b.{0,140}\bauthored\s+key\b/i,
+    /\bcompileQueue\b.{0,100}\binvalid\b.{0,120}\b(?:any|every)\b/i,
+    /\b(?:a|any|every)\s+keyless\s+(?:op(?:eration)?|intent|member)\b.{0,140}\b(?:compileQueue|compile|commit)\b.{0,100}\b(?:invalid|degrades?|fails?|cannot)\b/i,
+    /\b(?:must|does)\s+gate\s+every\s+tool\b/i,
+    /\bcompileQueue\b.{0,100}\bgates?\s+every\b/i,
+    /\boptional\s+here\b.{0,120}\brequired\s+at\b/i,
+    /\brequired\s+at\s+bind\b/i,
+    /\b(?:a|any|every)\s+keyless\s+(?:op(?:eration)?|intent|member)\s+makes\b/i,
+    /\bauthored\s+key\b.{0,100}\bfails?\s+closed\b.{0,100}\bevery\s+tool\b/i,
+    /\babsence\s+fails\s+the\s+commit\s+closed\b/i,
+    /\b(?:such|an?|the)\s+(?:keyless\s+)?intent\b.{0,140}\bcannot\s+reach\s+a\s+commit\b/i,
+]
+
+function retiredUniversalLines(source: string): string[] {
+    return completeTextLines(source).filter((line) =>
+        retiredUniversalPatterns.some((pattern) => pattern.test(line)),
+    )
+}
+
+function unscopedAuthoredKeyUniversals(source: string): string[] {
+    return retiredUniversalLines(source).filter(
+        (line) => !/\bcounted\b|\brecord-producing\b/i.test(line),
+    )
 }
 
 /**
@@ -104,6 +299,171 @@ function compressDraft(over: Record<string, unknown> = {}): StagedOperationDraft
 }
 
 // ---------------------------------------------------------------------------
+
+describe("CP-ctx-052 BIR-3 — authored-key gate reachability and cleanup", () => {
+    it("calibrates the sole-caller scan and the invalid-compile dominance checker", () => {
+        const positive = `
+            function bindPreparedQueue() {
+                const compiled = compileQueue()
+                if (!compiled.valid) { note(); return null }
+                return bindCommitCandidate()
+            }
+        `
+        const confusable = `
+            function bindPreparedQueue() {
+                const compiled = compileQueue()
+                const candidate = bindCommitCandidate()
+                if (!compiled.valid) return null
+                return candidate
+            }
+        `
+        const nonCalls = `
+            const directReference = bindCommitCandidate
+            const propertyReference = object.bindCommitCandidate
+        `
+
+        assert.deepEqual(callSitesInSource(positive, "positive.ts", "bindCommitCandidate"), [
+            { file: "positive.ts", owner: "bindPreparedQueue" },
+        ])
+        assert.deepEqual(callSitesInSource(confusable, "confusable.ts", "bindCommitCandidate"), [
+            { file: "confusable.ts", owner: "bindPreparedQueue" },
+        ])
+        assert.deepEqual(
+            callSitesInSource(nonCalls, "non-calls.ts", "bindCommitCandidate"),
+            [],
+            "identifier and property reads are not calls",
+        )
+        assert.equal(invalidCompileReturnDominatesBind(positive), true)
+        assert.equal(
+            invalidCompileReturnDominatesBind(confusable),
+            false,
+            "the same symbols in the wrong order do not establish dominance",
+        )
+    })
+
+    it("pins the one production caller behind the dominating invalid-compile return", () => {
+        const bindPath = join(ROOT, "lib/state/bind.ts")
+        const bindSource = readFileSync(bindPath, "utf8")
+
+        assert.deepEqual(callSites(productionTsFiles(), "bindCommitCandidate"), [
+            { file: "lib/state/bind.ts", owner: "bindPreparedQueue" },
+        ])
+        assert.equal(
+            invalidCompileReturnDominatesBind(bindSource),
+            true,
+            "bindPreparedQueue must return on !compiled.valid before its sole commit-candidate call",
+        )
+    })
+
+    it("removes the retired symbols while retaining the compiler gate and visible-case tests", () => {
+        const positive = `const ${retiredAuthoredKeySymbols[0]} = 1; class ${retiredAuthoredKeySymbols[1]} {}`
+        assert.deepEqual(retiredSymbolHits(positive), retiredAuthoredKeySymbols)
+        assert.deepEqual(retiredSymbolHits("const resolveAuthoredKey = 1"), [])
+
+        const hits = [...productionTsFiles(), ...testTsFiles()].flatMap((file) =>
+            retiredSymbolHits(readFileSync(file, "utf8")).map((symbol) => ({
+                file: relative(ROOT, file).replaceAll("\\", "/"),
+                symbol,
+            })),
+        )
+        assert.deepEqual(hits, [], "the dead helper/class must have zero source or test occurrences")
+
+        const missingKeyCode = ["missing", "authored", "key"].join("-")
+        const stagedQueueSource = readFileSync(join(ROOT, "lib/state/staged-queue.ts"), "utf8")
+        const productionGatePattern = new RegExp(`code:\\s*["']${missingKeyCode}["']`, "g")
+        assert.equal(
+            stagedQueueSource.match(productionGatePattern)?.length ?? 0,
+            1,
+            "the counted/record-producing compiler gate remains single-homed",
+        )
+
+        const compileTests = readFileSync(join(ROOT, "tests/compile-queue.test.ts"), "utf8")
+        assert.ok(
+            (compileTests.match(new RegExp(missingKeyCode, "g"))?.length ?? 0) >= 3,
+            "visible compress, prune, and mixed controls still assert the production error code",
+        )
+    })
+
+    it("rejects unscoped authored-key universals and accepts their scoped counterparts", () => {
+        // Construct the bad forms so this file's own whole-text application does not exempt
+        // itself or poison its result. At runtime these are the exact retired sentences.
+        const everyWord = ["eve", "ry"].join("")
+        const anyWord = ["an", "y"].join("")
+        const compilerName = ["compile", "Queue"].join("")
+        const keylessOperation = ["keyless", "op"].join(" ")
+        const authoredProperty = ["authored", "Key"].join("")
+        const authoredWords = ["authored", "key"].join(" ")
+        const bindPhase = ["bi", "nd"].join("")
+        const optionalWord = ["opti", "onal"].join("")
+        const requiredWord = ["requ", "ired"].join("")
+        const unscopedControls = [
+            `${everyWord} staged op carries its authored key before bind.`,
+            `A ${keylessOperation} makes ${compilerName} invalid.`,
+            `${compilerName} is INVALID when ${anyWord} staged op lacks one.`,
+            `The implementation must gate ${everyWord} tool.`,
+            `${authoredProperty} is optional at intent and required at ${bindPhase}.`,
+            `${authoredProperty} is ${optionalWord} here,\n${requiredWord} at ${bindPhase}.`,
+            `A ${keylessOperation} makes ${compilerName}\ninvalid.`,
+            `${authoredWords} fails closed for ${everyWord} tool.`,
+        ]
+        const scopedControls = [
+            "Every staged op that is counted/record-producing carries its authored key before bind.",
+            "A keyless op makes compileQueue invalid only when counted/record-producing.",
+            "compileQueue is INVALID when any counted/record-producing staged op lacks one.",
+            "The implementation must gate every tool when counted/record-producing.",
+            "authoredKey is required at bind only for counted/record-producing operations.",
+            "authoredKey is optional here,\nrequired at bind only for counted/record-producing operations.",
+            "A keyless op makes a counted/record-producing compileQueue record\ninvalid.",
+            "Authored key fails closed for every tool when counted/record-producing.",
+        ]
+
+        for (const control of unscopedControls) {
+            assert.ok(
+                unscopedAuthoredKeyUniversals(control).length > 0,
+                `the matcher rejects the unscoped control: ${control}`,
+            )
+        }
+        for (const control of scopedControls) {
+            assert.ok(
+                retiredUniversalLines(control).length > 0,
+                `the matcher recognizes the retired form before applying scope: ${control}`,
+            )
+            assert.deepEqual(
+                unscopedAuthoredKeyUniversals(control),
+                [],
+                `the matcher accepts the scoped control: ${control}`,
+            )
+        }
+
+        const guardedFiles = [...productionTsFiles(), ...testTsFiles()].map((file) => ({
+            file: relative(ROOT, file).replaceAll("\\", "/"),
+            source: readFileSync(file, "utf8"),
+        }))
+        const sourceCalibration = guardedFiles.find(
+            ({ file }) => file === "lib/state/staged-queue.ts",
+        )
+        const testCalibration = guardedFiles.find(
+            ({ file }) => file === "tests/compile-queue.test.ts",
+        )
+        assert.ok(
+            completeTextLines(sourceCalibration?.source ?? "").some((line) =>
+                line.includes("must gate EVERY counted/record-producing tool kind"),
+            ),
+            "the whole-file source guard reads a known scoped production sentence",
+        )
+        assert.ok(
+            completeTextLines(testCalibration?.source ?? "").some((line) =>
+                line.includes("§2.14 authored key gates counted/record-producing operations"),
+            ),
+            "the whole-file test guard reads a known scoped test-description string",
+        )
+
+        const hits = guardedFiles.flatMap(({ file, source }) =>
+            unscopedAuthoredKeyUniversals(source).map((line) => ({ file, line })),
+        )
+        assert.deepEqual(hits, [], "no source/test line may retain the false universal")
+    })
+})
 
 describe("stagedTargetCallIds", () => {
     it("unions call IDs across all three op shapes and dedupes", () => {
@@ -311,9 +671,10 @@ describe("bindPreparedQueue", () => {
     })
 
     it("degrades through the single-homed signature when the queue does not compile (F-7)", () => {
-        // Strain-1: `authoredKey` is optional at the intent and REQUIRED at bind, so a draft
-        // staged without one compiles invalid. This is the SECOND degrade entrance; it
-        // formerly logged a hand-written string, so an audit keyed to the constant missed it.
+        // This compress is counted/record-producing, so its optional intent key is required
+        // before the compiler can draft its record. Staging it without one takes the SECOND
+        // degrade entrance; that path formerly logged a hand-written string, so an audit keyed
+        // to the constant missed it.
         const warnings: Array<{ message: string; payload: any }> = []
         const logger: any = {
             info() {},
@@ -344,6 +705,87 @@ describe("bindPreparedQueue", () => {
         assert.ok(degrade, "reports through the single-homed constant")
         assert.equal(degrade!.payload.path, "overflow-preflight", "the binding path travels")
         assert.match(degrade!.payload.reason, /did not compile/)
+    })
+
+    it("binds an ambiguously authored keyless prune when a keyed compress fully subsumes it", () => {
+        const state = createSessionState()
+        const messages = messagesWithAmbiguousPruneAuthor()
+        const ambiguousKey = resolveAuthoredKey(messages, "m4", "prune")
+        assert.equal(ambiguousKey, null, "two same-tool parts fail real authored-key resolution closed")
+
+        stageOperation(state, {
+            tool: "prune",
+            plannedDelta: 100,
+            origins: new Map(),
+            callIDs: ["c0"],
+            ...(ambiguousKey ? { authoredKey: ambiguousKey } : {}),
+        })
+        stageOperation(state, compressDraft({ manageableToolIds: ["c0"] }))
+
+        const preparedQueue = prepared(state, messages)
+        const raw = buildRawMessageIndex(messages)
+        const compiled = compileQueue(
+            messages,
+            buildCompileAddressView(raw, stagedTargetCallIds(preparedQueue.effectiveOps)),
+            preparedQueue.effectiveOps,
+            currency,
+        )
+        assert.equal(compiled.valid, true)
+        if (!compiled.valid || compiled.empty) assert.fail("the subsumed pair must compile")
+        assert.equal(compiled.plan.intents.find((intent) => intent.tool === "prune")?.disposition, "subsumed")
+        assert.equal(compiled.plan.commitDraft.outputRevisionDrafts.length, 0)
+
+        const bound = bindPreparedQueue({
+            state,
+            messages,
+            prepared: preparedQueue,
+            currency,
+            commitBoundary: COMMIT,
+            countSummaryTokens: COUNT,
+            path: "execute-management",
+            logger: noopLogger,
+        })
+
+        assert.notEqual(bound, null, "the keyless subsumed intent does not block bind")
+        assert.deepEqual(
+            bound!.orderedIntentKeys.map((authoredKey) => authoredKey.callId),
+            ["call_cmp"],
+            "bind records only the keyed compress and fabricates no key for the subsumed prune",
+        )
+        assert.equal(bound!.outputRevisions.some((revision) => revision.callID === "c0"), false)
+    })
+
+    it("rejects the same ambiguously authored prune when the compress preserves it", () => {
+        const state = createSessionState()
+        const messages = messagesWithAmbiguousPruneAuthor()
+        const ambiguousKey = resolveAuthoredKey(messages, "m4", "prune")
+        assert.equal(ambiguousKey, null, "fixture obtains absence through the real ambiguity path")
+
+        stageOperation(state, {
+            tool: "prune",
+            plannedDelta: 100,
+            origins: new Map(),
+            callIDs: ["c0"],
+            ...(ambiguousKey ? { authoredKey: ambiguousKey } : {}),
+        })
+        stageOperation(
+            state,
+            compressDraft({ manageableToolIds: ["c0"], preserveCallIds: ["c0"] }),
+        )
+
+        const bound = bindPreparedQueue({
+            state,
+            messages,
+            prepared: prepared(state, messages),
+            currency,
+            commitBoundary: COMMIT,
+            countSummaryTokens: COUNT,
+            path: "execute-management",
+            logger: noopLogger,
+        })
+
+        assert.equal(bound, null, "the preserved keyless prune fails before commit binding")
+        assert.equal(state.pendingDegradeWarnings, 1)
     })
 
     it("takes its reading from the step's bound effects rather than a fresh scan", () => {

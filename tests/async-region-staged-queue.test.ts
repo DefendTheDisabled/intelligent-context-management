@@ -460,8 +460,8 @@ describe("CP-040 B5 — a region intent drafts a revision the commit can carry",
         assert.equal(drafts[0].target.region, "task_result")
         assert.equal(drafts[0].representation.kind, "prune")
         assert.equal(drafts[0].source, "prune")
-        // The authored key is what bind sorts by and CJ-1 replays from; a draft without one is
-        // unorderable, which is why compileQueue gates every tool on it before this arm.
+        // This region intent is counted/record-producing. Its authored key is what bind sorts
+        // by and CJ-1 replays from, so compileQueue gates it before constructing this draft.
         assert.ok(drafts[0].authoredKey, "the draft carries its §2.14 authored key")
     })
 

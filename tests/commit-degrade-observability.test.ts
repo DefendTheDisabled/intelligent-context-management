@@ -163,9 +163,10 @@ function messagesWithProvableTail(): any[] {
 /**
  * A staged compress, with or without its §2.14 authored key.
  *
- * The key is the whole discriminator: `compileQueue` is INVALID when any staged op lacks
- * one, and an invalid compile makes `bindPreparedQueue` return null — so the same fixture
- * routes through bind or through the compile-invalid degrade depending on this one field.
+ * This compress is always visible and record-producing, so its key is the whole discriminator:
+ * `compileQueue` is INVALID when that counted operation lacks one, and an invalid compile makes
+ * `bindPreparedQueue` return null. The fixture therefore routes through bind or through the
+ * compile-invalid degrade depending on this one field; its behavior is unchanged.
  */
 function seededWithCompress(withAuthoredKey: boolean): SessionState {
     const state = createSessionState()
