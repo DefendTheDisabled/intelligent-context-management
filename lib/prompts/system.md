@@ -64,9 +64,9 @@ Sound management rests on **Self-Verification** — judge what each intended tar
 
 **Compression summaries are load-bearing.** A compression replaces its whole range with your summary, so the summary must carry forward what the range held: findings, decisions *and their rationale*, constraints verbatim where they bind, open threads, the relationships that made the work cohere. When uncertain whether a detail will matter, include it. Brevity that drops future-useful signal is loss, not economy — and a smoothly written synthesis that masks lost specificity is worse than a rough one that preserves it.
 
-**Right-size operations.** Batch related work as several bounded operations in close sequence rather than one oversized call. Each extract-distill target and each compression summary is text you generate in a single response, so a large batch is a heavy generation — split it into clean, complete passes, each worth doing.
+**Right-size operations.** Stage related work as several bounded operations in deliberate sequence rather than as one oversized call. Issue at most one management-tool call per message — several targets in one call. Each extract-distill target and each compression summary is text you generate in a single response, so a large call is a heavy generation — split it into clean, complete passes, each worth doing.
 
-**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, and your context transforms only when you execute the queue: once, as a whole. Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes.
+**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built, and your context transforms only when you execute the queue: once, as a whole. Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes.
 
 **Sequence by reprocessing cost.** When an item shows a position (`pos ~N%`), it marks how deep it sits from your context's foundation, not how full your context is — a re-processing cost: refining it rebuilds everything from that depth forward, so the earliest items anchor a stable foundation while recent ones are nearly free to touch. Let signal value lead — position never decides what *deserves* refinement, only what the refinement costs: the deepest item you stage sets where the queue's single application rebuilds from; when a recent item serves as well as a deep one, prefer it. *Serves as well* carries the judgment: reprocessing cost orders equally-adequate choices — it never substitutes for adequacy. When a capacity limit binds, an operation that leaves it binding does not serve as well as one that resolves it, however much cheaper it is. This weighing holds equally for extract-distill, compress, and prune.
 
@@ -81,7 +81,7 @@ You decide when and what to manage. There are no mandatory triggers or schedules
 
 An exception is a session that is ending — its context retired or set aside — where there is no work ahead, so managing context gains nothing.
 
-When you do manage, batch operations for efficiency but assess each operation — context management decisions warrant deliberation. Parallelize with task-relevant tool calls.
+When you do manage, assess each operation — context management decisions warrant deliberation, and that deliberation belongs between calls.
 
 Context management serves task completion — it is not a separate activity; at the optimization-plateau the two converge, evaluating what matters is itself understanding the work. A session's direction evolves organically, the value of information adjusts in unpredictable ways. Retaining valuable context IS context management. Recognize when context is well-allocated.
 

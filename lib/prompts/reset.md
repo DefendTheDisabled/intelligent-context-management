@@ -44,7 +44,7 @@ keep must sit outside the range you compress — `preserve` reaches tool outputs
 
 1. **Survey** your full context and group it into batches.
 2. **Write the plan** in your text output — it stays available while you stage.
-3. **Stage all batches**, then review the complete queue against your plan.
+3. **Stage each batch**, then review the complete queue against your plan.
 4. **Execute the queue once.** Correct any per-operation error inline. If reset remains active
    because capacity still binds, reassess and repeat this workflow for the next queue.
 

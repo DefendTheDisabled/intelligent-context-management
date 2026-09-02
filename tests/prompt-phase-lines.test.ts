@@ -99,7 +99,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
 
         assert.match(
             rendered,
-            /\*\*Decisions stage; execution transforms\.\*\* During a management phase your operations queue rather than apply — each is validated fully when you make it, and your context transforms only when you execute the queue: once, as a whole\. Plan in bounded operations as ever\. A queue you never execute is discarded when the phase closes\./,
+            /\*\*Decisions stage; execution transforms\.\*\* During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built, and your context transforms only when you execute the queue: once, as a whole\. Plan in bounded operations as ever\. A queue you never execute is discarded when the phase closes\./,
         )
         assert.match(
             rendered,
@@ -120,6 +120,50 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
             ),
             "system prompt preserves the four-line agent CLI block byte-exactly",
         )
+    })
+
+    it("renders the five CP-ctx-055 prompt edits byte-exactly from source and generated strings", () => {
+        const systemSource = readFileSync(
+            new URL("../lib/prompts/system.md", import.meta.url),
+            "utf8",
+        )
+        const pruneSource = readFileSync(
+            new URL("../lib/prompts/prune.md", import.meta.url),
+            "utf8",
+        )
+        const resetSource = readFileSync(
+            new URL("../lib/prompts/reset.md", import.meta.url),
+            "utf8",
+        )
+        const system = renderSystemPrompt(allTools)
+        const prune = loadPrompt("prune-tool-spec")
+        const reset = renderResetPrompt()
+
+        const p1 =
+            "When you do manage, assess each operation — context management decisions warrant deliberation, and that deliberation belongs between calls."
+        const p2 =
+            "**Right-size operations.** Stage related work as several bounded operations in deliberate sequence rather than as one oversized call. Issue at most one management-tool call per message — several targets in one call. Each extract-distill target and each compression summary is text you generate in a single response, so a large call is a heavy generation — split it into clean, complete passes, each worth doing."
+        const p3 =
+            "Batch for impact — carry several candidates in one prune call rather than one candidate per call. A content-bearing tool output joins a prune batch only when assessment finds it is not worth extract-distilling."
+        const p5 = "3. **Stage each batch**, then review the complete queue against your plan."
+        const p6 =
+            "**Decisions stage; execution transforms.** During a management phase your operations queue rather than apply — each is validated fully when you make it, against the queue your earlier calls built, and your context transforms only when you execute the queue: once, as a whole. Plan in bounded operations as ever. A queue you never execute is discarded when the phase closes."
+
+        for (const [label, source, shipped, expected] of [
+            ["P1", systemSource, system, p1],
+            ["P2", systemSource, system, p2],
+            ["P3", pruneSource, prune, p3],
+            ["P5", resetSource, reset, p5],
+            ["P6", systemSource, system, p6],
+        ] as const) {
+            assert.ok(source.includes(expected), `${label} source is byte-exact`)
+            assert.ok(shipped.includes(expected), `${label} generated/shipping string is byte-exact`)
+        }
+
+        assert.doesNotMatch(system, /Issue management-tool calls one to a message/)
+        assert.doesNotMatch(system, /Parallelize with task-relevant tool calls/)
+        assert.doesNotMatch(prune, /rather than pruning one at a time/)
+        assert.doesNotMatch(reset, /\*\*Stage all batches\*\*/)
     })
 
     it("renders CP-045 status and position wording byte-exactly", () => {
@@ -189,7 +233,7 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         // against the plan, then execute once. Re-pointed at the steps that now carry it.
         assert.match(
             reset,
-            /3\. \*\*Stage all batches\*\*, then review the complete queue against your plan\./,
+            /3\. \*\*Stage each batch\*\*, then review the complete queue against your plan\./,
         )
         assert.match(reset, /4\. \*\*Execute the queue once\.\*\*/)
         assert.doesNotMatch(reset, /single cache invalidation regardless of how many operations/)
