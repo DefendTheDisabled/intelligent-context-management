@@ -141,6 +141,39 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         )
     })
 
+    it("prices a staged compress through a stack-scoped omission overlay without writing live flat state", () => {
+        const state = createSessionState()
+        const messages = [
+            msg("m1", "assistant", 1000, [text("already claimed by a staged compress ".repeat(20))]),
+        ]
+        stageOperation(state, {
+            tool: "compress",
+            anchorMessageId: "m1",
+            expandedSummary: "earlier staged summary",
+            consumedBlockIds: [],
+            manageableToolIds: [],
+            manageableMessageIds: ["m1"],
+            preserveCallIds: [],
+            guardCurrentTurn: false,
+            newSummaryTokens: 5,
+            liveRemoved: 100,
+            plannedDelta: 95,
+            origins: new Map(),
+        } as any)
+
+        const estimate = computeLiveRemoved(state, noConfig, messages as any, ["m1"], [])
+
+        assert.ok(estimate)
+        assert.equal(
+            estimate.liveRemoved,
+            0,
+            "the hypothetical view does not price bytes an earlier staged compress already removes",
+        )
+        assert.equal(state.manage.messageIds.size, 0, "the estimate never revives the retired writer")
+        assert.equal(state.compressJournal.length, 0, "the overlay does not become durable authority")
+        assert.equal(state.stagedOps.length, 1, "the overlay is discarded without mutating the queue")
+    })
+
     it("T8 standalone omission: a tool in a NON-removed (preserved) message contributes nothing", () => {
         const state = createSessionState()
         const keep = msg("mKeep", "assistant", 1000, [

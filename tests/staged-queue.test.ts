@@ -14,7 +14,10 @@ import {
     stagedTotals,
 } from "../lib/state/staged-queue.js"
 import type { ManageOrigin, StagedOperationDraft } from "../lib/state/types.js"
-import { applyManagement } from "../lib/messages/apply-management.js"
+import {
+    applyManagement,
+    deriveCurrentCompressionSnapshot,
+} from "../lib/messages/apply-management.js"
 import {
     addCompressedBlockHeader,
     allocateBlockId,
@@ -528,7 +531,14 @@ describe("applyStagedQueue", () => {
         assert.equal(state.manage.toolIds.has("tool-pre"), true)
         assert.equal(state.manage.toolIds.has("tool-distill"), true)
         assert.equal(state.manage.toolIds.has("tool-compress"), true)
-        assert.equal(state.manage.messageIds.has("m-compress"), true)
+        assert.equal(state.manage.messageIds.has("m-compress"), false, "B2 writes no flat mirror")
+        assert.equal(
+            deriveCurrentCompressionSnapshot(state, messages as any).view.omittedMessageIds.has(
+                "m-compress",
+            ),
+            true,
+            "the committed journal/floor view still omits the message",
+        )
         assert.equal(state.extractDistillReplacements.get("tool-distill"), "DISTILLED tool-distill")
         assert.equal(state.stats.manageTokenCounter, 0)
         assert.equal(state.stats.totalManageTokens, 192, "initial 5 + folded (7 + 180)")

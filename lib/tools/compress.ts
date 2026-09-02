@@ -889,12 +889,19 @@ export function computeLiveRemoved(
             // Fallback: JSON round-trip (drops functions/undefined — fine for token counting).
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
-        const estimateState = buildStagedEstimateState(state)
-        const currentSnapshot = deriveCurrentCompressionSnapshot(state, rawMessages)
+        const { state: estimateState, speculativeOmissionOverlay } =
+            buildStagedEstimateState(state)
         // Speculative: `removedCopy` is a SUBSET of the conversation, so a block anchored
-    // outside it is out of scope rather than anchor loss (CJ-7 fires before model
-    // conversion, and this is not that).
-    applyManagement(estimateState, new Logger(false), config, removedCopy, { speculative: true })
+        // outside it is out of scope rather than anchor loss (CJ-7 fires before model
+        // conversion, and this is not that). CP-ctx-051 §4.6's overlay carries earlier staged
+        // compress omissions only through this stack-scoped hypothetical render.
+        const estimateSnapshot = applyManagement(
+            estimateState,
+            new Logger(false),
+            config,
+            removedCopy,
+            { speculative: true, speculativeOmissionOverlay },
+        )
         const liveRemoved =
             Math.max(
                 0,
@@ -902,7 +909,7 @@ export function computeLiveRemoved(
                     estimateState,
                     removedIds,
                     removedCopy,
-                    currentSnapshot.view.omittedMessageIds,
+                    estimateSnapshot.view.omittedMessageIds,
                 ) -
                     stagedRegionCreditWithin(state, removedIds),
             ) + consumedSummaryTokens
@@ -964,10 +971,13 @@ function stagedRegionCreditWithin(state: SessionState, removedIds: Set<string>):
     return credit
 }
 
-function buildStagedEstimateState(state: SessionState): SessionState {
+function buildStagedEstimateState(state: SessionState): {
+    state: SessionState
+    speculativeOmissionOverlay: ReadonlySet<string>
+} {
     const manage = {
+        ...state.manage,
         toolIds: new Set(state.manage.toolIds),
-        messageIds: new Set(state.manage.messageIds),
         origins: new Map(state.manage.origins),
         // Speculative valuation must see the SAME output representations the real path
         // would, so it carries the live journal rather than an empty one. Shallow-copied:
@@ -982,6 +992,7 @@ function buildStagedEstimateState(state: SessionState): SessionState {
         regionEvidence: { ...state.manage.regionEvidence },
     }
     const extractDistillReplacements = new Map(state.extractDistillReplacements)
+    const speculativeOmissionOverlay = new Set<string>()
 
     // CP-033 §4.5 — a queued block prune must be visible to this speculative valuation, or a
     // later compress would price a block the queue has already committed to removing and report
@@ -995,10 +1006,10 @@ function buildStagedEstimateState(state: SessionState): SessionState {
             }
         } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
             // CP-040 §3.5.2 — a staged region operation contributes to NEITHER collection, and
-            // that is correct rather than an omission: `manage.toolIds` and `manage.messageIds`
-            // record what the queue REMOVES, and a region operation removes nothing at either
-            // scale. The callback message survives, its part survives, and only the interior of
-            // one tag changes (§4.5).
+            // that is correct rather than an omission: `manage.toolIds` and the stack-scoped
+            // `speculativeOmissionOverlay` record what the queue REMOVES, and a region operation
+            // removes nothing at either scale. The callback message survives, its part survives,
+            // and only the interior of one tag changes (§4.5).
             //
             // THE VALUATION GAP THIS BLOCK USED TO DECLARE OPEN IS CLOSED — ELSEWHERE, and the
             // "elsewhere" is the point. The `extractDistillReplacements` seed one line below
@@ -1026,21 +1037,24 @@ function buildStagedEstimateState(state: SessionState): SessionState {
                 manage.toolIds.add(callID)
             }
             for (const messageId of op.manageableMessageIds) {
-                manage.messageIds.add(messageId)
+                speculativeOmissionOverlay.add(messageId)
             }
         }
     }
 
     return {
-        ...state,
-        manage,
-        extractDistillReplacements,
-        compressSummaries:
-            prunedBlockIds.size === 0
-                ? state.compressSummaries
-                : state.compressSummaries.filter(
-                      (summary) => !prunedBlockIds.has(summary.blockId),
-                  ),
+        state: {
+            ...state,
+            manage,
+            extractDistillReplacements,
+            compressSummaries:
+                prunedBlockIds.size === 0
+                    ? state.compressSummaries
+                    : state.compressSummaries.filter(
+                          (summary) => !prunedBlockIds.has(summary.blockId),
+                      ),
+        },
+        speculativeOmissionOverlay,
     }
 }
 

@@ -558,8 +558,8 @@ export function projectPostInstallState(
     const projected: SessionState = {
         ...state,
         manage: {
+            ...state.manage,
             toolIds: new Set(state.manage.toolIds),
-            messageIds: new Set(state.manage.messageIds),
             origins: new Map(state.manage.origins),
             revisions: { ...state.manage.revisions },
             // CP-040 §3.5.2 — cloned for ISOLATION only, not for candidate fidelity, and the

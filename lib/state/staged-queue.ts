@@ -999,9 +999,6 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
     for (const callID of candidate.manageToolIds) {
         state.manage.toolIds.add(callID)
     }
-    for (const messageId of candidate.manageMessageIds) {
-        state.manage.messageIds.add(messageId)
-    }
     for (const [callID, origin] of candidate.origins) {
         state.manage.origins.set(callID, origin)
     }

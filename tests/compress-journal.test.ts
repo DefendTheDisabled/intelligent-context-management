@@ -821,8 +821,16 @@ describe("CJ-7 speculative exemption stays confined to the valuation path", () =
     })
 
     it("exactly ONE call site enables the exemption, and it is the compress estimate", () => {
-        const enabling = files.filter((f) => /speculative:\s*true/.test(readFileSync(f, "utf8")))
-        assert.equal(enabling.length, 1, `speculative:true found in: ${enabling.join(", ")}`)
+        // Count an applyManagement CALL whose options object opts in, not the discriminated type
+        // that makes the overlay mandatory for that call. CP-ctx-051 B2 deliberately adds the
+        // latter; only executable call-site authority is relevant to CJ-7 confinement.
+        const speculativeCall = /applyManagement\s*\([\s\S]{0,600}?\{\s*speculative:\s*true\b/
+        const enabling = files.filter((f) => speculativeCall.test(readFileSync(f, "utf8")))
+        assert.equal(
+            enabling.length,
+            1,
+            `speculative applyManagement call found in: ${enabling.join(", ")}`,
+        )
         assert.ok(enabling[0].endsWith(path.join("tools", "compress.ts")))
     })
 

@@ -50,17 +50,22 @@ export const applyManagement = (
      * which is defined against the whole post-cleanup conversation; see
      * `deriveCompressionView`.
      *
+     * `speculativeOmissionOverlay` is CP-ctx-051 §4.6's stack-scoped view of earlier staged
+     * compress operations. It is required only for the speculative estimate and cannot be passed
+     * to the authoritative render branch by type.
+     *
      * `preManagementClassifications` is the transform's own correlation verdict, computed on the
      * line before this call and shared with `applyOverflowProtection` so ONE pass serves both
      * region consumers. Omitting it is correct, not degraded: the fallback below classifies at
      * the same pre-mutation point inside this function. It is a parameter only to spare the
      * second pass.
      */
-    options: { speculative?: boolean; preManagementClassifications?: AsyncCallbackClassificationMap } = {},
+    options: ApplyManagementOptions = {},
 ): CompressionSnapshot => {
     // CQ-11: rendering derives from CJ-1 survival-filtered replay, not from flat state.
-    // `compressSummaries` and the compress-induced portion of `manage.messageIds` become
-    // process-local caches; the journal is authority.
+    // `compressSummaries` is a bridge/cache and the journal is authority. After CP-ctx-051 B2,
+    // queue commits no longer write `manage.messageIds`; its remaining read is compatibility
+    // input for unmarked sidecars until A2 converts and deletes it.
     //
     // `composeCompressionJournal` is what makes that true now that bind writes exact
     // records: it returns the real records, plus the v3 bridge for blocks that predate any
@@ -110,11 +115,24 @@ export const applyManagement = (
             : null
     const preFilterCompactedMessageIds =
         regionRevisionKeys.length > 0 ? collectCompactedMessageIds(state, messages) : null
-    const compressionSnapshot = deriveCurrentCompressionSnapshot(
+    const replaySnapshot = deriveCurrentCompressionSnapshot(
         state,
         messages,
         speculative ? "non-certifying" : "certifying",
     )
+    const compressionSnapshot =
+        speculative && options.speculativeOmissionOverlay.size > 0
+            ? {
+                  ...replaySnapshot,
+                  view: {
+                      ...replaySnapshot.view,
+                      omittedMessageIds: new Set([
+                          ...replaySnapshot.view.omittedMessageIds,
+                          ...options.speculativeOmissionOverlay,
+                      ]),
+                  },
+              }
+            : replaySnapshot
     const raw = compressionSnapshot.raw
     const compressionView = compressionSnapshot.view
     const suppressed = compressionSnapshot.suppressedBlockIds
@@ -164,6 +182,18 @@ export const applyManagement = (
     }
     return compressionSnapshot
 }
+
+type ApplyManagementOptions =
+    | {
+          speculative: true
+          speculativeOmissionOverlay: ReadonlySet<string>
+          preManagementClassifications?: AsyncCallbackClassificationMap
+      }
+    | {
+          speculative?: false
+          speculativeOmissionOverlay?: never
+          preManagementClassifications?: AsyncCallbackClassificationMap
+      }
 
 /**
  * CP-ctx-051 §4.4 — derive one stack-scoped view at an authoritative boundary.
@@ -357,15 +387,18 @@ const writeCanonicalAsyncRegions = (
  * predecessor the suppressed record consumed becomes active again and can cover the region its
  * unrenderable successor no longer covers.
  *
- * THE RESIDUAL IS GRADE-NEUTRAL. A suppressed block's omissions are not retracted with it, and
- * that holds for an EXACT block as much as a legacy one — not only for the legacy grade an
- * earlier reading named. `legacyOmitFloor` is the UNION of `legacyCompressedMessageIds` and
- * `manage.messageIds`, and `installQueueApplication` writes every commit's omissions into the
- * flat set regardless of grade, so filtering an exact record out drops its own
- * `omittedMessageIds` contribution and changes nothing: the same IDs are still in the floor.
- * The floor is also computed ONCE below, before the loop, and passed unchanged into every
- * re-derive. This ends when §15 step 9 demotes the flat field; until then, the operator warning
- * (which is already grade-neutral) is the accurate surface and this is the accurate rationale.
+ * THE NORMATIVE RESIDUAL IS GRADE-SPECIFIC (CP-ctx-051 §5.2-§5.3). Suppressing an exact record
+ * removes both its summary and its record-local omissions, so its sources return unless native
+ * compaction or independent authority still omits them. A legacy-grade record has no record-local
+ * omission set: its sources remain in `legacyCompressedMessageIds`, whose attribution cannot
+ * safely be subdivided when one legacy record is suppressed.
+ *
+ * One compatibility residue remains until A2: `legacyOmitFloor` still unions flat IDs restored
+ * from an unmarked sidecar, so an exact omission mirrored by a PRE-B2 build can remain omitted
+ * until DD-12 conversion classifies and drops that input. B2 stops creating new mirrors; it does
+ * not pretend already-persisted ones have been converted. The floor is computed ONCE below and
+ * passed unchanged into every re-derive. The operator warning stays grade-neutral across this
+ * transition; after A2, only the legacy-grade residual remains.
  *
  * ONE CONSEQUENCE WORTH STATING, because it bounds what suppression can cost: with omissions
  * held by the floor, the view change is confined to summaries — the suppressed block's stops

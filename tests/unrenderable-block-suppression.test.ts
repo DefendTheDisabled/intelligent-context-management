@@ -537,7 +537,10 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
             const state = sealedPair()
             state.overflowBoundEffects.suppressionCharge = 4242
 
-            applyManagement(state, fakeLogger(), config(), [modelMessage("present")], { speculative: true })
+            applyManagement(state, fakeLogger(), config(), [modelMessage("present")], {
+                speculative: true,
+                speculativeOmissionOverlay: new Set<string>(),
+            })
 
             assert.equal(state.overflowBoundEffects.suppressionCharge, 4242, "untouched by a valuation pass")
         })

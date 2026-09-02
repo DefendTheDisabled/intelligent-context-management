@@ -47,7 +47,10 @@ import {
     capturePreApplyEvidence,
     qualifiesForCapacityEvidence,
 } from "../lib/state/reset-eligibility.js"
-import { applyManagement } from "../lib/messages/apply-management.js"
+import {
+    applyManagement,
+    deriveCurrentCompressionSnapshot,
+} from "../lib/messages/apply-management.js"
 import {
     __setPhysicalWriteForTests,
     snapshotPersistedSessionState,
@@ -891,16 +894,17 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
         const { state, afterCleanup } = await stageThenTransition()
 
         applyStagedQueue(state, afterCleanup, noopLogger)
+        const omitted = deriveCurrentCompressionSnapshot(state, afterCleanup).view.omittedMessageIds
 
         assert.equal(
-            state.manage.messageIds.has("u_A"),
+            omitted.has("u_A"),
             false,
             "the instruction now being executed must not be removed by a queue staged earlier",
         )
         // CONTROL: the apply really did run and really does remove messages — so A's absence is
         // the guard firing, not an inert application.
-        assert.equal(state.manage.messageIds.has("a1"), true, "the rest of the range applied")
-        assert.equal(state.manage.messageIds.has("a2"), true)
+        assert.equal(omitted.has("a1"), true, "the rest of the range applied")
+        assert.equal(omitted.has("a2"), true)
     })
 
     it("CONTROL: with no transition, the same queue DOES remove A", async () => {
@@ -920,7 +924,11 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
 
         applyStagedQueue(state, messages, noopLogger)
 
-        assert.equal(state.manage.messageIds.has("u_A"), true, "A removed when it is not current")
+        assert.equal(
+            deriveCurrentCompressionSnapshot(state, messages).view.omittedMessageIds.has("u_A"),
+            true,
+            "A is removed when it is not current",
+        )
     })
 
     it("under protectedUserMessages:false the apply-time guard is scoped out too (T-10)", async () => {
@@ -945,7 +953,11 @@ describe("CP-037 B-1 — a staged compress cannot remove a message that BECAME c
 
         applyStagedQueue(state, afterCleanup, noopLogger)
 
-        assert.equal(state.manage.messageIds.has("u_A"), true, "unchanged under `false`")
+        assert.equal(
+            deriveCurrentCompressionSnapshot(state, afterCleanup).view.omittedMessageIds.has("u_A"),
+            true,
+            "unchanged under `false`",
+        )
     })
 })
 
@@ -1983,7 +1995,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         assert.equal(
             projected.manage.messageIds.has("u_A"),
             false,
-            "and the persisted flat cache agrees with the persisted record",
+            "B2 does not duplicate the persisted exact record into the live flat compatibility field",
         )
     })
 
@@ -2025,15 +2037,16 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         assert.ok(withheldCost > 0, "FIXTURE GUARD: the withheld message must be worth something")
 
         const prepared = prepareStagedQueue(state, live, noopLogger, measure)
-        // The supported no-bound path (CB-3 could not resolve a boundary): the flat stores still
-        // mutate, so this is exactly where inherited accounting would over-credit unchecked.
+        // The supported no-bound path (CB-3 could not resolve a boundary): the durable legacy
+        // floor receives the surviving targets, so this is exactly where inherited accounting
+        // would over-credit unchecked.
         const applied = installStagedQueue(
             state,
             prepareDegradedCommitCandidate(state, prepared, null),
             null,
         )
 
-        assert.equal(state.manage.messageIds.has("u_A"), false, "excluded from the flat cache too")
+        assert.equal(state.manage.messageIds.has("u_A"), false, "no flat mirror is written")
         assert.equal(
             applied.totalDelta,
             stagedPlannedDelta - withheldCost,
@@ -2072,7 +2085,11 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             null,
         )
 
-        assert.equal(state.manage.messageIds.has("u_A"), true, "A is removed when it is not current")
+        assert.equal(
+            deriveCurrentCompressionSnapshot(state, messages).view.omittedMessageIds.has("u_A"),
+            true,
+            "A is removed when it is not current",
+        )
         assert.equal(applied.totalDelta, staged, "and its full planned delta is credited")
         assert.equal(applied.perOpSummaries[0].targetCount, 3, "all three targets survive")
     })
