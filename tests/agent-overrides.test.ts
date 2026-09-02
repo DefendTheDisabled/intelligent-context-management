@@ -23,6 +23,7 @@ let overflowApi: typeof import("../lib/messages/overflow-protection.js")
 let initManagementApi: typeof import("../lib/commands/init-management.js")
 let enrollmentApi: typeof import("../lib/enrollment.js")
 let forkApi: typeof import("../lib/fork.js")
+let compressionJournalApi: typeof import("../lib/state/compress-journal.js")
 
 const noopLogger: any = {
     forSession() {
@@ -71,6 +72,7 @@ before(async () => {
     initManagementApi = await import("../lib/commands/init-management.js")
     enrollmentApi = await import("../lib/enrollment.js")
     forkApi = await import("../lib/fork.js")
+    compressionJournalApi = await import("../lib/state/compress-journal.js")
 })
 
 after(() => {
@@ -937,7 +939,9 @@ describe("CP-039 policy resolution and lifecycle", () => {
             "source-agent",
         )
         const remapped = forkApi.remapForkedState(
-            persistenceApi.snapshotPersistedSessionState(source),
+            compressionJournalApi.convertUnmarkedFloor(
+                persistenceApi.snapshotPersistedSessionState(source),
+            ).state,
             {
                 sourceSessionID: "fork-source",
                 targetSessionID: "fork-target",

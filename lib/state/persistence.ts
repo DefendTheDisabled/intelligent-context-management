@@ -241,6 +241,8 @@ export type LegacyPersistedSessionState = Omit<PersistedSessionState, "manage"> 
 export type JournalAuthorityPersistedSessionState = Omit<PersistedSessionState, "manage"> & {
     manage: JournalAuthorityPersistedManage
     compressionOmissionAuthority: typeof COMPRESSION_OMISSION_AUTHORITY
+    /** CP-ctx-051 DD-14. True when conservative conversion demoted unmarked flat input into L. */
+    legacyFloorDemoted?: boolean
 }
 
 export type DecodedPersistedSessionState =
@@ -548,7 +550,7 @@ export function snapshotPersistedSessionState(
 
 export async function savePersistedSessionState(
     sessionId: string,
-    state: PersistedSessionState,
+    state: PersistedSessionState | JournalAuthorityPersistedSessionState,
     logger: Logger,
     options?: { backupExisting?: boolean },
 ): Promise<boolean> {
