@@ -25,7 +25,7 @@ import type {
     AsyncRegionTargetEvidenceStore,
 } from "../messages/async-task-return"
 import type { Logger } from "../logger"
-import { assignLegacyBlockIds } from "./compress-journal"
+import { assignLegacyBlockIds, COMPRESSION_OMISSION_AUTHORITY } from "./compress-journal"
 import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
 
 /**
@@ -71,6 +71,14 @@ export interface PersistedManage {
     regionRevisions: AsyncRegionJournal
     regionEvidence: AsyncRegionTargetEvidenceStore
 }
+
+/** CP-ctx-051 §7.2 — unmarked decode input; flat omission IDs are optional and conversion-only. */
+export type LegacyPersistedManage = Omit<PersistedManage, "messageIds"> & {
+    messageIds?: string[]
+}
+
+/** CP-ctx-051 §7.2 — marked/current write shape after the authority switch in lane A2. */
+export type JournalAuthorityPersistedManage = Omit<PersistedManage, "messageIds">
 
 /**
  * The v3 (and earlier) on-disk baseline record: a flat, message-only anchor.
@@ -216,6 +224,28 @@ export interface PersistedSessionState {
     persistedVersion?: number
     lastUpdated: string
 }
+
+/**
+ * CP-ctx-051 §7.2 — closed decode-era shapes.
+ *
+ * Lane A1 adds these without switching the incumbent writer: until lane A2 moves every
+ * consumer, `PersistedSessionState` above remains the unmarked internal bridge with its required
+ * flat member. These types keep optionality on the untrusted legacy input and make the eventual
+ * marked constructor incapable of emitting flat authority.
+ */
+export type LegacyPersistedSessionState = Omit<PersistedSessionState, "manage"> & {
+    manage: LegacyPersistedManage
+    compressionOmissionAuthority?: undefined
+}
+
+export type JournalAuthorityPersistedSessionState = Omit<PersistedSessionState, "manage"> & {
+    manage: JournalAuthorityPersistedManage
+    compressionOmissionAuthority: typeof COMPRESSION_OMISSION_AUTHORITY
+}
+
+export type DecodedPersistedSessionState =
+    | LegacyPersistedSessionState
+    | JournalAuthorityPersistedSessionState
 
 /** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
  *  in a way that needs migration logic beyond per-field presence guards.
@@ -391,7 +421,14 @@ export function snapshotPersistedSessionState(
         agentName: sessionState.agentName,
         manage: {
             toolIds: [...sessionState.manage.toolIds],
-            messageIds: [...sessionState.manage.messageIds],
+            // CP-ctx-051 §7.2: while the one-unit v3→v4 conversion is pending, reconstruct
+            // the legacy member from its migration-only carrier. It must never be sourced from
+            // live render authority. Lane A2 removes this member from the converted branch.
+            messageIds: [
+                ...(migrationPending
+                    ? sessionState.pendingLegacyManageMessageIds ?? []
+                    : sessionState.manage.messageIds),
+            ],
             origins: Object.fromEntries(sessionState.manage.origins),
             ...(migrationPending ? {} : { revisions: sessionState.manage.revisions }),
             // CP-040 §5.2 — written UNCONDITIONALLY, unlike `revisions` above, and the

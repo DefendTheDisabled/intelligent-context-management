@@ -255,6 +255,9 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // appearance to convert — a pending §16 migration is moot and must not run against a
     // rebuilt conversation. Clearing it also releases the v4 version stamp.
     state.legacyPersistedMigrationPending = false
+    // CP-ctx-051 §7.4 — clear the migration-only bytes at the same retirement boundary. Leaving
+    // them behind would let a later snapshot or conversion reintroduce pre-compaction omissions.
+    state.pendingLegacyManageMessageIds = null
     // DO NOT RESET: checkpointEpoch, resetCount (session-lifetime diagnostic counters).
     // Preserving resetCount across compaction is deliberate and carries no claim: it is a
     // MIXED, non-authorizing diagnostic (see types.ts), and compaction of an unapplied reset

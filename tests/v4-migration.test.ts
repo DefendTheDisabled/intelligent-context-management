@@ -116,6 +116,11 @@ describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
         assert.equal(snap.legacyCompressedMessageIds, undefined)
         assert.equal(snap.nextCompressBlockId, undefined)
         assert.equal(snap.manage.revisions, undefined)
+        assert.deepEqual(
+            snap.manage.messageIds,
+            ["m-gone-1", "m-gone-2"],
+            "conversion-pending snapshot reconstructs flat input from the migration carrier",
+        )
     })
 
     it("POSITIVE CONTROL: after conversion the same state stamps v4 and carries the fields", async () => {
@@ -160,6 +165,8 @@ describe("CP-038 §16 — compression journal, floor and high-water", () => {
             ["m3", "m1", "m2"],
             "duplicates removed, first-seen order stable",
         )
+        assert.equal(state.pendingLegacyManageMessageIds, null, "successful conversion clears input")
+        assert.deepEqual([...state.manage.messageIds], [], "legacy bytes never become live authority")
     })
 
     it("converts each active block to a SEALED legacy-unanchored record", async () => {
@@ -190,12 +197,16 @@ describe("CP-038 §16 — compression journal, floor and high-water", () => {
         assert.equal(state.nextCompressBlockId, 8)
     })
 
-    it("aborts rather than silently dropping a malformed floor entry", async () => {
-        const state = await restored("mig-bad-floor", {
+    it("refuses malformed flat conversion input at decode rather than silently dropping it", async () => {
+        await writeSidecar("mig-bad-floor", {
             manage: { toolIds: [], messageIds: ["m1", 42] },
         })
-        // A floor silently missing an entry resurrects that message.
-        assert.throws(() => migratePersistedStateToV4(state, [], noopLogger), /non-string message ID/)
+        // CP-ctx-051 §7.5 moves this gate before partial installation: a floor silently
+        // missing an entry would resurrect that message.
+        await assert.rejects(
+            () => loadSessionState("mig-bad-floor", noopLogger),
+            (error: any) => error instanceof PersistedStateError,
+        )
     })
 })
 

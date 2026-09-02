@@ -12,6 +12,7 @@ import type {
 import type { Logger } from "../logger"
 import {
     CompressionGraphError,
+    COMPRESSION_OMISSION_AUTHORITY,
     assignLegacyBlockIds,
     legacyRecordsFromV3,
     sealLegacyRecord,
@@ -548,13 +549,47 @@ export function validatePersistedV4(
             filePath,
         )
     }
-    // CP-036 §8.1 — validate every file that has REACHED the v4 shape, not merely the file that
-    // matches the current version. Under CP-038 those were the same set; from v5 onward a v4
-    // file is the ordinary case, and returning here would load its journal unvalidated —
-    // silently forfeiting the shape, integrity-fingerprint and topology checks below.
-    if (typeof version !== "number" || version < V4_CONVERSION_VERSION) return
-
     try {
+        // CP-ctx-051 §7.5 — the capability marker, not the numeric schema version, selects the
+        // omission-authority era. This check deliberately precedes the v4 journal gate: flat
+        // bytes in a v0-v3 sidecar are migration input too and must fail closed before they can
+        // seed a floor.
+        const markerPresent = Object.prototype.hasOwnProperty.call(
+            state,
+            "compressionOmissionAuthority",
+        )
+        if (!markerPresent) {
+            if (!isStringArray(state.manage?.messageIds ?? [])) {
+                throw new Error("manage.messageIds is not a string-array conversion input")
+            }
+        } else {
+            if (state.compressionOmissionAuthority !== COMPRESSION_OMISSION_AUTHORITY) {
+                throw new Error(
+                    `compressionOmissionAuthority is not ${JSON.stringify(COMPRESSION_OMISSION_AUTHORITY)}`,
+                )
+            }
+            if (!isStringArray(state.legacyCompressedMessageIds)) {
+                throw new Error(
+                    "legacyCompressedMessageIds is required as a string array under journal authority",
+                )
+            }
+            if (Object.prototype.hasOwnProperty.call(state.manage ?? {}, "messageIds")) {
+                if (!isStringArray(state.manage.messageIds)) {
+                    throw new Error("manage.messageIds is malformed compatibility input")
+                }
+                if (state.manage.messageIds.length > 0) {
+                    throw new Error(
+                        "manage.messageIds is nonempty under journal omission authority",
+                    )
+                }
+            }
+        }
+
+        // CP-036 §8.1 — validate every file that has REACHED the v4 shape, not merely the file
+        // that matches the current version. Under CP-038 those were the same set; from v5 onward
+        // a v4 file is the ordinary case, and returning here would load its journal unvalidated.
+        if (typeof version !== "number" || version < V4_CONVERSION_VERSION) return
+
         let journal: CompressJournal = []
         if (state.compressJournal !== undefined) {
             if (!Array.isArray(state.compressJournal)) {
@@ -813,6 +848,11 @@ export function migratePersistedStateToV4(
     messages: readonly WithParts[],
     logger: Logger,
 ): V4MigrationSummary {
+    const legacyFlat = state.pendingLegacyManageMessageIds
+    if (legacyFlat === null) {
+        throw new Error("v3→v4 migration has no pending legacy manage.messageIds input")
+    }
+
     // Step 6 (EX-3), migration side. The restore path has already run the same two passes
     // over this array, so this is normally a no-op — but §16 step 6 governs what the
     // MIGRATION writes, and a journal is about to be built from these IDs and validated for
@@ -821,7 +861,7 @@ export function migratePersistedStateToV4(
     const { duplicateBlockIds } = assignLegacyBlockIds(state.compressSummaries)
 
     // Step 2 first — step 3 seals over this evidence.
-    const floor = migrateLegacyFloor(state.manage.messageIds)
+    const floor = migrateLegacyFloor(legacyFlat)
 
     // Step 1: each active v3 summary becomes a legacy record skeleton with
     // `commit:{kind:'legacy-unanchored'}`. No message boundary is inferred from the anchor.
@@ -847,12 +887,23 @@ export function migratePersistedStateToV4(
     // start would fail closed on state this migration just wrote.
     validateCompressionGraph(journal, { nextCompressBlockId: highWater })
 
-    const revisions = migrateOutputRevisions(state, messages)
+    // §7.4: output migration must see the SAME pre-v4 omission bytes when deciding which raw
+    // messages were outside the v3 model view. Give the existing classifier a short-lived view;
+    // the migration-only carrier never becomes live `Manage` authority.
+    const revisions = migrateOutputRevisions(
+        {
+            ...state,
+            manage: { ...state.manage, messageIds: new Set(legacyFlat) },
+        },
+        messages,
+    )
 
     state.compressJournal = journal
     state.legacyCompressedMessageIds = floor
     state.nextCompressBlockId = highWater
     state.manage.revisions = revisions
+    state.manage.messageIds = new Set()
+    state.pendingLegacyManageMessageIds = null
     state.legacyPersistedMigrationPending = false
 
     const summary: V4MigrationSummary = {

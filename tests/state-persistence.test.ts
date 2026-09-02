@@ -16,6 +16,8 @@ const TEST_XDG = join(tmpdir(), `icm-persist-${process.pid}-${Date.now()}`)
 const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
 
 let saveSessionState: any
+let loadSessionState: any
+let snapshotPersistedSessionState: any
 let restoreFromPersistence: any
 let createSessionState: any
 let updateContextUsage: any
@@ -29,6 +31,8 @@ let handleInitManagement: any
 let stageOperation: any
 let setPhysicalWriteForTests: any
 let PERSISTED_VERSION: number
+let PersistedStateError: any
+let COMPRESSION_OMISSION_AUTHORITY: string
 // CP-040 §5.6 — the compaction-retirement lane. Dynamic like everything else here, because
 // `state.js` pulls `persistence.js` transitively and STORAGE_BASE is module-eval'd from the env.
 let checkSession: any
@@ -81,6 +85,8 @@ before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
     ;({
         saveSessionState,
+        loadSessionState,
+        snapshotPersistedSessionState,
         markPersistPending,
         flushPendingPersistence,
         PERSISTED_VERSION,
@@ -103,6 +109,10 @@ before(async () => {
     ;({ applyManagement } = await import("../lib/messages/index.js"))
     ;({ insertManagementContext } = await import("../lib/messages/inject.js"))
     ;({ handleInitManagement } = await import("../lib/commands/init-management.js"))
+    ;({ PersistedStateError } = await import("../lib/state/migration.js"))
+    ;({ COMPRESSION_OMISSION_AUTHORITY } = await import(
+        "../lib/state/compress-journal.js"
+    ))
 })
 
 // Full-ish config for the insertManagementContext / handleInitManagement paths
@@ -791,6 +801,185 @@ const legacyBase = () => ({
     stats: { manageTokenCounter: 0, totalManageTokens: 0 },
     contextAwareness: { activated: true, managementCycleCount: 0 },
     lastUpdated: new Date().toISOString(),
+})
+
+const markedAuthorityBase = (manage: Record<string, unknown> = { toolIds: [] }) => ({
+    ...legacyBase(),
+    persistedVersion: 4,
+    compressionOmissionAuthority: COMPRESSION_OMISSION_AUTHORITY,
+    manage,
+    compressJournal: [],
+    legacyCompressedMessageIds: [],
+    nextCompressBlockId: 1,
+})
+
+describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
+    it("accepts unmarked input when legacy manage.messageIds ?? [] is a string array", async () => {
+        await writeRawSessionFile("authority-unmarked-absent", {
+            ...legacyBase(),
+            persistedVersion: 4,
+            manage: { toolIds: [] },
+            compressJournal: [],
+            legacyCompressedMessageIds: [],
+        })
+        await writeRawSessionFile("authority-unmarked-array", {
+            ...legacyBase(),
+            persistedVersion: 4,
+            manage: { toolIds: [], messageIds: ["m1"] },
+            compressJournal: [],
+            legacyCompressedMessageIds: [],
+        })
+        await writeRawSessionFile("authority-unmarked-null", {
+            ...legacyBase(),
+            persistedVersion: 4,
+            manage: { toolIds: [], messageIds: null },
+            compressJournal: [],
+            legacyCompressedMessageIds: [],
+        })
+
+        assert.ok(await loadSessionState("authority-unmarked-absent", noopLogger))
+        assert.ok(await loadSessionState("authority-unmarked-array", noopLogger))
+        assert.ok(await loadSessionState("authority-unmarked-null", noopLogger))
+    })
+
+    for (const [label, value] of [
+        ["string", "m1"],
+        ["mixed-array", ["m1", 2]],
+    ] as Array<[string, unknown]>) {
+        it(`refuses malformed unmarked flat conversion input (${label})`, async () => {
+            await writeRawSessionFile(`authority-unmarked-bad-${label}`, {
+                ...legacyBase(),
+                persistedVersion: 4,
+                manage: { toolIds: [], messageIds: value },
+                compressJournal: [],
+                legacyCompressedMessageIds: [],
+            })
+            await assert.rejects(
+                () => loadSessionState(`authority-unmarked-bad-${label}`, noopLogger),
+                (error: any) => error instanceof PersistedStateError,
+            )
+        })
+    }
+
+    it("accepts only the exact marker literal", async () => {
+        await writeRawSessionFile("authority-marker-ok", markedAuthorityBase())
+        assert.ok(await loadSessionState("authority-marker-ok", noopLogger))
+
+        for (const [suffix, marker] of [
+            ["foreign", "legacy"],
+            ["number", 1],
+            ["null", null],
+        ]) {
+            await writeRawSessionFile(`authority-marker-${suffix}`, {
+                ...markedAuthorityBase(),
+                compressionOmissionAuthority: marker,
+            })
+            await assert.rejects(
+                () => loadSessionState(`authority-marker-${suffix}`, noopLogger),
+                (error: any) => error instanceof PersistedStateError,
+            )
+        }
+    })
+
+    it("requires a valid durable floor under journal authority", async () => {
+        for (const [suffix, floor, present] of [
+            ["missing", undefined, false],
+            ["string", "m1", true],
+            ["mixed", ["m1", 2], true],
+        ] as Array<[string, unknown, boolean]>) {
+            const candidate: any = markedAuthorityBase()
+            if (present) candidate.legacyCompressedMessageIds = floor
+            else delete candidate.legacyCompressedMessageIds
+            await writeRawSessionFile(`authority-floor-${suffix}`, candidate)
+            await assert.rejects(
+                () => loadSessionState(`authority-floor-${suffix}`, noopLogger),
+                (error: any) => error instanceof PersistedStateError,
+            )
+        }
+    })
+
+    it("tolerates an absent or empty legacy flat member under journal authority", async () => {
+        await writeRawSessionFile("authority-flat-absent", markedAuthorityBase())
+        await writeRawSessionFile(
+            "authority-flat-empty",
+            markedAuthorityBase({ toolIds: [], messageIds: [] }),
+        )
+
+        assert.ok(await loadSessionState("authority-flat-absent", noopLogger))
+        assert.ok(await loadSessionState("authority-flat-empty", noopLogger))
+    })
+
+    it("refuses malformed or nonempty flat input under journal authority, and restore fails closed", async () => {
+        await writeRawSessionFile(
+            "authority-flat-malformed",
+            markedAuthorityBase({ toolIds: [], messageIds: "m1" }),
+        )
+        await assert.rejects(
+            () => loadSessionState("authority-flat-malformed", noopLogger),
+            (error: any) => error instanceof PersistedStateError,
+        )
+
+        await writeRawSessionFile(
+            "authority-flat-nonempty",
+            markedAuthorityBase({ toolIds: [], messageIds: ["m1"] }),
+        )
+        const state = createSessionState()
+        const restored = await restoreFromPersistence(
+            state,
+            "authority-flat-nonempty",
+            noopLogger,
+        )
+        assert.equal(restored, null)
+        assert.match(state.persistedStateUnreadable, /nonempty under journal omission authority/)
+        assert.equal(state.manage.messageIds.size, 0, "no partial authority is installed")
+    })
+
+    it("continues to reject a numerically newer version before installation", async () => {
+        await writeRawSessionFile("authority-future", {
+            ...markedAuthorityBase(),
+            persistedVersion: PERSISTED_VERSION + 1,
+        })
+        await assert.rejects(
+            () => loadSessionState("authority-future", noopLogger),
+            (error: any) => error instanceof PersistedStateError,
+        )
+    })
+
+    it("does not emit the marker before lane A2 switches the writer authority", () => {
+        const snapshot = snapshotPersistedSessionState(createSessionState())
+        assert.equal("compressionOmissionAuthority" in snapshot, false)
+        assert.deepEqual(snapshot.manage.messageIds, [])
+    })
+})
+
+describe("CP-ctx-051 §7.2/§7.4 — pre-v4 flat handoff", () => {
+    it("keeps legacy bytes outside live Manage, snapshots them while pending, and retires both on compaction", async () => {
+        await writeRawSessionFile("authority-pre-v4-handoff", {
+            ...legacyBase(),
+            persistedVersion: 3,
+            manage: { toolIds: [], messageIds: ["m-old"] },
+        })
+        const state = createSessionState()
+        await restoreFromPersistence(state, "authority-pre-v4-handoff", noopLogger)
+
+        assert.equal(state.legacyPersistedMigrationPending, true)
+        assert.deepEqual(state.pendingLegacyManageMessageIds, ["m-old"])
+        assert.deepEqual([...state.manage.messageIds], [], "migration input is not render authority")
+        assert.deepEqual(
+            snapshotPersistedSessionState(state).manage.messageIds,
+            ["m-old"],
+            "a save before raw reconciliation preserves the conversion input",
+        )
+
+        resetOnCompaction(state, noopLogger)
+        assert.equal(state.legacyPersistedMigrationPending, false)
+        assert.equal(state.pendingLegacyManageMessageIds, null)
+        assert.deepEqual(
+            snapshotPersistedSessionState(state).manage.messageIds,
+            [],
+            "no pre-compaction flat ID reaches a later snapshot",
+        )
+    })
 })
 
 describe("paired one-shot gates (DD-3/B2)", () => {

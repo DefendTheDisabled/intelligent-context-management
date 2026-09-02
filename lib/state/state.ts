@@ -172,6 +172,7 @@ export function createSessionState(): SessionState {
         accumulationAnchorNeedsReset: false,
         postManagementBaselineNeedsValidation: false,
         legacyPersistedMigrationPending: false,
+        pendingLegacyManageMessageIds: null,
         regionReconciliationPending: false,
         persistedStateUnreadable: null,
         persistedStateUnreadableShown: false,
@@ -312,6 +313,7 @@ export function resetSessionState(state: SessionState): void {
     state.accumulationAnchorNeedsReset = false
     state.postManagementBaselineNeedsValidation = false
     state.legacyPersistedMigrationPending = false
+    state.pendingLegacyManageMessageIds = null
     state.persistedStateUnreadable = null
     state.persistedStateUnreadableShown = false
     // CP-ICM-cache-injection-gating transients (NOT persisted)
@@ -397,10 +399,17 @@ export async function restoreFromPersistence(
     // would overwrite the exact compression journal with legacy skeletons.
     const persistedVersion = persisted.persistedVersion ?? 0
     state.legacyPersistedMigrationPending = persistedVersion < V4_CONVERSION_VERSION
+    state.pendingLegacyManageMessageIds = state.legacyPersistedMigrationPending
+        ? [...(persisted.manage.messageIds ?? [])]
+        : null
 
     state.manage = {
         toolIds: new Set(persisted.manage.toolIds || []),
-        messageIds: new Set(persisted.manage.messageIds || []),
+        // CP-ctx-051 §7.2: pre-v4 flat bytes are conversion input, not live render authority.
+        // Unmarked v4-v6 state still restores here until lane A2 performs the authority switch.
+        messageIds: new Set(
+            state.legacyPersistedMigrationPending ? [] : persisted.manage.messageIds || [],
+        ),
         origins: new Map(Object.entries(persisted.manage?.origins ?? {})) as Map<
             string,
             ManageOrigin

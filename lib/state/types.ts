@@ -986,6 +986,17 @@ export interface SessionState {
      */
     legacyPersistedMigrationPending: boolean
     /**
+     * CP-ctx-051 §7.2/§7.4 — the flat omission bytes restored from a pre-v4 sidecar while
+     * the raw-dependent v3→v4 conversion is pending.
+     *
+     * This is conversion input only: it is not model-view authority, is never consulted by a
+     * renderer, and has exactly two readers — the conversion-pending persistence snapshot and
+     * `migratePersistedStateToV4`. Successful conversion, whole-state reset, and compaction all
+     * clear it. `null` means no pre-v4 handoff is outstanding; an empty array is a real, empty
+     * legacy input.
+     */
+    pendingLegacyManageMessageIds: string[] | null
+    /**
      * CP-040 §5.4 (lane B4): a v6 sidecar carrying region evidence was restored and its
      * witnesses have not yet been re-derived against fresh raw.
      *

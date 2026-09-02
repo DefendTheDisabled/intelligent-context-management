@@ -31,6 +31,7 @@ let normalizeLegacyPersisted: any
 let loadAllSessionStats: any
 let createSessionState: any
 let restoreFromPersistence: any
+let migratePersistedStateToV4: any
 let migrateConfigData: any
 let getInvalidConfigKeys: any
 let validateConfigTypes: any
@@ -48,6 +49,7 @@ before(async () => {
         "../lib/state/persistence.js"
     ))
     ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
+    ;({ migratePersistedStateToV4 } = await import("../lib/state/migration.js"))
     ;({
         REMOVED_TOOL_OUTPUT_REPLACEMENT,
         REMOVED_TOOL_ERROR_INPUT_REPLACEMENT,
@@ -132,7 +134,22 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
         )
         assert.equal(r.manage.toolIds.has("t1"), true, "previously-removed t1 still suppressed across the rename")
         assert.equal(r.manage.toolIds.has("t2"), true, "previously-removed t2 still suppressed")
-        assert.equal(r.manage.messageIds.has("m1"), true, "removed messageId still suppressed")
+        assert.deepEqual(
+            r.pendingLegacyManageMessageIds,
+            ["m1"],
+            "pre-v4 flat input survives the schema-key rename in the migration-only carrier",
+        )
+        assert.equal(
+            r.manage.messageIds.has("m1"),
+            false,
+            "conversion input is not installed as live render authority",
+        )
+        migratePersistedStateToV4(r, [], noopLogger)
+        assert.deepEqual(
+            r.legacyCompressedMessageIds,
+            ["m1"],
+            "the raw-dependent conversion keeps the removed message suppressed in the durable floor",
+        )
     })
 
     it("preserves origin source VALUES prune/extract-distill/sweep through the rename (value KEEP, type renamed)", async () => {

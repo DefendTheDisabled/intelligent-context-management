@@ -19,6 +19,9 @@ import {
     computeStoredSummaryFingerprint,
 } from "./fingerprints"
 
+/** CP-ctx-051 §7.1 — capability marker, deliberately not a persisted-version number. */
+export const COMPRESSION_OMISSION_AUTHORITY = "journal" as const
+
 /**
  * CP-038 §2.15 — the compression journal: graph validation (CJ-4), survival-filtered
  * replay (CJ-1), renderability fail-closed (CJ-7), and the derived compression view every
@@ -831,6 +834,109 @@ export function composeCompressionJournal(
         (state.compressSummaries ?? []).filter((summary) => !journaled.has(summary.blockId)),
     )
     return [...bridged, ...state.compressJournal]
+}
+
+/**
+ * CP-ctx-051 §7.2 — the untrusted, unmarked shape accepted only as conversion input.
+ *
+ * `messageIds` is optional because files from the duplicated-authority era can omit the flat
+ * member. The current marked shape deliberately does not share this interface; lane A2 makes
+ * its closed constructors authoritative after every reader has this conversion available.
+ */
+export interface UnmarkedCompressionOmissionState {
+    manage: { messageIds?: string[] }
+    compressSummaries?: CompressSummary[]
+    compressJournal?: CompressJournal
+    legacyCompressedMessageIds?: string[]
+    compressionOmissionAuthority?: undefined
+}
+
+export type JournalAuthorityCompressionOmissionState<
+    T extends UnmarkedCompressionOmissionState,
+> = Omit<
+    T,
+    | "manage"
+    | "compressionOmissionAuthority"
+    | "legacyCompressedMessageIds"
+> & {
+    manage: Omit<T["manage"], "messageIds">
+    compressionOmissionAuthority: typeof COMPRESSION_OMISSION_AUTHORITY
+    legacyCompressedMessageIds: string[]
+}
+
+export interface UnmarkedFloorConversionSummary {
+    branch: "bounded-drop" | "conservative-union"
+    oldFlatCount: number
+    priorFloorCount: number
+    resultingFloorCount: number
+    priorMarkerState: "absent"
+    /** Present only when the bounded branch deliberately drops proven exact-owned input. */
+    droppedFlatCount?: number
+    /** Nonzero means the per-file exact-ownership admission check failed (R4-4). */
+    residueCount: number
+}
+
+export interface UnmarkedFloorConversion<T extends UnmarkedCompressionOmissionState> {
+    state: JournalAuthorityCompressionOmissionState<T>
+    summary: UnmarkedFloorConversionSummary
+}
+
+/**
+ * CP-ctx-051 §7.3 / DD-12 — convert duplicated flat omission authority exactly once.
+ *
+ * The class test uses the COMPOSED journal, not the persisted array alone: an unjournaled
+ * summary is bridged as `legacy-compress`, which must force the conservative branch. A file is
+ * admitted to the bounded branch only when it has no legacy-grade record AND every flat ID is
+ * owned by a retained exact record. The helper is pure and is the single home shared by resume
+ * and fork; lane A1 installs it without wiring either caller.
+ */
+export function convertUnmarkedFloor<T extends UnmarkedCompressionOmissionState>(
+    persisted: T,
+): UnmarkedFloorConversion<T> {
+    const composed = composeCompressionJournal({
+        compressJournal: persisted.compressJournal ?? [],
+        compressSummaries: persisted.compressSummaries ?? [],
+    })
+    const flat = persisted.manage.messageIds ?? []
+    const priorFloor = persisted.legacyCompressedMessageIds ?? []
+    const exactOwned = new Set<string>()
+    let noLegacy = true
+    for (const record of composed) {
+        if (record.kind === "legacy-compress") {
+            noLegacy = false
+        } else if (record.kind === "exact-compress") {
+            for (const messageId of record.omittedMessageIds) exactOwned.add(messageId)
+        }
+    }
+
+    const residue = new Set(flat.filter((messageId) => !exactOwned.has(messageId)))
+    const subsetHolds = residue.size === 0
+    const bounded = noLegacy && subsetHolds
+    const nextFloor = bounded
+        ? [...priorFloor]
+        : [...new Set<string>([...priorFloor, ...flat])]
+    const { messageIds: legacyFlat, ...manage } = persisted.manage
+    void legacyFlat
+
+    const state = {
+        ...persisted,
+        manage,
+        compressionOmissionAuthority: COMPRESSION_OMISSION_AUTHORITY,
+        legacyCompressedMessageIds: nextFloor,
+    } as JournalAuthorityCompressionOmissionState<T>
+
+    return {
+        state,
+        summary: {
+            branch: bounded ? "bounded-drop" : "conservative-union",
+            oldFlatCount: flat.length,
+            priorFloorCount: priorFloor.length,
+            resultingFloorCount: nextFloor.length,
+            priorMarkerState: "absent",
+            ...(bounded ? { droppedFlatCount: flat.length } : {}),
+            residueCount: residue.size,
+        },
+    }
 }
 
 /**
