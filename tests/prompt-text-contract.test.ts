@@ -203,14 +203,19 @@ describe("CP-038 4.15.9 - compress argument-schema describes", () => {
 })
 
 describe("CP-038 4.15.8 - help surfaces and the SF6 channel split", () => {
-    it("H-1: /icm help lists itself, sweep's coarse-undo limit, and the undo-fidelity block", () => {
+    it("H-1: /icm help lists itself, sweep's coarse-undo limit, and the grade-accurate undo consequence", () => {
         const h = src("lib/commands/help.ts")
         assert.ok(h.includes("/icm help"))
         assert.ok(h.includes("coarse undo only"))
-        assert.ok(h.includes("come back exactly"))
-        assert.ok(h.includes("as OpenCode currently holds them"))
-        assert.ok(h.includes("not exactly restorable"))
-        assert.ok(h.includes("full compaction retires undo history"))
+        assert.ok(h.includes("journal-backed output revisions"))
+        assert.ok(h.includes("ordinary compression created while this updated ICM is running"))
+        assert.ok(h.includes("removes its summary and returns source messages"))
+        assert.ok(h.includes("as OpenCode still holds them"))
+        assert.ok(h.includes("degraded"))
+        assert.ok(h.includes("no-commit path"))
+        assert.ok(h.includes("may keep source messages omitted"))
+        assert.ok(h.includes("Full compaction retires"))
+        assert.ok(h.includes("undo history"))
     })
 
     it("H-1 claims no host-cleared restore report (corrected to as-built)", () => {

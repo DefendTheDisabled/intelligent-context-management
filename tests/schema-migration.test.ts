@@ -29,6 +29,7 @@ const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
 let normalizeLegacyPersisted: any
 let loadAllSessionStats: any
+let countDistinctManagedMessages: any
 let createSessionState: any
 let restoreFromPersistence: any
 let migratePersistedStateToV4: any
@@ -45,7 +46,7 @@ before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
     ;({ migrateConfigData, getInvalidConfigKeys, validateConfigTypes, defaultConfig, deepCloneConfig } =
         await import("../lib/config.js"))
-    ;({ normalizeLegacyPersisted, loadAllSessionStats } = await import(
+    ;({ normalizeLegacyPersisted, loadAllSessionStats, countDistinctManagedMessages } = await import(
         "../lib/state/persistence.js"
     ))
     ;({ createSessionState, restoreFromPersistence } = await import("../lib/state/state.js"))
@@ -192,6 +193,49 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
         )
         assert.equal(after.totalTools - before.totalTools, 1, "legacy manage.toolIds length counted")
         assert.equal(after.sessionCount - before.sessionCount, 1, "legacy session counted")
+    })
+
+    it("derives the all-time distinct-message population from era-appropriate retained history", async () => {
+        const before = await loadAllSessionStats(noopLogger)
+        await writeRawSessionFile("cp051-unmarked-history", {
+            persistedVersion: 6,
+            manage: { toolIds: [], messageIds: ["flat", "overlap"] },
+            legacyCompressedMessageIds: ["floor", "overlap"],
+            compressJournal: [
+                { kind: "exact-compress", omittedMessageIds: ["exact", "overlap"] },
+            ],
+            stats: { totalManageTokens: 1 },
+        })
+        await writeRawSessionFile("cp051-marked-history", {
+            persistedVersion: 6,
+            compressionOmissionAuthority: "journal",
+            manage: { toolIds: [], messageIds: [] },
+            legacyCompressedMessageIds: ["marked-floor"],
+            compressJournal: [
+                {
+                    kind: "exact-compress",
+                    omittedMessageIds: ["marked-exact", "marked-floor"],
+                },
+            ],
+            stats: { totalManageTokens: 1 },
+        })
+
+        const after = await loadAllSessionStats(noopLogger)
+        assert.equal(
+            after.totalMessages - before.totalMessages,
+            6,
+            "unmarked |L ∪ flat ∪ exact| = 4 and marked |L ∪ exact| = 2",
+        )
+        assert.equal(
+            countDistinctManagedMessages({
+                compressionOmissionAuthority: "journal",
+                manage: { messageIds: ["inert-marked-flat"] },
+                legacyCompressedMessageIds: ["floor"],
+                compressJournal: [],
+            }),
+            1,
+            "the flat compatibility member is excluded whenever the marker is present",
+        )
     })
 })
 

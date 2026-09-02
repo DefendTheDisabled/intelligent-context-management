@@ -55,35 +55,23 @@ export class UnrenderableCompressionError extends Error {
 /**
  * F-17's operator-channel text for per-block suppression.
  *
- * It names the residual rather than eliding it: a suppressed block's omissions cannot be
- * retracted for that block alone, so the covered messages stay compressed while the summary
- * standing in for them stops rendering. That is a real, if transient, gap in what the user can
- * see, and saying "temporarily unavailable" without saying what is unavailable would be the
- * reassuring half of the truth.
- *
- * **The residual is grade-neutral, and this text is right to be.** An exact record carries its
- * own `omittedMessageIds`; a CB-3 legacy record carries no local array, so CP-ctx-051 B1 adopts
- * its direct-plus-ancestry omissions into `legacyCompressedMessageIds`. During the A1→B2
- * transition `legacyOmitFloor` still unions that durable authority with `manage.messageIds`,
- * and `installQueueApplication` still mirrors every commit's direct omissions into the flat
- * cache. Filtering an exact record therefore leaves its mirrored IDs standing; filtering a
- * degraded record leaves its durable floor standing. The floor is computed once before the
- * retry loop and passed unchanged into every re-derive, so either grade has the same residual.
- *
- * The bound that makes the disposition acceptable is unaffected by grade: the source range was
- * already omitted while the block rendered, so suppression costs the summary's RENDERING, not
- * the source's availability.
+ * CP-ctx-051 makes the consequence grade-sensitive. Suppressing an exact record retracts that
+ * record's local omissions, so its source messages return. A legacy/degraded record has no local
+ * omission array; its source omissions ride the durable floor and may remain while its summary is
+ * unavailable. The warning states both observable outcomes without exposing internal grade terms.
  */
 export function buildUnrenderableBlocksWarning(blockIds: readonly number[]): string {
     const refs = blockIds.map((id) => `b${id}`).join(", ")
     const one = blockIds.length === 1
     return (
         `[ICM] ${one ? "One compressed conversation block" : `${blockIds.length} compressed conversation blocks`} ` +
-        `(${refs}) cannot be rendered on this request, so some compressed content is temporarily ` +
-        `unavailable: the messages behind ${one ? "it" : "them"} stay compressed while ` +
-        `${one ? "its summary is" : "their summaries are"} not shown. Nothing is deleted — ICM keeps the ` +
-        `stored ${one ? "summary" : "summaries"}, and a block renders again as soon as its anchor message ` +
-        "is present. See the ICM debug log (`Compression block suppressed`) for the cause."
+        `(${refs}) cannot be rendered on this request. For an ordinary compression created by this ` +
+        `updated ICM, ${one ? "its" : "their"} source messages return while the ` +
+        `${one ? "summary is" : "summaries are"} not shown. A compression carried from older ICM state ` +
+        `or created on the degraded no-commit path may keep source messages omitted without its summary. ` +
+        `Nothing is deleted — ICM keeps the stored ${one ? "summary" : "summaries"}, and a block renders ` +
+        "again as soon as its anchor message is present. See the ICM debug log " +
+        "(`Compression block suppressed`) for the cause."
     )
 }
 

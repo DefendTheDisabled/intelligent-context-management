@@ -45,7 +45,7 @@ import type { SessionState, WithParts } from "../state"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageOutsideModelView } from "../shared-utils"
-import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { deriveCommandCompressionView } from "./message-counts"
 import { isVisibleHostUserMessage } from "../messages/utils"
 import { getActiveRegionPartText, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import type { AsyncCallbackRegionTag } from "../messages/async-task-return"
@@ -85,7 +85,7 @@ interface TokenBreakdown {
      * of the same summary mean different things.
      */
     managedRegionCount: number
-    managedMessageCount: number
+    messagesOmittedNow: number | null
     total: number
 }
 
@@ -129,6 +129,7 @@ function activeCallbackPartText(
  * `(state, messages)` — exporting it changes no behavior.
  */
 export function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdown {
+    const commandCompressionView = deriveCommandCompressionView(state, messages)
     const breakdown: TokenBreakdown = {
         system: 0,
         user: 0,
@@ -138,7 +139,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         managedTokens: state.stats.totalManageTokens,
         managedToolCount: state.manage.toolIds.size,
         managedRegionCount: Object.keys(state.manage.regionRevisions).length,
-        managedMessageCount: state.manage.messageIds.size,
+        messagesOmittedNow: commandCompressionView.messagesOmittedNow,
         total: 0,
     }
 
@@ -208,8 +209,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // TRANSFORM view where request-only messages (ICM's own included) would satisfy the gate
     // vacuously. `/icm context` is not one of them.
     const regionContext = buildAsyncRegionContext(state, messages)
-    const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(state, messages).view
-        .omittedMessageIds
+    const compressionOmittedMessageIds = commandCompressionView.omittedMessageIds
 
     for (const msg of messages) {
         const parts = Array.isArray(msg.parts) ? msg.parts : []
@@ -397,6 +397,9 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
     lines.push("")
 
     lines.push("Summary:")
+    lines.push(
+        `  Messages omitted now: ${breakdown.messagesOmittedNow === null ? "unavailable" : breakdown.messagesOmittedNow}`,
+    )
 
     if (breakdown.managedTokens > 0) {
         const withoutManagement = breakdown.total + breakdown.managedTokens
@@ -413,8 +416,6 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
         // nothing at all. Naming the class is what makes the tokens accountable.
         if (breakdown.managedRegionCount > 0)
             managed.push(`${breakdown.managedRegionCount} regions`)
-        if (breakdown.managedMessageCount > 0)
-            managed.push(`${breakdown.managedMessageCount} messages`)
         lines.push(
             `  Managed:         ${managed.join(", ")} (~${formatTokenCount(breakdown.managedTokens)})`,
         )

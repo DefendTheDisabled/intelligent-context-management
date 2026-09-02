@@ -9,6 +9,7 @@ import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { loadAllSessionStats, type AggregatedStats } from "../state/persistence"
 import { getCurrentParams } from "../token-utils"
+import { deriveCommandCompressionView } from "./message-counts"
 
 export interface StatsCommandContext {
     client: any
@@ -21,7 +22,7 @@ export interface StatsCommandContext {
 function formatStatsMessage(
     sessionTokens: number,
     sessionTools: number,
-    sessionMessages: number,
+    sessionMessages: number | null,
     allTime: AggregatedStats,
     lastManagementTimestamp: number | null,
 ): string {
@@ -35,7 +36,7 @@ function formatStatsMessage(
     lines.push("─".repeat(60))
     lines.push(`  Tokens managed:  ~${formatTokenCount(sessionTokens)}`)
     lines.push(`  Tools managed:    ${sessionTools}`)
-    lines.push(`  Messages managed: ${sessionMessages}`)
+    lines.push(`  Messages omitted now: ${sessionMessages === null ? "unavailable" : sessionMessages}`)
     const lastMgmt = lastManagementTimestamp
         ? new Date(lastManagementTimestamp).toISOString()
         : "none"
@@ -45,7 +46,9 @@ function formatStatsMessage(
     lines.push("─".repeat(60))
     lines.push(`  Tokens managed:  ~${formatTokenCount(allTime.totalTokens)}`)
     lines.push(`  Tools managed:    ${allTime.totalTools}`)
-    lines.push(`  Messages managed: ${allTime.totalMessages}`)
+    lines.push(
+        `  Distinct messages represented in retained compression history: ${allTime.totalMessages}`,
+    )
     lines.push(`  Sessions:         ${allTime.sessionCount}`)
 
     return lines.join("\n")
@@ -57,7 +60,7 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
     // Session stats from in-memory state
     const sessionTokens = state.stats.totalManageTokens
     const sessionTools = state.manage.toolIds.size
-    const sessionMessages = state.manage.messageIds.size
+    const sessionMessages = deriveCommandCompressionView(state, messages).messagesOmittedNow
 
     // All-time stats from storage files
     const allTime = await loadAllSessionStats(logger)

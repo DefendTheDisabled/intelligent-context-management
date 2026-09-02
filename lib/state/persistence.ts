@@ -906,6 +906,34 @@ export interface AggregatedStats {
     sessionCount: number
 }
 
+/** CP-ctx-051 §7.6 — the era-aware, retained-history message population for one sidecar. */
+export function countDistinctManagedMessages(state: any): number {
+    const ids = new Set<string>()
+    const add = (values: unknown, field: string): void => {
+        if (values === undefined) return
+        if (!Array.isArray(values) || values.some((value) => typeof value !== "string")) {
+            throw new Error(`${field} is not a string array`)
+        }
+        for (const value of values) ids.add(value)
+    }
+
+    const marker = state?.compressionOmissionAuthority
+    if (marker !== undefined && marker !== COMPRESSION_OMISSION_AUTHORITY) {
+        throw new Error("invalid compression omission authority")
+    }
+    add(state?.legacyCompressedMessageIds, "legacyCompressedMessageIds")
+    if (marker === undefined) add(state?.manage?.messageIds, "manage.messageIds")
+    if (state?.compressJournal !== undefined && !Array.isArray(state.compressJournal)) {
+        throw new Error("compressJournal is not an array")
+    }
+    for (const record of state?.compressJournal ?? []) {
+        if (record?.kind === "exact-compress") {
+            add(record.omittedMessageIds, "exact-compress.omittedMessageIds")
+        }
+    }
+    return ids.size
+}
+
 export async function loadAllSessionStats(logger: Logger): Promise<AggregatedStats> {
     const result: AggregatedStats = {
         totalTokens: 0,
@@ -942,7 +970,7 @@ export async function loadAllSessionStats(logger: Logger): Promise<AggregatedSta
                     if (state?.stats?.totalManageTokens && state?.manage?.toolIds) {
                         result.totalTokens += state.stats.totalManageTokens
                         result.totalTools += state.manage.toolIds.length
-                        result.totalMessages += state.manage.messageIds?.length || 0
+                        result.totalMessages += countDistinctManagedMessages(state)
                         result.sessionCount++
                     }
                 } catch {

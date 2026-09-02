@@ -152,7 +152,7 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // retired graph was persisted into the sidecar by the save on compaction's own path, so it
     // accumulated across every compaction, re-armed reconciliation on each restart to test
     // records that can never match, and inflated `/icm context`'s `managedRegionCount` while the
-    // `managedToolCount` and `managedMessageCount` beside it correctly fell to zero. The reason
+    // tool count and certified current omission count beside it correctly fell to zero. The reason
     // to close it anyway is that inertness here is a property of OTHER components' gates, not of
     // this state — which is exactly how an inert gap becomes a live one when a gate moves.
     state.manage.regionRevisions = {}
