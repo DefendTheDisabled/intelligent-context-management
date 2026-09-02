@@ -93,7 +93,7 @@ describe("getDisplayCeiling (CP-ICM-displaypct-input-ceiling)", () => {
 describe("DD-1 displayPct denominator (updateContextUsage)", () => {
     it("(a) input-limited model: 84221 used / 258400 input → displayPct 33 (TUI parity, not 400K-based 21)", () => {
         const s = gptState()
-        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), false)
+        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), new Set<string>(), false)
         assert.equal(s.contextAwareness.lastUsagePct, 33)
         // Pre-fix value (84221/400000) rounded to 21 — guard against regression to the total window.
         assert.notEqual(s.contextAwareness.lastUsagePct, 21)
@@ -101,7 +101,7 @@ describe("DD-1 displayPct denominator (updateContextUsage)", () => {
 
     it("(b) no-input regression: ctx 1048576, no input → unchanged (count / contextLimit)", () => {
         const s = noInputState(1_048_576)
-        updateContextUsage(s, cfg(0), noopLogger, msgs(400_000), false)
+        updateContextUsage(s, cfg(0), noopLogger, msgs(400_000), new Set<string>(), false)
         assert.equal(
             s.contextAwareness.lastUsagePct,
             Math.round((400_000 / 1_048_576) * 100), // 38 — identical to pre-fix behavior
@@ -131,7 +131,7 @@ describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
         const s = gptState()
 
         // Clean step establishes the canonical displayPct for this model.
-        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), false)
+        updateContextUsage(s, cfg(0), noopLogger, msgs(84_221), new Set<string>(), false)
         assert.equal(s.contextAwareness.lastUsagePct, 33)
 
         // Arm a sticky post-management baseline (the mechanism that replaces the one-shot
@@ -166,7 +166,7 @@ describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
                 parts: [],
             },
         ]
-        updateContextUsage(s, cfg(0), noopLogger, anchored, false)
+        updateContextUsage(s, cfg(0), noopLogger, anchored, new Set<string>(), false)
         assert.equal(
             s.contextAwareness.lastUsagePct,
             writebackPct,
@@ -175,7 +175,7 @@ describe("DD-1 flip-prevention: all % sites share one ceiling", () => {
 
         // Next clean step at the post-management count recomputes — same ceiling → same number.
         s.contextAwareness.postManagementBaseline = null
-        updateContextUsage(s, cfg(0), noopLogger, msgs(approxNewTokens), false)
+        updateContextUsage(s, cfg(0), noopLogger, msgs(approxNewTokens), new Set<string>(), false)
         assert.equal(
             s.contextAwareness.lastUsagePct,
             writebackPct,

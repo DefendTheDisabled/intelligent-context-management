@@ -341,17 +341,22 @@ describe("sumRemovedMessages (§1.3.2 helper)", () => {
         const a = msg("a", "assistant", 1000, [text("aaaa bbbb cccc")])
         const b = msg("b", "assistant", 2000, [text("dddd eeee ffff")])
         const removed = new Set(["a"])
-        const onlyA = sumRemovedMessages(state, removed, [a, b] as any)
-        const justA = sumRemovedMessages(state, removed, [a] as any)
+        const onlyA = sumRemovedMessages(state, removed, [a, b] as any, new Set<string>())
+        const justA = sumRemovedMessages(state, removed, [a] as any, new Set<string>())
         assert.equal(onlyA, justA, "message 'b' not in removedIds contributes nothing")
         assert.ok(onlyA > 0)
     })
 
     it("skips compacted / already-managed messages", () => {
         const state = createSessionState()
-        state.manage.messageIds.add("a") // already pruned ⇒ isMessageCompacted true
+        state.manage.messageIds.add("a") // already pruned — legacy flat marker, kept for parity
         const a = msg("a", "assistant", 1000, [text("should be skipped")])
-        assert.equal(sumRemovedMessages(state, new Set(["a"]), [a] as any), 0)
+        // CP-ctx-051: the flat marker above no longer feeds isMessageOutsideModelView on its
+        // own — the explicit replay set is what now says "a" is outside the model view.
+        assert.equal(
+            sumRemovedMessages(state, new Set(["a"]), [a] as any, new Set(["a"])),
+            0,
+        )
     })
 
     it("counts text, reasoning, and tool content", () => {
@@ -362,8 +367,8 @@ describe("sumRemovedMessages (§1.3.2 helper)", () => {
             reasoning("a long private reasoning chain that should be counted toward removal"),
             toolPart("t1", "read", "completed", { filePath: "x" }, "a tool output body that also counts"),
         ])
-        const gPlain = sumRemovedMessages(state, new Set(["a"]), [plain] as any)
-        const gRich = sumRemovedMessages(state, new Set(["a"]), [rich] as any)
+        const gPlain = sumRemovedMessages(state, new Set(["a"]), [plain] as any, new Set<string>())
+        const gRich = sumRemovedMessages(state, new Set(["a"]), [rich] as any, new Set<string>())
         assert.ok(gRich > gPlain, "reasoning + tool content add to the sum")
     })
 })
@@ -407,7 +412,7 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
                 toolPart("t1", "read", "completed", { data: bigInput }, bigOutput),
             ]),
         ]
-        const saved = calculateTokensSaved(state, msgs as any, ["t1"])
+        const saved = calculateTokensSaved(state, msgs as any, ["t1"], new Set<string>())
         assert.ok(saved > 0)
         assert.ok(
             saved <= countTokens(bigOutput),
@@ -427,7 +432,7 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
                 toolPart("t1", "edit", "completed", { filePath: "x", content: bigInput }, "ok"),
             ]),
         ]
-        const saved = calculateTokensSaved(state, msgs as any, ["t1"])
+        const saved = calculateTokensSaved(state, msgs as any, ["t1"], new Set<string>())
         assert.ok(saved > countTokens(bigInput), "edit input credited (removeManagedFullTools removes the whole part)")
     })
 
@@ -438,8 +443,13 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
             msg("m1", "assistant", 1000, [toolPart("t1", "question", "completed", { questions }, output)]),
         ]
         // Output survives the management op, so the saving must be INVARIANT to output size.
-        const savedSmall = calculateTokensSaved(state, mkMsgs("ok") as any, ["t1"])
-        const savedHuge = calculateTokensSaved(state, mkMsgs("ANSWER OUTPUT ".repeat(300)) as any, ["t1"])
+        const savedSmall = calculateTokensSaved(state, mkMsgs("ok") as any, ["t1"], new Set<string>())
+        const savedHuge = calculateTokensSaved(
+            state,
+            mkMsgs("ANSWER OUTPUT ".repeat(300)) as any,
+            ["t1"],
+            new Set<string>(),
+        )
         assert.equal(savedSmall, savedHuge, "output size does not change the saving — output is not credited")
         assert.ok(savedSmall > 0, "questions input IS credited")
     })
@@ -452,7 +462,7 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
                 toolPart("t1", "bash", "error", { command: bigCmd }, undefined, "permission denied"),
             ]),
         ]
-        const saved = calculateTokensSaved(state, msgs as any, ["t1"])
+        const saved = calculateTokensSaved(state, msgs as any, ["t1"], new Set<string>())
         assert.ok(saved > 0, "errored string input credited")
         assert.ok(saved <= countTokens(bigCmd), "only the input delta (error survives)")
     })
@@ -465,13 +475,13 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
             ]),
         ]
         state.extractDistillReplacements.set("t1", "[extract-distill output] short")
-        assert.equal(calculateTokensSaved(state, msgs as any, ["t1"]), 0)
+        assert.equal(calculateTokensSaved(state, msgs as any, ["t1"], new Set<string>()), 0)
     })
 
     it("ids not present contribute nothing", () => {
         const state = createSessionState()
         const msgs = [msg("m1", "assistant", 1000, [toolPart("t1", "read", "completed", { filePath: "x" }, "out")])]
-        assert.equal(calculateTokensSaved(state, msgs as any, ["nonexistent"]), 0)
+        assert.equal(calculateTokensSaved(state, msgs as any, ["nonexistent"], new Set<string>()), 0)
     })
 })
 

@@ -697,14 +697,17 @@ export function legacyOmitFloor(state: {
     // persisted. That is the half §16 step 2 owns, and reading it here is what makes it
     // authoritative rather than write-only.
     //
-    // The flat set is still read, and dropping it in B1 would be a live defect, not a cleanup:
-    // `installQueueApplication` still writes every direct omission there, and the transitional
-    // `isMessageCompacted` predicate still has broad callers that read it as model-view state.
-    // CP-ctx-051 B1 has moved each NEW CB-3 commit's complete direct-plus-ancestry authority to
-    // `legacyCompressedMessageIds`; that retires the former claim that degraded omissions exist
-    // only in the flat set, but it does not migrate the readers. `manage.messageIds` finishes
-    // its demotion in B2, after lane C moves those consumers; until then reading it is not
+    // The flat set is still read during the authority transition. Lane C moved every executable
+    // consumer onto an explicit native-only or derived whole-view predicate, but an unmarked
+    // v4-v6 sidecar can still restore pre-authority flat input until A2 wires the read-side
+    // conversion. B2 stops NEW queue commits from writing the mirror; it does not discard those
+    // restored bytes or delete the field. Reading the compatibility input here is not
     // remigration — nothing here writes it back into the durable field.
+    //
+    // CP-ctx-051 B1 moved each NEW CB-3 commit's complete direct-plus-ancestry authority to
+    // `legacyCompressedMessageIds`; that retired the former claim that degraded omissions exist
+    // only in the flat set. A2 finishes the read-side transition after conversion has accounted
+    // for every unmarked file.
     //
     // Both sets are retired together by `resetOnCompaction`, so the union cannot outlive
     // either half.
@@ -720,27 +723,12 @@ export function legacyOmitFloor(state: {
     // F17-PROSE), and an exact-compression undo that does not restore its source messages
     // (B1-FLAT). None is a defect in this function. All three are the shape of the union.
     //
-    // WHY STEP 9 CANNOT YET DROP THE FLAT HALF. It is tempting to stop the commit paths writing
-    // here as soon as B1 gives new degraded commits durable authority. Source says no:
-    //
-    //   (1) `manage.messageIds` is not only a floor. It backs `isMessageCompacted`
-    //       (`shared-utils.ts`), which is consumed across essentially every subsystem that
-    //       asks "is this message still in the model view": token counting, overflow
-    //       candidate scanning and reach, every render mutator, the post-management
-    //       baseline, tool-cache sync, sweep, migration, target classification and compress
-    //       selection — 13 modules, and 23 call sites when last enumerated (at `a4f63b2`;
-    //       it was 22 at `71eaad1`, and `a4f63b2` added one in the same delta).
-    //       The count is given with its provenance BECAUSE it drifts: it moves whenever any
-    //       subsystem adds a view-membership check, which is ordinary work. Re-derive it
-    //       before relying on the number; the load-bearing claim is the BREADTH, which no
-    //       plausible drift reduces. Stopping the
-    //       writes would silently un-compact every exact-compressed message at all of them —
-    //       the dominant case post-v4, and squarely inside transport accounting. Rehoming that
-    //       predicate onto the derived view is renderer-adoption work, deferred (F-14).
-    //
-    // The earlier second reason — that CB-3 omissions existed only in the flat cache — retired
-    // when CP-ctx-051 B1 began extending `legacyCompressedMessageIds`. The remaining reader
-    // breadth is independently decisive, so demotion still waits for lane C/B2.
+    // WHY THE TRANSITION HAS TWO REMAINING STEPS. Lane C has removed the broad predicate
+    // dependency, and B1 has supplied CB-3's durable home, so B2 may now stop queue application
+    // from authoring the flat mirror. The union remains until A2 because already-persisted
+    // unmarked input still reaches the live field; A2 first converts that input under DD-12,
+    // then removes the field and reduces this function to the durable floor alone. Collapsing
+    // both steps into B2 would make existing unmarked sidecars lose omissions before conversion.
     const floor = new Set<string>(state.legacyCompressedMessageIds ?? [])
     for (const messageId of state.manage?.messageIds ?? []) floor.add(messageId)
     return [...floor]

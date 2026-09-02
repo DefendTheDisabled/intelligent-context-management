@@ -65,14 +65,6 @@ export const isMessageOutsideModelView = (
     isNativelyCompacted(state, msg) || compressionOmittedMessageIds.has(msg.info.id)
 
 /**
- * Transitional compatibility predicate. Lane C moves its production callers onto one of the
- * two explicit questions above and retires this wrapper; lane F keeps incumbent behavior while
- * establishing the required-argument interface additively.
- */
-export const isMessageCompacted = (state: SessionState, msg: WithParts): boolean =>
-    isMessageOutsideModelView(state, msg, state.manage.messageIds)
-
-/**
  * Which host prompt may ICM treat as the CURRENT TURN?
  *
  * ROUTED BY CP-040 DR-1 to `isIcmTurnBoundaryMessage`, replacing a negated

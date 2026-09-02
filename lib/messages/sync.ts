@@ -90,6 +90,8 @@ export interface ReconciliationInput {
      *  side-effect, so it stays in the applier's guards (§1 precondition block). */
     policy: EnrolledContextAwarenessPolicy
     messages: WithParts[]
+    /** CP-ctx-051 §4.4 boundary-1 replay result; required for every whole-model-view walk. */
+    compressionOmittedMessageIds: ReadonlySet<string>
     isNewTurn: boolean
     /**
      * PA-1's journal half, supplied by the caller as a bound producer rather than performed
@@ -220,7 +222,15 @@ function findLastPartId(msg: WithParts): string | null {
  * pure and are reused verbatim rather than re-derived.
  */
 export function computeReconciliation(input: ReconciliationInput): ReconciliationOutcome {
-    const { state, config, policy, messages, isNewTurn, journalReconciliation } = input
+    const {
+        state,
+        config,
+        policy,
+        messages,
+        compressionOmittedMessageIds,
+        isNewTurn,
+        journalReconciliation,
+    } = input
 
     // --- provider reading -------------------------------------------------
     // Backward scan for the last assistant with a genuine tokenized reading (§2.6):
@@ -276,7 +286,12 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let diagBaseline: ReconciliationDiagnostics["baseline"] = null
 
     if (baseline && baseline.active) {
-        const growth = estimatePostAnchorGrowth(state, messages, baseline)
+        const growth = estimatePostAnchorGrowth(
+            state,
+            messages,
+            baseline,
+            compressionOmittedMessageIds,
+        )
         const resolved = resolvePostManagementUsage({
             baseline,
             scanMsgId: assistantInfo.id,

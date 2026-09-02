@@ -12,7 +12,6 @@ import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from
 import {
     isSubAgentSession,
     findLastCompactionTimestamp,
-    countSteps,
     resetOnCompaction,
 } from "./utils"
 import { getLastUserMessage } from "../shared-utils"
@@ -23,8 +22,8 @@ import { restComposedPlan } from "./composed-plan"
  * Check session state for compaction events and update turn count.
  * Under the Map model, session-change detection is unnecessary — each
  * Map entry is session-specific. This function handles:
- * 1. Compaction detection and state reset
- * 2. Turn counting
+ * Compaction detection and state reset only. CP-ctx-051 §4.4 moves view-dependent step
+ * chronology after raw-dependent migration and boundary-1 compression certification.
  */
 export const checkSession = async (
     state: SessionState,
@@ -48,8 +47,6 @@ export const checkSession = async (
             markPersistPending(state, "compaction-reset-save-failed")
         }
     }
-
-    state.currentStep = countSteps(state, messages)
 }
 
 export function createSessionState(): SessionState {
@@ -351,7 +348,6 @@ export async function ensureSessionInitialized(
 
     if (messages) {
         state.lastCompaction = findLastCompactionTimestamp(messages)
-        state.currentStep = countSteps(state, messages)
     }
 
     await restoreFromPersistence(state, sessionId, logger)

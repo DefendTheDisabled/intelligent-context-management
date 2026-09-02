@@ -378,8 +378,8 @@ describe("CP-038 §16 — form-aware output migration", () => {
 
     /**
      * ONE message carrying every row. The rows asserting "no revision" would all pass
-     * vacuously if the fixture were skipped wholesale (`isMessageCompacted` is true for any
-     * message in the omit floor), so the positive rows in the same message are the control
+     * vacuously if the fixture were skipped wholesale (the migration's explicit v3 flat input
+     * excludes every message in its omit floor), so the positive rows in the same message are the control
      * that calibrates them.
      */
     function migrateRows(parts: any[], opts: { marked?: string[]; replaced?: [string, string][] }) {

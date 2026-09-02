@@ -703,7 +703,7 @@ describe("C3 hooks-level: exit runs for an active phase when managementPhaseThre
 
     it("threshold 0: CLI-entered phase exits via Tier 3 sunset", () => {
         const state = activePhaseState(500_000)
-        updateContextUsage(state, cfg(0), noopLogger, msgs(500_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(500_000), new Set<string>(), false)
         assert.equal(state.cooldownPending, true, "sibling exit ran and set cooldown")
         assert.equal(state.lastExitTier, 3, "Tier 3 sunset")
         assert.equal(state.contextAwareness.managementPhaseActive, true, "phase preserved until inject fires cooldown")
@@ -711,7 +711,7 @@ describe("C3 hooks-level: exit runs for an active phase when managementPhaseThre
 
     it("control (threshold 90, above it): PATH A pins — no exit, behavior unchanged", () => {
         const state = activePhaseState(950_000)
-        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), false)
+        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), new Set<string>(), false)
         // thresholdPct = 95 >= 90 → entry no-op (already active) + PATH A → no exit.
         assert.equal(state.cooldownPending, false, "PATH A pins above threshold")
         assert.equal(state.lastExitTier, null)
@@ -720,13 +720,13 @@ describe("C3 hooks-level: exit runs for an active phase when managementPhaseThre
     it("PATH A consumes execute completion without closing; a later execute can close", () => {
         const state = activePhaseState(950_000)
         state.executeCompletedPendingExit = true
-        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), false)
+        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), new Set<string>(), false)
         assert.equal(state.cooldownPending, false, "PATH A still pins")
         assert.equal(state.executeCompletedPendingExit, false, "PATH A consumed the completion flag")
 
         state.contextAwareness.lastTokenCount = 500_000
         state.executeCompletedPendingExit = true
-        updateContextUsage(state, cfg(90), noopLogger, msgs(500_000), false)
+        updateContextUsage(state, cfg(90), noopLogger, msgs(500_000), new Set<string>(), false)
         assert.equal(state.cooldownPending, true, "later execute below threshold closes")
         assert.equal(state.lastExitTier, 0)
         assert.equal(state.executeCompletedPendingExit, false)

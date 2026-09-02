@@ -944,7 +944,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
 
             const cfg = transportCfg()
             const messages = targetView()
-            updateContextUsage(live, cfg, noopLogger, messages, false)
+            updateContextUsage(live, cfg, noopLogger, messages, new Set<string>(), false)
 
             // The property the control must see: the inherited reading remains usable as the
             // same-currency BASE, and is not usable as this projection's GROWTH ANCHOR.
@@ -954,7 +954,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             // trigger 36,000, overflow SILENT while the restored body alone exceeds the
             // boundary (40,001 o200k tokens as this fixture landed; the figure is asserted
             // against the live counter above rather than trusted from this comment).
-            const projection = projectOverflow(live, cfg, messages)
+            const projection = projectOverflow(live, cfg, messages, new Set<string>())
             assert.ok(projection, "the fixture projects")
 
             // FIXTURE PRECONDITION, measured with the counter the projection itself uses
@@ -999,7 +999,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
                 "an inherited-view fork has nothing stale to distrust",
             )
 
-            updateContextUsage(live, transportCfg(), noopLogger, targetView(), false)
+            updateContextUsage(live, transportCfg(), noopLogger, targetView(), new Set<string>(), false)
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 false,
@@ -1059,20 +1059,20 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             const cfg = transportCfg()
             const first = targetView()
 
-            updateContextUsage(live, cfg, noopLogger, first, false)
+            updateContextUsage(live, cfg, noopLogger, first, new Set<string>(), false)
             assert.equal(live.overflowBoundEffects.fullProjectionRequired, true, "first: corrected")
 
             // Run the transport path the title claims, rather than inferring it. There is no
             // recoverable tool output in this fixture, so overflow must trigger and then fail
             // to prevent — the exact state in which the correction is still owed.
-            const outcome = applyOverflowProtection(live, noopLogger, cfg, first)
+            const outcome = applyOverflowProtection(live, noopLogger, cfg, first, new Set<string>())
             assert.equal(outcome.triggered, true, "the projection crossed the trigger")
             assert.equal(outcome.outcome, "prevention-failed", "nothing recoverable to withhold")
             assert.equal(outcome.withheldCount ?? 0, 0)
 
             // The retry: identical messages, because that is what a request that could not be
             // made safe leaves behind.
-            updateContextUsage(live, cfg, noopLogger, targetView(), false)
+            updateContextUsage(live, cfg, noopLogger, targetView(), new Set<string>(), false)
             assert.equal(
                 live.contextAwareness.inheritedReadingCutoff,
                 200,
@@ -1101,7 +1101,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
                 "an older reading is not evidence of forward progress",
             )
 
-            updateContextUsage(live, cfg, noopLogger, messages, false)
+            updateContextUsage(live, cfg, noopLogger, messages, new Set<string>(), false)
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 true,
@@ -1130,7 +1130,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             // deleted it here, which is exactly what the composition test below falsifies.
             assert.equal(live.contextAwareness.inheritedReadingCutoff, 200, "evidence is retained")
 
-            updateContextUsage(live, cfg, noopLogger, messages, false)
+            updateContextUsage(live, cfg, noopLogger, messages, new Set<string>(), false)
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 false,
@@ -1152,7 +1152,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
 
             // 1. Earn a reading: the correction correctly stands down.
             const earned = withNewReading()
-            updateContextUsage(live, cfg, noopLogger, earned, false)
+            updateContextUsage(live, cfg, noopLogger, earned, new Set<string>(), false)
             assert.equal(live.overflowBoundEffects.fullProjectionRequired, false, "earned: anchored")
 
             // 2. Revert deletes the earned assistants, re-exposing the inherited reading.
@@ -1163,10 +1163,10 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
                 "the correction RETURNS — evidence was never destroyed to begin with",
             )
 
-            updateContextUsage(live, cfg, noopLogger, reverted, false)
+            updateContextUsage(live, cfg, noopLogger, reverted, new Set<string>(), false)
             assert.equal(live.overflowBoundEffects.fullProjectionRequired, true, "reverted: corrected")
 
-            const projection = projectOverflow(live, cfg, reverted)
+            const projection = projectOverflow(live, cfg, reverted, new Set<string>())
             assert.ok(projection, "the reverted view projects")
             assert.ok(
                 projection.projected > projection.triggerThreshold,
@@ -1174,7 +1174,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             )
 
             // 3. And it self-heals in the other direction too, with no re-arm path.
-            updateContextUsage(live, cfg, noopLogger, withNewReading(), false)
+            updateContextUsage(live, cfg, noopLogger, withNewReading(), new Set<string>(), false)
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 false,
@@ -1262,7 +1262,14 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
                 false,
                 "reading 900 postdates cutoff 200 — an honest anchor, exactly as in the source",
             )
-            updateContextUsage(live, transportCfg(), noopLogger, descendantMessages, false)
+            updateContextUsage(
+                live,
+                transportCfg(),
+                noopLogger,
+                descendantMessages,
+                new Set<string>(),
+                false,
+            )
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
                 false,
@@ -1292,7 +1299,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
             cfg.contextAwareness.enabled = false
             const messages = targetView()
 
-            updateContextUsage(live, cfg, noopLogger, messages, false)
+            updateContextUsage(live, cfg, noopLogger, messages, new Set<string>(), false)
             preflightOverflowAccounting(live, cfg, noopLogger, messages)
             assert.equal(
                 live.overflowBoundEffects.fullProjectionRequired,
@@ -1300,7 +1307,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
                 "precondition: the enrolled transition never ran, so nothing set the flag",
             )
 
-            const projection = projectOverflow(live, cfg, messages)
+            const projection = projectOverflow(live, cfg, messages, new Set<string>())
             assert.ok(projection, "overflow-only still projects")
             const restoredTokens = resolveOverflowCounter(cfg, messages).count(RESTORED)
             assert.ok(

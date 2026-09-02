@@ -30,7 +30,7 @@ import {
     getDisplayCeiling,
     getEffectiveInputBoundary,
     getLastUserMessage,
-    isMessageCompacted,
+    isMessageOutsideModelView,
 } from "../shared-utils"
 import {
     extractToolContent,
@@ -557,6 +557,7 @@ export function applyOverflowProtection(
     logger: Logger,
     config: PluginConfig,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     preManagementClassifications?: AsyncCallbackClassificationMap,
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
@@ -565,7 +566,13 @@ export function applyOverflowProtection(
     let fallback: AsyncCallbackClassificationMap | undefined
     const resolveClassifications = (): AsyncCallbackClassificationMap =>
         preManagementClassifications ?? (fallback ??= classifyAsyncCallbacks(messages))
-    reapplyWithheldNotices(state, logger, messages, resolveClassifications)
+    reapplyWithheldNotices(
+        state,
+        logger,
+        messages,
+        compressionOmittedMessageIds,
+        resolveClassifications,
+    )
 
     const cfg = getOverflowConfig(config)
     // §8: thread ONE provider-accurate counter through the projection (side a), the recovery
@@ -578,7 +585,13 @@ export function applyOverflowProtection(
     // against — the defect that made "resolved once per step" false.
     const counter = resolveStepOverflowCounter(state, config, messages)
     const baseTokens = getProjectionBase(state)
-    const projection = projectOverflow(state, config, messages, counter)
+    const projection = projectOverflow(
+        state,
+        config,
+        messages,
+        compressionOmittedMessageIds,
+        counter,
+    )
     if (projection === null) {
         return emptyResult(baseTokens ?? 0, getEffectiveInputBoundary(state, config) ?? 0)
     }
@@ -661,6 +674,7 @@ export function applyOverflowProtection(
         state,
         config,
         messages,
+        compressionOmittedMessageIds,
         resolveClassifications,
         counter,
     )
@@ -872,6 +886,7 @@ export function projectOverflow(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
 ): OverflowProjection | null {
     const cfg = getOverflowConfig(config)
@@ -891,7 +906,13 @@ export function projectOverflow(
     const overflowCounter = counter ?? resolveStepOverflowCounter(state, config, messages)
     const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
     const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
-    const components = estimateCurrentProjection(state, messages, baseTokens, overflowCounter)
+    const components = estimateCurrentProjection(
+        state,
+        messages,
+        compressionOmittedMessageIds,
+        baseTokens,
+        overflowCounter,
+    )
     const projected =
         components.baseTokens +
         components.reasoningCarry + // §2.5: exact reasoning added back EXACTLY ONCE
@@ -942,6 +963,7 @@ function reapplyWithheldNotices(
     state: SessionState,
     logger: Logger,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     resolveClassifications: () => AsyncCallbackClassificationMap,
 ): void {
     const hasOutputs = state.overflowWithheldOutputs.size > 0
@@ -958,19 +980,32 @@ function reapplyWithheldNotices(
     // classification pass the CallID path must not be made to pay for; separating them keeps the
     // existing arm semantics-equivalent and keeps the classification behind `hasRegions`.
     if (hasRegions)
-        collectRegionReapplyOperations(state, messages, resolveClassifications, operations)
-    if (hasOutputs) collectToolOutputReapplyOperations(state, messages, operations)
+        collectRegionReapplyOperations(
+            state,
+            messages,
+            compressionOmittedMessageIds,
+            resolveClassifications,
+            operations,
+        )
+    if (hasOutputs)
+        collectToolOutputReapplyOperations(
+            state,
+            messages,
+            compressionOmittedMessageIds,
+            operations,
+        )
     applyRequestPresentation(messages, { operations }, logger)
 }
 
 function collectToolOutputReapplyOperations(
     state: SessionState,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     operations: RequestPresentationOperation[],
 ): void {
     const seen = new Set<string>()
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) continue
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         for (const part of msg.parts ?? []) {
             const p = part as any
             if (p.type !== "tool" || p.state?.status !== "completed" || !p.callID) continue
@@ -1032,7 +1067,7 @@ function collectToolOutputReapplyOperations(
  *
  * FOUR CLEAR CONDITIONS. Three mirror the CallID sibling's: the region became ordinarily managed
  * (a durable journal entry — management wins over withholding), its message went away or stopped
- * classifying (the trailing sweep), or its parent was natively compacted (the `isMessageCompacted`
+ * classifying (the trailing sweep), or its parent was natively compacted (the native-only
  * skip, which keeps the key out of `seen` and so routes it to that same sweep). The fourth has no
  * CallID sibling because a withheld tool output stores no locator to disagree with: the stored
  * recovery locator must match the freshly derived witness, or the region is cleared rather than
@@ -1054,13 +1089,14 @@ function collectToolOutputReapplyOperations(
 function collectRegionReapplyOperations(
     state: SessionState,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     resolveClassifications: () => AsyncCallbackClassificationMap,
     operations: RequestPresentationOperation[],
 ): void {
     const classifications = resolveClassifications()
     const seen = new Set<string>()
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) continue
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const outcome = classifications.get(msg.info.id)
         if (!isClassifiedAsyncCallback(outcome)) continue
         const target = asyncRegionTargetFor({
@@ -1199,6 +1235,7 @@ function resolveOverflowAnchorIndex(state: SessionState, messages: WithParts[]):
 function estimateCurrentProjection(
     state: SessionState,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     baseTokens: number,
     counter: OverflowTokenCounter,
 ): ProjectionComponents {
@@ -1207,8 +1244,18 @@ function estimateCurrentProjection(
         tokens: postReadingGrowth,
         imageMediaTokens,
         toolCount,
-    } = estimatePostReadingGrowthForOverflow(state, messages, anchorIdx, counter)
-    const messageIdTags = estimateMessageIdTagBudget(state, messages)
+    } = estimatePostReadingGrowthForOverflow(
+        state,
+        messages,
+        compressionOmittedMessageIds,
+        anchorIdx,
+        counter,
+    )
+    const messageIdTags = estimateMessageIdTagBudget(
+        state,
+        messages,
+        compressionOmittedMessageIds,
+    )
     return {
         baseTokens,
         // CP-ICM-reasoning-token-overflow-accounting (§2.5): exact reasoning absent from D, added
@@ -1239,6 +1286,7 @@ export function findLastTokenizedAssistantIndex(messages: WithParts[]): number {
 function estimatePostReadingGrowthForOverflow(
     state: SessionState,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     anchorIdx: number,
     counter: OverflowTokenCounter,
 ): { tokens: number; imageMediaTokens: number; toolCount: number } {
@@ -1248,7 +1296,7 @@ function estimatePostReadingGrowthForOverflow(
     let imageMediaTokens = 0
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
-        if (isMessageCompacted(state, msg)) continue
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const includeAllParts = anchorIdx === -1 || i > anchorIdx
         let countedThisMessage = false
         for (const part of msg.parts ?? []) {
@@ -1293,10 +1341,14 @@ function estimatePostReadingGrowthForOverflow(
     }
 }
 
-function estimateMessageIdTagBudget(state: SessionState, messages: WithParts[]): number {
+function estimateMessageIdTagBudget(
+    state: SessionState,
+    messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): number {
     let count = 0
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) continue
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         // CP-040 §4.1 — budget exactly the tags actual insertion will add, by asking the SAME
         // predicate `insertMessageIdContext` asks. This site previously reconstructed the gate
         // inline as `every(p => p.synthetic || p.ignored)`, which was never equivalent to the
@@ -1337,13 +1389,20 @@ function collectCandidates(
     state: SessionState,
     config: PluginConfig,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     resolveClassifications: () => AsyncCallbackClassificationMap,
     counter: OverflowTokenCounter,
 ): OverflowCandidate[] {
     const out: OverflowCandidate[] = []
     const overflowConfig = getOverflowConfig(config)
     const excluded = new Set(overflowConfig.excludedTools)
-    const floorIdx = findReachFloorIndex(state, overflowConfig, messages, counter)
+    const floorIdx = findReachFloorIndex(
+        state,
+        overflowConfig,
+        messages,
+        compressionOmittedMessageIds,
+        counter,
+    )
     // CP-040 §4.7 — classification runs over the WHOLE array while candidacy is bounded by the
     // reach floor, and the asymmetry is deliberate: a callback correlates through its source Task
     // stub, which routinely sits earlier in history than the floor. Narrowing the classifier's
@@ -1365,7 +1424,7 @@ function collectCandidates(
         : resolveClassifications()
     for (let i = floorIdx; i < messages.length; i++) {
         const msg = messages[i]
-        if (isMessageCompacted(state, msg)) continue
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const groupId = msg.info.id || `message-${i}`
         if (classifications) {
             const region = regionCandidateFor(
@@ -1527,6 +1586,7 @@ function findReachFloorIndex(
     state: SessionState,
     overflowConfig: PluginConfig["contextAwareness"]["overflowProtection"],
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     counter: OverflowTokenCounter,
 ): number {
     const contextWindow = state.modelContextLimit ?? getDisplayCeiling(state)
@@ -1536,7 +1596,7 @@ function findReachFloorIndex(
 
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i]
-        if (isMessageCompacted(state, msg)) continue
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         // §8.2c: the reach floor must share the projection's tokenizer currency — Claude-2's
         // over-count on GPT crosses the budget early → too-shallow floor → missed candidates.
         accumulated += estimateMessageTokensForReach(msg, counter)

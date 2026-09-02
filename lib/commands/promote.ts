@@ -63,6 +63,7 @@ import {
 } from "../messages/async-task-return"
 import { estimateTokensBatch } from "../token-utils"
 import { isStepProtected, stepChronology } from "../state/utils"
+import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import {
     activeOutputFor,
     buildAsyncRegionContext,
@@ -126,7 +127,10 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     // compound or block refs must not pay for either.
     let stepCache: Map<string, number> | null = null
     const deliverySteps = (): Map<string, number> => {
-        if (!stepCache) stepCache = stepChronology(state, messages).stepAtMessage
+        if (!stepCache) {
+            const omissions = deriveCurrentCompressionSnapshot(state, messages).view.omittedMessageIds
+            stepCache = stepChronology(state, messages, omissions).stepAtMessage
+        }
         return stepCache
     }
 
@@ -564,7 +568,7 @@ function promoteBlockRef(
  * region line named `msgNNNN-<tag>` UNCONDITIONALLY, so a region whose active form is bodyless
  * advertised an address `classifyAsyncRegionOperation` rejects for BOTH body operations —
  * reproducing exactly the failure SF-1 closed, one class over. Native compaction is the ordinary
- * way in: `nativeCompactedMessageIds` is `isMessageCompacted` per message, so after any native
+ * way in: `nativeCompactedMessageIds` is `isNativelyCompacted` per message, so after any native
  * compaction every pre-compaction callback resolves `bodyless{native-compacted}` while remaining
  * present in raw history and therefore still promotable.
  *

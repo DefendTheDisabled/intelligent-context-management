@@ -394,7 +394,12 @@ describe("§2.5 reasoningCarry projection component", () => {
     it("reasoningCarry appears as its own component, summed EXACTLY ONCE", () => {
         const state = makeOverflowState(44_000, 50_000)
         state.contextAwareness.overflowReasoningCarry = 20_000
-        const p = projectOverflow(state, makeConfig({ compactionAuto: false }), minimalMsgs())
+        const p = projectOverflow(
+            state,
+            makeConfig({ compactionAuto: false }),
+            minimalMsgs(),
+            new Set<string>(),
+        )
         assert.ok(p)
         assert.equal(p!.components.reasoningCarry, 20_000)
         // projected includes reasoningCarry exactly once
@@ -413,7 +418,7 @@ describe("§2.5 reasoningCarry projection component", () => {
         const cfg = makeConfig({ compactionAuto: false })
         const zero = makeOverflowState(44_000, 50_000)
         zero.contextAwareness.overflowReasoningCarry = 0
-        const p0 = projectOverflow(zero, cfg, minimalMsgs())
+        const p0 = projectOverflow(zero, cfg, minimalMsgs(), new Set<string>())
         assert.ok(p0)
         assert.equal(p0!.components.reasoningCarry, 0)
         // with carry 0, projected equals the sum of the OTHER components (no phantom reasoning).
@@ -433,8 +438,8 @@ describe("§2.5 reasoningCarry projection component", () => {
         a.contextAwareness.overflowReasoningCarry = 0
         const b = makeOverflowState(44_000, 50_000)
         b.contextAwareness.overflowReasoningCarry = 13_337
-        const pa = projectOverflow(a, cfg, minimalMsgs())!
-        const pb = projectOverflow(b, cfg, minimalMsgs())!
+        const pa = projectOverflow(a, cfg, minimalMsgs(), new Set<string>())!
+        const pb = projectOverflow(b, cfg, minimalMsgs(), new Set<string>())!
         assert.equal(
             pb.projected - pa.projected,
             13_337,
@@ -447,12 +452,12 @@ describe("§2.5 reasoningCarry projection component", () => {
         // boundary 50k, safetyMargin 2k → trigger 48k. base 44k + 3020 = 47,020 (< trigger).
         const noReason = makeOverflowState(44_000, 50_000)
         noReason.contextAwareness.overflowReasoningCarry = 0
-        const pNo = projectOverflow(noReason, cfg, minimalMsgs())!
+        const pNo = projectOverflow(noReason, cfg, minimalMsgs(), new Set<string>())!
         assert.ok(pNo.projected < pNo.triggerThreshold, "D alone stays below the trigger")
 
         const withReason = makeOverflowState(44_000, 50_000)
         withReason.contextAwareness.overflowReasoningCarry = 20_000
-        const pYes = projectOverflow(withReason, cfg, minimalMsgs())!
+        const pYes = projectOverflow(withReason, cfg, minimalMsgs(), new Set<string>())!
         assert.ok(pYes.projected > pYes.triggerThreshold, "D+R crosses the trigger")
     })
 })
@@ -470,7 +475,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
             userMessage(),
             assistant("A1", 200, { input: 40_000, output: 1_000, reasoning: 12_000 }),
         ]
-        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
         // D = 40000 + 1000 + 0 + 0 = 41000 (reasoning NOT added — TUI/threshold parity, C1)
         assert.equal(
             state.contextAwareness.lastTokenCount,
@@ -493,6 +498,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
             cfg(),
             noopLogger,
             [userMessage(), assistant("A1", 200, { input: 30_000, output: 500 })],
+            new Set<string>(),
             false,
         )
         assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
@@ -507,6 +513,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
             cfg(),
             noopLogger,
             [assistant("A2", 1_000, { input: 924_000, output: 1_000, reasoning: 3_000 })],
+            new Set<string>(),
             false,
         )
         assert.ok(state.contextAwareness.postManagementBaseline?.active, "held")
@@ -523,7 +530,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
             assistant("A2", 1_000, { input: 924_000, output: 1_000, reasoning: 3_000 }),
             assistant("B1", 2_000, { input: 700_000, output: 1_000, reasoning: 7_000 }),
         ]
-        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
         assert.equal(state.contextAwareness.postManagementBaseline, null, "baseline released")
         assert.equal(
             state.contextAwareness.overflowReasoningCarry,
@@ -543,6 +550,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
             cfg(),
             noopLogger,
             [assistant("A2", 1_000, { input: 924_000, output: 1_000, reasoning: 3_000 }), userPost],
+            new Set<string>(),
             true, // turn boundary, still holding → R2 reconcile
         )
         const b = state.contextAwareness.postManagementBaseline
@@ -564,7 +572,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
             userMessage(),
             assistant("A1", 200, { input: 50_000, output: 0, reasoning: 9_000 }),
         ]
-        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
         assert.equal(
             state.contextAwareness.lastTokenCount,
             50_000,
@@ -591,6 +599,7 @@ describe("updateContextUsage — carry population + reasoning-exclusive D", () =
                 userMessage(),
                 assistant("A1", 200, { input: 44_000, output: 1_000, reasoning: 30_000 }),
             ],
+            new Set<string>(),
             false,
         )
         assert.equal(state.contextAwareness.lastTokenCount, 45_000)
@@ -650,7 +659,7 @@ describe("§2.4 overflow transient writeback zeroes the carry", () => {
                 toolPart("call-read", "read", "overflow output ".repeat(8_000)),
             ]),
         ]
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(result.triggered, true)
         // §2.4: the written lastTokenCount already contains reasoning → carry zeroed.
         assert.equal(
@@ -676,8 +685,8 @@ describe("§8 provider-accurate overflow projection", () => {
         const cfg = makeConfig({ compactionAuto: false })
         const gpt = makeOverflowState(30_000, 400_000)
         const claude2 = makeOverflowState(30_000, 400_000)
-        const pGpt = projectOverflow(gpt, cfg, tabularMsgs("gpt-5.6"))!
-        const pC2 = projectOverflow(claude2, cfg, tabularMsgs(undefined))!
+        const pGpt = projectOverflow(gpt, cfg, tabularMsgs("gpt-5.6"), new Set<string>())!
+        const pC2 = projectOverflow(claude2, cfg, tabularMsgs(undefined), new Set<string>())!
         assert.ok(
             pGpt.components.postReadingGrowth > pC2.components.postReadingGrowth,
             `o200k growth (${pGpt.components.postReadingGrowth}) > Claude-2 (${pC2.components.postReadingGrowth})`,
@@ -693,7 +702,7 @@ describe("§8 provider-accurate overflow projection", () => {
                 toolPart("call-read", "read", output),
             ]),
         ]
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(result.triggered, true)
         assert.equal(
             state.overflowWithheldCallIds.has("call-read"),
@@ -756,8 +765,8 @@ describe("§8 provider-accurate overflow projection", () => {
                     toolPart("call-x", "read", tabular(100)),
                 ]),
             ]
-            updateContextUsage(state, makeConfig(), noopLogger, msgs, false)
-            syncToolCache(state, makeConfig(), noopLogger, msgs)
+            updateContextUsage(state, makeConfig(), noopLogger, msgs, new Set<string>(), false)
+            syncToolCache(state, makeConfig(), noopLogger, msgs, new Set<string>())
             return { state, msgs }
         }
         const gpt = build("gpt-5.6")
@@ -791,9 +800,12 @@ describe("§8 provider-accurate overflow projection", () => {
 
         // ...while the overflow projection growth IS counter-sensitive (o200k ≠ claude2×1.35 ≠ bytelen).
         const cfg = makeConfig({ compactionAuto: false })
-        const g = projectOverflow(gpt.state, cfg, gpt.msgs)!.components.postReadingGrowth
-        const c = projectOverflow(claude.state, cfg, claude.msgs)!.components.postReadingGrowth
-        const u = projectOverflow(unknown.state, cfg, unknown.msgs)!.components.postReadingGrowth
+        const g = projectOverflow(gpt.state, cfg, gpt.msgs, new Set<string>())!.components
+            .postReadingGrowth
+        const c = projectOverflow(claude.state, cfg, claude.msgs, new Set<string>())!.components
+            .postReadingGrowth
+        const u = projectOverflow(unknown.state, cfg, unknown.msgs, new Set<string>())!.components
+            .postReadingGrowth
         assert.ok(
             g !== c && g !== u && c !== u,
             `overflow growth differs by counter: o200k=${g} claudeFactor=${c} bytelen=${u}`,
@@ -810,8 +822,8 @@ describe("§8 provider-accurate overflow projection", () => {
                 toolPart("call-read", "read", tabular(400)),
             ]),
         ]
-        const projection = projectOverflow(forProject, cfg, msgs()) // no counter arg → resolves internally
-        const result = applyOverflowProtection(forApply, noopLogger, cfg, msgs())
+        const projection = projectOverflow(forProject, cfg, msgs(), new Set<string>()) // no counter arg → resolves internally
+        const result = applyOverflowProtection(forApply, noopLogger, cfg, msgs(), new Set<string>())
         assert.ok(projection)
         assert.equal(
             result.projectedBefore,
@@ -866,7 +878,7 @@ describe("carry accumulation across re-arm / overflow writeback (C8, Test 11)", 
             "arm₁ carry = R_prev",
         )
         // a HOLD step accumulates R_prev + R_anchor₁ onto the live carry
-        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
         assert.equal(
             state.contextAwareness.overflowReasoningCarry,
             8_000,
@@ -896,10 +908,10 @@ describe("carry accumulation across re-arm / overflow writeback (C8, Test 11)", 
             "arm captured the zeroed carry",
         )
         // next-step HOLD reads baseline.overflowReasoningCarry (=0) → 0 + R_anchor, no NaN
-        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
         assert.equal(state.contextAwareness.overflowReasoningCarry, 4_000, "0 + R_anchor")
         assert.ok(Number.isFinite(state.contextAwareness.overflowReasoningCarry))
-        const p = projectOverflow(state, makeConfig({ compactionAuto: false }), msgs)
+        const p = projectOverflow(state, makeConfig({ compactionAuto: false }), msgs, new Set<string>())
         assert.ok(p && Number.isFinite(p.projected), "projection stays finite")
     })
 
@@ -911,6 +923,7 @@ describe("carry accumulation across re-arm / overflow writeback (C8, Test 11)", 
             cfg(),
             noopLogger,
             [assistant("A1", 1_000, { input: 924_000, output: 1_000, reasoning: 6_000 })],
+            new Set<string>(),
             false,
         )
         assert.equal(
@@ -927,7 +940,7 @@ describe("reasoning-only step as MANAGEMENT ANCHOR (Tests 12–14)", () => {
     it("Test 12: a reasoning-only management anchor HOLDs with carry = baseline.carry + anchor reasoning", () => {
         const state = armed(770_000, "RA", 1_000, 5_000) // R_prev = 5000, anchor = reasoning-only "RA"
         const msgs = [assistant("RA", 1_000, { input: 800_000, output: 0, reasoning: 4_000 })] // output=0, reasoning>0
-        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
         assert.ok(
             state.contextAwareness.postManagementBaseline?.active,
             "held on the reasoning-only anchor",
@@ -945,7 +958,7 @@ describe("reasoning-only step as MANAGEMENT ANCHOR (Tests 12–14)", () => {
             assistant("RA", 1_000, { input: 800_000, output: 0, reasoning: 4_000 }), // reasoning-only anchor
             assistant("RB", 2_000, { input: 810_000, output: 0, reasoning: 7_000 }), // strictly-post-anchor reasoning-only
         ]
-        updateContextUsage(state, cfg(), noopLogger, msgs, false)
+        updateContextUsage(state, cfg(), noopLogger, msgs, new Set<string>(), false)
         assert.equal(state.contextAwareness.postManagementBaseline, null, "released")
         assert.equal(
             state.contextAwareness.overflowReasoningCarry,
@@ -1023,6 +1036,7 @@ describe("§8 provider-differential reach floor + encode-throw fallback", () => 
             noopLogger,
             reachCfg(),
             reachMsgs(undefined),
+            new Set<string>(),
         )
         assert.equal(claudeResult.triggered, true)
         assert.equal(
@@ -1043,6 +1057,7 @@ describe("§8 provider-differential reach floor + encode-throw fallback", () => 
             noopLogger,
             reachCfg(),
             reachMsgs("gpt-5.6"),
+            new Set<string>(),
         )
         assert.equal(gptResult.triggered, true)
         assert.equal(

@@ -94,7 +94,14 @@ function userOnlyMsgs(): any[] {
 }
 
 function reconcile(state: any, config: any = cfg(), messages: any[] = msgs(500_000), isNewTurn = false) {
-    return computeReconciliation({ state, config, policy: policyOf(state), messages, isNewTurn })
+    return computeReconciliation({
+        state,
+        config,
+        policy: policyOf(state),
+        messages,
+        compressionOmittedMessageIds: new Set<string>(),
+        isNewTurn,
+    })
 }
 
 // ================================================================
@@ -138,6 +145,7 @@ describe("CP-038 PA-1 — computeReconciliation is pure", () => {
                 config,
                 policy,
                 messages: msgs(500_000, { created: 9_000 }),
+                compressionOmittedMessageIds: new Set<string>(),
                 isNewTurn: true,
             })
 
@@ -294,7 +302,7 @@ describe("CP-038 §14 — no accounting-mutated field escapes the transition", (
         it(`${name}: every changed field is applier-owned`, () => {
             const { state, config, messages, isNewTurn } = build()
             const before = snapshotFields(state)
-            updateContextUsage(state, config, noopLogger, messages, isNewTurn)
+            updateContextUsage(state, config, noopLogger, messages, new Set<string>(), isNewTurn)
             const changed = changedFields(before, snapshotFields(state))
 
             assert.ok(changed.length > 0, "scenario changed nothing — it proves nothing")
@@ -307,7 +315,7 @@ describe("CP-038 §14 — no accounting-mutated field escapes the transition", (
         // Proves the assertions above discriminate rather than always returning empty.
         const state = makeState()
         const before = snapshotFields(state)
-        updateContextUsage(state, cfg(), noopLogger, msgs(500_000), false)
+        updateContextUsage(state, cfg(), noopLogger, msgs(500_000), new Set<string>(), false)
         state.resetCount = 42 // stands in for an accounting path writing an unowned field
 
         const changed = changedFields(before, snapshotFields(state))
@@ -439,6 +447,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             config: cfg(),
             policy: policyOf(state),
             messages: userOnlyMsgs(),
+            compressionOmittedMessageIds: new Set<string>(),
             isNewTurn: false,
         })
 
@@ -448,7 +457,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             growthCharge: 0,
         })
 
-        updateContextUsage(state, cfg(), noopLogger, userOnlyMsgs(), false)
+        updateContextUsage(state, cfg(), noopLogger, userOnlyMsgs(), new Set<string>(), false)
         const changed = changedFields(before, snapshotFields(state))
         assert.deepEqual(
             changed,
@@ -603,7 +612,7 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
         state.capacityManagementOccurred = true
         state.postManagementBaselineNeedsValidation = true
 
-        updateContextUsage(state, cfg(), noopLogger, msgs(500_000), false)
+        updateContextUsage(state, cfg(), noopLogger, msgs(500_000), new Set<string>(), false)
 
         assert.equal(
             state.capacityManagementOccurred,
@@ -641,7 +650,7 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
         return state
     }
 
-    /** The overflow path dereferences `msg.info.time.created` via `isMessageCompacted`,
+    /** The overflow path dereferences `msg.info.time.created` via the explicit view predicate,
      *  so these fixtures carry a timestamp the accounting-only fixtures can omit. */
     const overflowMsgs = (): any[] => msgs(500_000, { created: 1_000 })
 
@@ -683,7 +692,8 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
         tokenized("a2", 2_000, 500_000, [toolPart("call-a2")]),
     ]
     const growthOf = (state: any): number =>
-        projectOverflow(state, overflowCfg(), twoReadings())!.components.postReadingGrowth
+        projectOverflow(state, overflowCfg(), twoReadings(), new Set<string>())!.components
+            .postReadingGrowth
 
     const readingOf = (messageId: string): any => ({
         messageId,
@@ -758,8 +768,8 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
         const charged = projectionState()
         charged.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 25_000 }
 
-        const p0 = projectOverflow(zero, overflowCfg(), overflowMsgs())
-        const p1 = projectOverflow(charged, overflowCfg(), overflowMsgs())
+        const p0 = projectOverflow(zero, overflowCfg(), overflowMsgs(), new Set<string>())
+        const p1 = projectOverflow(charged, overflowCfg(), overflowMsgs(), new Set<string>())
 
         assert.ok(p0 && p1)
         assert.equal(p1!.components.baseTokens - p0!.components.baseTokens, 25_000)
@@ -771,7 +781,7 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
         // "before the first projection", i.e. to the base.
         const state = projectionState()
         state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: 25_000 }
-        const p = projectOverflow(state, overflowCfg(), overflowMsgs())!
+        const p = projectOverflow(state, overflowCfg(), overflowMsgs(), new Set<string>())!
         assert.equal(
             p.projected,
             p.components.baseTokens +
@@ -787,14 +797,14 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
     it("a negative charge can never lower the base (§9.4 prefers overestimation)", () => {
         const state = projectionState()
         state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge: -50_000 }
-        const p = projectOverflow(state, overflowCfg(), overflowMsgs())!
+        const p = projectOverflow(state, overflowCfg(), overflowMsgs(), new Set<string>())!
         assert.equal(p.components.baseTokens, 500_000)
     })
 
     it("an absent seam transient is tolerated as no charge", () => {
         const state = projectionState()
         delete state.overflowBoundEffects
-        const p = projectOverflow(state, overflowCfg(), overflowMsgs())!
+        const p = projectOverflow(state, overflowCfg(), overflowMsgs(), new Set<string>())!
         assert.equal(p.components.baseTokens, 500_000)
     })
 
@@ -811,7 +821,7 @@ describe("CP-038 §9.4 — bound growth charge reaches the projection base", () 
             counter: { providerId: "stale", modelId: "stale", anthropicTokenFactor: 9 },
         }
 
-        updateContextUsage(state, overflowCfg(), noopLogger, msgs(600_000), false)
+        updateContextUsage(state, overflowCfg(), noopLogger, msgs(600_000), new Set<string>(), false)
 
         assert.deepEqual(
             state.overflowBoundEffects,
@@ -885,7 +895,7 @@ describe("CP-038 §9.1 C-4 — the step binds its counter identity", () => {
     it("uses the BOUND identity after management removes the message it was read from", () => {
         const state = makeState()
         const all = raw()
-        updateContextUsage(state, cfg(), noopLogger, all, false)
+        updateContextUsage(state, cfg(), noopLogger, all, new Set<string>(), false)
 
         const bound = state.overflowBoundEffects.counter
         assert.ok(bound, "the step binds an identity")
@@ -942,7 +952,7 @@ describe("CP-038 §9.1 C-4 — the step binds its counter identity", () => {
         const all = raw()
 
         // The transform's real order: the entry-clear runs, then the guard returns.
-        updateContextUsage(state, disabled, noopLogger, all, false)
+        updateContextUsage(state, disabled, noopLogger, all, new Set<string>(), false)
         assert.equal(state.overflowBoundEffects.counter, null, "cleared, then returned on the guard")
 
         preflightOverflowAccounting(state, disabled, noopLogger, all)
@@ -975,7 +985,7 @@ describe("CP-038 §9.1 C-4 — the step binds its counter identity", () => {
         const disabled = cfg()
         disabled.contextAwareness.enabled = false
 
-        updateContextUsage(state, disabled, noopLogger, raw(), false)
+        updateContextUsage(state, disabled, noopLogger, raw(), new Set<string>(), false)
 
         assert.equal(state.overflowBoundEffects.counter, null, "no identity outlives its step")
     })

@@ -200,6 +200,7 @@ describe("F-7: the compile-invalid entrance carries the single-homed degrade sig
             makeConfig(),
             logger,
             messagesWithProvableTail(),
+            new Set<string>(),
         )
 
         // It is a DEGRADE, not a decline: the queue really did apply.
@@ -232,6 +233,7 @@ describe("F-7: the compile-invalid entrance carries the single-homed degrade sig
             makeConfig(),
             logger,
             messagesWithProvableTail(),
+            new Set<string>(),
         )
 
         assert.notEqual(applied, null, "the queue applied")
@@ -251,7 +253,13 @@ describe("F-6: a degrade reaches the operator; a CB-4 decline does not", () => {
         assert.equal(state.pendingDegradeWarnings, 0, "precondition")
         const { logger } = capturingLogger()
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), logger, messagesWithProvableTail())
+        applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messagesWithProvableTail(),
+            new Set<string>(),
+        )
 
         assert.equal(state.pendingDegradeWarnings, 1)
     })
@@ -267,7 +275,13 @@ describe("F-6: a degrade reaches the operator; a CB-4 decline does not", () => {
         const msgs = messagesWithProvableTail()
         msgs[1].parts.push({ type: "text", text: "no id here" })
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, msgs)
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            msgs,
+            new Set<string>(),
+        )
 
         assert.equal(applied, null, "nothing applied")
         assert.equal(state.stagedOps.length, 1, "the queue is retained whole")
@@ -443,7 +457,13 @@ describe("F-5: successful boundary resolution is observable", () => {
         const state = seededWithCompress(true)
         const { logger, debugs } = capturingLogger()
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), logger, messagesWithProvableTail())
+        applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messagesWithProvableTail(),
+            new Set<string>(),
+        )
 
         const bound = debugs.filter((d) => d.message === "Commit boundary bound")
         assert.equal(bound.length, 1)
@@ -460,7 +480,13 @@ describe("F-5: successful boundary resolution is observable", () => {
         const state = seededWithCompress(false)
         const { logger, debugs } = capturingLogger()
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), logger, messagesWithProvableTail())
+        applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messagesWithProvableTail(),
+            new Set<string>(),
+        )
 
         assert.equal(debugs.filter((d) => d.message === "Commit boundary bound").length, 0)
     })

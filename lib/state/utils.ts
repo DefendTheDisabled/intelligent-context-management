@@ -1,7 +1,7 @@
 import type { SessionState, WithParts } from "./types"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageOutsideModelView } from "../shared-utils"
 import { clearInitControlRecord } from "./init-control"
 
 export async function isSubAgentSession(client: any, sessionID: string): Promise<boolean> {
@@ -42,11 +42,12 @@ export function findLastCompactionTimestamp(messages: WithParts[]): number {
 export function stepChronology(
     state: SessionState,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): { total: number; stepAtMessage: Map<string, number> } {
     let turnCount = 0
     const stepAtMessage = new Map<string, number>()
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) {
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
             continue
         }
         stepAtMessage.set(msg.info.id, turnCount)
@@ -65,8 +66,12 @@ export function stepChronology(
  * Each step-start part represents one LLM API call. Multiple steps can occur
  * within a single user-message turn (agentic loop). Populates state.currentStep.
  */
-export function countSteps(state: SessionState, messages: WithParts[]): number {
-    return stepChronology(state, messages).total
+export function countSteps(
+    state: SessionState,
+    messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): number {
+    return stepChronology(state, messages, compressionOmittedMessageIds).total
 }
 
 /**

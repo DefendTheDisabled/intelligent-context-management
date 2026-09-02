@@ -3,6 +3,7 @@ import type { ManageToolContext } from "./types"
 import type { WithParts, ManageOrigin, SessionState, ToolParameterEntry } from "../state"
 import { ensureSessionInitialized } from "../state"
 import { syncToolCache } from "../state/tool-cache"
+import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { countTokens, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
@@ -390,7 +391,17 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             const messages: WithParts[] = messagesResponse.data || messagesResponse
 
             await ensureSessionInitialized(state, sessionId, logger, messages)
-            syncToolCache(state, config, logger, messages)
+            const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
+                state,
+                messages,
+            ).view.omittedMessageIds
+            syncToolCache(
+                state,
+                config,
+                logger,
+                messages,
+                compressionOmittedMessageIds,
+            )
 
             // §2.11/§2.13 — one materialization for the whole call (AM-7), consulted per
             // target below. Refs that resolve to no callID are simply absent from the view;

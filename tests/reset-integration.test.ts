@@ -301,7 +301,13 @@ const CLOSED =
 describe("CP-036 site-(a) overflow completion — REAL caller (C-04, first half of F-1's chain)", () => {
     it("a reset queue applied by the preflight completes the reset and CLOSES the phase", () => {
         const state = seededWithQueue(true)
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages())
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            noopLogger,
+            messages(),
+            new Set<string>(),
+        )
 
         assert.ok(applied, "precondition: the projection was over trigger, so the queue applied")
         assert.equal(applied.opCount, 1)
@@ -324,7 +330,13 @@ describe("CP-036 site-(a) overflow completion — REAL caller (C-04, first half 
         // `resetActive` is the only difference. Without it nothing closes the phase, which is
         // why this state could not arise before CP-036.
         const state = seededWithQueue(false)
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages())
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            noopLogger,
+            messages(),
+            new Set<string>(),
+        )
 
         assert.ok(applied, "the queue still applies")
         assert.equal(state.resetCount, 0)
@@ -530,7 +542,13 @@ function stagePostAnchorAdditiveCompress(state: any, plannedDelta: number): void
 }
 
 function runOverflowApply(state: any) {
-    return applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, anchoredMessages())
+    return applyQueueOnOverflowPreflight(
+        state,
+        makeConfig(),
+        noopLogger,
+        anchoredMessages(),
+        new Set<string>(),
+    )
 }
 
 /** The explicit caller. `messageID: "a2"` resolves CB-3 to the `execute-management` part there. */
@@ -747,7 +765,13 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
         const state = relievedState()
         const messages = anchoredMessages()
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            noopLogger,
+            messages,
+            new Set<string>(),
+        )
         assert.ok(applied, "step 1: the queue applied")
         assert.equal(applied.preAnchorDelta, PRUNE, "and it was genuinely pre-anchor relief")
         assert.equal(state.contextAwareness.managementPhaseActive, false, "step 1 closed the phase")
@@ -755,7 +779,13 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
         // Step 2 — the previously unproven middle. The message array is deliberately NOT
         // re-rendered through `applyManagement` first, which makes this projection an
         // OVER-estimate of production's; the assertion is therefore conservative.
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), messages)
+        const result = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig(),
+            messages,
+            new Set<string>(),
+        )
 
         assert.equal(result.triggered, false, "the re-projection is under the trigger")
         assert.ok(
@@ -775,8 +805,8 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
         const state = relievedState()
         const messages = anchoredMessages()
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
-        applyOverflowProtection(state, noopLogger, makeConfig(), messages)
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages, new Set<string>())
+        applyOverflowProtection(state, noopLogger, makeConfig(), messages, new Set<string>())
         const text = buildOverflowDirectiveText(state, makeConfig())
 
         assert.ok(!text.includes(LICENSED), "no call is invited against a closed phase")
@@ -792,10 +822,16 @@ describe("CP-036 F-1 linkage — the phase STAYS closed across the rest of the t
         stagePreAnchorPrune(state, INSUFFICIENT_PRUNE) // ⇒ 194,000 — still over the trigger
         const messages = anchoredMessages()
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages, new Set<string>())
         assert.equal(state.contextAwareness.managementPhaseActive, false, "step 1 still closed it")
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), messages)
+        const result = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig(),
+            messages,
+            new Set<string>(),
+        )
 
         assert.equal(result.triggered, true, "still over the trigger, so withholding runs")
         assert.equal(
@@ -1201,7 +1237,7 @@ describe("CP-036 §10.3 (T-05) — an overflow-completed reset leaves no stale r
 
         // First half of the request: the messages transform.
         const applied = applyQueueOnOverflowPreflight(
-            state, makeConfig(), noopLogger, anchoredMessages(),
+            state, makeConfig(), noopLogger, anchoredMessages(), new Set<string>(),
         )
         assert.ok(applied, "precondition: the queue applied")
         assert.equal(state.resetActive, false, "precondition: and the reset completed")
@@ -1236,7 +1272,7 @@ describe("CP-036 §10.3 (T-05) — an overflow-completed reset leaves no stale r
         stagePreAnchorPrune(state, 1_000) // stays at/above the boundary ⇒ no completion
 
         const applied = applyQueueOnOverflowPreflight(
-            state, makeConfig(), noopLogger, anchoredMessages(),
+            state, makeConfig(), noopLogger, anchoredMessages(), new Set<string>(),
         )
         assert.ok(applied)
         assert.equal(state.resetActive, true, "precondition: the reset persists")
@@ -1252,7 +1288,13 @@ describe("CP-036 §10.3 (T-05) — an overflow-completed reset leaves no stale r
         // tool — the negative would pass vacuously.
         const state = u4State()
         stagePreAnchorPrune(state, 8_000)
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, anchoredMessages())
+        applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            noopLogger,
+            anchoredMessages(),
+            new Set<string>(),
+        )
 
         const system = await systemPromptFor(state)
 

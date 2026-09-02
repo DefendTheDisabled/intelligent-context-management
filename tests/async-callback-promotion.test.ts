@@ -139,7 +139,7 @@ function stateFor(messages: any[]): any {
     // CP-040 §4.4 — production sets this from the same chronology the delivery age reads
     // (`countSteps` is a projection of `stepChronology`). Leaving it at its 0 default made every
     // callback look delivered-this-step regardless of how many steps the fixture contained.
-    state.currentStep = stepChronology(state, messages).total
+    state.currentStep = stepChronology(state, messages, new Set<string>()).total
     return state
 }
 
@@ -237,7 +237,7 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
         // COMPACTED ARM.
         const c = conversation(bytes("completed.plain"))
         const callback = c.messages[2]
-        // The finding's own scene: native compaction. `isMessageCompacted` reads this against
+        // The finding's own scene: native compaction. `isNativelyCompacted` reads this against
         // each message's creation time, so one field reproduces it for the whole pre-compaction
         // span exactly as production does.
         c.state.lastCompaction = 1_756_000_200_000
@@ -1075,6 +1075,9 @@ describe("CP-040 4.4 - callback delivery age", () => {
 
     it("one chronology: countSteps is exactly stepChronology.total", () => {
         const { messages, state } = conversation(bytes("completed.plain"))
-        assert.equal(countSteps(state, messages), stepChronology(state, messages).total)
+        assert.equal(
+            countSteps(state, messages, new Set<string>()),
+            stepChronology(state, messages, new Set<string>()).total,
+        )
     })
 })

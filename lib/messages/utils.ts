@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { isCompleteClosurePair } from "./closure-record"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageOutsideModelView } from "../shared-utils"
 import { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
 import type { PluginConfig } from "../config"
@@ -219,10 +219,11 @@ export function buildToolIdList(
     state: SessionState,
     messages: WithParts[],
     logger: Logger,
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): string[] {
     const toolIds: string[] = []
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) {
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
             continue
         }
         const parts = Array.isArray(msg.parts) ? msg.parts : []

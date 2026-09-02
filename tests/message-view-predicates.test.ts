@@ -1,10 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import {
-    isMessageCompacted,
-    isMessageOutsideModelView,
-    isNativelyCompacted,
-} from "../lib/shared-utils.js"
+import { isMessageOutsideModelView, isNativelyCompacted } from "../lib/shared-utils.js"
 
 const state = (lastCompaction: number, flat: string[] = []): any => ({
     lastCompaction,
@@ -44,13 +40,5 @@ describe("CP-ctx-051 §4.2 — explicit message-view predicates", () => {
             false,
             "the explicit replay set has no hidden fallback to live flat state",
         )
-    })
-
-    it("the transitional isMessageCompacted wrapper preserves incumbent flat behavior for lane C", () => {
-        const s = state(100, ["flat-omitted"])
-
-        assert.equal(isMessageCompacted(s, message("old", 99)), true)
-        assert.equal(isMessageCompacted(s, message("flat-omitted", 101)), true)
-        assert.equal(isMessageCompacted(s, message("visible", 101)), false)
     })
 })

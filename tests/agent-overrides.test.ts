@@ -1202,6 +1202,7 @@ describe("CP-039 true consumers and diagnostics", () => {
             config,
             noopLogger,
             assistantUsage("five-a1", 100),
+            new Set<string>(),
             false,
         )
         hooksApi.updateContextUsage(
@@ -1209,6 +1210,7 @@ describe("CP-039 true consumers and diagnostics", () => {
             config,
             noopLogger,
             assistantUsage("five-a2", 10_100),
+            new Set<string>(),
             false,
         )
         assert.equal(state.assessmentCheckpointActive, true)
@@ -1269,6 +1271,7 @@ describe("CP-039 true consumers and diagnostics", () => {
             noopLogger,
             config,
             overflowMessages,
+            new Set<string>(),
         )
         assert.equal(overflow.triggered, true)
         assert.equal(state.contextAwareness.criticalActive, true)
@@ -1303,8 +1306,22 @@ describe("CP-039 true consumers and diagnostics", () => {
         state.modelContextLimit = 1_000
         state.contextAwareness.usableCapacity = 1_000
 
-        hooksApi.updateContextUsage(state, config, noopLogger, assistantUsage("a1", 100), false)
-        hooksApi.updateContextUsage(state, config, noopLogger, assistantUsage("a2", 120), false)
+        hooksApi.updateContextUsage(
+            state,
+            config,
+            noopLogger,
+            assistantUsage("a1", 100),
+            new Set<string>(),
+            false,
+        )
+        hooksApi.updateContextUsage(
+            state,
+            config,
+            noopLogger,
+            assistantUsage("a2", 120),
+            new Set<string>(),
+            false,
+        )
         assert.equal(state.assessmentCheckpointActive, true)
         assert.equal(state.contextAwareness.activated, true)
         assert.equal(state.enrolledContextAwareness?.accumulationInterval.optimize, 10)
@@ -1381,7 +1398,13 @@ describe("CP-039 true consumers and diagnostics", () => {
                 ],
             },
         ]
-        const result = overflowApi.applyOverflowProtection(state, noopLogger, config, messages)
+        const result = overflowApi.applyOverflowProtection(
+            state,
+            noopLogger,
+            config,
+            messages,
+            new Set<string>(),
+        )
         assert.equal(result.triggered, true)
         assert.equal(state.contextAwareness.criticalActive, true)
         assert.equal(state.enrolledContextAwareness?.thresholds.critical, 70)

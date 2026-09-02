@@ -37,6 +37,7 @@ import { sendExecuteNotification } from "../ui/notification"
 import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { formatGroupedExecutionLines } from "./queue-result"
+import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
 
@@ -155,6 +156,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                 const durableMutation = {
                     prepare: (): ExplicitQueueCandidate => {
                         const now = Date.now()
+                        const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
+                            state,
+                            messages,
+                        ).view.omittedMessageIds
                         // CP-037 B-1F — the apply-time valuation of any message withheld by
                         // current-turn exclusion, so this path's accounting is restated from
                         // what actually applies rather than inherited from what was staged.
@@ -162,7 +167,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             state,
                             messages,
                             logger,
-                            measureMessageTokensFor(state),
+                            measureMessageTokensFor(state, compressionOmittedMessageIds),
                         )
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,

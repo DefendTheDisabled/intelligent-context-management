@@ -277,8 +277,8 @@ describe("CP-045 C-4 overflow tokenizer currency", () => {
         const bytelen = makeState(900_000, 1_000_000)
         const anthropicMessages = buildMessages("anthropic", "opus-5-thinking")
         const bytelenMessages = buildMessages("google", "gemini-2.0-flash")
-        const initialAnthropic = projectOverflow(anthropic, config, anthropicMessages)!
-        const initialBytelen = projectOverflow(bytelen, config, bytelenMessages)!
+        const initialAnthropic = projectOverflow(anthropic, config, anthropicMessages, new Set<string>())!
+        const initialBytelen = projectOverflow(bytelen, config, bytelenMessages, new Set<string>())!
 
         assert.ok(
             initialBytelen.components.postReadingGrowth >
@@ -290,8 +290,8 @@ describe("CP-045 C-4 overflow tokenizer currency", () => {
             initialAnthropic.triggerThreshold - 1 - initialAnthropic.projected
         anthropic.contextAwareness.lastTokenCount += adjustment
         bytelen.contextAwareness.lastTokenCount += adjustment
-        const correctedAnthropic = projectOverflow(anthropic, config, anthropicMessages)!
-        const oldBytelen = projectOverflow(bytelen, config, bytelenMessages)!
+        const correctedAnthropic = projectOverflow(anthropic, config, anthropicMessages, new Set<string>())!
+        const oldBytelen = projectOverflow(bytelen, config, bytelenMessages, new Set<string>())!
 
         assert.equal(correctedAnthropic.projected, correctedAnthropic.triggerThreshold - 1)
         assert.ok(
@@ -339,7 +339,7 @@ describe("CP-045 C-4 overflow tokenizer currency", () => {
         ]
         const anthropic = makeState(990_000, 1_000_000)
         const anthropicMessages = buildMessages("anthropic", "opus-5-thinking")
-        const probe = projectOverflow(anthropic, config, anthropicMessages)!
+        const probe = projectOverflow(anthropic, config, anthropicMessages, new Set<string>())!
         anthropic.contextAwareness.lastTokenCount +=
             needed - (probe.projected - probe.recoveryTarget)
         const bytelen = makeState(
@@ -353,12 +353,14 @@ describe("CP-045 C-4 overflow tokenizer currency", () => {
             noopLogger,
             config,
             anthropicMessages,
+            new Set<string>(),
         )
         const oldCurrency = applyOverflowProtection(
             bytelen,
             noopLogger,
             config,
             bytelenMessages,
+            new Set<string>(),
         )
         const correctedNeed = corrected.projectedBefore - corrected.recoveryTarget
         const correctedSaved = corrected.projectedBefore - corrected.projectedAfter
@@ -394,6 +396,7 @@ describe("CP-045 C-4 overflow tokenizer currency", () => {
             noopLogger,
             config,
             buildMessages("anthropic", "opus-5-thinking"),
+            new Set<string>(),
         )
         assert.equal(corrected.triggered, true)
         assert.equal(
@@ -412,6 +415,7 @@ describe("CP-045 C-4 overflow tokenizer currency", () => {
             noopLogger,
             config,
             buildMessages("google", "gemini-2.0-flash"),
+            new Set<string>(),
         )
         assert.equal(oldCurrency.triggered, true)
         assert.equal(
@@ -465,8 +469,14 @@ describe("applyOverflowProtection", () => {
         const msgsForApply = structuredClone(msgsForProject)
         const cfg = makeConfig()
 
-        const projection = projectOverflow(stateForProject, cfg, msgsForProject)
-        const result = applyOverflowProtection(stateForApply, noopLogger, cfg, msgsForApply)
+        const projection = projectOverflow(stateForProject, cfg, msgsForProject, new Set<string>())
+        const result = applyOverflowProtection(
+            stateForApply,
+            noopLogger,
+            cfg,
+            msgsForApply,
+            new Set<string>(),
+        )
 
         assert.ok(projection)
         assert.equal(result.projectedBefore, projection!.projected)
@@ -479,7 +489,7 @@ describe("applyOverflowProtection", () => {
         const state = makeState(40_000, 50_000)
         const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(result.withheldCount, 1)
@@ -502,6 +512,7 @@ describe("applyOverflowProtection", () => {
             noopLogger,
             makeConfig({ compactionAuto: false }),
             msgs,
+            new Set<string>(),
         )
 
         assert.equal(result.effectiveBoundary, 258_400)
@@ -520,6 +531,7 @@ describe("applyOverflowProtection", () => {
             noopLogger,
             makeConfig({ compactionAuto: false }),
             msgs,
+            new Set<string>(),
         )
 
         assert.equal(result.effectiveBoundary, 258_400)
@@ -531,7 +543,7 @@ describe("applyOverflowProtection", () => {
         const state = makeState(40_000, 50_000)
         const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.outcome, "full-success")
         assert.ok(result.projectedAfter <= result.recoveryTarget)
@@ -552,7 +564,7 @@ describe("applyOverflowProtection", () => {
             toolPart("call-distilled", "read", bigOutput(8_000)),
         ])
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-media"), false)
@@ -578,7 +590,7 @@ describe("applyOverflowProtection", () => {
             assistantMessage("a-new", [newPart]),
         ]
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-new"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-old"), false)
@@ -597,7 +609,7 @@ describe("applyOverflowProtection", () => {
             assistantMessage("a-current", [currentEdit, { type: "reasoning", text: "small thought" }]),
         ]
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.notEqual(result.outcome, "prevention-failed")
@@ -616,7 +628,7 @@ describe("applyOverflowProtection", () => {
             assistantMessage("a-current", [currentEdit]),
         ]
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-current-edit"), false)
@@ -635,7 +647,7 @@ describe("applyOverflowProtection", () => {
             assistantWithTokenReading("a-anchor", 48_000),
         ]
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-lone"), false)
         for (let i = 0; i < burst.length; i++) {
@@ -650,7 +662,7 @@ describe("applyOverflowProtection", () => {
         )
         const msgs = messages(burst)
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.notEqual(result.outcome, "prevention-failed")
@@ -671,7 +683,7 @@ describe("applyOverflowProtection", () => {
             assistantWithTokenReading("a-anchor", 45_500),
         ]
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-lone"), true)
         for (let i = 0; i < burst.length; i++) {
@@ -692,7 +704,7 @@ describe("applyOverflowProtection", () => {
             assistantWithTokenReading("a-anchor", 45_500),
         ]
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-lone"), false)
         for (let i = 0; i < burst.length; i++) {
@@ -717,7 +729,7 @@ describe("applyOverflowProtection", () => {
             assistantWithTokenReading("a-anchor", 55_000),
         ]
 
-        applyOverflowProtection(state, noopLogger, cfg, msgs)
+        applyOverflowProtection(state, noopLogger, cfg, msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-nontrivial"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-trivial"), false)
@@ -734,7 +746,7 @@ describe("applyOverflowProtection", () => {
             assistantWithTokenReading("a-anchor", 48_000),
         ]
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-newer"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-older"), false)
@@ -751,7 +763,7 @@ describe("applyOverflowProtection", () => {
         ]
         const cfg = makeConfig({ overflowProtection: overflowConfig({ reachBackstopPct: 0.2 }) })
 
-        const result = applyOverflowProtection(state, noopLogger, cfg, msgs)
+        const result = applyOverflowProtection(state, noopLogger, cfg, msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(result.outcome, "prevention-failed")
@@ -765,7 +777,7 @@ describe("applyOverflowProtection", () => {
         const bashPart = toolPart("call-bash", "bash", bigOutput(8_000))
         const msgs = messages([readPart, bashPart])
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-bash"), true)
@@ -780,7 +792,7 @@ describe("applyOverflowProtection", () => {
         const taskPart = toolPart("call-task", "task", bigOutput(8_000))
         const msgs = messages([readPart, taskPart])
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
@@ -799,7 +811,7 @@ describe("applyOverflowProtection", () => {
             overflowProtection: overflowConfig({ excludedTools: ["task"] }),
         })
 
-        const result = applyOverflowProtection(state, noopLogger, cfg, msgs)
+        const result = applyOverflowProtection(state, noopLogger, cfg, msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(result.outcome, "prevention-failed")
@@ -825,8 +837,8 @@ describe("applyOverflowProtection", () => {
             ]),
         ]
 
-        const projection = projectOverflow(state, makeConfig(), msgs)
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const projection = projectOverflow(state, makeConfig(), msgs, new Set<string>())
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.ok(projection)
         assert.equal(projection!.components.imageMediaTokens, IMAGE_MEDIA_TOKEN_ALLOWANCE)
@@ -850,10 +862,10 @@ describe("applyOverflowProtection", () => {
             assistantWithTokenReading("a-anchor", 32_000),
             userMessageWithParts("u-image", [imageFilePart("QUJD".repeat(125_000))]),
         ]
-        const projection = projectOverflow(state, makeConfig(), msgs)!
+        const projection = projectOverflow(state, makeConfig(), msgs, new Set<string>())!
         const beforeUsagePct = state.contextAwareness.lastUsagePct
 
-        const result = applyOverflowProtection(state, logger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, logger, makeConfig(), msgs, new Set<string>())
 
         assert.ok(projection.projected > projection.triggerThreshold)
         assert.ok(
@@ -886,7 +898,7 @@ describe("applyOverflowProtection", () => {
             userMessageWithParts("u-image", [imageFilePart("QUJD")]),
         ]
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(state.overflowEventThisStep, true)
@@ -902,11 +914,16 @@ describe("applyOverflowProtection", () => {
     it("makes image projection invariant to base64 transport size", () => {
         const project = (base64: string) => {
             const state = makeState(10_000, 100_000)
-            return projectOverflow(state, makeConfig(), [
-                userMessage("u-old"),
-                assistantWithTokenReading("a-anchor", 10_000),
-                userMessageWithParts("u-image", [imageFilePart(base64, "same.png")]),
-            ])!
+            return projectOverflow(
+                state,
+                makeConfig(),
+                [
+                    userMessage("u-old"),
+                    assistantWithTokenReading("a-anchor", 10_000),
+                    userMessageWithParts("u-image", [imageFilePart(base64, "same.png")]),
+                ],
+                new Set<string>(),
+            )!
         }
 
         const small = project("QUJD")
@@ -918,15 +935,20 @@ describe("applyOverflowProtection", () => {
         assert.equal(huge.projected, small.projected)
 
         const multipleState = makeState(10_000, 100_000)
-        const multiple = projectOverflow(multipleState, makeConfig(), [
-            userMessage("u-old"),
-            assistantWithTokenReading("a-anchor", 10_000),
-            userMessageWithParts("u-images", [
-                imageFilePart("QUJD", "one.png"),
-                imageFilePart("QUJD", "two.png"),
-                imageFilePart("QUJD", "three.png"),
-            ]),
-        ])!
+        const multiple = projectOverflow(
+            multipleState,
+            makeConfig(),
+            [
+                userMessage("u-old"),
+                assistantWithTokenReading("a-anchor", 10_000),
+                userMessageWithParts("u-images", [
+                    imageFilePart("QUJD", "one.png"),
+                    imageFilePart("QUJD", "two.png"),
+                    imageFilePart("QUJD", "three.png"),
+                ]),
+            ],
+            new Set<string>(),
+        )!
         assert.equal(
             multiple.components.imageMediaTokens,
             3 * IMAGE_MEDIA_TOKEN_ALLOWANCE,
@@ -935,23 +957,33 @@ describe("applyOverflowProtection", () => {
 
     it("applies the same image allowance to user FileParts and tool-result attachments", () => {
         const userState = makeState(10_000, 100_000)
-        const userProjection = projectOverflow(userState, makeConfig(), [
-            userMessage("u-old"),
-            assistantWithTokenReading("a-anchor", 10_000),
-            userMessageWithParts("u-image", [imageFilePart("QUJD", "same.png")]),
-        ])!
+        const userProjection = projectOverflow(
+            userState,
+            makeConfig(),
+            [
+                userMessage("u-old"),
+                assistantWithTokenReading("a-anchor", 10_000),
+                userMessageWithParts("u-image", [imageFilePart("QUJD", "same.png")]),
+            ],
+            new Set<string>(),
+        )!
 
         const projectToolImage = (base64: string) => {
             const toolState = makeState(10_000, 100_000)
-            return projectOverflow(toolState, makeConfig(), [
-                userMessage("u-old"),
-                assistantWithTokenReading("a-anchor", 10_000),
-                assistantMessage("a-tool", [
-                    toolPart("call-image", "read", "Image Size: 1x1", {
-                        attachments: [imageFilePart(base64, "same.png")],
-                    }),
-                ]),
-            ])!
+            return projectOverflow(
+                toolState,
+                makeConfig(),
+                [
+                    userMessage("u-old"),
+                    assistantWithTokenReading("a-anchor", 10_000),
+                    assistantMessage("a-tool", [
+                        toolPart("call-image", "read", "Image Size: 1x1", {
+                            attachments: [imageFilePart(base64, "same.png")],
+                        }),
+                    ]),
+                ],
+                new Set<string>(),
+            )!
         }
         const smallToolProjection = projectToolImage("QUJD")
         const hugeToolProjection = projectToolImage("QUJD".repeat(125_000))
@@ -994,7 +1026,13 @@ describe("applyOverflowProtection", () => {
             ]),
         ]
 
-        const projection = projectOverflow(state, makeConfig(), makeMessages(), counter)!
+        const projection = projectOverflow(
+            state,
+            makeConfig(),
+            makeMessages(),
+            new Set<string>(),
+            counter,
+        )!
 
         assert.equal(
             projection.components.imageMediaTokens,
@@ -1026,7 +1064,7 @@ describe("applyOverflowProtection", () => {
             ]),
         ]
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
@@ -1046,7 +1084,7 @@ describe("applyOverflowProtection", () => {
             userMessageWithParts("u-images", manyImages),
         ]
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
@@ -1066,7 +1104,7 @@ describe("applyOverflowProtection", () => {
             assistantMessage("a-image", [currentImage]),
         ]
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(state.overflowWithheldCallIds.has("call-old-read"), true)
@@ -1096,13 +1134,20 @@ describe("applyOverflowProtection", () => {
                 return texts.join(" ").length
             },
         }
-        const projection = projectOverflow(makeState(40_000, 50_000), makeConfig(), msgs, counter)!
+        const projection = projectOverflow(
+            makeState(40_000, 50_000),
+            makeConfig(),
+            msgs,
+            new Set<string>(),
+            counter,
+        )!
 
         const result = applyOverflowProtection(
             makeState(40_000, 50_000),
             noopLogger,
             makeConfig(),
             msgs,
+            new Set<string>(),
         )
 
         assert.equal(projection.components.imageMediaTokens, 0)
@@ -1123,11 +1168,17 @@ describe("applyOverflowProtection", () => {
 
         const highState = makeState(48_000, 50_000)
         const highPart = makeCompactedPart()
-        const highResult = applyOverflowProtection(highState, noopLogger, makeConfig(), [
-            userMessage("u-old"),
-            assistantWithTokenReading("a-anchor", 48_000),
-            assistantMessage("a-compacted", [highPart]),
-        ])
+        const highResult = applyOverflowProtection(
+            highState,
+            noopLogger,
+            makeConfig(),
+            [
+                userMessage("u-old"),
+                assistantWithTokenReading("a-anchor", 48_000),
+                assistantMessage("a-compacted", [highPart]),
+            ],
+            new Set<string>(),
+        )
         assert.equal(highResult.triggered, true)
         assert.equal(highResult.withheldCount, 0)
         assert.equal(highState.overflowWithheldCallIds.has("call-compacted"), false)
@@ -1145,6 +1196,7 @@ describe("applyOverflowProtection", () => {
             noopLogger,
             makeConfig(),
             messages([attachmentPart]),
+            new Set<string>(),
         )
 
         assert.equal(result.outcome, "prevention-failed")
@@ -1170,8 +1222,8 @@ describe("applyOverflowProtection", () => {
         })
         const msgs = [userMessage(), assistantMessage("a-after", [])]
 
-        applyOverflowProtection(state, logger, cfg, msgs)
-        applyOverflowProtection(state, logger, cfg, msgs)
+        applyOverflowProtection(state, logger, cfg, msgs, new Set<string>())
+        applyOverflowProtection(state, logger, cfg, msgs, new Set<string>())
 
         assert.equal(
             debugMessages.filter((m) => m.includes("Overflow protection margin config exceeds"))
@@ -1201,12 +1253,14 @@ describe("applyOverflowProtection", () => {
             noopLogger,
             makeConfig(),
             withoutReasoning,
+            new Set<string>(),
         )
         const reasoningResult = applyOverflowProtection(
             reasoningState,
             noopLogger,
             makeConfig(),
             withReasoning,
+            new Set<string>(),
         )
 
         assert.ok(reasoningResult.projectedBefore > baseResult.projectedBefore)
@@ -1226,7 +1280,7 @@ describe("applyOverflowProtection", () => {
             toolPart("call-d", "read", bigOutput(2_000)),
         ])
 
-        applyOverflowProtection(state, noopLogger, cfg, msgs)
+        applyOverflowProtection(state, noopLogger, cfg, msgs, new Set<string>())
 
         assert.equal(state.overflowWithheldCallIds.has("call-a"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-b"), true)
@@ -1242,7 +1296,7 @@ describe("applyOverflowProtection", () => {
         state.managementPhaseEntryThisStep = false
         const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.phaseReason, "capacity-threshold")
         assert.equal(state.managementPhaseEntryThisStep, false)
@@ -1252,14 +1306,14 @@ describe("applyOverflowProtection", () => {
     it("re-applies byte-stable notices until normal management removes them", () => {
         const state = makeState(40_000, 50_000)
         const msgs = messages([toolPart("call-read", "read", bigOutput(8_000))])
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         const firstNotice = msgs[1].parts[0].state.output
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(msgs[1].parts[0].state.output, firstNotice)
 
         state.manage.toolIds.add("call-read")
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
         assert.equal(state.overflowWithheldOutputs.has("call-read"), false)
     })
@@ -1278,7 +1332,7 @@ describe("applyOverflowProtection", () => {
         })
         const msgs = messages([compactedPart])
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, false)
         assert.equal(compactedPart.state.output, "stored raw output")
@@ -1298,7 +1352,7 @@ describe("queue-first overflow preflight", () => {
         const msgs = [userMessage(), assistantMessage("a-old", [target]), assistantWithTokenReading("a-anchor", 49_000)]
         stagePrune(state, "call-old", 5_000)
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
         // CP-036 §4.2 — the overflow apply now also records capacity evidence, which can make
         // E.12 due in this SAME transform, and E.12 re-marks persistence with its own reason.
         // `persistPendingReason` is last-writer-wins, so capture the overflow path's reason at
@@ -1306,7 +1360,7 @@ describe("queue-first overflow preflight", () => {
         // whatever wrote last would quietly turn this into a test about E.12.
         const overflowPersistReason = state.persistPendingReason
         applyManagement(state, noopLogger, makeConfig(), msgs)
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         insertManagementContext(state, makeConfig(), noopLogger, msgs)
         const text = injectedText(msgs)
 
@@ -1344,7 +1398,7 @@ describe("queue-first overflow preflight", () => {
         stagePrune(state, "call-old", 1_000)
         stagePrune(state, "call-new", 2_000)
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
 
         assert.equal(applied?.preAnchorDelta, 1_000)
         assert.equal(applied?.postAnchorDelta, 2_000)
@@ -1361,9 +1415,9 @@ describe("queue-first overflow preflight", () => {
         const msgs = messages([queued, stillRaw])
         stagePrune(state, "call-queued", 500)
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
         applyManagement(state, noopLogger, makeConfig(), msgs)
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(state.manage.toolIds.has("call-queued"), true)
         assert.equal(state.overflowWithheldCallIds.has("call-queued"), false)
@@ -1425,7 +1479,7 @@ describe("queue-first overflow preflight", () => {
             assistantWithTokenReading("a-anchor", 49_000),
         ]
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs)
+        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
         applyManagement(state, noopLogger, makeConfig(), msgs)
         const text = injectedText(msgs)
 

@@ -44,7 +44,8 @@ import type { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageOutsideModelView } from "../shared-utils"
+import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { isVisibleHostUserMessage } from "../messages/utils"
 import { getActiveRegionPartText, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import type { AsyncCallbackRegionTag } from "../messages/async-task-return"
@@ -207,10 +208,16 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // TRANSFORM view where request-only messages (ICM's own included) would satisfy the gate
     // vacuously. `/icm context` is not one of them.
     const regionContext = buildAsyncRegionContext(state, messages)
+    const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(state, messages).view
+        .omittedMessageIds
 
     for (const msg of messages) {
         const parts = Array.isArray(msg.parts) ? msg.parts : []
-        const isCompacted = isMessageCompacted(state, msg)
+        const isCompacted = isMessageOutsideModelView(
+            state,
+            msg,
+            compressionOmittedMessageIds,
+        )
         // CP-040 §4.1 — count the user messages the model actually PAYS for. Previously this
         // skipped every all-synthetic host message, so async Task callbacks, compaction
         // continuations and command summaries contributed bytes to the request that this

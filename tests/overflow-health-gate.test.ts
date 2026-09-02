@@ -107,7 +107,13 @@ describe("§9 rule 7: the overflow preflight gates auto-apply on persistence hea
         const queuedBefore = state.stagedOps.length
         const { logger, warnings } = capturingLogger()
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, messages())
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messages(),
+            new Set<string>(),
+        )
 
         assert.equal(applied, null, "no queue application while persistence is unhealthy")
         assert.equal(state.stagedOps.length, queuedBefore, "the queue is retained whole")
@@ -124,7 +130,13 @@ describe("§9 rule 7: the overflow preflight gates auto-apply on persistence hea
         assert.equal(state.persistFailedOutstanding, false, "precondition: healthy")
         const { logger, warnings } = capturingLogger()
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, messages())
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messages(),
+            new Set<string>(),
+        )
 
         assert.equal(
             warnings.filter((w) => w.message === GATE_MESSAGE).length,
@@ -205,6 +217,7 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
             makeConfig(),
             logger,
             messagesWithProvableTail(),
+            new Set<string>(),
         )
 
         assert.notEqual(applied, null, "precondition: the routine path auto-applied")
@@ -240,7 +253,13 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
         const msgs = messagesWithProvableTail()
         msgs[1].parts.push({ type: "text", text: "no id here" })
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, msgs)
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            msgs,
+            new Set<string>(),
+        )
 
         assert.equal(applied, null, "no queue application without a provable boundary")
         assert.equal(state.stagedOps.length, queuedBefore, "the queue is retained WHOLE")
@@ -287,6 +306,7 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
             makeConfig(),
             logger,
             messagesWithProvableTail(),
+            new Set<string>(),
         )
 
         assert.equal(applied, null, "declined, so overflow falls back to withholding")
@@ -306,6 +326,7 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
             makeConfig(),
             logger,
             messagesWithProvableTail(),
+            new Set<string>(),
         )
 
         assert.notEqual(applied, null, "bind IS reached and the queue IS applied")
@@ -323,7 +344,13 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
         state.turnBoundaryExit = true
         const { logger } = capturingLogger()
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), logger, messagesWithProvableTail())
+        applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            logger,
+            messagesWithProvableTail(),
+            new Set<string>(),
+        )
 
         assert.equal(state.lastManagementSucceeded, false)
         assert.equal(state.turnHasUnresolvedManagementRetry, true, "retry is marked")

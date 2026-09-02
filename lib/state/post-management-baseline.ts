@@ -1,6 +1,6 @@
 import type { SessionState, WithParts, PostManagementBaseline } from "./types"
 import { markPersistPending } from "./persistence"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageOutsideModelView } from "../shared-utils"
 import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
 import { collectMessageContents, estimateTokensBatch } from "../token-utils"
 import { setContextCount } from "./context-count"
@@ -166,6 +166,7 @@ export function estimatePostAnchorGrowth(
     state: SessionState,
     messages: WithParts[],
     baseline: PostManagementBaseline,
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): number {
     const contents: string[] = []
     let messageCount = 0
@@ -175,7 +176,7 @@ export function estimatePostAnchorGrowth(
             continue
         }
         // compacted (pre-compaction boundary or already removed) — not live content
-        if (isMessageCompacted(state, msg)) {
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
             continue
         }
         // ICM's own injected user messages (status / directives / compress summaries) are never

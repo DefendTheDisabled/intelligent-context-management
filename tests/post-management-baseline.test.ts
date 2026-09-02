@@ -347,8 +347,8 @@ describe("estimatePostAnchorGrowth", () => {
         const state = createSessionState()
         const pre = textMsg("m_pre", "assistant", 500, "pre-anchor content that must be excluded")
         const post = textMsg("m_post", "assistant", 2000, "brand new post-anchor content")
-        const both = estimatePostAnchorGrowth(state, [pre, post] as any, baseline)
-        const postOnly = estimatePostAnchorGrowth(state, [post] as any, baseline)
+        const both = estimatePostAnchorGrowth(state, [pre, post] as any, baseline, new Set<string>())
+        const postOnly = estimatePostAnchorGrowth(state, [post] as any, baseline, new Set<string>())
         assert.ok(both > 0)
         assert.equal(both, postOnly, "pre-anchor message contributed nothing")
     })
@@ -356,7 +356,7 @@ describe("estimatePostAnchorGrowth", () => {
     it("message created exactly at the anchor is excluded (strictly after)", () => {
         const state = createSessionState()
         const atAnchor = textMsg("m_at", "assistant", 1000, "content at the anchor timestamp")
-        assert.equal(estimatePostAnchorGrowth(state, [atAnchor] as any, baseline), 0)
+        assert.equal(estimatePostAnchorGrowth(state, [atAnchor] as any, baseline, new Set<string>()), 0)
     })
 
     it("excludes ICM's OWN injected user messages — by identity, not by syntheticity", () => {
@@ -367,7 +367,7 @@ describe("estimatePostAnchorGrowth", () => {
         // `msg_icm_summary` id — the prefix `createSyntheticUserMessage` mints.
         const state = createSessionState()
         const own = textMsg("msg_icm_summary_0123456789abcdef", "user", 2000, "[icm] status", true)
-        assert.equal(estimatePostAnchorGrowth(state, [own] as any, baseline), 0)
+        assert.equal(estimatePostAnchorGrowth(state, [own] as any, baseline, new Set<string>()), 0)
     })
 
     it("COUNTS a host all-synthetic message as growth — it is real content the request carries", () => {
@@ -377,19 +377,24 @@ describe("estimatePostAnchorGrowth", () => {
         // reporting less occupancy than the request actually carried.
         const state = createSessionState()
         const callback = textMsg("m_cb", "user", 2000, "<task_result>child finished</task_result>", true)
-        const growth = estimatePostAnchorGrowth(state, [callback] as any, baseline)
+        const growth = estimatePostAnchorGrowth(state, [callback] as any, baseline, new Set<string>())
         assert.ok(growth > 0, "host-synthetic content contributes growth")
         // POSITIVE CONTROL: the only difference between this and the test above is the message
         // ID, so the split is ownership rather than anything about the parts.
         const own = textMsg("msg_icm_summary_0123456789abcdef", "user", 2000, "<task_result>child finished</task_result>", true)
-        assert.equal(estimatePostAnchorGrowth(state, [own] as any, baseline), 0, "same parts, ICM id → excluded")
+        assert.equal(estimatePostAnchorGrowth(state, [own] as any, baseline, new Set<string>()), 0, "same parts, ICM id → excluded")
     })
 
     it("excludes compacted / managed messages", () => {
         const state = createSessionState()
         const managed = textMsg("m_managed", "assistant", 2000, "content from a managed message")
-        state.manage.messageIds.add("m_managed")
-        assert.equal(estimatePostAnchorGrowth(state, [managed] as any, baseline), 0)
+        state.manage.messageIds.add("m_managed") // legacy flat marker, kept for parity
+        // CP-ctx-051: the flat marker above no longer feeds isMessageOutsideModelView on its
+        // own — the explicit replay set is what now says "m_managed" is outside the model view.
+        assert.equal(
+            estimatePostAnchorGrowth(state, [managed] as any, baseline, new Set(["m_managed"])),
+            0,
+        )
     })
 
     it("includes text, reasoning, and tool I/O content", () => {
@@ -415,8 +420,8 @@ describe("estimatePostAnchorGrowth", () => {
                 },
             ],
         }
-        const gText = estimatePostAnchorGrowth(state, [textOnly] as any, baseline)
-        const gRich = estimatePostAnchorGrowth(state, [rich] as any, baseline)
+        const gText = estimatePostAnchorGrowth(state, [textOnly] as any, baseline, new Set<string>())
+        const gRich = estimatePostAnchorGrowth(state, [rich] as any, baseline, new Set<string>())
         assert.ok(gRich > gText, "reasoning + tool content add to the growth estimate")
     })
 
@@ -425,14 +430,14 @@ describe("estimatePostAnchorGrowth", () => {
         const one = [textMsg("m1", "assistant", 2000, "alpha bravo charlie")]
         const two = [...one, textMsg("m2", "user", 2100, "delta echo foxtrot")]
         assert.ok(
-            estimatePostAnchorGrowth(state, two as any, baseline) >
-                estimatePostAnchorGrowth(state, one as any, baseline),
+            estimatePostAnchorGrowth(state, two as any, baseline, new Set<string>()) >
+                estimatePostAnchorGrowth(state, one as any, baseline, new Set<string>()),
         )
     })
 
     it("no post-anchor messages → 0", () => {
         const state = createSessionState()
-        assert.equal(estimatePostAnchorGrowth(state, [] as any, baseline), 0)
+        assert.equal(estimatePostAnchorGrowth(state, [] as any, baseline, new Set<string>()), 0)
     })
 })
 
@@ -499,7 +504,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
     it("T2 hold: scan resurfaces the anchor → effective reported, stale raw NOT adopted", () => {
         const s = armed(771_000, "A2", 1_000)
         // scan lands on A2 whose recorded tokens are the stale pre-management 925K
-        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000)], false)
+        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000)], new Set<string>(), false)
         assert.equal(
             s.contextAwareness.lastTokenCount,
             771_000,
@@ -512,7 +517,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
     // T3 — R1 unconditional release, both directions.
     it("T3 R1 release: strictly-post-anchor reading adopted HIGHER and LOWER, baseline cleared", () => {
         const hi = armed(771_000, "A2", 1_000)
-        updateContextUsage(hi, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 940_000)], false)
+        updateContextUsage(hi, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 940_000)], new Set<string>(), false)
         assert.equal(
             hi.contextAwareness.lastTokenCount,
             940_000,
@@ -526,7 +531,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         assert.equal(hi.contextAwareness.lastTokenCountProvenance, "measured")
 
         const lo = armed(771_000, "A2", 1_000)
-        updateContextUsage(lo, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 600_000)], false)
+        updateContextUsage(lo, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 600_000)], new Set<string>(), false)
         assert.equal(
             lo.contextAwareness.lastTokenCount,
             600_000,
@@ -550,7 +555,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             parts: [],
         }
         // turn boundary; scan skips the zero-token A3 and lands on A2 (the anchor) → HOLD (+R2)
-        updateContextUsage(s, optimizeCfg(), noopLogger, [A2, A3aborted], true)
+        updateContextUsage(s, optimizeCfg(), noopLogger, [A2, A3aborted], new Set<string>(), true)
         assert.notEqual(
             s.contextAwareness.lastTokenCount,
             925_000,
@@ -571,6 +576,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             optimizeCfg(),
             noopLogger,
             [A2, A3aborted, asstMsg("B1", 3_000, 780_000)],
+            new Set<string>(),
             false,
         )
         assert.equal(
@@ -595,7 +601,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             info: { id: "U3", role: "user", time: { created: 2_000 } },
             parts: [{ type: "text", text: "some genuinely new user content after the anchor" }],
         }
-        updateContextUsage(s, optimizeCfg(), noopLogger, [A2, userPost], false)
+        updateContextUsage(s, optimizeCfg(), noopLogger, [A2, userPost], new Set<string>(), false)
         const counted = s.accumulationCounter
         assert.ok(
             counted > 0 && counted < 5_000,
@@ -612,7 +618,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
     it("T6 no raw-stale release: held steps never adopt the stale raw; release only on post-anchor", () => {
         const s = armed(770_000, "A2", 1_000)
         for (let i = 0; i < 3; i++) {
-            updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000)], false)
+            updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000)], new Set<string>(), false)
             assert.notEqual(
                 s.contextAwareness.lastTokenCount,
                 925_000,
@@ -621,7 +627,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             assert.ok(s.contextAwareness.postManagementBaseline?.active, `step ${i}: still held`)
         }
         // only a strictly-post-anchor source releases
-        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 800_000)], false)
+        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("B1", 2_000, 800_000)], new Set<string>(), false)
         assert.equal(
             s.contextAwareness.lastTokenCount,
             800_000,
@@ -642,6 +648,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             optimizeCfg(),
             noopLogger,
             [asstMsg("A2", 1_000, 925_000), userPost],
+            new Set<string>(),
             true, // turn boundary, still holding (no fresh post-anchor reading)
         )
         const b = s.contextAwareness.postManagementBaseline
@@ -658,6 +665,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             optimizeCfg(),
             noopLogger,
             [asstMsg("A2", 1_000, 925_000), userPost],
+            new Set<string>(),
             false,
         )
         assert.ok(
@@ -676,7 +684,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         s.turnBoundaryVoluntary = true
         s.stepsSinceManagement = 1
         // scan resurfaces the stale mgmt-step A2 at 925K (92% — ABOVE threshold)
-        updateContextUsage(s, optimizeCfg(90), noopLogger, [asstMsg("A2", 1_000, 925_000)], false)
+        updateContextUsage(s, optimizeCfg(90), noopLogger, [asstMsg("A2", 1_000, 925_000)], new Set<string>(), false)
         assert.equal(s.cooldownPending, true, "exit fired — held count is below threshold")
         assert.equal(s.lastExitTier, 2, "Tier-2 turn-end closure (no PATH-A short-circuit)")
     })
@@ -687,7 +695,7 @@ describe("updateContextUsage — sticky baseline wiring", () => {
         s.contextAwareness.managementPhaseActive = true
         s.turnBoundaryExit = true
         s.stepsSinceManagement = 1
-        updateContextUsage(s, optimizeCfg(90), noopLogger, [asstMsg("A2", 1_000, 925_000)], false)
+        updateContextUsage(s, optimizeCfg(90), noopLogger, [asstMsg("A2", 1_000, 925_000)], new Set<string>(), false)
         assert.equal(
             s.cooldownPending,
             false,
@@ -705,11 +713,11 @@ describe("updateContextUsage — sticky baseline wiring", () => {
             info: { id: "U1", role: "user", time: { created: 2_000 } },
             parts: [{ type: "text", text: "first new chunk of content" }],
         }
-        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000), u1], false)
+        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000), u1], new Set<string>(), false)
         const c1 = s.contextAwareness.lastTokenCount!
         const acc1 = s.accumulationCounter
         // step 2 — identical messages (no new content): growth must NOT re-accumulate
-        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000), u1], false)
+        updateContextUsage(s, optimizeCfg(), noopLogger, [asstMsg("A2", 1_000, 925_000), u1], new Set<string>(), false)
         assert.equal(
             s.contextAwareness.lastTokenCount,
             c1,

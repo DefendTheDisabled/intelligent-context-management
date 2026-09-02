@@ -25,7 +25,7 @@ import {
     evidenceTargetAgrees,
 } from "../messages/async-task-return"
 import type { AsyncRegionTargetEvidence } from "../messages/async-task-return"
-import { isMessageCompacted } from "../shared-utils"
+import { isNativelyCompacted } from "../shared-utils"
 
 /**
  * CP-038 §16 — the v3→v4 persisted-state migration, and §4.12's strict v4 load.
@@ -730,16 +730,26 @@ function migrateLegacyFloor(messageIds: Iterable<string>): string[] {
 export function migrateOutputRevisions(
     state: Pick<
         SessionState,
-        "manage" | "extractDistillReplacements" | "overflowWithheldCallIds" | "lastCompaction"
+        | "manage"
+        | "extractDistillReplacements"
+        | "overflowWithheldCallIds"
+        | "lastCompaction"
+        | "pendingLegacyManageMessageIds"
     >,
     messages: readonly WithParts[],
 ): ToolRevisionJournal {
     const revisions: ToolRevisionJournal = {}
+    const pendingLegacyMessageIds = new Set(state.pendingLegacyManageMessageIds ?? [])
 
     for (const msg of messages) {
         // A compacted message's parts are not rendered at all, so there is no v3 appearance
         // to preserve and nothing to migrate.
-        if (isMessageCompacted(state as SessionState, msg)) continue
+        if (
+            isNativelyCompacted(state as SessionState, msg) ||
+            pendingLegacyMessageIds.has(msg.info.id)
+        ) {
+            continue
+        }
 
         const messageId = msg.info?.id
         if (typeof messageId !== "string" || messageId.length === 0) continue

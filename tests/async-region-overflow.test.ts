@@ -244,7 +244,7 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         const rawText = s.rawText
         const key = s.key
 
-        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        const result = applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         assert.equal(result.triggered, true)
         assert.equal(result.withheldCount, 1, "the region is the withheld item")
@@ -277,7 +277,7 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         const msgs = s.render()
         const key = s.key
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         const entry = state.overflowWithheldRegions.get(key)
         const notice = buildOverflowRegionReplacementNotice(entry)
@@ -304,6 +304,7 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
             noopLogger,
             makeConfig({ overflowProtection: { ...makeConfig().contextAwareness.overflowProtection, excludedTools: ["task"] } }),
             excludedMsgs,
+            new Set<string>(),
         )
 
         assert.equal(excluded.overflowWithheldRegionKeys.has(excludedKey), false)
@@ -312,7 +313,7 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         // POSITIVE CONTROL — same scene, exclusion removed.
         const allowed = makeState(46_000, 50_000)
         const allowedMsgs = scene(bigBody(2_000)).render()
-        applyOverflowProtection(allowed, noopLogger, makeConfig(), allowedMsgs)
+        applyOverflowProtection(allowed, noopLogger, makeConfig(), allowedMsgs, new Set<string>())
         assert.equal(allowed.overflowWithheldRegionKeys.size, 1, "without the exclusion it IS withheld")
     })
 
@@ -327,7 +328,7 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         // bytes the model was never shown.
         managed.manage.regionRevisions[managedKey] = [{ any: "revision" } as any]
 
-        applyOverflowProtection(managed, noopLogger, makeConfig(), managedMsgs)
+        applyOverflowProtection(managed, noopLogger, makeConfig(), managedMsgs, new Set<string>())
 
         assert.equal(managed.overflowWithheldRegionKeys.has(managedKey), false)
         assert.equal(callbackText(managedMsgs), managedRaw)
@@ -335,7 +336,7 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         // POSITIVE CONTROL — identical scene, no journal entry.
         const unmanaged = makeState(46_000, 50_000)
         const unmanagedMsgs = scene(bigBody(2_000)).render()
-        applyOverflowProtection(unmanaged, noopLogger, makeConfig(), unmanagedMsgs)
+        applyOverflowProtection(unmanaged, noopLogger, makeConfig(), unmanagedMsgs, new Set<string>())
         assert.equal(unmanaged.overflowWithheldRegionKeys.size, 1, "with no revision it IS withheld")
     })
 
@@ -345,7 +346,7 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         const msgs = s.render()
         const key = s.key
 
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.size, 1)
         assert.ok(state.lastOverflowProjection.withheldTokens > 0)
 
@@ -355,7 +356,13 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         // OpenCode rebuilds it from SQLite, with the withholding record still held.
         state.contextAwareness.lastTokenCount = 46_000
         const nextMsgs = s.render()
-        const second = applyOverflowProtection(state, noopLogger, makeConfig(), nextMsgs)
+        const second = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig(),
+            nextMsgs,
+            new Set<string>(),
+        )
 
         assert.equal(second.triggered, true, "candidacy really did run a second time")
         assert.equal(state.overflowWithheldRegionKeys.size, 1, "no duplicate key")
@@ -384,7 +391,13 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         const sufficientScene = scene(bigBody(600), [
             toolPart("call-read", "read", "read output ".repeat(4_000)),
         ])
-        applyOverflowProtection(sufficient, noopLogger, makeConfig(), sufficientScene.render())
+        applyOverflowProtection(
+            sufficient,
+            noopLogger,
+            makeConfig(),
+            sufficientScene.render(),
+            new Set<string>(),
+        )
 
         assert.equal(sufficient.overflowWithheldCallIds.has("call-read"), true, "R1 goes first")
         assert.equal(
@@ -400,7 +413,13 @@ describe("CP-040 §4.7 — a classified callback region is an overflow candidate
         const insufficientScene = scene(bigBody(1_200), [
             toolPart("call-read", "read", "read output ".repeat(3_000)),
         ])
-        applyOverflowProtection(insufficient, noopLogger, makeConfig(), insufficientScene.render())
+        applyOverflowProtection(
+            insufficient,
+            noopLogger,
+            makeConfig(),
+            insufficientScene.render(),
+            new Set<string>(),
+        )
 
         assert.equal(insufficient.overflowWithheldCallIds.has("call-read"), true, "R1 still first")
         assert.equal(
@@ -419,7 +438,7 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
         const state = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
         const first = s.render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), first)
+        applyOverflowProtection(state, noopLogger, makeConfig(), first, new Set<string>())
         const withheldText = callbackText(first)
 
         // ANCHOR THE COMPARISON BEFORE MAKING IT. Without these two lines the test passes when
@@ -434,7 +453,7 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
         // Step N+1: OpenCode hands back the RAW callback again — same identities, pristine text.
         const second = s.render()
         assert.equal(callbackText(second), s.rawText, "the rebuild really is raw before the walk")
-        applyOverflowProtection(state, noopLogger, makeConfig(), second)
+        applyOverflowProtection(state, noopLogger, makeConfig(), second, new Set<string>())
 
         assert.equal(callbackText(second), withheldText, "byte-stable across steps")
     })
@@ -444,17 +463,17 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
         const s = scene(bigBody(2_000))
         const msgs = s.render()
         const key = s.key
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), true)
 
         // CONTROL: the callback still present keeps the record.
         const present = s.render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), present)
+        applyOverflowProtection(state, noopLogger, makeConfig(), present, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), true, "still held while present")
 
         // The callback is gone (compressed away, or its parent removed).
         const gone = [humanMessage(), taskStartMessage(), assistantWithTools([])]
-        applyOverflowProtection(state, noopLogger, makeConfig(), gone)
+        applyOverflowProtection(state, noopLogger, makeConfig(), gone, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), false, "record cleared with its source")
         assert.equal(state.overflowWithheldRegions.has(key), false, "and so is its metadata")
     })
@@ -464,16 +483,16 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
         const s = scene(bigBody(2_000))
         const msgs = s.render()
         const key = s.key
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), true)
 
         // CONTROL: no revision, record survives another transform.
-        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render(), new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), true)
 
         // A durable revision appears: management wins, withholding stands down.
         state.manage.regionRevisions[key] = [{ any: "revision" } as any]
-        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render(), new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), false, "withholding yields to management")
     })
 
@@ -491,13 +510,13 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
         const state = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
         const key = s.key
-        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render(), new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), true, "precondition: withheld")
 
         // CONTROL, same scene, entry untouched: an AGREEING locator holds and reapplies. Without
         // this the test cannot distinguish "the gate cleared it" from "the walk never ran".
         const agreeing = s.render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), agreeing)
+        applyOverflowProtection(state, noopLogger, makeConfig(), agreeing, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), true, "an agreeing locator holds")
         assert.notEqual(callbackText(agreeing), s.rawText, "and its notice is written")
 
@@ -512,7 +531,7 @@ describe("CP-040 §4.7 — region notices reapply and clear", () => {
         // fresh, correct entry — which would mask the clear and make this test assert nothing.
         state.contextAwareness.lastTokenCount = 40_000
         const corrupted = s.render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), corrupted)
+        applyOverflowProtection(state, noopLogger, makeConfig(), corrupted, new Set<string>())
 
         assert.equal(state.overflowWithheldRegionKeys.has(key), false, "cleared, not trusted")
         assert.equal(state.overflowWithheldRegions.has(key), false, "and its metadata with it")
@@ -556,7 +575,7 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
         //    presented array.
         const held = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
-        applyOverflowProtection(held, noopLogger, makeConfig(), s.render())
+        applyOverflowProtection(held, noopLogger, makeConfig(), s.render(), new Set<string>())
         assert.equal(held.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
 
         const rawView = s.render()
@@ -568,7 +587,14 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
             "precondition: the callback itself is still in the request",
         )
 
-        applyOverflowProtection(held, noopLogger, makeConfig(), presented, classifyAsyncCallbacks(rawView))
+        applyOverflowProtection(
+            held,
+            noopLogger,
+            makeConfig(),
+            presented,
+            new Set<string>(),
+            classifyAsyncCallbacks(rawView),
+        )
 
         assert.equal(
             held.overflowWithheldRegionKeys.has(s.key),
@@ -588,11 +614,11 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
         //    passes on a build that ignores the parameter entirely.
         const swept = makeState(46_000, 50_000)
         const s2 = scene(bigBody(2_000))
-        applyOverflowProtection(swept, noopLogger, makeConfig(), s2.render())
+        applyOverflowProtection(swept, noopLogger, makeConfig(), s2.render(), new Set<string>())
         assert.equal(swept.overflowWithheldRegionKeys.has(s2.key), true, "precondition: withheld")
 
         const presentedOnly = foldTaskStart(s2.render())
-        applyOverflowProtection(swept, noopLogger, makeConfig(), presentedOnly)
+        applyOverflowProtection(swept, noopLogger, makeConfig(), presentedOnly, new Set<string>())
 
         assert.equal(
             swept.overflowWithheldRegionKeys.has(s2.key),
@@ -613,11 +639,11 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
         // between the two arrays.
         const state = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
-        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render(), new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
 
         const folded = foldTaskStart(s.render())
-        applyOverflowProtection(state, noopLogger, makeConfig(), folded)
+        applyOverflowProtection(state, noopLogger, makeConfig(), folded, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(s.key), false, "cleared while folded")
         assert.equal(callbackText(folded), s.rawText, "and rendering raw")
 
@@ -626,7 +652,7 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
         // candidacy never runs and the assertion below would prove nothing.
         state.contextAwareness.lastTokenCount = 46_000
         const restored = s.render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), restored)
+        applyOverflowProtection(state, noopLogger, makeConfig(), restored, new Set<string>())
 
         assert.equal(
             state.overflowWithheldRegionKeys.has(s.key),
@@ -651,6 +677,7 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
             noopLogger,
             makeConfig(),
             presented,
+            new Set<string>(),
             classifyAsyncCallbacks(rawView),
         )
 
@@ -663,7 +690,13 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
         const s2 = scene(bigBody(2_000))
         const presentedOnly = foldTaskStart(s2.render())
 
-        const control = applyOverflowProtection(withoutRaw, noopLogger, makeConfig(), presentedOnly)
+        const control = applyOverflowProtection(
+            withoutRaw,
+            noopLogger,
+            makeConfig(),
+            presentedOnly,
+            new Set<string>(),
+        )
 
         assert.equal(control.triggered, true, "the same projection crossed the same trigger")
         assert.equal(
@@ -681,7 +714,7 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
         // one leak for a permanent leak of state.
         const state = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
-        applyOverflowProtection(state, noopLogger, makeConfig(), s.render())
+        applyOverflowProtection(state, noopLogger, makeConfig(), s.render(), new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
 
         const rawView = s.render()
@@ -691,6 +724,7 @@ describe("CP-040 §4.7 — region withholding survives a compress that folds the
             noopLogger,
             makeConfig(),
             withoutCallback,
+            new Set<string>(),
             classifyAsyncCallbacks(rawView),
         )
 
@@ -752,12 +786,12 @@ describe("CP-040 §4.7 — region withholding survives a prune of the Task-start
         // ── Arm A: production wiring. The verdict is taken before `applyManagement` mutates.
         const held = makeState(46_000, 50_000)
         const s = scene(bigBody(2_000))
-        applyOverflowProtection(held, noopLogger, makeConfig(), s.render())
+        applyOverflowProtection(held, noopLogger, makeConfig(), s.render(), new Set<string>())
         assert.equal(held.overflowWithheldRegionKeys.has(s.key), true, "precondition: withheld")
 
         const presented = s.render()
         const verdict = stepWithPrunedStub(held, presented)
-        applyOverflowProtection(held, noopLogger, makeConfig(), presented, verdict)
+        applyOverflowProtection(held, noopLogger, makeConfig(), presented, new Set<string>(), verdict)
 
         assert.equal(
             held.overflowWithheldRegionKeys.has(s.key),
@@ -772,7 +806,7 @@ describe("CP-040 §4.7 — region withholding survives a prune of the Task-start
         // ── Arm B: THE DISCRIMINATION CONTROL — same fixture, same prune, verdict taken after.
         const swept = makeState(46_000, 50_000)
         const s2 = scene(bigBody(2_000))
-        applyOverflowProtection(swept, noopLogger, makeConfig(), s2.render())
+        applyOverflowProtection(swept, noopLogger, makeConfig(), s2.render(), new Set<string>())
         assert.equal(swept.overflowWithheldRegionKeys.has(s2.key), true, "precondition: withheld")
 
         const presentedOnly = s2.render()
@@ -784,7 +818,14 @@ describe("CP-040 §4.7 — region withholding survives a prune of the Task-start
             "premise of this control — a post-prune verdict genuinely loses the correlation",
         )
 
-        applyOverflowProtection(swept, noopLogger, makeConfig(), presentedOnly, lateVerdict)
+        applyOverflowProtection(
+            swept,
+            noopLogger,
+            makeConfig(),
+            presentedOnly,
+            new Set<string>(),
+            lateVerdict,
+        )
 
         assert.equal(
             swept.overflowWithheldRegionKeys.has(s2.key),
@@ -806,7 +847,14 @@ describe("CP-040 §4.7 — region withholding survives a prune of the Task-start
         const presented = s.render()
         const verdict = stepWithPrunedStub(withVerdict, presented)
 
-        const result = applyOverflowProtection(withVerdict, noopLogger, makeConfig(), presented, verdict)
+        const result = applyOverflowProtection(
+            withVerdict,
+            noopLogger,
+            makeConfig(),
+            presented,
+            new Set<string>(),
+            verdict,
+        )
 
         assert.equal(result.triggered, true, "the projection really crossed the trigger")
         assert.equal(withVerdict.overflowWithheldRegionKeys.has(s.key), true, "the region is withheld")
@@ -823,6 +871,7 @@ describe("CP-040 §4.7 — region withholding survives a prune of the Task-start
             noopLogger,
             makeConfig(),
             presentedOnly,
+            new Set<string>(),
             classifyAsyncCallbacks(presentedOnly),
         )
 
@@ -938,7 +987,7 @@ describe("CP-040 §4.7 — the overflow directive names a withheld region", () =
     it("lists the region and does NOT claim nothing was withheld", () => {
         const state = makeState(46_000, 50_000)
         const msgs = scene(bigBody(2_000)).render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         const text = buildOverflowDirectiveText(state, makeConfig())
 
@@ -956,7 +1005,7 @@ describe("CP-040 §4.7 — the overflow directive names a withheld region", () =
     it("leaves the tool-output line byte-identical — the shared composer changed nothing", () => {
         const state = makeState(46_000, 50_000)
         const msgs = scene(bigBody(200), [toolPart("call-read", "read", "read output ".repeat(2_000))]).render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         const text = buildOverflowDirectiveText(state, makeConfig())
         assert.ok(state.overflowWithheldCallIds.has("call-read"))
@@ -973,7 +1022,7 @@ describe("CP-040 §4.7 — region withholding survives a snapshot", () => {
         const s = scene(bigBody(2_000))
         const msgs = s.render()
         const key = s.key
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         const snapshot: any = snapshotPersistedSessionState(state as any, SESSION)
 
@@ -989,7 +1038,7 @@ describe("CP-040 §4.7 — region withholding survives a snapshot", () => {
     it("stores metadata only — never the raw callback body", () => {
         const state = makeState(46_000, 50_000)
         const msgs = scene(bigBody(2_000)).render()
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
         const snapshot: any = snapshotPersistedSessionState(state as any, SESSION)
 
@@ -1031,7 +1080,7 @@ describe("CP-040 §4.7 — a withheld region is bodyless at a body tool", () => 
         )
 
         // Withhold it, then ask the same question through the same builder.
-        applyOverflowProtection(state, noopLogger, makeConfig(), msgs)
+        applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(key), true)
 
         const after = materializeRegionRef(
@@ -1068,7 +1117,7 @@ describe("CP-040 §4.7 — region withholding survives a fork", () => {
         const src = scene(bigBody(400), [], "-src")
         const child = scene(bigBody(400), [], "-child")
         const state = makeState(46_000, 50_000)
-        applyOverflowProtection(state, noopLogger, makeConfig(), src.render())
+        applyOverflowProtection(state, noopLogger, makeConfig(), src.render(), new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(src.key), true, "precondition: withheld")
         const source: any = snapshotPersistedSessionState(state as any, SESSION)
         const payload: any = {

@@ -166,14 +166,14 @@ after(async () => {
 describe("accumulation derive (DD-1/B5)", () => {
     it("exact on the no-management path: counter == count - anchor", () => {
         const state = resumeState(100_000)
-        updateContextUsage(state, cfg(0), noopLogger, msgs(150_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(150_000), new Set<string>(), false)
         assert.equal(state.accumulationCounter, 50_000, "max(0, 150000 - 100000)")
         assert.equal(state.accumulationNeedsDerive, false, "derive flag cleared after first step")
     })
 
     it("safe-direction clamp when count < anchor (management reduced context): counter == 0, never negative/NaN", () => {
         const state = resumeState(200_000)
-        updateContextUsage(state, cfg(0), noopLogger, msgs(180_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(180_000), new Set<string>(), false)
         assert.equal(state.accumulationCounter, 0, "max(0, 180000 - 200000) === 0")
         assert.equal(Number.isNaN(state.accumulationCounter), false)
         assert.equal(state.accumulationNeedsDerive, false)
@@ -182,10 +182,10 @@ describe("accumulation derive (DD-1/B5)", () => {
     it("does not derive twice: a second step accumulates normally on top of the derived value", () => {
         const state = resumeState(100_000)
         // Step 1 (resume): derive → 50000, lastTokenCount := 150000.
-        updateContextUsage(state, cfg(0), noopLogger, msgs(150_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(150_000), new Set<string>(), false)
         assert.equal(state.accumulationCounter, 50_000)
         // Step 2: +delta (160000 - 150000 = 10000) on top of the derived 50000.
-        updateContextUsage(state, cfg(0), noopLogger, msgs(160_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(160_000), new Set<string>(), false)
         assert.equal(state.accumulationCounter, 60_000, "derived 50000 + delta 10000")
     })
 })
@@ -213,7 +213,7 @@ describe("anchor-absent guard (B5 / legacy)", () => {
         r.modelContextLimit = 1_000_000
         r.contextAwareness.usableCapacity = 1_000_000
         r.resolvedMode = "optimize"
-        updateContextUsage(r, cfg(0), noopLogger, msgs(50_000), false)
+        updateContextUsage(r, cfg(0), noopLogger, msgs(50_000), new Set<string>(), false)
         assert.equal(
             Number.isNaN(r.accumulationCounter),
             false,
@@ -1100,7 +1100,7 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         r.modelContextLimit = 1_000_000
         r.contextAwareness.usableCapacity = 1_000_000
         r.resolvedMode = "optimize"
-        updateContextUsage(r, cfg(0), noopLogger, msgs(40_000), false)
+        updateContextUsage(r, cfg(0), noopLogger, msgs(40_000), new Set<string>(), false)
         assert.equal(Number.isNaN(r.accumulationCounter), false, "no NaN from a v0 file")
         assert.equal(r.accumulationAnchor, 40_000, "session-start seeded the anchor")
     })
@@ -1363,6 +1363,7 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             cfg(0),
             noopLogger,
             [...mkAsst("A2", 1_000, 925_000), userPost],
+            new Set<string>(),
             false,
         )
         assert.equal(state.accumulationNeedsDerive, true, "derive deferred through a held step")
@@ -1372,6 +1373,7 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             cfg(0),
             noopLogger,
             [...mkAsst("A2", 1_000, 925_000), userPost],
+            new Set<string>(),
             false,
         )
         assert.equal(state.accumulationNeedsDerive, true, "still pending across held steps")
@@ -1383,6 +1385,7 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             cfg(0),
             noopLogger,
             [...mkAsst("B1", 3_000, 200_000), userPost],
+            new Set<string>(),
             false,
         )
         assert.equal(
@@ -1439,12 +1442,12 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
         }
 
         // Held step: scan resurfaces the stale anchor → hold at the 60K estimate (derive deferred).
-        updateContextUsage(state, cfg(0), noopLogger, mkAsst("A2", 1_000, 925_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, mkAsst("A2", 1_000, 925_000), new Set<string>(), false)
         assert.equal(state.accumulationNeedsDerive, true, "derive deferred through the held step")
 
         // Clean step: a genuine post-anchor reading of 90K (HIGHER than the 60K held estimate)
         // releases. derive = 90K - 50K anchor = 40K; the delta block must be SKIPPED this step.
-        updateContextUsage(state, cfg(0), noopLogger, mkAsst("B1", 2_000, 90_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, mkAsst("B1", 2_000, 90_000), new Set<string>(), false)
         assert.equal(state.accumulationNeedsDerive, false, "derive consumed on the clean step")
         assert.equal(
             state.accumulationCounter,
@@ -1478,7 +1481,7 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         )
 
         // Next step: realistic post-compaction LOW count → negative delta, no spurious accumulation.
-        updateContextUsage(state, cfg(0), noopLogger, msgs(60_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(60_000), new Set<string>(), false)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "measured")
         assert.equal(state.accumulationAnchor, 60_000, "re-anchored at the post-compaction count")
         assert.equal(state.accumulationAnchorNeedsReset, false, "flag cleared")
@@ -1486,7 +1489,7 @@ describe("deferred re-anchor (DD-1/B5)", () => {
         assert.equal(state.persistPending, true, "re-anchor armed the flush")
 
         // Subsequent growth is measured from the new anchor/baseline.
-        updateContextUsage(state, cfg(0), noopLogger, msgs(90_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(90_000), new Set<string>(), false)
         assert.equal(state.accumulationCounter, 30_000, "delta 90000-60000 from the new baseline")
     })
 
@@ -1523,7 +1526,7 @@ describe("deferred re-anchor (DD-1/B5)", () => {
                 parts: [],
             },
         ]
-        updateContextUsage(state, cfg(0), noopLogger, heldMsgs, false)
+        updateContextUsage(state, cfg(0), noopLogger, heldMsgs, new Set<string>(), false)
         assert.equal(
             state.accumulationAnchorNeedsReset,
             true,
@@ -1533,7 +1536,7 @@ describe("deferred re-anchor (DD-1/B5)", () => {
 
         // Next clean step (baseline cleared) captures the clean count.
         state.contextAwareness.postManagementBaseline = null
-        updateContextUsage(state, cfg(0), noopLogger, msgs(200_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(200_000), new Set<string>(), false)
         assert.equal(state.accumulationAnchorNeedsReset, false, "flag cleared on a clean step")
         assert.equal(state.accumulationAnchor, 200_000, "anchor captured = clean count")
     })
@@ -1646,7 +1649,7 @@ describe("save-side cadence integration (F5)", () => {
         state.accumulationCounter = 150_000 // at the interval
         state.contextAwareness.lastTokenCount = 800_000 // previous → zero delta this step
 
-        updateContextUsage(state, cfg(0), noopLogger, msgs(800_000), false)
+        updateContextUsage(state, cfg(0), noopLogger, msgs(800_000), new Set<string>(), false)
         assert.equal(state.contextAwareness.activated, true, "checkpoint activated ICM")
         assert.equal(state.checkpointEpoch, 1)
         assert.equal(state.accumulationAnchor, 800_000, "re-anchored at the zeroing count")
@@ -1674,7 +1677,7 @@ describe("save-side cadence integration (F5)", () => {
         state.contextAwareness.activated = false
         state.accumulationAnchor = 100_000
 
-        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), false) // thresholdPct 95 >= 90
+        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), new Set<string>(), false) // thresholdPct 95 >= 90
         assert.equal(state.contextAwareness.activated, true, "capacity threshold activated ICM")
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.accumulationAnchor, 950_000)
@@ -1747,7 +1750,13 @@ describe("save-side cadence integration (F5)", () => {
             },
         ]
 
-        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, messages)
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            noopLogger,
+            messages,
+            new Set<string>(),
+        )
 
         assert.equal(applied?.opCount, 1)
         assert.equal(state.manage.toolIds.has("call-preflight"), true)

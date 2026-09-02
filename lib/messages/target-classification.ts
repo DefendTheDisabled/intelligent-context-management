@@ -32,7 +32,7 @@ import {
     legacyOmitFloor,
 } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
-import { isMessageCompacted } from "../shared-utils"
+import { isNativelyCompacted } from "../shared-utils"
 
 /**
  * CP-038 §15 step 9, consumer half — the ONE place a management tool asks §2.13 "what is
@@ -56,7 +56,7 @@ import { isMessageCompacted } from "../shared-utils"
  * - `withheldCallIds`   — COMPLETE. `state.overflowWithheldCallIds` is the whole of ICM's
  *                         own withholding record.
  * - `compactedCallIds`  — COMPLETE by this codebase's own definition of native compaction:
- *                         `isMessageCompacted(state, parent)`, the identical predicate the
+ *                         `isNativelyCompacted(state, parent)`, the identical predicate the
  *                         tool cache, overflow scan, token accounting and renderer use.
  * - `storageOnlyCallIds`— **EMPTY. No source exists.** This is the one genuine gap, and it
  *                         is safe in one direction only, which is why it is acceptable
@@ -95,7 +95,7 @@ export function buildManagementActiveView(
     const compactedCallIds = new Set<string>()
     for (const [callID, located] of raw.toolsByCallId) {
         const parent = raw.messagesById.get(located.parentMessageId)
-        if (parent && isMessageCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
+        if (parent && isNativelyCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
     }
 
     const table = new Map<string, ActiveOutput>()
@@ -317,7 +317,7 @@ export function buildAsyncRegionContext(
 
     const nativeCompactedMessageIds = new Set<string>()
     for (const message of persistedMessages) {
-        if (isMessageCompacted(state, message)) nativeCompactedMessageIds.add(message.info.id)
+        if (isNativelyCompacted(state, message)) nativeCompactedMessageIds.add(message.info.id)
     }
 
     return {

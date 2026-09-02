@@ -8,7 +8,7 @@ import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
 import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageOutsideModelView } from "../shared-utils"
 import {
     compoundRefFragmentKind,
     getInstructionBeingExecuted,
@@ -23,7 +23,10 @@ import {
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
 import { assignMessageRefs } from "../message-ids"
-import { applyManagement } from "../messages/apply-management"
+import {
+    applyManagement,
+    deriveCurrentCompressionSnapshot,
+} from "../messages/apply-management"
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
 import {
@@ -780,13 +783,19 @@ export function sumRemovedMessages(
     state: SessionState,
     removedIds: Set<string>,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): number {
     const contents: string[] = []
     let msgCount = 0
     let toolCount = 0
     let thinkingCount = 0
     for (const msg of messages) {
-        if (!removedIds.has(msg.info.id) || isMessageCompacted(state, msg)) continue
+        if (
+            !removedIds.has(msg.info.id) ||
+            isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)
+        ) {
+            continue
+        }
         msgCount++
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         for (const part of parts) {
@@ -819,7 +828,7 @@ export function sumRemovedMessages(
  * It is `sumRemovedMessages` over a single message DELIBERATELY, and that is the whole point of
  * single-homing it here: `liveRemoved` was built by summing this very function over the removal
  * set, so subtracting one message's term reverses exactly the addition that produced it rather
- * than offering a second opinion about what a message weighs. `isMessageCompacted` is honored
+ * than offering a second opinion about what a message weighs. Full-model-view omission is honored
  * through the shared `state`, so an already-compacted message contributes 0 in both passes.
  *
  * Two callers — `execute.ts` and `hooks.ts` — and one definition, so the explicit and overflow
@@ -832,8 +841,17 @@ export function sumRemovedMessages(
  * have transformed. The `Math.max(0, …)` floor at the subtraction site absorbs the residue if
  * that ever ceases to hold, erring toward under-crediting.
  */
-export function measureMessageTokensFor(state: SessionState): MeasureMessageTokens {
-    return (message: WithParts) => sumRemovedMessages(state, new Set([message.info.id]), [message])
+export function measureMessageTokensFor(
+    state: SessionState,
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): MeasureMessageTokens {
+    return (message: WithParts) =>
+        sumRemovedMessages(
+            state,
+            new Set([message.info.id]),
+            [message],
+            compressionOmittedMessageIds,
+        )
 }
 
 /**
@@ -872,6 +890,7 @@ export function computeLiveRemoved(
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
         const estimateState = buildStagedEstimateState(state)
+        const currentSnapshot = deriveCurrentCompressionSnapshot(state, rawMessages)
         // Speculative: `removedCopy` is a SUBSET of the conversation, so a block anchored
     // outside it is out of scope rather than anchor loss (CJ-7 fires before model
     // conversion, and this is not that).
@@ -879,7 +898,12 @@ export function computeLiveRemoved(
         const liveRemoved =
             Math.max(
                 0,
-                sumRemovedMessages(estimateState, removedIds, removedCopy) -
+                sumRemovedMessages(
+                    estimateState,
+                    removedIds,
+                    removedCopy,
+                    currentSnapshot.view.omittedMessageIds,
+                ) -
                     stagedRegionCreditWithin(state, removedIds),
             ) + consumedSummaryTokens
         return { liveRemoved, consumedSummaryTokens }

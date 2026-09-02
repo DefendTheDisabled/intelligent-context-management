@@ -174,7 +174,7 @@ function conversation() {
         state.messageRefs.byRef.set(ref, m.info.id)
         state.messageRefs.byRawId.set(m.info.id, ref)
     })
-    state.currentStep = stepChronology(state, messages).total
+    state.currentStep = stepChronology(state, messages, new Set<string>()).total
     return { messages, state, callbackRef: "msg0002", regionRef: "msg0002-task_result" }
 }
 

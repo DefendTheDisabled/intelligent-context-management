@@ -543,7 +543,7 @@ describe("CP-040 §3.5.1 — materializing the complete canonical callback part"
         // would blank the whole class. The union member stays declared; the input is gone.
 
         // Native compaction is MESSAGE-level here because `compactedCallIds` is itself derived
-        // from `isMessageCompacted(state, parent)` per CallID; the callback's equivalent is that
+        // from `isNativelyCompacted(state, parent)` per CallID; the callback's equivalent is that
         // same predicate expressed as a MessageID set.
         const compacted = materializeIn(e, { nativeCompactedMessageIds: new Set([e.callbackId]) })
         assert.equal(compacted.kind === "bodyless" && compacted.reason, "native-compacted")

@@ -330,7 +330,12 @@ const taggedMessageCount = (messages: any[]): number =>
     ).length
 
 const budgetedTagCount = (messages: any[]): number => {
-    const projection = projectOverflow(overflowState(messages), overflowConfig(), messages as any)
+    const projection = projectOverflow(
+        overflowState(messages),
+        overflowConfig(),
+        messages as any,
+        new Set<string>(),
+    )
     assert.ok(projection, "projectOverflow returned null — the fixture never reached the budget")
     assert.equal(projection!.components.messageIdTags % PER_TAG, 0, "budget is a whole number of tags")
     return projection!.components.messageIdTags / PER_TAG

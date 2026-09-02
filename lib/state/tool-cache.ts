@@ -1,7 +1,7 @@
 import type { SessionState, ToolStatus, WithParts } from "./index"
 import type { Logger } from "../logger"
 import { PluginConfig } from "../config"
-import { isMessageCompacted } from "../shared-utils"
+import { isMessageOutsideModelView } from "../shared-utils"
 import { countToolTokens } from "../token-utils"
 import { isStepProtected } from "./utils"
 
@@ -15,6 +15,7 @@ export function syncToolCache(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): void {
     try {
         logger.info("Syncing tool parameters from OpenCode messages")
@@ -34,7 +35,7 @@ export function syncToolCache(
         let stepCounter = 0
 
         for (const msg of messages) {
-            if (isMessageCompacted(state, msg)) {
+            if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
                 continue
             }
 

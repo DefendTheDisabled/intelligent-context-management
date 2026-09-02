@@ -7,7 +7,7 @@ import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
 // NOT the encode-time try/catch below.
 import { encode as encodeO200k } from "gpt-tokenizer/encoding/o200k_base"
-import { getLastUserMessage, isMessageCompacted } from "./shared-utils"
+import { getLastUserMessage, isMessageOutsideModelView } from "./shared-utils"
 import {
     REMOVED_TOOL_OUTPUT_REPLACEMENT,
     REMOVED_QUESTION_INPUT_REPLACEMENT,
@@ -382,6 +382,7 @@ export const calculateTokensSaved = (
     state: SessionState,
     messages: WithParts[],
     managedToolIds: string[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): number => {
     try {
         const idSet = new Set(managedToolIds)
@@ -393,7 +394,7 @@ export const calculateTokensSaved = (
         const TOOL_OVERHEAD = 65
         let saved = 0
         for (const msg of messages) {
-            if (isMessageCompacted(state, msg)) {
+            if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
                 continue
             }
             const parts = Array.isArray(msg.parts) ? msg.parts : []

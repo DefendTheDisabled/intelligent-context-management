@@ -86,6 +86,7 @@ describe("Accumulation counter", () => {
             defaultConfig,
             noopLogger,
             makeMessages(520_000),
+            new Set<string>(),
             false,
         )
 
@@ -103,6 +104,7 @@ describe("Accumulation counter", () => {
             defaultConfig,
             noopLogger,
             makeMessages(500_000),
+            new Set<string>(),
             false,
         )
 
@@ -119,6 +121,7 @@ describe("Accumulation counter", () => {
             defaultConfig,
             noopLogger,
             makeMessages(480_000),
+            new Set<string>(),
             false,
         )
 
@@ -136,6 +139,7 @@ describe("Accumulation counter", () => {
             defaultConfig,
             noopLogger,
             makeMessages(501_100),
+            new Set<string>(),
             false,
         )
 
@@ -153,6 +157,7 @@ describe("Accumulation counter", () => {
             defaultConfig,
             noopLogger,
             makeMessages(900_000),
+            new Set<string>(),
             false,
         )
 
@@ -176,6 +181,7 @@ describe("Checkpoint trigger", () => {
             defaultConfig,
             noopLogger,
             makeMessages(501_100),
+            new Set<string>(),
             false,
         )
 
@@ -202,6 +208,7 @@ describe("Checkpoint trigger", () => {
             defaultConfig,
             noopLogger,
             makeMessages(549_000),
+            new Set<string>(),
             false,
         )
 
@@ -221,6 +228,7 @@ describe("Checkpoint trigger", () => {
             defaultConfig,
             noopLogger,
             makeMessages(501_100),
+            new Set<string>(),
             false,
         )
 
@@ -245,6 +253,7 @@ describe("Checkpoint trigger", () => {
             defaultConfig,
             noopLogger,
             makeMessages(501_100),
+            new Set<string>(),
             false,
         )
 
@@ -265,6 +274,7 @@ describe("Checkpoint trigger", () => {
             defaultConfig,
             noopLogger,
             makeMessages(501_100),
+            new Set<string>(),
             false,
         )
 
@@ -282,6 +292,7 @@ describe("Checkpoint trigger", () => {
             defaultConfig,
             noopLogger,
             makeMessages(501_100),
+            new Set<string>(),
             false,
         )
 
@@ -308,6 +319,7 @@ describe("Assessment closure", () => {
             defaultConfig,
             noopLogger,
             makeMessages(510_000),
+            new Set<string>(),
             true, // isNewTurn
         )
 
@@ -334,6 +346,7 @@ describe("Assessment closure", () => {
             defaultConfig,
             noopLogger,
             makeMessages(510_000),
+            new Set<string>(),
             false,
         )
 
@@ -353,6 +366,7 @@ describe("Assessment closure", () => {
             defaultConfig,
             noopLogger,
             makeMessages(510_000),
+            new Set<string>(),
             false,
         )
 
@@ -381,6 +395,7 @@ describe("Capacity threshold interaction", () => {
             defaultConfig,
             noopLogger,
             makeMessages(900_000),
+            new Set<string>(),
             false,
         )
 
@@ -404,6 +419,7 @@ describe("Capacity threshold interaction", () => {
             defaultConfig,
             noopLogger,
             makeMessages(900_000),
+            new Set<string>(),
             false,
         )
 
@@ -439,6 +455,7 @@ describe("Event-driven activation", () => {
             defaultConfig,
             noopLogger,
             makeMessages(501_100),
+            new Set<string>(),
             false,
         )
 
@@ -460,6 +477,7 @@ describe("Event-driven activation", () => {
             defaultConfig,
             noopLogger,
             makeMessages(520_000),
+            new Set<string>(),
             false,
         )
 

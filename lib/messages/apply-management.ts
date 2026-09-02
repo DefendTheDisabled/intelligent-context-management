@@ -5,12 +5,12 @@ import {
     deriveCompressionView,
     legacyOmitFloor,
 } from "../state/compress-journal"
-import type { CompressionSuppressionEvent } from "../state/compress-journal"
+import type { CompressionSnapshot, CompressionSuppressionEvent } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
-import { isMessageCompacted, getLastUserMessage } from "../shared-utils"
+import { isNativelyCompacted, getLastUserMessage } from "../shared-utils"
 import { collectMessageContents } from "../token-utils"
 import { resolveStepOverflowCounter } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
@@ -57,7 +57,7 @@ export const applyManagement = (
      * second pass.
      */
     options: { speculative?: boolean; preManagementClassifications?: AsyncCallbackClassificationMap } = {},
-): void => {
+): CompressionSnapshot => {
     // CQ-11: rendering derives from CJ-1 survival-filtered replay, not from flat state.
     // `compressSummaries` and the compress-induced portion of `manage.messageIds` become
     // process-local caches; the journal is authority.
@@ -73,7 +73,6 @@ export const applyManagement = (
     //
     // With no records the composition is exactly the old bridge, so pre-bind behaviour is
     // unchanged — which is what the differential fixtures assert.
-    const raw = buildRawMessageIndex(messages)
     const speculative = options.speculative === true
 
     // CP-040 §4.5 (lane B5) — resolved BEFORE `filterCompressedRanges` rebuilds `messages` and
@@ -111,15 +110,12 @@ export const applyManagement = (
             : null
     const preFilterCompactedMessageIds =
         regionRevisionKeys.length > 0 ? collectCompactedMessageIds(state, messages) : null
-    const compressionSnapshot = deriveCompressionSnapshot({
-        journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: legacyOmitFloor(state),
-        raw,
-        commitSurvives: (commit) =>
-            commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
-        mode: speculative ? "non-certifying" : "certifying",
-        alreadyWarnedBlockIds: state.unrenderableBlocksWarned,
-    })
+    const compressionSnapshot = deriveCurrentCompressionSnapshot(
+        state,
+        messages,
+        speculative ? "non-certifying" : "certifying",
+    )
+    const raw = compressionSnapshot.raw
     const compressionView = compressionSnapshot.view
     const suppressed = compressionSnapshot.suppressedBlockIds
     if (!speculative && compressionSnapshot.suppressionEvents.length > 0) {
@@ -166,6 +162,31 @@ export const applyManagement = (
             regionRevisionKeys,
         )
     }
+    return compressionSnapshot
+}
+
+/**
+ * CP-ctx-051 §4.4 — derive one stack-scoped view at an authoritative boundary.
+ *
+ * This wrapper single-homes the live-state/raw binding shared by the pre-accounting boundary,
+ * authoritative rendering and command-local consumers. The pure kernel remains responsible for
+ * replay and certification; this function only supplies current state, raw and commit survival.
+ */
+export function deriveCurrentCompressionSnapshot(
+    state: SessionState,
+    messages: WithParts[],
+    mode: "certifying" | "non-certifying" = "certifying",
+): CompressionSnapshot {
+    const raw = buildRawMessageIndex(messages)
+    return deriveCompressionSnapshot({
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: legacyOmitFloor(state),
+        raw,
+        commitSurvives: (commit) =>
+            commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
+        mode,
+        alreadyWarnedBlockIds: state.unrenderableBlocksWarned,
+    })
 }
 
 /**
@@ -177,7 +198,7 @@ export const applyManagement = (
 const collectCompactedMessageIds = (state: SessionState, messages: WithParts[]): ReadonlySet<string> => {
     const ids = new Set<string>()
     for (const message of messages) {
-        if (isMessageCompacted(state, message)) ids.add(message.info.id)
+        if (isNativelyCompacted(state, message)) ids.add(message.info.id)
     }
     return ids
 }
@@ -452,7 +473,7 @@ function computeSuppressionCharge(
         if (rendered.omittedMessageIds.has(messageId)) continue
         const msg = raw.messagesById.get(messageId) as WithParts | undefined
         if (!msg) continue // absent from raw contributes nothing to the next request
-        if (isMessageCompacted(state, msg)) continue
+        if (isNativelyCompacted(state, msg)) continue
         if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
         charge += counter.countBatch(collectMessageContents(msg))
     }
@@ -464,7 +485,7 @@ const removeManagedFullTools = (state: SessionState, logger: Logger, messages: W
     const messagesToRemove: string[] = []
 
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) {
+        if (isNativelyCompacted(state, msg)) {
             continue
         }
 
@@ -520,7 +541,7 @@ const applyExtractDistillReplacements = (
     }
 
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) {
+        if (isNativelyCompacted(state, msg)) {
             continue
         }
 
@@ -543,7 +564,7 @@ const applyExtractDistillReplacements = (
 
 const removeManagedToolOutputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) {
+        if (isNativelyCompacted(state, msg)) {
             continue
         }
 
@@ -574,7 +595,7 @@ const removeManagedToolOutputs = (state: SessionState, logger: Logger, messages:
 
 const removeManagedToolInputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) {
+        if (isNativelyCompacted(state, msg)) {
             continue
         }
 
@@ -602,7 +623,7 @@ const removeManagedToolInputs = (state: SessionState, logger: Logger, messages: 
 
 const removeManagedToolErrors = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
     for (const msg of messages) {
-        if (isMessageCompacted(state, msg)) {
+        if (isNativelyCompacted(state, msg)) {
             continue
         }
 

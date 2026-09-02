@@ -37,7 +37,7 @@ import {
 } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { collectMessageContents } from "../token-utils"
-import { isMessageCompacted } from "../shared-utils"
+import { isNativelyCompacted } from "../shared-utils"
 import { isIgnoredUserMessage } from "./utils"
 
 /**
@@ -306,7 +306,7 @@ export function computeJournalReconciliation(input: {
             if (actual.omittedMessageIds.has(messageId)) continue
             const msg = raw.messagesById.get(messageId) as WithParts | undefined
             if (!msg) continue // absent from raw contributes nothing to the next request
-            if (isMessageCompacted(state, msg)) continue
+            if (isNativelyCompacted(state, msg)) continue
             if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
             compressionUndoGrowth += counter.countBatch(collectMessageContents(msg))
         }
@@ -409,7 +409,7 @@ export function computeJournalReconciliation(input: {
         const located = raw.toolsByCallId.get(callID)
         if (!located) continue
         const parent = raw.messagesById.get(located.parentMessageId)
-        if (parent && isMessageCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
+        if (parent && isNativelyCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
     }
 
     const changes: SelectedRevisionChange[] = []
@@ -505,7 +505,7 @@ export function computeJournalReconciliation(input: {
             const target = state.manage.regionEvidence[key]?.target
             if (!target) continue
             const parent = raw.messagesById.get(target.parentMessageId)
-            if (parent && isMessageCompacted(state, parent as WithParts)) {
+            if (parent && isNativelyCompacted(state, parent as WithParts)) {
                 nativeCompactedMessageIds.add(target.parentMessageId)
             }
         }

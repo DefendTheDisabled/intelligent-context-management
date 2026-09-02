@@ -264,13 +264,21 @@ describe("checkSession", () => {
         assert.equal(state.manage.toolIds.size, 1, "live state survives a re-observation")
     })
 
-    it("updates the step count on both branches", async () => {
+    it("leaves the step count untouched on both branches (CP-ctx-051 §4.4)", async () => {
+        // CP-ctx-051 §4.4: `checkSession` no longer computes `currentStep` — a view-dependent
+        // chronology cannot be derived here because compaction detection runs BEFORE required
+        // raw-dependent migration and boundary-1 compression certification. The count moved to
+        // the transform's pre-accounting snapshot stage (`state.currentStep = countSteps(...)`,
+        // pinned to run after `deriveCurrentCompressionSnapshot` by
+        // context-accounting-bootstrap.test.ts's "pins the full material transform order"
+        // test). `checkSession` keeps ONLY compaction detection and reset; neither that logic
+        // nor `resetOnCompaction` (lib/state/utils.ts) touches `currentStep`, on either branch.
         const withStep = (id: string, created: number): WithParts =>
             assistantMessage(id, created, [{ type: "step-start" }])
 
         const noCompaction = seededState()
         await checkSession(noCompaction, noopLogger, [withStep("a1", 150), withStep("a2", 160)])
-        assert.equal(noCompaction.currentStep, 2, "counted without a compaction")
+        assert.equal(noCompaction.currentStep, 0, "untouched without a compaction")
 
         const withCompaction = seededState()
         await checkSession(withCompaction, noopLogger, [
@@ -278,7 +286,7 @@ describe("checkSession", () => {
             withStep("a2", 600),
         ])
         assert.equal(withCompaction.lastCompaction, 500)
-        assert.equal(withCompaction.currentStep, 1, "counted after a compaction reset")
+        assert.equal(withCompaction.currentStep, 0, "untouched after a compaction reset too")
     })
 })
 
@@ -311,7 +319,17 @@ describe("ensureSessionInitialized", () => {
         assert.equal(state.sessionId, "ses_same")
     })
 
-    it("initializes a fresh session and seeds its step count from the messages", async () => {
+    it("initializes a fresh session but leaves the step count untouched (CP-ctx-051 §4.4)", async () => {
+        // CP-ctx-051 §4.4: the second `currentStep` recompute this CP names explicitly —
+        // `ensureSessionInitialized` used to derive it at `state.ts:352`, BEFORE
+        // `restoreFromPersistence`, against post-reset/pre-restore state whose flat set was
+        // still empty. That was transient-but-wrong even before this CP; the required
+        // disposition is to stop deriving a chronology from the migration-only transient here.
+        // The site was deleted rather than moved: `resetSessionState` seeds `currentStep: 0`
+        // and nothing in this function re-derives it, supplied messages or not. The real,
+        // view-correct count is produced later by the transform's pre-accounting snapshot
+        // stage, pinned by context-accounting-bootstrap.test.ts (see the sibling `checkSession`
+        // test above for the exact pinned ordering).
         const state = createSessionState()
         state.manage.toolIds.add("c-stale-from-another-session")
 
@@ -320,7 +338,7 @@ describe("ensureSessionInitialized", () => {
         ])
 
         assert.equal(state.manage.toolIds.size, 0, "prior session state was cleared")
-        assert.equal(state.currentStep, 1, "seeded from the supplied messages")
+        assert.equal(state.currentStep, 0, "left at the reset default — not derived here")
         assert.equal(state.persistedStateUnreadable, null, "a missing sidecar is not a refusal")
     })
 })

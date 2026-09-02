@@ -473,6 +473,18 @@ describe("CP-038 §9.4 — growthCharge in the pre-accounting transition", () =>
         return conversation({ withA3: false, extra: [restored] })
     }
 
+    /** CP-ctx-051 §4.4 boundary-1 replay result, derived directly from the fixture's OWN
+     *  compressJournal (mirroring what a full replay would union for these single/simple-chain
+     *  records) rather than invoking the certifying `deriveCurrentCompressionSnapshot` pipeline,
+     *  which expects commit/fingerprint machinery these hand-built journal records do not carry. */
+    function currentOmittedIds(state: any): Set<string> {
+        const ids = new Set<string>()
+        for (const record of state.compressJournal ?? []) {
+            for (const id of record.omittedMessageIds ?? []) ids.add(id)
+        }
+        return ids
+    }
+
     function reconcile(state: any, messages: any[]) {
         const config = cfg()
         return computeReconciliation({
@@ -480,6 +492,7 @@ describe("CP-038 §9.4 — growthCharge in the pre-accounting transition", () =>
             config,
             policy: state.enrolledContextAwareness,
             messages,
+            compressionOmittedMessageIds: currentOmittedIds(state),
             isNewTurn: false,
             journalReconciliation: (cutoff) =>
                 computeJournalReconciliation({ state, messages, counter: gptCounter, cutoff }),

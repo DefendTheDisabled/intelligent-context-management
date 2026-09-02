@@ -1360,7 +1360,12 @@ describe("CP-040 §4.1 — the apply-time guard RE-SELECTS the instruction being
         userMsg("u_mixed", [ignoredPart(), syntheticPart("MACHINE CONTINUATION ".repeat(20))], created)
 
     const deriveOver = (state: any, live: any[]): any =>
-        prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state, new Set<string>()),
+        )
 
     it("FIXTURE GUARD: the mixed message is current by ICM's proxy yet is not user-authored", () => {
         const live = [mixedMsg(), asstMsg("a1", [{ type: "text", text: "REPLY ".repeat(60) }], 200)]
@@ -1738,7 +1743,7 @@ describe("CP-040 §4.1 — a delivered task callback sitting LAST, at all three 
             state,
             live,
             noopLogger,
-            measureMessageTokensFor(state),
+            measureMessageTokensFor(state, new Set<string>()),
         )
         const effective = prepared.effectiveOps.find((o: any) => o.tool === "compress")
         assert.ok(effective, "the operation survives derivation")
@@ -1893,7 +1898,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             state,
             live,
             noopLogger,
-            measureMessageTokensFor(state),
+            measureMessageTokensFor(state, new Set<string>()),
         )
         const bound = bindOn(state, prepared, live, "execute-management")
 
@@ -1915,7 +1920,12 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
 
     it("EXPLICIT: after install, replay leaves the now-current message in the rendered request", async () => {
         const { state, config, live } = await stageThenTransition()
-        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const prepared = prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state, new Set<string>()),
+        )
         const bound = bindOn(state, prepared, live, "execute-management")
         assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind")
 
@@ -1939,7 +1949,12 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
 
     it("PROJECTION: the PERSISTED candidate carries the same corrected record as the live install", async () => {
         const { state, config, live } = await stageThenTransition()
-        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const prepared = prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state, new Set<string>()),
+        )
         const bound = bindOn(state, prepared, live, "execute-management")
         assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind")
         const capture = capturePreApplyEvidence(state, 90, "explicit")
@@ -1978,7 +1993,12 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         // Mirrors `applyQueueOnOverflowPreflight`: prepare → bind → install, then
         // `applyManagement` LATER IN THE SAME TRANSFORM. This is the path where the defect bit
         // hardest, because the removal happened immediately rather than on a later replay.
-        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const prepared = prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state, new Set<string>()),
+        )
         const bound = bindOn(state, prepared, live, "overflow-preflight")
         assert.notEqual(bound, null, "FIXTURE GUARD: the overflow queue must bind")
         const applied = installStagedQueue(state, prepared, bound)
@@ -2000,7 +2020,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
 
     it("DEGRADE + CURRENCIES: an unbound apply excludes the message AND restates its accounting", async () => {
         const { state, live, stagedPlannedDelta } = await stageThenTransition()
-        const measure = measureMessageTokensFor(state)
+        const measure = measureMessageTokensFor(state, new Set<string>())
         const withheldCost = measure(live[0])
         assert.ok(withheldCost > 0, "FIXTURE GUARD: the withheld message must be worth something")
 
@@ -2044,7 +2064,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             state,
             messages,
             noopLogger,
-            measureMessageTokensFor(state),
+            measureMessageTokensFor(state, new Set<string>()),
         )
         const applied = installStagedQueue(
             state,
@@ -2112,7 +2132,12 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             reading: { messageId: "a2", stepFinishPartId: "sf_a2", timeCreated: 200 },
         }
 
-        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const prepared = prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state, new Set<string>()),
+        )
         const bound = bindOn(state, prepared, live, "overflow-preflight")
         assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind")
         assert.equal(
@@ -2159,7 +2184,12 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         const summariesBefore = state.compressSummaries.length
         const nextBlockBefore = state.nextCompressBlockId
 
-        const prepared = prepareStagedQueue(state, live, noopLogger, measureMessageTokensFor(state))
+        const prepared = prepareStagedQueue(
+            state,
+            live,
+            noopLogger,
+            measureMessageTokensFor(state, new Set<string>()),
+        )
         assert.equal(prepared.ops.length, 1, "the ATTEMPT was nonempty")
         assert.equal(prepared.effectiveOps.length, 0, "and every operation dropped")
         const bound = bindOn(state, prepared, live, "execute-management")
@@ -2443,7 +2473,13 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
         const state = callerState(msgs, config)
         stageCompress(state, msgs, ["u_A", "a1"], ["c1"])
 
-        const applied = applyQueueOnOverflowPreflight(state, config, noopLogger, msgs)
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            config,
+            noopLogger,
+            msgs,
+            new Set<string>(),
+        )
 
         assert.ok(applied, "PRECONDITION: the projection was over trigger, so the queue auto-applied")
         assert.equal(applied.opCount, 1, "one operation applied")

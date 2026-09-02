@@ -1423,7 +1423,7 @@ export type ActiveAsyncRegion =
  * top of it.
  *
  * Native compaction is message-level for the same reason: `compactedCallIds` is itself derived
- * from `isMessageCompacted(state, parent)` per CallID (`target-classification.ts:74-77`), so the
+ * from `isNativelyCompacted(state, parent)` per CallID (`target-classification.ts`), so the
  * callback's equivalent is that predicate on the callback message, expressed as a MessageID set.
  *
  * Precedence mirrors AM-5 exactly on the arms both classes share:

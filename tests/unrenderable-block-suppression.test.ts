@@ -555,7 +555,7 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
 
             const cfg = config()
             cfg.compactionAuto = false
-            const projection = projectOverflow(state, cfg, messages)
+            const projection = projectOverflow(state, cfg, messages, new Set<string>())
             assert.ok(projection, "the fixture projects")
             assert.equal(
                 projection.components.baseTokens,

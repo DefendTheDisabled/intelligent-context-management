@@ -394,6 +394,9 @@ describe("CP-040 F-1 — the region charge reaches growthCharge", () => {
             config: cfg(),
             policy: s.state.enrolledContextAwareness,
             messages: s.messages,
+            // Region-only scenes never populate `state.compressJournal` (a separate journal
+            // system from `state.manage.regionRevisions`) — no compression omissions to model.
+            compressionOmittedMessageIds: new Set<string>(),
             isNewTurn: false,
             journalReconciliation: (cutoff: any) =>
                 computeJournalReconciliation({

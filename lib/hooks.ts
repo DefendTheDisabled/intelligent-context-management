@@ -16,7 +16,12 @@ import {
 } from "./config"
 import { logEnrolledContextAwarenessPolicy, normalizeDisabledAgentNames } from "./enrollment"
 import { syncToolCache } from "./state/tool-cache"
-import { applyManagement, applyOverflowProtection, insertManagementContext } from "./messages"
+import {
+    applyManagement,
+    applyOverflowProtection,
+    deriveCurrentCompressionSnapshot,
+    insertManagementContext,
+} from "./messages"
 import {
     projectOverflow,
     resolveOverflowCounterIdentity,
@@ -38,6 +43,7 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
+import { countSteps } from "./state/utils"
 import {
     capturePreApplyEvidence,
     postApplyThresholdPct,
@@ -259,6 +265,7 @@ export function applyQueueOnOverflowPreflight(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): ApplyStagedQueueResult | null {
     if (config.contextAwareness.overflowProtection?.enabled === false) {
         return null
@@ -299,7 +306,12 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
-    const projection = projectOverflow(state, config, messages)
+    const projection = projectOverflow(
+        state,
+        config,
+        messages,
+        compressionOmittedMessageIds,
+    )
     if (projection === null || projection.projected <= projection.triggerThreshold) {
         return null
     }
@@ -385,7 +397,7 @@ export function applyQueueOnOverflowPreflight(
             state,
             messages,
             logger,
-            measureMessageTokensFor(state),
+            measureMessageTokensFor(state, compressionOmittedMessageIds),
         )
         const bound = bindPreparedQueue({
             state,
@@ -570,6 +582,7 @@ export function updateContextUsage(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
     isNewTurn: boolean,
 ): void {
     // C-4 — retire LAST step's counter identity before any guard can return.
@@ -628,6 +641,7 @@ export function updateContextUsage(
         config,
         policy: enrolledPolicy,
         messages,
+        compressionOmittedMessageIds,
         isNewTurn,
         journalReconciliation: (cutoff) =>
             computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff }),
@@ -1665,6 +1679,14 @@ export function createChatMessageTransformHandler(
         // Models sometimes echo <icm-id> tags; stripping early prevents reinforcement.
         stripHallucinations(output.messages)
 
+        // CP-ctx-051 §4.4 boundary 1 — fail-closed certification after compaction reset,
+        // raw-dependent migrations/reconciliation and raw normalization. This stack-scoped
+        // snapshot is the one whole-view input for accounting, chronology, cache/list work and
+        // overflow preflight. No catch: a failed derivation aborts the provider request.
+        const preAccountingSnapshot = deriveCurrentCompressionSnapshot(state, output.messages)
+        const preAccountingOmissions = preAccountingSnapshot.view.omittedMessageIds
+        state.currentStep = countSteps(state, output.messages, preAccountingOmissions)
+
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
 
@@ -1738,7 +1760,14 @@ export function createChatMessageTransformHandler(
             output.messages,
             modelLimitCatalogTimeoutMs,
         )
-        updateContextUsage(state, config, slog, output.messages, isNewTurn)
+        updateContextUsage(
+            state,
+            config,
+            slog,
+            output.messages,
+            preAccountingOmissions,
+            isNewTurn,
+        )
         preflightOverflowAccounting(state, config, slog, output.messages)
 
         // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
@@ -1762,12 +1791,18 @@ export function createChatMessageTransformHandler(
         state.managementPhaseEntryThisStep =
             state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
 
-        syncToolCache(state, config, slog, output.messages)
-        buildToolIdList(state, output.messages, slog)
+        syncToolCache(state, config, slog, output.messages, preAccountingOmissions)
+        buildToolIdList(state, output.messages, slog, preAccountingOmissions)
 
         syncToolOrigins(state, slog, output.messages)
 
-        applyQueueOnOverflowPreflight(state, config, slog, output.messages)
+        applyQueueOnOverflowPreflight(
+            state,
+            config,
+            slog,
+            output.messages,
+            preAccountingOmissions,
+        )
 
         // CP-040 §4.7 — the pre-management CORRELATION VERDICT, resolved on the last line at
         // which `output.messages` still holds the conversation the host recorded. Below this,
@@ -1801,7 +1836,12 @@ export function createChatMessageTransformHandler(
         // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
         // (CP-ICM-remove-automatic-strategies); manual prune / extract-distill / compress / sweep are now
         // the only sources of management marks, so there is no work-phase history mutation to gate.
-        applyManagement(state, slog, config, output.messages, { preManagementClassifications })
+        // CP-ctx-051 §4.4 boundary 4 — always derive from post-queue authority. This is an
+        // intentionally fresh certification: overflow auto-apply may have installed compression
+        // records, and unconditional freshness makes stale boundary-1 reuse impossible.
+        const renderSnapshot = applyManagement(state, slog, config, output.messages, {
+            preManagementClassifications,
+        })
 
         const pendingUserWarnings: Pick<OverflowWarning, "message">[] = []
         if (config.compactionAuto !== false && !state.compactionMisconfigWarned) {
@@ -1846,6 +1886,7 @@ export function createChatMessageTransformHandler(
             slog,
             config,
             output.messages,
+            renderSnapshot.view.omittedMessageIds,
             preManagementClassifications,
         )
         pendingUserWarnings.push(...overflowResult.warnings)

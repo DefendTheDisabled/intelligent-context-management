@@ -11,6 +11,7 @@ import { blockGrantKey, isBlockRef, parseBlockRef } from "../messages/utils"
 import { estimateTokensBatch } from "../token-utils"
 import type { ManageToolContext } from "./types"
 import { syncToolCache } from "../state/tool-cache"
+import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { PruneReason, sendPruneNotification } from "../ui/notification"
 import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage } from "../shared-utils"
@@ -136,7 +137,9 @@ export async function executePruneOperation(
     const messages: WithParts[] = messagesResponse.data || messagesResponse
 
     await ensureSessionInitialized(state, sessionId, logger, messages)
-    syncToolCache(state, config, logger, messages)
+    const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(state, messages).view
+        .omittedMessageIds
+    syncToolCache(state, config, logger, messages, compressionOmittedMessageIds)
 
     // CP-033 §4.5 — the block domain has its own resolution, its own guards and its own result
     // line. It is NOT folded into the loop below: that loop resolves through `manageableIdMap`
@@ -360,7 +363,12 @@ export async function executePruneOperation(
     let regionPlanned = 0
 
     if (pruneToolIds.length > 0) {
-        tokensSaved = calculateTokensSaved(state, messages, pruneToolIds)
+        tokensSaved = calculateTokensSaved(
+            state,
+            messages,
+            pruneToolIds,
+            compressionOmittedMessageIds,
+        )
         const staged = stageOperation(state, {
             tool: "prune",
             callIDs: pruneToolIds,

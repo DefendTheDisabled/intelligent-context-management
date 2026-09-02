@@ -16,7 +16,8 @@ import { getCurrentParams, calculateTokensSaved } from "../token-utils"
 import { buildToolIdList, isIcmTurnBoundaryMessage } from "../messages/utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
-import { isMessageCompacted, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
+import { isMessageOutsideModelView, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
+import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 
 export interface SweepCommandContext {
@@ -50,12 +51,13 @@ function collectToolIdsAfterIndex(
     state: SessionState,
     messages: WithParts[],
     afterIndex: number,
+    compressionOmittedMessageIds: ReadonlySet<string>,
 ): string[] {
     const toolIds: string[] = []
 
     for (let i = afterIndex + 1; i < messages.length; i++) {
         const msg = messages[i]
-        if (isMessageCompacted(state, msg)) {
+        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
             continue
         }
         const parts = Array.isArray(msg.parts) ? msg.parts : []
@@ -130,6 +132,8 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     const { client, state, config, logger, sessionId, messages, args, workingDirectory } = ctx
 
     const params = getCurrentParams(state, messages, logger)
+    const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(state, messages).view
+        .omittedMessageIds
     const protectedTools = config.commands.protectedTools
 
     // Parse optional numeric argument
@@ -142,7 +146,12 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     if (isLastNMode) {
         // Mode: Sweep last N tools
         mode = "last-n"
-        const allToolIds = buildToolIdList(state, messages, logger)
+        const allToolIds = buildToolIdList(
+            state,
+            messages,
+            logger,
+            compressionOmittedMessageIds,
+        )
         const startIndex = Math.max(0, allToolIds.length - numArg!)
         toolIdsToSweep = allToolIds.slice(startIndex)
         logger.info(`Sweep command: last ${numArg} mode, found ${toolIdsToSweep.length} tools`)
@@ -158,7 +167,12 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
             logger.info("Sweep command: no user message found")
             return
         } else {
-            toolIdsToSweep = collectToolIdsAfterIndex(state, messages, lastUserMsgIndex)
+            toolIdsToSweep = collectToolIdsAfterIndex(
+                state,
+                messages,
+                lastUserMsgIndex,
+                compressionOmittedMessageIds,
+            )
             logger.info(
                 `Sweep command: found last user at index ${lastUserMsgIndex}, sweeping ${toolIdsToSweep.length} tools`,
             )
@@ -227,7 +241,12 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     }
 
     // Calculate tokens managed
-    const tokensSaved = calculateTokensSaved(state, messages, newToolIds)
+    const tokensSaved = calculateTokensSaved(
+        state,
+        messages,
+        newToolIds,
+        compressionOmittedMessageIds,
+    )
     state.stats.manageTokenCounter += tokensSaved
     state.stats.totalManageTokens += state.stats.manageTokenCounter
     state.stats.manageTokenCounter = 0

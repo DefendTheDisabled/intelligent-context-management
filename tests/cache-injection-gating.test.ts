@@ -862,7 +862,7 @@ describe("CP-042 post-overflow A/Q/R disposition matrix", () => {
         const observed = observeTerminalAssistant(state, messages, logger)
         assert.equal(observed.grade, "I")
         assert.equal(state.turnBoundaryGeneration, state.managementActivityGeneration)
-        updateContextUsage(state, config, logger, messages, true)
+        updateContextUsage(state, config, logger, messages, new Set<string>(), true)
         assert.equal(state.cooldownPending, true)
         assert.equal(state.lastExitTier, 2)
         insertManagementContext(state, config, logger, messages)
