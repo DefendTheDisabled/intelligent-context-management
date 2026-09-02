@@ -14,6 +14,7 @@ import {
     collectExactAncestryOmissions,
     COMPRESSION_OMISSION_AUTHORITY,
     convertUnmarkedFloor,
+    createsBlock,
     deriveCompressionView,
     sealLegacyRecord,
     validateCompressionGraph,
@@ -243,17 +244,10 @@ export async function snapshotSourceState(
     ) {
         return source as unknown as JournalAuthorityPersistedSessionState
     }
-    // DD-14 — before A2 can persist `legacyFloorDemoted`, use the conversion's own classification
-    // rather than recomputing a legacy-record proxy. R4-4 makes the distinction load-bearing:
-    // `noLegacy && !subsetHolds` also takes the conservative-union branch. That floor may contain
-    // exact-owned IDs whose summaries do not cross a later partial boundary. Carry the evidence
-    // on this converted in-memory value; whole-fork targets preserve it, while reduced partial
-    // forks discard compression state and the flag.
-    const conversion = convertUnmarkedFloor(source)
-    const converted = conversion.state as JournalAuthorityPersistedSessionState
-    return conversion.summary.branch === "conservative-union"
-        ? { ...converted, legacyFloorDemoted: true }
-        : converted
+    // DD-13 — the fork-side conversion covers only unmarked v4+ state. Pre-v4 conversion is
+    // raw-dependent (tool bodies and message chronology participate), so the loader owns it via
+    // `pendingLegacyManageMessageIds`; the fork never guesses at that missing raw input.
+    return convertUnmarkedFloor(source).state as JournalAuthorityPersistedSessionState
 }
 
 export function remapForkedState(
@@ -311,9 +305,6 @@ export function remapForkedState(
         compressJournal,
         legacyCompressedMessageIds,
         compressionOmissionAuthority: COMPRESSION_OMISSION_AUTHORITY,
-        ...(projection.outcome === "carried" && source.legacyFloorDemoted === true
-            ? { legacyFloorDemoted: true }
-            : {}),
         // CJ-2 is a FLOOR, and both terms are load-bearing exactly as they are on the restart
         // bridge: the source high-water alone is wrong if a block outlives a stale counter,
         // and max-active+1 alone re-issues the ID of a consumed or undone block. A fork copies
@@ -720,10 +711,8 @@ function withoutCompressionHistory(
               managementPhaseActive: false,
               ...armed,
           }
-    const { legacyFloorDemoted, ...compressionNeutralState } = state
-    void legacyFloorDemoted
     return {
-        ...compressionNeutralState,
+        ...state,
         compressSummaries: [],
         compressJournal: [],
         legacyCompressedMessageIds: [],
@@ -1094,21 +1083,6 @@ export function projectForkedCompression(
     // §5.5 / DD-2 — an empty copied prefix carries no record and mints no lineage boundary.
     if (lastCopiedSourceMessageId === null) return nothingToCarry("none", [], null)
 
-    // CP-ctx-051 DD-14 — file-level conversion cannot prove boundary-relative ownership. A
-    // partial fork of a union-demoted floor may otherwise carry an exact-owned omission whose
-    // record and summary lie after the boundary, hiding content with no representation in the
-    // child. Use CP-050's existing safe, visible reduced-carry path. Whole forks have no excluded
-    // timeline, and bounded-source partial forks carry normally.
-    if (input.forkPoint !== undefined && source.legacyFloorDemoted === true) {
-        return nothingToCarry(
-            "reduced",
-            [
-                "partial fork uses reduced compression carry because the source has a union-demoted legacy omission floor",
-            ],
-            lastCopiedSourceMessageId,
-        )
-    }
-
     const mappingFingerprint = computeForkMappingFingerprint({
         sourceSessionId: input.sourceSessionID,
         targetSessionId: input.targetSessionID,
@@ -1142,6 +1116,7 @@ export function projectForkedCompression(
     const reasons: string[] = []
     const carried: CompressJournalRecord[] = []
     const carriedBlockIds = new Set<number>()
+    let hasNonCarriedBlockProducer = false
 
     for (const record of ordered) {
         const projected =
@@ -1151,9 +1126,30 @@ export function projectForkedCompression(
                   ? projectRemovalRecord(record, ctx)
                   : projectLegacyRecord(record, ctx)
         if (projected.status === "failed") reasons.push(projected.reason)
-        if (projected.status !== "carried") continue
+        if (projected.status !== "carried") {
+            if (createsBlock(record)) hasNonCarriedBlockProducer = true
+            continue
+        }
         carried.push(projected.record)
         carriedBlockIds.add(projected.record.createdBlockId)
+    }
+
+    // CP-ctx-051 DD-14 Rule S — L is deliberately provenance-free, so a partial boundary cannot
+    // attribute its members once any block-producing record fails to cross. Reduce through
+    // CP-050's existing safe and visible path rather than carry an omission without its summary.
+    // Whole forks are untouched, and an empty L cannot strand floor authority.
+    if (
+        input.forkPoint !== undefined &&
+        sourceFloorField.length > 0 &&
+        hasNonCarriedBlockProducer
+    ) {
+        return nothingToCarry(
+            "reduced",
+            [
+                "partial fork uses reduced compression carry because omitted-message history cannot be attributed across this fork boundary: the durable omission floor is non-empty and at least one compression record did not carry",
+            ],
+            lastCopiedSourceMessageId,
+        )
     }
 
     // §5.3's dependency closure. A consumer legitimately dropped by commit survival imposes no

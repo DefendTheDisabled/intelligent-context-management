@@ -96,10 +96,7 @@ before(async () => {
 
 function asJournalAuthority(source: any): any {
     if (source?.compressionOmissionAuthority === "journal") return source
-    const conversion = convertUnmarkedFloor(source)
-    return conversion.summary.branch === "conservative-union"
-        ? { ...conversion.state, legacyFloorDemoted: true }
-        : conversion.state
+    return convertUnmarkedFloor(source).state
 }
 
 /**
@@ -541,7 +538,6 @@ describe("ICM fork state remapping", () => {
             ["msg-source-1"],
             "the live unmarked non-bounded source converts to literal L",
         )
-        assert.equal(snapshot.legacyFloorDemoted, true)
     })
 
     it("handler writes the target sidecar through the normal atomic persistence path", async () => {
@@ -589,6 +585,7 @@ describe("ICM fork state remapping", () => {
             "viewRepairMessageIds",
             "manageMessageIds",
             "collectLegacyExactAncestry",
+            "legacyFloorDemoted",
         ]) {
             assert.equal(source.includes(retired), false, `${retired} must stay deleted from fork.ts`)
         }
@@ -729,6 +726,12 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         delete state.manage.messageIds
         state.compressionOmissionAuthority = "journal"
         state.compressJournal = [legacyRecord(1, "msg-source-1")]
+        // Keep the source's only block-producing record carried. The second base summary would
+        // compose into an unmappable legacy record and correctly trigger DD-14 Rule S, defeating
+        // the ordinary-carry controls below for a reason unrelated to what they test. The floor's
+        // unmapped `msg-dropped` remains an ownerless orphan and proves that orphan L alone does
+        // not trigger reduced carry when every record crosses.
+        state.compressSummaries = [state.compressSummaries[0]]
         state.legacyCompressedMessageIds = [...FLOOR]
         state.nextCompressBlockId = 3
         return state
@@ -2558,7 +2561,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         )
 
         assert.equal(projection.outcome, "reduced")
-        assert.match(projection.reasons.join(" "), /union-demoted legacy omission floor/)
+        assert.match(projection.reasons.join(" "), /cannot be attributed across this fork boundary/)
         assert.deepEqual(
             projection.compressJournal.map((record: any) => record.createdBlockId),
             [],
@@ -2577,7 +2580,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         assert.deepEqual(projectedOmissionIds(whole, wideTarget()), ["t4"])
     })
 
-    it("DD-14/R4-4: an orphan-driven conservative union reduces a partial fork without a legacy record", async () => {
+    it("DD-14/R4-4: converter classification survives while a partial fork with every record carried does not reduce", async () => {
         const exact = exactRec({
             createdBlockId: 1,
             anchorMessageId: "s1",
@@ -2605,7 +2608,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             noopLogger,
         )
         assert.equal(converted.compressionOmissionAuthority, "journal")
-        assert.equal(converted.legacyFloorDemoted, true)
+        assert.equal("legacyFloorDemoted" in converted, false, "Rule S needs no per-cause marker")
         assert.deepEqual(converted.legacyCompressedMessageIds, ["s2", "s4"])
 
         const keep = ["s1", "s2", "s3", "s4", "s5", "sc1"]
@@ -2614,34 +2617,81 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             partialPayload(keep, ["call-a", "call-b", "call-c1"]),
             partialTarget(keep),
         )
-        assert.equal(partial.outcome, "reduced")
-        assert.deepEqual(projectedOmissionIds(partial, partialTarget(keep)), [])
+        assert.equal(partial.outcome, "carried", "every block-producing record crossed the boundary")
+        assert.deepEqual(projectedOmissionIds(partial, partialTarget(keep)), ["t2", "t4"])
 
         const whole: any = projectForkedCompressionRaw(converted, widePayload, wideTarget())
-        assert.equal(whole.outcome, "carried", "the exact union predicate must not over-apply")
+        assert.equal(whole.outcome, "carried", "whole forks remain outside Rule S")
         assert.deepEqual(whole.legacyCompressedMessageIds, ["t2", "t4"])
     })
 
-    it("DD-14: a marked demotion flag reduces only the partial fork and is preserved by the whole fork", () => {
-        const record = exactRec({
+    it("DD-14 Rule S: a dropped block-removal record does not count as a non-carried block producer", () => {
+        const exact = exactRec({
             createdBlockId: 1,
             anchorMessageId: "s1",
-            selectedSourceMessageIds: ["s4"],
-            removableMessageIds: ["s4"],
-            omittedMessageIds: ["s4"],
-            marginallyNewlyOmittedMessageIds: ["s4"],
+            selectedSourceMessageIds: ["s2"],
+            removableMessageIds: ["s2"],
+            omittedMessageIds: ["s2"],
+            marginallyNewlyOmittedMessageIds: ["s2"],
         })
-        const marked = {
-            ...asJournalAuthority(
-                wideSourceState({
-                    compressJournal: [record],
-                    manage: { toolIds: [], messageIds: ["s4"], origins: {} },
-                }),
-            ),
-            legacyCompressedMessageIds: ["s4"],
-            legacyFloorDemoted: true,
-        }
+        const removal = removalRec({
+            createdBlockId: 2,
+            consumedBlocks: [edgeTo(exact)],
+        })
+        const marked = asJournalAuthority(
+            wideSourceState({
+                compressJournal: [exact, removal],
+                legacyCompressedMessageIds: ["s2"],
+                manage: { toolIds: [], messageIds: [], origins: {} },
+            }),
+        )
         const keep = ["s1", "s2", "s3", "s4", "s5", "sc1"]
+
+        const partial: any = projectForkedCompressionRaw(
+            marked,
+            partialPayload(keep, ["call-a", "call-b", "call-c1"]),
+            partialTarget(keep),
+        )
+
+        assert.equal(partial.outcome, "carried")
+        assert.deepEqual(partial.compressJournal.map((record: any) => record.createdBlockId), [1])
+        assert.deepEqual(partial.legacyCompressedMessageIds, ["t2"])
+        assert.deepEqual(projectedOmissionIds(partial, partialTarget(keep)), ["t2"])
+    })
+
+    it("DD-14 Rule S: marked-era exact E plus CB-3 G reduces only when both fail to cross a partial boundary", () => {
+        const exactE = exactRec({
+            createdBlockId: 1,
+            anchorMessageId: "s1",
+            selectedSourceMessageIds: ["s2"],
+            removableMessageIds: ["s2"],
+            omittedMessageIds: ["s2"],
+            marginallyNewlyOmittedMessageIds: ["s2"],
+            commit: TOOL_COMMIT("sc2", "psc2", "call-c2"),
+            authoredKey: {
+                messageOrdinal: 6,
+                messageCreatedAt: 70,
+                messageId: "sc2",
+                partIndex: 0,
+                partId: "psc2",
+                callId: "call-c2",
+            },
+        })
+        const degradedG = legacyRec({
+            createdBlockId: 2,
+            anchorMessageId: "s5",
+            consumedBlocks: [edgeTo(exactE)],
+        })
+        const marked = asJournalAuthority(
+            wideSourceState({
+                compressJournal: [exactE, degradedG],
+                legacyCompressedMessageIds: ["s2"],
+                manage: { toolIds: [], messageIds: [], origins: {} },
+            }),
+        )
+        assert.equal(marked.compressionOmissionAuthority, "journal")
+        assert.equal("legacyFloorDemoted" in marked, false)
+        const keep = ["s1", "s2", "s3", "s4", "sc1"]
 
         const partial: any = projectForkedCompressionRaw(
             marked,
@@ -2650,20 +2700,12 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         )
         assert.equal(partial.outcome, "reduced")
         assert.deepEqual(projectedOmissionIds(partial, partialTarget(keep)), [])
-        assert.match(partial.reasons.join(" "), /union-demoted legacy omission floor/)
-        const partialState: any = remapForkedState(
-            marked,
-            partialPayload(keep, ["call-a", "call-b", "call-c1"]),
-            partialTarget(keep),
-            partial,
-        )
-        assert.equal("legacyFloorDemoted" in partialState, false)
+        assert.match(partial.reasons.join(" "), /cannot be attributed across this fork boundary/)
 
         const whole: any = projectForkedCompressionRaw(marked, widePayload, wideTarget())
         assert.equal(whole.outcome, "carried")
-        assert.deepEqual(whole.legacyCompressedMessageIds, ["t4"])
-        const wholeState: any = remapForkedState(marked, widePayload, wideTarget(), whole)
-        assert.equal(wholeState.legacyFloorDemoted, true)
+        assert.deepEqual(whole.legacyCompressedMessageIds, ["t2"])
+        assert.deepEqual(projectedOmissionIds(whole, wideTarget()), ["t2"])
     })
 
     // --------------------------------------------------------------- FT-13
@@ -2950,7 +2992,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
     })
 
     // --------------------------------------------------------------- FT-20
-    it("FT-20: a union-demoted marker-boundary fork reduces against the real predecessor", () => {
+    it("FT-20: a marker-boundary partial fork carries when every block-producing record crosses", () => {
         const source = wideSourceState({
             compressJournal: [legacyRec({ createdBlockId: 1, anchorMessageId: "s1" })],
             legacyCompressedMessageIds: ["s2"],
@@ -2963,14 +3005,15 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
 
         const projection: any = projectForkedCompression(source, payloadAtMarker, partialTarget(keep))
 
-        assert.equal(projection.outcome, "reduced", "DD-14 keeps the workaround safe by restoring raw content")
+        assert.equal(projection.outcome, "carried", "Rule S does not reduce without a non-carried block producer")
         assert.equal(
             projection.lastCopiedSourceMessageId,
             "sc2",
             "the real last COPIED message, not the excluded marker sc3",
         )
-        assert.deepEqual(projection.compressJournal, [])
-        assert.match(projection.reasons.join(" "), /union-demoted legacy omission floor/)
+        assert.deepEqual(projection.compressJournal.map((record: any) => record.createdBlockId), [1])
+        assert.deepEqual(projection.legacyCompressedMessageIds, ["t2"])
+        assert.deepEqual(projection.reasons, [])
     })
 
     // --------------------------------------------------------------- FT-21

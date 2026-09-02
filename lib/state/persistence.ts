@@ -241,8 +241,6 @@ export type LegacyPersistedSessionState = Omit<PersistedSessionState, "manage"> 
 export type JournalAuthorityPersistedSessionState = Omit<PersistedSessionState, "manage"> & {
     manage: JournalAuthorityPersistedManage
     compressionOmissionAuthority: typeof COMPRESSION_OMISSION_AUTHORITY
-    /** CP-ctx-051 DD-14. True when conservative conversion demoted unmarked flat input into L. */
-    legacyFloorDemoted?: boolean
 }
 
 export type DecodedPersistedSessionState =
