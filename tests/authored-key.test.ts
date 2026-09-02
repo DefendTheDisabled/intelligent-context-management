@@ -162,6 +162,17 @@ describe("resolveAuthoredKey (ML-1 / §4.2 CB-3)", () => {
         assert.equal(resolveAuthoredKey(messages, "m0", "prune"), null)
     })
 
+    it("fails closed when an invoking identifier matches ≥2 same-tool parts", () => {
+        const messages = [
+            msg("m0", 10, [
+                toolPart("prune", "c-duplicate", "p-first"),
+                toolPart("prune", "c-duplicate", "p-second"),
+            ]),
+        ]
+
+        assert.equal(resolveAuthoredKey(messages, "m0", "prune", "c-duplicate"), null)
+    })
+
     it("selects the first same-tool part by the invoking call identifier", () => {
         const messages = [
             msg("m0", 10, [
