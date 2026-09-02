@@ -1,3 +1,4 @@
+import type { ToolContext } from "@opencode-ai/plugin"
 import type {
     ActiveRepresentationTable,
     AuthoredMutationKey,
@@ -215,6 +216,19 @@ export function regionTargetsOf(
  * about which part authored a mutation.
  */
 export type AuthoredMutationTool = StagedManagementTool | "execute-management"
+
+/**
+ * Read the invoking plugin tool call's own identifier from the runtime context.
+ *
+ * The published `ToolContext` type does not declare `callID`, but OpenCode's current
+ * `fromPlugin` bridge spreads the internal tool context — including `callID` — into the
+ * object passed to plugin tools. Keep the undeclared-field widening single-homed here so a
+ * host that stops supplying a usable identifier degrades to the name-only authored-key scan.
+ */
+export function invocationCallId(toolCtx: ToolContext): string | undefined {
+    const callId = (toolCtx as ToolContext & { readonly callID?: unknown }).callID
+    return typeof callId === "string" && callId.length > 0 ? callId : undefined
+}
 
 /**
  * Resolve a mutating tool's own §2.14 authored position from authoritative raw part order.
