@@ -2289,6 +2289,10 @@ describe("CP-ctx-055 §8.3 — concurrent execute attribution", () => {
             new Set(resolved.map((entry) => entry.fields.callId)),
             new Set(["call-execute-1", "call-execute-2"]),
         )
+        assert.equal(
+            resolved.every((entry) => entry.fields.keyedBy === "invocation-callID"),
+            true,
+        )
     })
 
     it("exactly one invocation applies the nonempty queue", async () => {
@@ -2322,5 +2326,58 @@ describe("CP-ctx-055 §8.3 — concurrent execute attribution", () => {
             0,
         )
         assert.equal(state.pendingDegradeWarnings, 0)
+    })
+})
+
+describe("CP-ctx-055 C4 — commit-boundary keying observability", () => {
+    it("reports tool-scan when the invocation identifier is absent", async () => {
+        const state = makeState()
+        stageOperation(state, {
+            tool: "prune",
+            callIDs: ["call-read"],
+            plannedDelta: 200,
+            origins: new Map(),
+            authoredKey: {
+                messageOrdinal: 1,
+                messageId: "read-authoring",
+                messageCreatedAt: 200,
+                partIndex: 0,
+                partId: "part-read",
+                callId: "call-read",
+            },
+        })
+        const messages = [
+            userMessage(),
+            assistantMessage(
+                [{ ...toolPart("call-read"), id: "part-read" }],
+                "read-authoring",
+                200,
+            ),
+            assistantMessage(
+                [
+                    {
+                        ...toolPart("call-execute", "execute-management", "", {}),
+                        id: "part-execute",
+                    },
+                ],
+                "execute-authoring",
+                300,
+            ),
+        ]
+        const { logger, entries } = cp055RecordingLogger()
+        const execute = createExecuteTool({
+            client: makeClient(messages, { prompts: [] }),
+            config: makeConfig(),
+            workingDirectory: "",
+            logger,
+            getState: () => state,
+        } as any) as any
+
+        await execute.execute({}, { sessionID: null, messageID: "execute-authoring" })
+
+        const resolved = entries.filter((entry) => entry.message === "Commit boundary resolved")
+        assert.equal(resolved.length, 1)
+        assert.equal(resolved[0].fields.callId, "call-execute")
+        assert.equal(resolved[0].fields.keyedBy, "tool-scan")
     })
 })

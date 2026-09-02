@@ -191,11 +191,12 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             // candidates, which is CB-3's rule verbatim. Deriving the boundary
                             // from it keeps ONE resolver, so the commit and the authored
                             // position can never disagree about which part authored this batch.
+                            const invokingCallId = invocationCallId(toolCtx)
                             const authoredKey = resolveAuthoredKey(
                                 messages,
                                 toolCtx.messageID,
                                 "execute-management",
-                                invocationCallId(toolCtx),
+                                invokingCallId,
                             )
                             if (!authoredKey) {
                                 // CB-3's fail-closed scopes to the BOUNDARY, not to the
@@ -233,6 +234,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                     messageId: authoredKey.messageId,
                                     partId: authoredKey.partId,
                                     callId: authoredKey.callId,
+                                    keyedBy:
+                                        invokingCallId === undefined
+                                            ? "tool-scan"
+                                            : "invocation-callID",
                                 })
                             }
                             const bound = authoredKey
