@@ -1128,6 +1128,95 @@ export function deriveCompressionView(
     }
 }
 
+export interface CompressionSuppressionEvent {
+    blockId: number
+    reason: string
+    firstSighting: boolean
+}
+
+export interface CompressionSnapshot {
+    raw: RawMessageIndex
+    view: DerivedCompressionView
+    suppressedBlockIds: ReadonlySet<number>
+    /** Pure reporting facts; the caller owns logging, warning queues, and warned-set mutation. */
+    suppressionEvents: readonly CompressionSuppressionEvent[]
+}
+
+export interface CompressionSnapshotInput {
+    journal: CompressJournal
+    legacyCompressedMessageIds: readonly string[]
+    raw: RawMessageIndex
+    commitSurvives: (commit: CommitBoundary) => boolean
+    mode: "certifying" | "non-certifying"
+    /** Read-only first-sighting evidence. This function never mutates the supplied set. */
+    alreadyWarnedBlockIds: ReadonlySet<number>
+}
+
+/**
+ * CP-ctx-051 §4.3 — the pure, shared compression-view kernel.
+ *
+ * Certifying mode preserves F-17's existing per-block recovery: survival-filter, suppress the
+ * active record named by `UnrenderableCompressionError`, then re-replay until `assertRenderable`
+ * succeeds. Non-certifying mode is one replay with renderability disabled, for subset valuation
+ * and classification only. Every non-typed failure propagates unchanged in both modes.
+ *
+ * The no-progress guard is intentionally the incumbent guard, not a product state. §4.4.1 proves
+ * it unreachable for a well-formed composed journal, but retaining it makes any violated premise
+ * fail closed rather than spin. The kernel logs nothing and mutates no state; suppression events
+ * are values for the boundary owner to report after a successful derivation.
+ */
+export function deriveCompressionSnapshot(input: CompressionSnapshotInput): CompressionSnapshot {
+    if (input.mode === "non-certifying") {
+        return {
+            raw: input.raw,
+            view: deriveCompressionView({
+                journal: input.journal,
+                legacyCompressedMessageIds: input.legacyCompressedMessageIds,
+                raw: input.raw,
+                commitSurvives: input.commitSurvives,
+                enforceRenderability: false,
+            }),
+            suppressedBlockIds: new Set<number>(),
+            suppressionEvents: [],
+        }
+    }
+
+    const suppressed = new Set<number>()
+    const suppressionEvents: CompressionSuppressionEvent[] = []
+    for (;;) {
+        try {
+            const view = deriveCompressionView({
+                journal:
+                    suppressed.size === 0
+                        ? input.journal
+                        : input.journal.filter(
+                              (record) => !suppressed.has(record.createdBlockId),
+                          ),
+                legacyCompressedMessageIds: input.legacyCompressedMessageIds,
+                raw: input.raw,
+                commitSurvives: input.commitSurvives,
+                enforceRenderability: true,
+            })
+            return {
+                raw: input.raw,
+                view,
+                suppressedBlockIds: suppressed,
+                suppressionEvents,
+            }
+        } catch (error) {
+            if (!(error instanceof UnrenderableCompressionError)) throw error
+            // R4-2: unchanged fail-closed anti-loop invariant, never consumed as a product state.
+            if (suppressed.has(error.blockId) || suppressed.size >= input.journal.length) throw error
+            suppressed.add(error.blockId)
+            suppressionEvents.push({
+                blockId: error.blockId,
+                reason: error.message,
+                firstSighting: !input.alreadyWarnedBlockIds.has(error.blockId),
+            })
+        }
+    }
+}
+
 /**
  * A call whose parent message is omitted is bodyless-by-compression (AM-5's
  * `compressed-parent`), derived rather than separately tracked.

@@ -47,15 +47,30 @@ export const getEffectiveInputBoundary = (
     return boundary > 0 ? boundary : null
 }
 
-export const isMessageCompacted = (state: SessionState, msg: WithParts): boolean => {
-    if (msg.info.time.created < state.lastCompaction) {
-        return true
-    }
-    if (state.manage.messageIds.has(msg.info.id)) {
-        return true
-    }
-    return false
-}
+/** CP-ctx-051 §4.2 — native host compaction only; no ICM omission authority is consulted. */
+export const isNativelyCompacted = (state: SessionState, msg: WithParts): boolean =>
+    msg.info.time.created < state.lastCompaction
+
+/**
+ * CP-ctx-051 §4.2 / COA-2 — full current-model membership.
+ *
+ * The replay-derived omission set is REQUIRED: no fallback to flat state, an empty set, or a
+ * hidden cache can silently answer the journal question on the caller's behalf.
+ */
+export const isMessageOutsideModelView = (
+    state: SessionState,
+    msg: WithParts,
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): boolean =>
+    isNativelyCompacted(state, msg) || compressionOmittedMessageIds.has(msg.info.id)
+
+/**
+ * Transitional compatibility predicate. Lane C moves its production callers onto one of the
+ * two explicit questions above and retires this wrapper; lane F keeps incumbent behavior while
+ * establishing the required-argument interface additively.
+ */
+export const isMessageCompacted = (state: SessionState, msg: WithParts): boolean =>
+    isMessageOutsideModelView(state, msg, state.manage.messageIds)
 
 /**
  * Which host prompt may ICM treat as the CURRENT TURN?

@@ -30,6 +30,8 @@ import type { WithParts } from "../lib/state/types.js"
 let createSessionState: any
 let applyManagement: any
 let deriveCompressionView: any
+let deriveCompressionSnapshot: any
+let assertRenderable: any
 let composeCompressionJournal: any
 let legacyOmitFloor: any
 let buildUnrenderableBlocksWarning: any
@@ -54,6 +56,8 @@ before(async () => {
     ;({ applyManagement } = await import("../lib/messages/apply-management.js"))
     ;({
         deriveCompressionView,
+        deriveCompressionSnapshot,
+        assertRenderable,
         composeCompressionJournal,
         legacyOmitFloor,
         buildUnrenderableBlocksWarning,
@@ -122,6 +126,140 @@ const config = () => deepCloneConfig(defaultConfig)
  */
 const rendered = (messages: WithParts[]): string => JSON.stringify(messages)
 
+const deriveSnapshot = (
+    state: any,
+    messages: WithParts[],
+    mode: "certifying" | "non-certifying",
+    alreadyWarnedBlockIds: ReadonlySet<number> = new Set(),
+): any => {
+    const raw = buildRawMessageIndex(messages)
+    return deriveCompressionSnapshot({
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: legacyOmitFloor(state),
+        raw,
+        commitSurvives: () => true,
+        mode,
+        alreadyWarnedBlockIds,
+    })
+}
+
+describe("CP-ctx-051 §4.3 — pure compression snapshot kernel", () => {
+    it("certifying mode suppresses, replays to a renderable view, and returns reporting events", () => {
+        const state = stateWithSummaries([
+            { blockId: 1, anchorMessageId: "gone", summary: "s1" },
+            { blockId: 2, anchorMessageId: "present", summary: "s2" },
+        ])
+        const warned = new Set<number>([1])
+        const journalBefore = JSON.stringify(composeCompressionJournal(state))
+
+        const snapshot = deriveSnapshot(state, [message("present")], "certifying", warned)
+
+        assert.strictEqual(snapshot.raw.messagesById.get("present")?.info.id, "present")
+        assert.deepEqual([...snapshot.suppressedBlockIds], [1])
+        assert.deepEqual(snapshot.suppressionEvents, [
+            {
+                blockId: 1,
+                reason: "anchor message gone is absent from post-cleanup raw (block b1)",
+                firstSighting: false,
+            },
+        ])
+        assert.deepEqual([...snapshot.view.activeBlocks.keys()], [2])
+        assert.doesNotThrow(() => assertRenderable(snapshot.view.activeBlocks, snapshot.raw))
+        assert.deepEqual([...warned], [1], "read-only first-sighting input is not mutated")
+        assert.equal(
+            JSON.stringify(composeCompressionJournal(state)),
+            journalBefore,
+            "kernel does not mutate journal state",
+        )
+        assert.deepEqual(state.pendingUnrenderableBlockIds, [], "kernel does not queue warnings")
+    })
+
+    it("non-certifying mode performs one unsuppressed replay with renderability disabled", () => {
+        const state = stateWithSummaries([
+            { blockId: 1, anchorMessageId: "gone", summary: "s1" },
+        ])
+
+        const snapshot = deriveSnapshot(state, [message("present")], "non-certifying")
+
+        assert.deepEqual([...snapshot.suppressedBlockIds], [])
+        assert.deepEqual(snapshot.suppressionEvents, [])
+        assert.deepEqual([...snapshot.view.activeBlocks.keys()], [1])
+        assert.throws(
+            () => assertRenderable(snapshot.view.activeBlocks, snapshot.raw),
+            UnrenderableCompressionError,
+            "the non-certifying result cannot authorize provider rendering",
+        )
+    })
+
+    it("propagates a non-UnrenderableCompressionError unchanged", () => {
+        const state = createSessionState()
+        const raw = buildRawMessageIndex([message("present")])
+        const sentinel = new Error("commit-survival failed")
+        const exact: any = {
+            kind: "exact-compress",
+            createdBlockId: 1,
+            anchorMessageId: "present",
+            storedSummary: "s1",
+            omittedMessageIds: [],
+            consumedBlocks: [],
+            commit: { kind: "legacy-message", messageId: "present" },
+        }
+
+        assert.throws(
+            () =>
+                deriveCompressionSnapshot({
+                    journal: [exact],
+                    legacyCompressedMessageIds: [],
+                    raw,
+                    commitSurvives: () => {
+                        throw sentinel
+                    },
+                    mode: "certifying",
+                    alreadyWarnedBlockIds: new Set(),
+                }),
+            (error: unknown) => error === sentinel,
+        )
+        assert.deepEqual(state.pendingUnrenderableBlockIds, [])
+    })
+
+    it("records the unsuccessful attempt to construct a well-formed no-progress witness", () => {
+        // Tried both shapes that could approach the guard without inventing a foreign throw:
+        // (1) suppress every record through distinct absent anchors, and (2) suppress one side
+        // of an active-anchor collision. In (1), each throw names a new record-backed block and
+        // the replay after the final suppression has an empty active map, so it returns before
+        // `suppressed.size >= journal.length` can be observed by another catch. In (2), filtering
+        // the named loser removes the collision and replay certifies. Repeating a block ID would
+        // require a duplicate-ID journal (not well formed) or an error from a record already
+        // filtered out. The guard therefore remains a fail-closed anti-loop invariant, not a
+        // reachable result state; this test is the §11.2 item-10 recorded negative outcome.
+        const allAbsent = stateWithSummaries([
+            { blockId: 1, anchorMessageId: "gone-1", summary: "s1" },
+            { blockId: 2, anchorMessageId: "gone-2", summary: "s2" },
+        ])
+        const absentSnapshot = deriveSnapshot(allAbsent, [message("present")], "certifying")
+        assert.deepEqual([...absentSnapshot.suppressedBlockIds], [1, 2])
+        assert.equal(absentSnapshot.view.activeBlocks.size, 0)
+        assert.doesNotThrow(() =>
+            assertRenderable(absentSnapshot.view.activeBlocks, absentSnapshot.raw),
+        )
+
+        const collision = stateWithSummaries([
+            { blockId: 1, anchorMessageId: "present", summary: "s1" },
+            { blockId: 2, anchorMessageId: "present", summary: "s2" },
+        ])
+        const collisionSnapshot = deriveSnapshot(
+            collision,
+            [message("present")],
+            "certifying",
+        )
+        assert.deepEqual([...collisionSnapshot.suppressedBlockIds], [2])
+        assert.deepEqual([...collisionSnapshot.view.activeBlocks.keys()], [1])
+        assert.doesNotThrow(() =>
+            assertRenderable(collisionSnapshot.view.activeBlocks, collisionSnapshot.raw),
+        )
+    })
+})
+
 describe("F-17 unrenderable blocks suppress per-block, never per-session", () => {
     it("CONTROL: the underlying CJ-7 throw still exists — this is what is being caught", () => {
         // Without this, every "doesNotThrow" below could pass because the fixture never
@@ -183,6 +321,45 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
         applyManagement(state, fakeLogger(), config(), messages)
 
         assert.deepEqual(state.pendingUnrenderableBlockIds, [], "the same block does not re-announce")
+    })
+
+    it("keeps first-sighting ERROR and repeat-sighting DEBUG at the applyManagement boundary", () => {
+        const state = stateWithSummaries([
+            { blockId: 1, anchorMessageId: "gone", summary: "s1" },
+        ])
+        const events: Array<{ level: string; message: string; data: any }> = []
+        const logger: any = {
+            info() {},
+            warn() {},
+            async saveContext() {},
+            error(message: string, data: any) {
+                events.push({ level: "error", message, data })
+            },
+            debug(message: string, data: any) {
+                events.push({ level: "debug", message, data })
+            },
+        }
+        logger.forSession = () => logger
+
+        applyManagement(state, logger, config(), [message("present")])
+        state.pendingUnrenderableBlockIds = []
+        applyManagement(state, logger, config(), [message("present")])
+
+        const suppressionEvents = events.filter((event) =>
+            event.message.startsWith("Compression block suppressed"),
+        )
+        assert.deepEqual(
+            suppressionEvents.map(({ level, data }) => ({
+                level,
+                blockId: data.blockId,
+                firstSighting: data.firstSighting,
+            })),
+            [
+                { level: "error", blockId: 1, firstSighting: true },
+                { level: "debug", blockId: 1, firstSighting: false },
+            ],
+        )
+        assert.deepEqual(state.pendingUnrenderableBlockIds, [], "repeat sighting is not re-queued")
     })
 
     it("suppression is per-step: a returning anchor renders again with no lingering state", () => {

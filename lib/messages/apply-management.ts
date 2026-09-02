@@ -1,10 +1,11 @@
 import type { CompressSummary, DerivedCompressionView, SessionState, WithParts } from "../state"
 import {
     composeCompressionJournal,
+    deriveCompressionSnapshot,
     deriveCompressionView,
     legacyOmitFloor,
-    UnrenderableCompressionError,
 } from "../state/compress-journal"
+import type { CompressionSuppressionEvent } from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { buildRawMessageIndex, commitSurvives } from "./active-representation"
 import type { Logger } from "../logger"
@@ -110,12 +111,25 @@ export const applyManagement = (
             : null
     const preFilterCompactedMessageIds =
         regionRevisionKeys.length > 0 ? collectCompactedMessageIds(state, messages) : null
-    const { view: compressionView, suppressed } = deriveRenderableCompressionView(
-        state,
-        logger,
+    const compressionSnapshot = deriveCompressionSnapshot({
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: legacyOmitFloor(state),
         raw,
-        speculative,
-    )
+        commitSurvives: (commit) =>
+            commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
+        mode: speculative ? "non-certifying" : "certifying",
+        alreadyWarnedBlockIds: state.unrenderableBlocksWarned,
+    })
+    const compressionView = compressionSnapshot.view
+    const suppressed = compressionSnapshot.suppressedBlockIds
+    if (!speculative && compressionSnapshot.suppressionEvents.length > 0) {
+        reportCompressionSuppressions(
+            state,
+            logger,
+            suppressed,
+            compressionSnapshot.suppressionEvents,
+        )
+    }
 
     // §9.4 F-17×B-1 — suppression is an ACCOUNTING EVENT, and this is the only place its
     // outcome is known. The survival pass that produced `growthCharge` ran before this and
@@ -296,7 +310,7 @@ const writeCanonicalAsyncRegions = (
 }
 
 /**
- * CJ-7 fails closed on an unrenderable active block. F-17: that throw originates HERE, inside
+ * CJ-7 fails closed on an unrenderable active block. F-17: that throw originates inside
  * `deriveCompressionView`, and `applyManagement` is called from the transform handler with no
  * catch open anywhere above it — so a single unrenderable block failed EVERY subsequent
  * provider request, indefinitely, with no in-session exit (`/icm reset` does not retire the
@@ -304,9 +318,10 @@ const writeCanonicalAsyncRegions = (
  * `compaction.auto=false`, and the agent cannot reach `icm-cmd` without a request succeeding
  * first). Recovery was out-of-band only.
  *
- * The remedy is per-block, never per-session: suppress the offending block and re-derive.
+ * The remedy is per-block, never per-session: the pure `deriveCompressionSnapshot` kernel
+ * suppresses the offending block and re-derives; this boundary owns the resulting effects.
  *
- * Retry is safe BY CONSTRUCTION, and that fact is what makes this a loop rather than a
+ * Retry is safe BY CONSTRUCTION, and that fact is what makes the kernel a loop rather than a
  * delicate unwind: `deriveCompressionView` runs before `filterCompressedRanges` and the five
  * mutators, so the throw is always PRE-MUTATION. Nothing partial has to be undone, and the
  * retry re-enters a function that has not touched `messages`.
@@ -343,60 +358,24 @@ const writeCanonicalAsyncRegions = (
  * wider — it covers the two causes prevention could not reach, an empty/invalid stored summary
  * and an anchor collision (EX-2(ii)).
  */
-function deriveRenderableCompressionView(
+function reportCompressionSuppressions(
     state: SessionState,
     logger: Logger,
-    raw: ReturnType<typeof buildRawMessageIndex>,
-    speculative: boolean,
-): { view: DerivedCompressionView; suppressed: ReadonlySet<number> } {
-    const journal = composeCompressionJournal(state)
-    const legacyCompressedMessageIds = legacyOmitFloor(state)
-    const suppressed = new Set<number>()
-
-    for (;;) {
-        try {
-            const view = deriveCompressionView({
-                journal:
-                    suppressed.size === 0
-                        ? journal
-                        : journal.filter((record) => !suppressed.has(record.createdBlockId)),
-                legacyCompressedMessageIds,
-                raw,
-                commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
-                // A speculative pass values a message SUBSET and never enforces renderability,
-                // so it cannot throw and this loop runs exactly once.
-                enforceRenderability: !speculative,
-            })
-            if (suppressed.size > 0) noteUnrenderableBlocks(state, logger, suppressed)
-            return { view, suppressed }
-        } catch (error) {
-            if (!(error instanceof UnrenderableCompressionError)) throw error
-            // Rethrow when suppression cannot make progress, or when there is nothing left to
-            // suppress. That residue is a genuine fail-closed condition rather than a per-block
-            // one, and CJ-7's abort is the correct answer to it.
-            if (suppressed.has(error.blockId) || suppressed.size >= journal.length) throw error
-            suppressed.add(error.blockId)
-            // ERROR on the FIRST step this block fails, DEBUG on every step after.
-            //
-            // The condition is per-step and persistent: a block whose anchor is gone re-throws
-            // on every transform for the life of the session, so an unconditional ERROR here
-            // emitted an ERROR-level line per block per step, indefinitely — enough to bury
-            // unrelated errors in the daily log, which is the one thing an error channel must
-            // not do. Dropping to DEBUG after the first keeps the per-step trace an operator
-            // diagnosing a live session needs, at a level that does not compete with real
-            // errors. `unrenderableBlocksWarned` is the discriminator and needs no new state:
-            // `noteUnrenderableBlocks` populates it only after this loop returns, so it is
-            // false exactly on the first step this block is suppressed. That also keeps the
-            // two channels honest with each other — "once per block" now describes both.
-            const firstSighting = !state.unrenderableBlocksWarned.has(error.blockId)
-            const report = firstSighting ? logger.error : logger.debug
-            report.call(logger, "Compression block suppressed — unrenderable on the authoritative pass", {
-                blockId: error.blockId,
-                reason: error.message,
-                firstSighting,
-            })
-        }
+    suppressed: ReadonlySet<number>,
+    events: readonly CompressionSuppressionEvent[],
+): void {
+    // ERROR on the FIRST step this block fails, DEBUG on every step after. The pure kernel reads
+    // the warned set but never changes it; this boundary logs every event before
+    // `noteUnrenderableBlocks` records the successful step's first sightings.
+    for (const event of events) {
+        const report = event.firstSighting ? logger.error : logger.debug
+        report.call(logger, "Compression block suppressed — unrenderable on the authoritative pass", {
+            blockId: event.blockId,
+            reason: event.reason,
+            firstSighting: event.firstSighting,
+        })
     }
+    noteUnrenderableBlocks(state, logger, suppressed)
 }
 
 /** Queue newly-suppressed blocks for the operator channel, once per block per session. */
