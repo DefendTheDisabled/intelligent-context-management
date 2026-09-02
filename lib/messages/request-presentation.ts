@@ -4,8 +4,10 @@ import type { RequestPresentationOperation, RequestPresentationPlan, WithParts }
 /**
  * CP-038 §4.16 / AM-4 / AM-6 — the request-presentation boundary.
  *
- * `materializeActiveTable` + `renderActiveOutput`/`apply-management` are the sole mutators of
- * the CANONICAL managed representation. Everything ICM adds to the request AFTER that point is
+ * The live CANONICAL mutation path is still hand-written in `apply-management.ts`:
+ * `filterCompressedRanges`, the five full-tool/extract-distill/tool-part mutators, and
+ * `writeCanonicalAsyncRegions`. `materializeActiveTable` is defined but unwired, and
+ * `renderActiveOutput` was never built. Everything ICM adds to the request AFTER those mutators is
  * presentation: bytes the model sees for exactly one request, which never enter journal
  * payloads, boundary matching, retained fingerprints, re-distillation input, or a later
  * materialization source. This module is the only place those bytes are written.
