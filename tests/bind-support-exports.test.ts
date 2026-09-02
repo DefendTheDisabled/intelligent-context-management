@@ -275,6 +275,37 @@ function unscopedAuthoredKeyUniversals(source: string): string[] {
     )
 }
 
+const retiredInvocationRationales = [
+    {
+        name: "own-call inability",
+        pattern: new RegExp(
+            `\\b(?:plugin\\s+)?${["to", "ol"].join("")}\\b.{0,100}\\b(?:${["can", "not"].join("")}|can\\s+not|can't|(?:is\\s+)?unable\\s+to)\\s+name\\b.{0,100}\\b(?:its\\s+)?own\\s+call\\b`,
+            "i",
+        ),
+    },
+    {
+        name: "runtime-field absence",
+        pattern: new RegExp(
+            `\\b${["Tool", "Context"].join("")}\\b.{0,120}\\b(?:carries|contains|has)\\s+(?:no|NO)\\s+(?:\\x60)?${["call", "ID"].join("")}\\b(?:\\x60)?`,
+            "i",
+        ),
+    },
+    {
+        name: "mandatory indirection",
+        pattern: new RegExp(
+            `\\b${["in", "direction"].join("")}\\s+(?:is|was)\\s+${["for", "ced"].join("")}\\b`,
+            "i",
+        ),
+    },
+] as const
+
+function retiredInvocationRationaleHits(source: string): string[] {
+    const prose = completeTextLines(source).join(" ")
+    return retiredInvocationRationales
+        .filter(({ pattern }) => pattern.test(prose))
+        .map(({ name }) => name)
+}
+
 /**
  * A compress draft that compiles. Mirrors `bind-commit.test.ts`'s fixture so the valid case
  * here is one the commit suite already proves compilable — the variable under test is
@@ -462,6 +493,79 @@ describe("CP-ctx-052 BIR-3 — authored-key gate reachability and cleanup", () =
             unscopedAuthoredKeyUniversals(source).map((line) => ({ file, line })),
         )
         assert.deepEqual(hits, [], "no source/test line may retain the false universal")
+    })
+
+    it("rejects the retired invocation-attribution rationale across source and tests", () => {
+        // Construct the retired forms so this guard can inspect its own file without matching
+        // the controls as source prose. The split-line control proves comment wrapping cannot
+        // hide the rationale from the whole-file normalization.
+        const toolWord = ["to", "ol"].join("")
+        const cannotWord = ["can", "not"].join("")
+        const toolContextWord = ["Tool", "Context"].join("")
+        const callIdWord = ["call", "ID"].join("")
+        const carriesNo = ["carries", "no"].join(" ")
+        const indirectionWord = ["in", "direction"].join("")
+        const forcedWord = ["for", "ced"].join("")
+        const retiredControls = [
+            `A plugin ${toolWord} ${cannotWord} name its own call directly.`,
+            `A plugin ${toolContextWord} ${carriesNo} ${callIdWord}.`,
+            `That ${indirectionWord} is ${forcedWord}, not chosen.`,
+            `A plugin ${toolWord} ${cannotWord} name\nits own call directly.`,
+        ]
+        const permittedControls = [
+            "A plugin tool can name its own call from the runtime context.",
+            "The declared plugin ToolContext type does not declare callID; the host populates it at runtime.",
+            "The name-only indirection is not forced; it is a fallback.",
+        ]
+
+        for (const control of retiredControls) {
+            assert.ok(
+                retiredInvocationRationaleHits(control).length > 0,
+                `the matcher rejects the retired control: ${control}`,
+            )
+        }
+        for (const control of permittedControls) {
+            assert.deepEqual(
+                retiredInvocationRationaleHits(control),
+                [],
+                `the matcher accepts the precise control: ${control}`,
+            )
+        }
+
+        const guardedFiles = [...productionTsFiles(), ...testTsFiles()].map((file) => ({
+            file: relative(ROOT, file).replaceAll("\\", "/"),
+            source: readFileSync(file, "utf8"),
+        }))
+        const stagedQueue = guardedFiles.find(({ file }) => file === "lib/state/staged-queue.ts")
+        assert.ok(
+            completeTextLines(stagedQueue?.source ?? "").some((line) =>
+                line.includes(
+                    "The published `ToolContext` type does not declare `callID`, while OpenCode's current",
+                ),
+            ),
+            "the guard reads C5's governing replacement from staged-queue.ts",
+        )
+
+        const selectionSeeds = new Map([
+            ["lib/state/staged-queue.ts", retiredControls[0]],
+            ["tests/authored-key.test.ts", retiredControls[1]],
+        ])
+        const seededHits = guardedFiles.flatMap(({ file, source }) => {
+            const seed = selectionSeeds.get(file)
+            return seed && retiredInvocationRationaleHits(`${source}\n${seed}`).length > 0
+                ? [file]
+                : []
+        })
+        assert.deepEqual(
+            seededHits,
+            [...selectionSeeds.keys()],
+            "the production-and-test harvest reaches both seeded guarded files",
+        )
+
+        const hits = guardedFiles.flatMap(({ file, source }) =>
+            retiredInvocationRationaleHits(source).map((rationale) => ({ file, rationale })),
+        )
+        assert.deepEqual(hits, [], "no source/test prose may retain the retired rationale")
     })
 })
 
