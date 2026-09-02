@@ -37,7 +37,7 @@ const hostModule = (relativePath: string): Promise<any> =>
 const icmModule = (relativePath: string): Promise<any> =>
     import(pathToFileURL(path.join(ICM_ROOT, relativePath)).href)
 
-const { Cause, Effect, Exit, Layer } = await packageModule("effect")
+const { Effect, Exit, Layer } = await packageModule("effect")
 const { NodeFileSystem } = await packageModule("@effect/platform-node")
 const { FetchHttpClient } = await packageModule("effect/unstable/http")
 const { CrossSpawnSpawner } = await packageModule("@opencode-ai/core/cross-spawn-spawner")
@@ -67,7 +67,10 @@ const { Question } = await hostModule("src/question/index.ts")
 const { Instruction } = await hostModule("src/session/instruction.ts")
 const { LLM } = await hostModule("src/session/llm.ts")
 const { MessageV2 } = await hostModule("src/session/message-v2.ts")
+const { AttachmentCoordinator } = await hostModule("src/session/attachment/coordinator.ts")
+const { SessionClosure } = await hostModule("src/session/closure/coordinator.ts")
 const { SessionCompaction } = await hostModule("src/session/compaction.ts")
+const { SessionPhysical } = await hostModule("src/session/physical-interrupt.ts")
 const { SessionProcessor } = await hostModule("src/session/processor.ts")
 const { SessionPrompt } = await hostModule("src/session/prompt.ts")
 const { SessionRevert } = await hostModule("src/session/revert.ts")
@@ -93,7 +96,7 @@ const { Logger } = await icmModule("lib/logger.ts")
 const { getLastUserMessage } = await icmModule("lib/shared-utils.ts")
 const { __setPhysicalWriteForTests } = await icmModule("lib/state/persistence.ts")
 const { createSessionState } = await icmModule("lib/state/state.ts")
-const { stageOperation } = await icmModule("lib/state/staged-queue.ts")
+const { invocationCallId, stageOperation } = await icmModule("lib/state/staged-queue.ts")
 const { createCompressTool } = await icmModule("lib/tools/compress.ts")
 
 const MODEL_REF = {
@@ -171,11 +174,16 @@ function makeHostLayer() {
         Layer.provide(flags),
     )
     const status = SessionStatus.layer.pipe(Layer.provideMerge(events))
-    const run = SessionRunState.layer.pipe(Layer.provide(status))
+    const run = SessionPhysical.layer.pipe(
+        Layer.provideMerge(SessionRunState.layer.pipe(Layer.provide(status))),
+        Layer.provideMerge(SessionClosure.defaultLayer),
+    )
     const infra = Layer.mergeAll(NodeFileSystem.layer, CrossSpawnSpawner.defaultLayer)
 
     const deps = Layer.mergeAll(
         session,
+        SessionClosure.defaultLayer,
+        AttachmentCoordinator.defaultLayer,
         Snapshot.defaultLayer,
         LLM.defaultLayer,
         Env.defaultLayer,
@@ -242,12 +250,14 @@ function makeHostLayer() {
         Layer.provide(summaryLayer),
     )
 
-    return Layer.mergeAll(TestLLMServer.layer, prompt)
+    return Layer.mergeAll(TestLLMServer.layer, prompt).pipe(
+        Layer.provide(SessionClosure.defaultLayer),
+    )
 }
 
 const it = testEffect(makeHostLayer())
 
-function hostConfig(llmUrl: string, pluginFile: string) {
+function hostConfig(llmUrl: string, pluginFile: string, modelContextLimit = 1_000_000) {
     return {
         $schema: "https://opencode.ai/config.json",
         plugin: [pathToFileURL(pluginFile).href],
@@ -267,7 +277,7 @@ function hostConfig(llmUrl: string, pluginFile: string) {
                         temperature: false,
                         tool_call: true,
                         release_date: "2025-01-01",
-                        limit: { context: 1_000_000, output: 10_000 },
+                        limit: { context: modelContextLimit, output: 10_000 },
                         cost: { input: 0, output: 0 },
                         options: {},
                     },
@@ -287,6 +297,7 @@ function installFixture(
     llmUrl: string,
     key: string,
     factory: (ctx: any) => any,
+    modelContextLimit?: number,
 ) {
     return Effect.gen(function* () {
         const pluginFile = path.join(directory, "cp-042-fixture-plugin.ts")
@@ -307,7 +318,7 @@ function installFixture(
             )
             await Bun.write(
                 path.join(directory, "opencode.json"),
-                JSON.stringify(hostConfig(llmUrl, pluginFile), null, 2),
+                JSON.stringify(hostConfig(llmUrl, pluginFile, modelContextLimit), null, 2),
             )
         })
     })
@@ -691,7 +702,9 @@ test("preserves ICM user-boundary consumers under real filterCompacted ordering"
         "msg_002",
         "msg_005",
     ])
-    expect(getLastUserMessage(assessmentFixture.filtered)?.info.id).toBe("msg_001")
+    // CP-040: the host-authored synthetic continuation is visible and carries the prompt-driving
+    // fields, so it is the current turn boundary rather than an ignored transport artifact.
+    expect(getLastUserMessage(assessmentFixture.filtered)?.info.id).toBe("msg_005")
 
     const assessment = compactionState(assessmentFixture.sessionID)
     assessment.assessmentCheckpointActive = true
@@ -712,12 +725,12 @@ test("preserves ICM user-boundary consumers under real filterCompacted ordering"
 
     expect(assessment.lastObservedTerminalAssistantId).toBe("msg_002")
     expect(assessment.turnBoundaryExit).toBe(false)
-    expect(assessment.lastUserMessageId).toBe("msg_001")
-    expect(assessment.isNewTurnThisStep).toBe(false)
-    expect(assessment.assessmentCheckpointActive).toBe(true)
+    expect(assessment.lastUserMessageId).toBe("msg_005")
+    expect(assessment.isNewTurnThisStep).toBe(true)
+    expect(assessment.assessmentCheckpointActive).toBe(false)
     expect(assessment.assessmentStepCounter).toBe(3)
     expect(assessment.assessmentCompletePending).toBe(false)
-    expect(assessment.contextAwareness.postManagementBaseline?.anchorCreatedAt).toBe(2_000)
+    expect(assessment.contextAwareness.postManagementBaseline?.anchorCreatedAt).toBe(5_000)
 
     const managementFixture = realCompactionFixture()
     const management = compactionState(managementFixture.sessionID)
@@ -730,9 +743,9 @@ test("preserves ICM user-boundary consumers under real filterCompacted ordering"
         { messages: managementFixture.filtered },
     )
 
-    expect(management.lastUserMessageId).toBe("msg_001")
-    expect(management.isNewTurnThisStep).toBe(false)
-    expect(management.stepsSinceManagement).toBe(3)
+    expect(management.lastUserMessageId).toBe("msg_005")
+    expect(management.isNewTurnThisStep).toBe(true)
+    expect(management.stepsSinceManagement).toBe(1)
     expect(management.cooldownPending).toBe(false)
 })
 
@@ -811,7 +824,9 @@ it.instance(
                 expect(state.turnBoundaryGeneration).toBeNull()
                 expect(state.turnBoundaryVoluntary).toBe(false)
                 expect([...state.manage.toolIds]).toEqual(["preexisting-applied"])
-                expect(state.manage.messageIds.size).toBe(0)
+                expect("messageIds" in state.manage).toBe(false)
+                expect(state.legacyCompressedMessageIds).toEqual([])
+                expect(state.compressJournal).toEqual([])
                 expect(state.extractDistillReplacements.size).toBe(0)
                 expect(state.compressSummaries).toHaveLength(0)
                 const transcript = yield* host.sessions.messages({ sessionID: host.chat.id })
@@ -844,6 +859,95 @@ function openAiChunk(delta: Record<string, unknown>, finishReason?: string) {
         ],
     }
 }
+
+test("CP-ctx-055 §8.4 reports an absent runtime callID as undefined", () => {
+    const contextWithoutCallID = {
+        sessionID: "ses_cp055_missing_call_id",
+        messageID: "msg_cp055_missing_call_id",
+    }
+
+    expect(invocationCallId(contextWithoutCallID)).toBeUndefined()
+})
+
+it.instance(
+    "forwards the provider call identifier through the plugin bridge to the created part",
+    () =>
+        Effect.gen(function* () {
+            const { directory } = yield* TestInstance
+            const llm = yield* TestLLMServer
+            const key = fixtureKey()
+            const providerCallID = "call_cp055_bridge"
+            const observed: { contextCallID?: string; helperCallID?: string } = {}
+            const factory = () => ({
+                tool: {
+                    cp055_boundary_probe: {
+                        description: "Observe the CP-ctx-055 plugin tool-context bridge.",
+                        args: {},
+                        async execute(_args: unknown, toolCtx: any) {
+                            observed.contextCallID = toolCtx.callID
+                            observed.helperCallID = invocationCallId(toolCtx)
+                            return "bridge observed"
+                        },
+                    },
+                },
+            })
+
+            try {
+                yield* installFixture(directory, llm.url, key, factory)
+                const host = yield* boot()
+                yield* admitUser(host.prompt, host.chat.id, "run the call identity bridge probe")
+                yield* host.llm.push(
+                    raw({
+                        chunks: [
+                            openAiChunk({ role: "assistant" }),
+                            openAiChunk({
+                                tool_calls: [
+                                    {
+                                        index: 0,
+                                        id: providerCallID,
+                                        type: "function",
+                                        function: {
+                                            name: "cp055_boundary_probe",
+                                            arguments: "",
+                                        },
+                                    },
+                                ],
+                            }),
+                            openAiChunk({
+                                tool_calls: [
+                                    {
+                                        index: 0,
+                                        function: { arguments: "{}" },
+                                    },
+                                ],
+                            }),
+                            openAiChunk({}, "tool_calls"),
+                        ],
+                    }),
+                )
+                yield* host.llm.text("finished after the call identity bridge probe")
+
+                const exit = yield* host.prompt.loop({ sessionID: host.chat.id }).pipe(Effect.exit)
+                expect(Exit.isSuccess(exit)).toBe(true)
+                expect(observed.contextCallID).toBe(providerCallID)
+                expect(observed.helperCallID).toBe(providerCallID)
+
+                const transcript = yield* host.sessions.messages({ sessionID: host.chat.id })
+                const createdPart = transcript
+                    .flatMap((message: any) => message.parts)
+                    .find(
+                        (part: any) =>
+                            part.type === "tool" &&
+                            part.tool === "cp055_boundary_probe" &&
+                            part.callID === providerCallID,
+                    )
+                expect(createdPart).toBeDefined()
+                expect(observed.helperCallID).toBe(createdPart.callID)
+            } finally {
+                deleteFixture(key)
+            }
+        }),
+)
 
 it.instance(
     "keeps unparseable tool arguments outside the named ICM execute callback",
@@ -970,7 +1074,7 @@ it.instance(
 )
 
 it.instance(
-    "propagates the identical overflow replay defect before serialization and provider dispatch",
+    "retains a failed overflow queue replay and falls back to withholding",
     () =>
         Effect.gen(function* () {
             const { directory } = yield* TestInstance
@@ -990,7 +1094,7 @@ it.instance(
             let writeCapture: ReturnType<typeof capturePhysicalWrite> | undefined
 
             try {
-                yield* installFixture(directory, llm.url, key, factory)
+                yield* installFixture(directory, llm.url, key, factory, 50_000)
                 const host = yield* boot()
                 const seeded = yield* seedTokenizedAssistant(
                     host.prompt,
@@ -1021,23 +1125,25 @@ it.instance(
                 expect(yield* host.llm.calls).toBe(0)
 
                 const exit = yield* host.prompt.loop({ sessionID: host.chat.id }).pipe(Effect.exit)
-                expect(Exit.isFailure(exit)).toBe(true)
-                if (Exit.isSuccess(exit)) throw new Error("Expected SessionPrompt.loop to fail")
-                const die = exit.cause.reasons.find(Cause.isDieReason)
-                expect(die).toBeDefined()
-                expect(die?.defect).toBe(sentinel)
-                expect(serializerSpy).toHaveBeenCalledTimes(0)
-                expect(yield* host.llm.calls).toBe(0)
+                expect(Exit.isSuccess(exit)).toBe(true)
+                expect(serializerSpy.mock.calls.length).toBeGreaterThan(0)
+                expect(yield* host.llm.calls).toBeGreaterThan(0)
 
-                expect(state.manage.toolIds.has("call-prefix")).toBe(true)
-                expect(state.stagedOps.map((op: any) => op.seq)).toEqual([3])
-                expect(state.stagedOps[0].tool).toBe("extract-distill")
-                expect(state.stagedOps[0].callID).toBe("call-suffix")
-                expect([...state.stagedPrimaryTargets]).toEqual(["call-suffix"])
+                expect(state.manage.toolIds.has("call-prefix")).toBe(false)
+                expect(state.stagedOps.map((op: any) => op.seq)).toEqual([1, 2, 3])
+                expect(state.stagedOps.map((op: any) => op.tool)).toEqual([
+                    "prune",
+                    "compress",
+                    "extract-distill",
+                ])
+                expect([...state.stagedPrimaryTargets]).toEqual(["call-prefix", "call-suffix"])
                 expect(state.manage.toolIds.has("call-current")).toBe(false)
-                expect(state.manage.messageIds.has("missing-current-message")).toBe(false)
+                expect("messageIds" in state.manage).toBe(false)
+                expect(state.legacyCompressedMessageIds).toEqual([])
+                expect(state.extractDistillReplacements.has("call-suffix")).toBe(false)
                 expect(state.compressSummaries).toHaveLength(1)
                 expect(state.compressSummaries[0].blockId).toBe(1)
+                expect(state.compressSummaries[0].anchorMessageId).toBe("old-block-anchor")
                 expect(state.lastManagementSucceeded).toBe(false)
                 expect(state.turnHasUnresolvedManagementRetry).toBe(true)
                 expect(state.phaseHadManagementTool).toBe(true)
@@ -1055,7 +1161,7 @@ it.instance(
                 )
                 expect(writeCapture.writeCount).toBe(1)
                 const persisted = JSON.parse(persistedText)
-                expect(persisted.manage.toolIds).toContain("call-prefix")
+                expect(persisted.manage.toolIds).not.toContain("call-prefix")
                 expect(persisted.manage.toolIds).not.toContain("call-current")
                 expect(persisted.compressSummaries).toHaveLength(1)
                 expect("stagedOps" in persisted).toBe(false)
@@ -1088,7 +1194,7 @@ it.instance(
             let writeCapture: ReturnType<typeof capturePhysicalWrite> | undefined
 
             try {
-                yield* installFixture(directory, llm.url, key, factory)
+                yield* installFixture(directory, llm.url, key, factory, 50_000)
                 const host = yield* boot()
                 const seeded = yield* seedTokenizedAssistant(
                     host.prompt,
