@@ -5,6 +5,7 @@ import { composeCompressionJournal } from "../lib/state/compress-journal.js"
 import {
     compileQueue,
     installStagedQueue,
+    prepareDegradedCommitCandidate,
     prepareStagedQueue,
     stageOperation,
 } from "../lib/state/staged-queue.js"
@@ -132,14 +133,14 @@ function compressDraft(
 
 /**
  * The CB-3 degrade path: a commit applied with NO bound candidate, because no unique
- * `execute-management` part could be resolved. Flat stores are written; journal writers are
- * skipped (`installStagedQueue` → `if (bound) installBoundCommit`).
+ * `execute-management` part could be resolved. Exact journal writers are skipped; the
+ * post-bind candidate prepares the durable legacy floor and degraded records before install.
  */
 function degradedCommit(state: SessionState, draft: StagedOperationDraft): void {
     stageOperation(state, draft)
     const msgs = messages()
     const prepared = prepareStagedQueue(state, msgs, noopLogger)
-    installStagedQueue(state, prepared, null)
+    installStagedQueue(state, prepareDegradedCommitCandidate(state, prepared, null), null)
 }
 
 /** Replay through the renderer's own path, so CJ-7 renderability is enforced as it is live. */

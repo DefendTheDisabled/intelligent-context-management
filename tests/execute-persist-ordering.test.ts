@@ -9,6 +9,7 @@ import {
     installStagedQueue,
     isExplicitQueueApplicationInFlight,
     logQueueExecuted,
+    prepareDegradedCommitCandidate,
     prepareStagedQueue,
     QueueApplicationInFlightError,
     runWithExplicitQueueApplicationFence,
@@ -81,6 +82,13 @@ const noopLogger: any = {
         return noopLogger
     },
 }
+
+const prepareReady = (state: SessionState, msgs: any[]) =>
+    prepareDegradedCommitCandidate(
+        state,
+        prepareStagedQueue(state, msgs, noopLogger),
+        null,
+    )
 
 function makeConfig(): any {
     return {
@@ -531,7 +539,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const msgs = messages()
         const now = 1_700_000_000_000
 
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(live, prepared, null, now, noEvidence(), makeConfig(), msgs)
 
         // The projection is built BEFORE install, so live must still be untouched here.
@@ -556,7 +564,7 @@ describe("persist-before-install: the persisted projection equals what install p
     it("POSITIVE CONTROL: the same comparison detects a projection that drifts", () => {
         const live = seeded()
         const msgs = messages()
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
 
         installStagedQueue(live, prepared)
@@ -577,7 +585,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const msgs = messages()
         const before = persistedBytes(live)
 
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs)
 
         assert.equal(
@@ -608,7 +616,7 @@ describe("prepare leaves live persisted state clean, so a persist failure applie
         const msgs = messages()
         const before = persistedBytes(live)
 
-        installStagedQueue(live, prepareStagedQueue(live, msgs, noopLogger))
+        installStagedQueue(live, prepareReady(live, msgs))
 
         assert.notEqual(
             persistedBytes(live),
@@ -669,7 +677,7 @@ describe("prepare leaves live persisted state clean, so a persist failure applie
         // Obligation 1 (`managementActivityGeneration++`) is a deliberate live write and
         // belongs to prepare, so the trap arms after it — the claim under test is about the
         // PROJECTION, not about prepare as a whole.
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         trapLiveWrites(live)
 
         assert.doesNotThrow(() =>
@@ -683,7 +691,7 @@ describe("prepare leaves live persisted state clean, so a persist failure applie
         // trap — which is what makes the projection's clean pass evidence rather than silence.
         const live = seeded()
         const msgs = messages()
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         trapLiveWrites(live)
 
         assert.throws(() => installStagedQueue(live, prepared))
@@ -785,7 +793,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         const msgs = messages()
         const now = 1_700_000_000_000
 
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
             live, prepared, null, now, resetEvidence(), makeConfig(), msgs,
         )
@@ -808,7 +816,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         // read back, which is what makes the divergence harmless.
         const live = seededReset("ses_reset_diag")
         const msgs = messages()
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
             live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
         )
@@ -824,7 +832,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         // rather than an artifact of comparing two objects that were never going to differ.
         const live = seededReset("ses_reset_ctrl")
         const msgs = messages()
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
             live, prepared, null, 1, resetEvidence(), makeConfig(), msgs,
         )
@@ -843,7 +851,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         // Proves the settlement above came from `wasResetActive`, not from every projection.
         const live = seededReset("ses_reset_neg")
         const msgs = messages()
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         const projected = projectPostInstallState(
             live, prepared, null, 1, noEvidence(), makeConfig(), msgs,
         )
@@ -861,7 +869,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
         // erasing a grant the agent was already told succeeded.
         const live = seededReset("ses_reset_containers")
         const msgs = messages()
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
 
         projectPostInstallState(live, prepared, null, 1, resetEvidence(), makeConfig(), msgs)
 
@@ -878,7 +886,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
 
         return runDurableMutation("ses_reset_failpersist", {
             prepare: () => {
-                const prepared = prepareStagedQueue(live, msgs, noopLogger)
+                const prepared = prepareReady(live, msgs)
                 return {
                     prepared,
                     projected: projectPostInstallState(
@@ -924,7 +932,7 @@ describe("the 1b promote-erasure window, sharpened against the REAL execute path
 
         const execute = runDurableMutation("ses_sharpen_1", {
             prepare: () => {
-                const prepared = prepareStagedQueue(live, msgs, noopLogger)
+                const prepared = prepareReady(live, msgs)
                 return {
                     prepared,
                     projected: projectPostInstallState(live, prepared, null, 1, noEvidence(), makeConfig(), msgs),
@@ -963,7 +971,7 @@ describe("the 1b promote-erasure window, sharpened against the REAL execute path
         const msgs = messages()
         const identityBefore = live
 
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
         // Simulate a grant landing after the candidate was prepared — i.e. exactly the
         // content a whole-object swap would discard, since the candidate predates it.
         live.promotedCallIds.add("landed-after-prepare")
@@ -992,7 +1000,7 @@ describe("Queue executed telemetry survives installing twice", () => {
 
         const live = seeded()
         const msgs = messages()
-        const prepared = prepareStagedQueue(live, msgs, noopLogger)
+        const prepared = prepareReady(live, msgs)
 
         // The real path installs TWICE — once over the throwaway projection to produce the
         // bytes it persists, once for real. An emission inside installStagedQueue would make

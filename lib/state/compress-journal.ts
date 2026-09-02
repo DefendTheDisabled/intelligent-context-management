@@ -61,17 +61,14 @@ export class UnrenderableCompressionError extends Error {
  * see, and saying "temporarily unavailable" without saying what is unavailable would be the
  * reassuring half of the truth.
  *
- * **The residual is grade-neutral, and this text is right to be.** An earlier reading scoped it
- * to LEGACY blocks, on the ground that only their omissions ride in the flat floor while an
- * exact record carries its own `omittedMessageIds`. True of the record, false of the render:
- * the floor `deriveRenderableCompressionView` computes is `legacyOmitFloor`, the UNION of
- * `legacyCompressedMessageIds` with `manage.messageIds`, and `installQueueApplication` writes
- * EVERY commit's omissions to the flat set — exact and degraded alike, with no grade
- * discrimination near the push site. Filtering an exact record out therefore drops its own
- * omission contribution and changes nothing, because the same IDs remain in the floor. It is
- * also computed once, before the retry loop, and passed unchanged into every re-derive. So
- * suppressing an exact block leaves its omissions standing exactly as a legacy one does, and
- * will until §15 step 9 demotes the flat field.
+ * **The residual is grade-neutral, and this text is right to be.** An exact record carries its
+ * own `omittedMessageIds`; a CB-3 legacy record carries no local array, so CP-ctx-051 B1 adopts
+ * its direct-plus-ancestry omissions into `legacyCompressedMessageIds`. During the A1→B2
+ * transition `legacyOmitFloor` still unions that durable authority with `manage.messageIds`,
+ * and `installQueueApplication` still mirrors every commit's direct omissions into the flat
+ * cache. Filtering an exact record therefore leaves its mirrored IDs standing; filtering a
+ * degraded record leaves its durable floor standing. The floor is computed once before the
+ * retry loop and passed unchanged into every re-derive, so either grade has the same residual.
  *
  * The bound that makes the disposition acceptable is unaffected by grade: the source range was
  * already omitted while the block rendered, so suppression costs the summary's RENDERING, not
@@ -178,9 +175,8 @@ export interface CompressionGraphContext {
      * EQUALITY for the records this bind is adding.
      *
      * Why this is binder-only, and why the loader genuinely cannot re-derive it: the floor
-     * ACCUMULATES. `installQueueApplication` writes each commit's omissions into
-     * `manage.messageIds`, which is the floor (`legacyOmitFloor`), so by the time a second
-     * commit binds, the first commit's omissions are already inside the subtrahend. A
+     * ACCUMULATES. By the time a second commit binds, the first commit's surviving exact
+     * record and the derived legacy floor already contribute to the current omit set. A
      * historical record's `marginal` was therefore measured against a strictly smaller set
      * than any later reader can reconstruct, and re-deriving it from today's floor would
      * reject correct records. The record-local half — `marginal ⊆ omitted`, no duplicates —
@@ -344,10 +340,10 @@ function commitIdentityKey(commit: CommitBoundary): string | null {
  * commit being bound, and only there.
  *
  * It is NOT reconstructible for a historical record, and the reason is worth stating
- * because the arithmetic looks re-derivable and is not. The floor accumulates:
- * `installQueueApplication` writes each commit's omissions into `manage.messageIds`, which
- * IS the floor, so the subtrahend a later reader can build already contains the very
- * omissions an earlier record measured itself against. Re-deriving `marginal` from it would
+ * because the arithmetic looks re-derivable and is not. The current derived omit set
+ * accumulates surviving exact-record contributions plus durable legacy-floor authority, so a
+ * later reader's subtrahend already contains omissions an earlier record measured itself
+ * against. Re-deriving `marginal` from it would
  * compute the empty set and reject correct records — which is precisely what a first draft
  * of this function did, and what two stacked-commit fixtures caught.
  */
@@ -421,7 +417,8 @@ function validateCommitGroups(
 
     // CJ-4.2's `marginal` equality is an EXACT-record property: only an exact record carries an
     // omission set of its own. A removal omits nothing (it removes a summary, not source), and
-    // a degraded record's omissions ride in the flat floor.
+    // a degraded record's authority is grade-external in the supplied legacy floor. B1 writes
+    // that authority durably for new CB-3 commits; A2 converts the pre-B1/unmarked residue.
     for (const record of (groups.get(bindingKey) ?? []).filter(isExact)) {
         const expected = record.omittedMessageIds.filter(
             (messageId) => !preCommitOmittedMessageIds.has(messageId),
@@ -560,8 +557,9 @@ function validateExactRecordTopology(
     // only half of it. The other half is what makes the set trustworthy for RESTORE: it is
     // "exactly what re-appears when the commit does not survive", and an omission that is
     // neither a direct removal nor inherited would resurrect a message this record never
-    // suppressed. Only an exact producer contributes: a legacy producer's omissions ride in
-    // the flat floor, which is exactly what its grade means.
+    // suppressed. Only an exact producer contributes: a legacy producer has no record-local
+    // array because its authority belongs to the replay-supplied legacy floor (durable for new
+    // B1 commits, converted by A2 for pre-B1/unmarked residue).
     const inheritable = new Set(removable)
     for (const edge of record.consumedBlocks) {
         const producer = byBlockId.get(edge.blockId)
@@ -699,14 +697,14 @@ export function legacyOmitFloor(state: {
     // persisted. That is the half §16 step 2 owns, and reading it here is what makes it
     // authoritative rather than write-only.
     //
-    // The flat set is still read, and dropping it would be a live defect, not a cleanup:
-    // `installQueueApplication` writes each commit's omissions there, and a CB-3 DEGRADED
-    // record carries NO omission set of its own precisely because "its omissions ride in the
-    // flat floor" (see `replayCompressionJournal`). Returning only the seeded field would
-    // therefore stop rendering every degraded commit's omissions. `manage.messageIds`
-    // finishes its demotion to a process-local cache in §15 step 9, when the commit paths
-    // stop writing it; until then it is a live channel, and reading it is not remigration —
-    // nothing here ever writes back into the persisted field.
+    // The flat set is still read, and dropping it in B1 would be a live defect, not a cleanup:
+    // `installQueueApplication` still writes every direct omission there, and the transitional
+    // `isMessageCompacted` predicate still has broad callers that read it as model-view state.
+    // CP-ctx-051 B1 has moved each NEW CB-3 commit's complete direct-plus-ancestry authority to
+    // `legacyCompressedMessageIds`; that retires the former claim that degraded omissions exist
+    // only in the flat set, but it does not migrate the readers. `manage.messageIds` finishes
+    // its demotion in B2, after lane C moves those consumers; until then reading it is not
+    // remigration — nothing here writes it back into the durable field.
     //
     // Both sets are retired together by `resetOnCompaction`, so the union cannot outlive
     // either half.
@@ -722,9 +720,8 @@ export function legacyOmitFloor(state: {
     // F17-PROSE), and an exact-compression undo that does not restore its source messages
     // (B1-FLAT). None is a defect in this function. All three are the shape of the union.
     //
-    // WHY STEP 9 CANNOT BE TAKEN IN HALVES. It is tempting to land the floor half early —
-    // stop the commit paths writing here, keep the union for migration-era state. Source says
-    // no, for two independent reasons, either of which alone is decisive:
+    // WHY STEP 9 CANNOT YET DROP THE FLAT HALF. It is tempting to stop the commit paths writing
+    // here as soon as B1 gives new degraded commits durable authority. Source says no:
     //
     //   (1) `manage.messageIds` is not only a floor. It backs `isMessageCompacted`
     //       (`shared-utils.ts`), which is consumed across essentially every subsystem that
@@ -740,13 +737,10 @@ export function legacyOmitFloor(state: {
     //       writes would silently un-compact every exact-compressed message at all of them —
     //       the dominant case post-v4, and squarely inside transport accounting. Rehoming that
     //       predicate onto the derived view is renderer-adoption work, deferred (F-14).
-    //   (2) A degraded (CB-3) record carries NO omission set of its own, by design: CJ-1 says
-    //       in as many words that its omissions ride in the flat floor. A blanket write-stop
-    //       loses them outright, and giving degraded records their own set amends settled
-    //       design rather than implementing it.
     //
-    // So the demotion is one unit with the renderer adoption, and the two-field discipline
-    // above stands until both land together.
+    // The earlier second reason — that CB-3 omissions existed only in the flat cache — retired
+    // when CP-ctx-051 B1 began extending `legacyCompressedMessageIds`. The remaining reader
+    // breadth is independently decisive, so demotion still waits for lane C/B2.
     const floor = new Set<string>(state.legacyCompressedMessageIds ?? [])
     for (const messageId of state.manage?.messageIds ?? []) floor.add(messageId)
     return [...floor]
@@ -834,6 +828,58 @@ export function composeCompressionJournal(
         (state.compressSummaries ?? []).filter((summary) => !journaled.has(summary.blockId)),
     )
     return [...bridged, ...state.compressJournal]
+}
+
+/**
+ * CP-ctx-051 §6.1.1 / R4-1 — collect the omission authority a degraded successor inherits.
+ *
+ * The input is a set of CONSUMED EDGES rather than degraded record IDs. The live CB-3 path
+ * walks records that have not entered the journal yet, while the later fork path walks records
+ * already present there; both possess the edges, so this is the one signature that serves both.
+ *
+ * A branch stops at its nearest exact producer. `bind.ts:699-725,754-763` constructs every
+ * exact record's `omittedMessageIds` as the stable union of its direct removals and the complete
+ * arrays of consumed exact producers. The array is therefore transitively complete by induction;
+ * walking beyond it would only re-collect evidence it already owns. Legacy producers carry no
+ * omission array, so the walk continues through their consumed edges.
+ *
+ * Missing/non-producing block IDs are REPORTED, never dispositioned here. The live commit path
+ * fails the commit; the later fork caller preserves its own carry-failure contract.
+ */
+export function collectExactAncestryOmissions(
+    journal: CompressJournal,
+    startEdgeBlockIds: Iterable<number>,
+): { ids: string[]; missingBlockIds: number[] } {
+    const byBlockId = new Map<number, BlockCreatingRecord>(
+        journal.filter(createsBlock).map((record) => [record.createdBlockId, record]),
+    )
+    const ids: string[] = []
+    const missingBlockIds: number[] = []
+    const seenBlocks = new Set<number>()
+    const seenIds = new Set<string>()
+
+    const walk = (blockId: number): void => {
+        if (seenBlocks.has(blockId)) return
+        seenBlocks.add(blockId)
+
+        const producer = byBlockId.get(blockId)
+        if (!producer) {
+            missingBlockIds.push(blockId)
+            return
+        }
+        if (producer.kind === "exact-compress") {
+            for (const messageId of producer.omittedMessageIds) {
+                if (seenIds.has(messageId)) continue
+                seenIds.add(messageId)
+                ids.push(messageId)
+            }
+            return
+        }
+        for (const edge of producer.consumedBlocks ?? []) walk(edge.blockId)
+    }
+
+    for (const blockId of startEdgeBlockIds) walk(blockId)
+    return { ids, missingBlockIds }
 }
 
 /**
@@ -942,20 +988,22 @@ export function convertUnmarkedFloor<T extends UnmarkedCompressionOmissionState>
 /**
  * F-1 — the records the CB-3 DEGRADE path must still write.
  *
- * A degraded commit applies to the flat stores, where `upsertCompressedSummary` DROPS each
- * consumed predecessor, while the journal writers are skipped. If nothing recorded that
+ * A degraded commit applies to the derived caches, where `upsertCompressedSummary` DROPS each
+ * consumed predecessor, while the exact journal writers are skipped. If nothing recorded that
  * consumption, the predecessor's own exact record would survive in `compressJournal` with
  * its commit intact and replay would re-add it — the block then rendering alongside its own
  * transclusion, or colliding on a shared anchor and failing the whole request closed.
  *
  * So the degrade writes a `legacy-compress` record for each block it created, carrying that
  * block's consumed edges. The record makes no exactness claim — `legacy-unanchored`, always
- * surviving, never exact-undoable, and carrying no omission set of its own (those ride in the
- * flat floor) — but the consumption it records is real, and replay honours it.
+ * surviving, never exact-undoable, and carrying no omission set of its own (the CB-3 candidate
+ * adopts those into the durable legacy floor) — but the consumption it records is real, and
+ * replay honours it.
  *
  * Producer evidence is resolved from the composed journal so the edges validate under the
- * same CJ-4.4 rules an exact record's edges do; a block with no resolvable producer yields no
- * edge rather than a fabricated one.
+ * same CJ-4.4 rules an exact record's edges do. This primitive cannot fabricate evidence for an
+ * unresolvable producer, so it emits no such edge; the live CB-3 candidate separately walks the
+ * requested edge IDs and fails the whole commit when one does not resolve (§6.1 / R4-1).
  */
 export function degradedCompressRecords(input: {
     journal: CompressJournal
@@ -1054,10 +1102,10 @@ export function replayCompressionJournal(input: ReplayInput): ReplayResult {
         if (isBlockRemoval(record)) continue
 
         activeBlocks.set(record.createdBlockId, toSummary(record))
-        // Only an exact record carries its own omission set. A degraded record's omissions
-        // ride in the flat floor instead — `installQueueApplication` writes them to
-        // `manage.messageIds`, which the renderer passes as `legacyCompressedMessageIds` —
-        // which is exactly what "degraded to legacy grade" means for the omit set.
+        // Only an exact record carries its own omission set. A new degraded record's complete
+        // direct-plus-ancestry omissions are adopted into `legacyCompressedMessageIds` by the
+        // B1 candidate; older unmarked residue reaches this replay through the caller-supplied
+        // transitional floor until A2 converts it. Both are what legacy grade means here.
         if (isExact(record)) {
             for (const messageId of record.omittedMessageIds) omittedMessageIds.add(messageId)
         }

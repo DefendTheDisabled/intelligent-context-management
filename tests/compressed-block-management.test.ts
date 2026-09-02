@@ -48,6 +48,7 @@ import {
     deriveEffectiveOps,
     installStagedQueue,
     isBlockPrune,
+    prepareDegradedCommitCandidate,
     prepareStagedQueue,
     stageOperation,
 } from "../lib/state/staged-queue.js"
@@ -883,7 +884,11 @@ describe("CP-033 §4.5 — applying a staged block prune", () => {
         state.nextCompressBlockId = 5
         const staged = stageBlocks(state, [{ blockId: 3, anchorMessageId: "m_anchor_3" }])
 
-        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
+        const prepared = prepareDegradedCommitCandidate(
+            state,
+            prepareStagedQueue(state, [] as any, noopLogger as any),
+            null,
+        )
 
         // B-1 — the candidate deliberately leaves `compressSummaries` ALONE. The removal is
         // performed in `installBoundCommit`, coupled to the record, so a degraded batch that
@@ -1112,7 +1117,11 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
         const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
 
         // The degrade: no commit boundary resolved, so no bound candidate exists.
-        const result = installStagedQueue(state, prepared, null)
+        const result = installStagedQueue(
+            state,
+            prepareDegradedCommitCandidate(state, prepared, null),
+            null,
+        )
 
         assert.equal(renders(state), true, "the journal still creates b1")
         assert.equal(addressable(state), true, "b1 is still in the flat cache")

@@ -42,10 +42,13 @@ import { stayOpenManagementPhase } from "./phase-lifecycle"
 // surface, but the queue must never call it again.
 import { addCompressedBlockHeader, upsertCompressedSummary } from "../tools/compress-utils"
 import {
+    collectExactAncestryOmissions,
+    CompressionGraphError,
     composeCompressionJournal,
     degradedCompressRecords,
     legacyOmitFloor,
     sealLegacyRecord,
+    validateCompressionGraph,
 } from "./compress-journal"
 import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
 // Value import into `lib/state/*` from `lib/messages/utils`, matching the established
@@ -491,6 +494,20 @@ export interface PreparedQueueApplication {
     ops: StagedOperation[]
     effectiveOps: StagedOperation[]
     candidate: QueueApplicationCandidate
+    /**
+     * Throw-checked CB-3 floor+record candidate. `prepareStagedQueue` initializes this to null;
+     * `prepareDegradedCommitCandidate` fills it only AFTER bind has established that no exact
+     * commit exists. The later projection and live install then consume the SAME sealed bytes
+     * and remain no-throw.
+     */
+    degradedCommitCandidate: DegradedCommitCandidate | null
+}
+
+// Compile-time proof that the bound-vs-degraded decision has been made. The symbol is private:
+// callers cannot fabricate readiness and must pass through `prepareDegradedCommitCandidate`.
+const COMMIT_READY_QUEUE: unique symbol = Symbol("icm.commit-ready-queue")
+export interface CommitReadyQueueApplication extends PreparedQueueApplication {
+    readonly [COMMIT_READY_QUEUE]: true
 }
 
 /**
@@ -1055,7 +1072,7 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
  */
 function buildDegradedRecords(
     state: SessionState,
-    prepared: PreparedQueueApplication,
+    prepared: Pick<PreparedQueueApplication, "effectiveOps" | "candidate">,
 ): LegacyCompressRecord[] {
     // CP-037 B-1F — `effectiveOps`, so a dropped operation contributes no degraded record and
     // a rewritten one is looked up in the form that actually applied. The candidate's
@@ -1087,13 +1104,103 @@ function buildDegradedRecords(
     }
     if (created.length === 0) return []
 
-    // F-22 — SEALED on the way in. A degraded record reaches `state.compressJournal` exactly
-    // as a bridged one does, so it may not carry the empty fingerprints its producer emits.
-    const floor = legacyOmitFloor(state)
     return degradedCompressRecords({
         journal: composeCompressionJournal(state),
         created,
-    }).map((record) => sealLegacyRecord(record, floor))
+    })
+}
+
+interface DegradedCommitCandidate {
+    records: LegacyCompressRecord[]
+    legacyCompressedMessageIds: string[]
+}
+
+/**
+ * CP-ctx-051 §6.1 / DD-5 / DD-6 — the complete CB-3 candidate, before any live mutation.
+ *
+ * Direct omissions come from the effective operations that actually applied. An exact block a
+ * degraded record consumes contributes its transitively-complete omission array through the one
+ * ancestry walk; a legacy predecessor contributes nothing new because its authority already
+ * rides in the durable floor. Record skeletons are built against the pre-install graph and are
+ * sealed only after the candidate floor contains both terms.
+ *
+ * Every failure occurs before `installQueueApplication`: an unresolved producer or invalid
+ * prospective graph is a commit failure, never a fabricated floor entry or partial application.
+ */
+function buildDegradedCommitCandidate(
+    state: SessionState,
+    prepared: Pick<PreparedQueueApplication, "effectiveOps" | "candidate">,
+): DegradedCommitCandidate | null {
+    const records = buildDegradedRecords(state, prepared)
+    if (records.length === 0) return null
+
+    // `computeQueueApplication` is the ONE derivation from `effectiveOps`: only compress
+    // operations contribute message IDs, after current-turn exclusion has rewritten them.
+    // Reading its stable array avoids a second loop that could silently diverge from the flat
+    // cache when that upstream rule changes.
+    const directIds = prepared.candidate.manageMessageIds
+
+    // Use the records' REQUESTED start edges, not only the evidence `degradedCompressRecords`
+    // could resolve. The latter necessarily omits an unresolvable producer because it cannot
+    // fabricate `ConsumedBlockEvidence`; checking only those emitted edges would therefore make
+    // the missing-producer branch unreachable and silently drop exactly the edge it must refuse.
+    const startEdgeBlockIds = prepared.effectiveOps.flatMap((op) =>
+        op.tool === "compress" ? op.consumedBlockIds : [],
+    )
+    const preInstallJournal = composeCompressionJournal(state)
+    const ancestry = collectExactAncestryOmissions(preInstallJournal, startEdgeBlockIds)
+    if (ancestry.missingBlockIds.length > 0) {
+        throw new CompressionGraphError(
+            `degraded compression consumes blocks with no resolvable producer: ${ancestry.missingBlockIds
+                .map((blockId) => `b${blockId}`)
+                .join(", ")}`,
+        )
+    }
+
+    const legacyCompressedMessageIds = [
+        ...new Set([
+            // Deliberately the durable field, NOT `legacyOmitFloor(state)`: the latter also
+            // contains the interim exact-cache mirror. Harvesting that cache here would turn
+            // exact omissions into permanent legacy authority and defeat DD-12 conversion.
+            ...state.legacyCompressedMessageIds,
+            ...directIds,
+            ...ancestry.ids,
+        ]),
+    ]
+    // A consumed predecessor may still be represented only by `composeCompressionJournal`'s
+    // bridge. Installation removes that predecessor from `compressSummaries`, so the bridge
+    // would disappear on the next replay and leave the new edge unresolved. Materialize the
+    // same bridge class bind already adopts, before the new records and in one candidate.
+    const existingBlockIds = new Set(
+        state.compressJournal.map((record) => record.createdBlockId),
+    )
+    const materializedLegacyRecords = preInstallJournal.filter(
+        (record): record is LegacyCompressRecord =>
+            record.kind === "legacy-compress" &&
+            !existingBlockIds.has(record.createdBlockId),
+    )
+
+    // DD-6: seal against the POST-UNION floor the atomic candidate will adopt, never the
+    // pre-application floor. Every legacy record this candidate adopts shares that commit-unit
+    // evidence, including a bridge that would otherwise vanish when its summary is consumed.
+    const sealed = [...materializedLegacyRecords, ...records].map((record) =>
+        sealLegacyRecord(record, legacyCompressedMessageIds),
+    )
+
+    // Validate the prospective persisted graph, not only the record skeletons. A consumed edge
+    // that resolved solely through a transient bridge but would have no producer after install
+    // therefore fails here rather than producing a sidecar the loader must refuse on restart.
+    // The fuller bind context is exact-record-specific except active-anchor survival, which
+    // requires the real commit-survival predicate. A CB-3 candidate has no commit proof from
+    // which to construct that predicate (`() => true` would wrongly reactivate undone exact
+    // records); render suppression is the existing disposition for any later active-anchor
+    // collision. The record/topology and high-water invariants available here are nevertheless
+    // validated before adoption.
+    validateCompressionGraph([...state.compressJournal, ...sealed], {
+        nextCompressBlockId: prepared.candidate.nextCompressBlockId,
+    })
+
+    return { records: sealed, legacyCompressedMessageIds }
 }
 
 function installBoundCommit(state: SessionState, bound: BoundCommit): void {
@@ -1177,7 +1284,8 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
  *      rethrows the original error unchanged under both callers.
  */
 /**
- * ⚠ COMMITS NO JOURNAL RECORDS — and as of §15 steps 5+6 it has NO production caller.
+ * ⚠ COMMITS NO BOUND/EXACT JOURNAL RECORDS — and as of §15 steps 5+6 it has NO production
+ * caller.
  *
  * This is the pre-bind wrapper: prepare → install, with no commit boundary resolved and so
  * no `BoundCommit` to pass on. Both production commit paths now bind first and call
@@ -1185,12 +1293,12 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
  * `applyQueueOnOverflowPreflight` with CB-4 on §6.1's local-swap branch.
  *
  * It is retained because a large body of tests exercises queue application without caring
- * about journals. Do NOT reach for it in production code: a batch applied through here
- * mutates the flat stores and derived caches but writes nothing to `manage.revisions` or
- * `compressJournal`, so its compressions become legacy-grade through
- * `composeCompressionJournal`'s bridge and are silently not exact-undoable. That failure is
- * invisible at the call site, which is exactly why this warning is here rather than in a
- * commit message.
+ * about exact journals. Do NOT reach for it in production code: a batch applied through here
+ * has no commit boundary, so it writes no `manage.revisions` or exact compression records.
+ * CP-ctx-051 does prepare the same durable floor and `legacy-compress` records the production
+ * CB-3 path needs, but those are always-surviving and never exact-undoable. That capability
+ * loss is invisible at the call site, which is exactly why this warning is here rather than in
+ * a commit message.
  */
 export function applyStagedQueue(
     state: SessionState,
@@ -1199,7 +1307,14 @@ export function applyStagedQueue(
     measureMessageTokens?: MeasureMessageTokens,
 ): ApplyStagedQueueResult {
     const prepared = prepareStagedQueue(state, messages, logger, measureMessageTokens)
-    const result = installStagedQueue(state, prepared)
+    let commitPrepared: CommitReadyQueueApplication
+    try {
+        commitPrepared = prepareDegradedCommitCandidate(state, prepared, null)
+    } catch (error) {
+        settleFailedManagementAttempt(state, logger, { stage: "commit", error })
+        throw error
+    }
+    const result = installStagedQueue(state, commitPrepared)
     logQueueExecuted(logger, result)
     return result
 }
@@ -1263,10 +1378,15 @@ export function prepareStagedQueue(
         // the candidate below and the drafts bind compiles from `effectiveOps` cannot disagree
         // about which messages this application removes or what it may claim for them.
         const effectiveOps = deriveEffectiveOps(ops, messages, logger, measureMessageTokens)
+        const candidate = computeQueueApplication(state, effectiveOps, messages, logger)
         return {
             ops,
             effectiveOps,
-            candidate: computeQueueApplication(state, effectiveOps, messages, logger),
+            candidate,
+            // A bound-vs-degraded decision does not exist yet. The CB-3 candidate is resolved
+            // after bind by `prepareDegradedCommitCandidate`, so an exact path keeps bind's own
+            // CJ-4.4 refusal and never performs throw-capable work whose result it discards.
+            degradedCommitCandidate: null,
         }
     } catch (error) {
         settleFailedManagementAttempt(state, logger, {
@@ -1275,6 +1395,35 @@ export function prepareStagedQueue(
             attempted: ops.map((entry) => entry.seq),
         })
         throw error
+    }
+}
+
+/**
+ * CP-ctx-051 §6.1 / §6.1.1 — prepare the legacy-floor candidate only for the CB-3 branch.
+ *
+ * This boundary sits AFTER bind and BEFORE persistence or live mutation on both production
+ * paths. That ordering keeps three promises simultaneously: a bound exact batch owns its CJ-4
+ * checks and never extends the legacy floor; a genuinely unbound batch fails on unresolved
+ * ancestry before application; and `installStagedQueue` remains pure no-throw data movement.
+ * Returning a new prepared object also gives projection and live install one immutable payload
+ * rather than asking two calls to reproduce the same fingerprints.
+ */
+export function prepareDegradedCommitCandidate(
+    state: SessionState,
+    prepared: PreparedQueueApplication,
+    bound: BoundCommit | null,
+): CommitReadyQueueApplication {
+    if (bound) {
+        return {
+            ...prepared,
+            degradedCommitCandidate: null,
+            [COMMIT_READY_QUEUE]: true,
+        }
+    }
+    return {
+        ...prepared,
+        degradedCommitCandidate: buildDegradedCommitCandidate(state, prepared),
+        [COMMIT_READY_QUEUE]: true,
     }
 }
 
@@ -1330,13 +1479,24 @@ export function settleFailedManagementAttempt(
 /**
  * The no-throw live-state application, plus CP-042 obligation 2.
  *
- * Pure data movement by construction — every value was computed and validated in
- * `prepareStagedQueue`. Under `runDurableMutation` this runs only after the candidate has
- * been durably persisted, which is what makes "did not persist ⇒ did not apply" true.
+ * Pure data movement by construction — every value was computed and validated by
+ * `prepareStagedQueue`, bind, and `prepareDegradedCommitCandidate`. Under
+ * `runDurableMutation` this runs only after the candidate has been durably persisted, which is
+ * what makes "did not persist ⇒ did not apply" true.
  */
 export function installStagedQueue(
     state: SessionState,
+    prepared: CommitReadyQueueApplication,
+    bound?: BoundCommit | null,
+): ApplyStagedQueueResult
+export function installStagedQueue(
+    state: SessionState,
     prepared: PreparedQueueApplication,
+    bound: BoundCommit,
+): ApplyStagedQueueResult
+export function installStagedQueue(
+    state: SessionState,
+    prepared: PreparedQueueApplication | CommitReadyQueueApplication,
     /**
      * §15 steps 5+6 — the journal writers' payload.
      *
@@ -1379,17 +1539,21 @@ export function installStagedQueue(
                       (summary) => !withheld.seqs.includes(summary.seq),
                   ),
               }
-    // F-1 — the degrade path still has to close the graph, and its records must be resolved
+    // F-1 / CP-ctx-051 §6.1 — the degrade path still has to close the graph, and its complete
+    // floor+record candidate must be resolved
     // BEFORE `installQueueApplication` runs: that call replaces `compressSummaries` with an
     // array `upsertCompressedSummary` has already stripped consumed predecessors from, so a
     // producer lookup afterwards would miss exactly the blocks whose consumption must be
-    // recorded.
-    const degraded = bound ? null : buildDegradedRecords(state, prepared)
+    // recorded. Post-bind preparation already ran every throw-capable ancestry/validation step,
+    // so the projection and live install consume one byte-identical, no-throw candidate. The
+    // durable floor — not the interim flat cache — is the authority this candidate extends.
+    const degraded = bound ? null : prepared.degradedCommitCandidate
 
     installQueueApplication(state, candidate)
     if (bound) installBoundCommit(state, bound)
-    else if (degraded && degraded.length > 0) {
-        state.compressJournal = [...state.compressJournal, ...degraded]
+    else if (degraded) {
+        state.legacyCompressedMessageIds = degraded.legacyCompressedMessageIds
+        state.compressJournal = [...state.compressJournal, ...degraded.records]
     }
 
     if (ops.length > 0) {

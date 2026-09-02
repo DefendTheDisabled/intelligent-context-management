@@ -1430,6 +1430,18 @@ describe("queue-first overflow preflight", () => {
         const text = injectedText(msgs)
 
         assert.equal(state.compressSummaries.some((s: any) => s.blockId === 1), false)
+        assert.deepEqual(
+            state.legacyCompressedMessageIds,
+            ["a-new"],
+            "the healthy overflow local-swap installs the degraded batch's durable floor",
+        )
+        assert.deepEqual(
+            state.compressJournal.map((record: any) => `${record.kind}:b${record.createdBlockId}`),
+            ["legacy-compress:b1", "legacy-compress:b2"],
+            "the pre-install bridge and degraded successor land atomically",
+        )
+        assert.equal(state.persistPending, true)
+        assert.equal(state.persistPendingReason, "overflow-queue-apply")
         assert.match(text, /new summary with \(b1\)/)
         assert.doesNotMatch(text, /old summary/)
     })

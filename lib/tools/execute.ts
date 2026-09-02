@@ -1,11 +1,12 @@
 import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
 import type { ApplyStagedQueueResult, SessionState, StagedOperation, WithParts } from "../state"
-import type { PreparedQueueApplication } from "../state/staged-queue"
+import type { CommitReadyQueueApplication } from "../state/staged-queue"
 import {
     installStagedQueue,
     intentDispositions,
     logQueueExecuted,
+    prepareDegradedCommitCandidate,
     prepareStagedQueue,
     resolveAuthoredKey,
     runWithExplicitQueueApplicationFence,
@@ -41,7 +42,7 @@ const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec"
 
 interface ExplicitQueueCandidate {
     now: number
-    prepared: PreparedQueueApplication
+    prepared: CommitReadyQueueApplication
     bound: BoundCommit | null
     projected: SessionState
 }
@@ -166,11 +167,12 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,
                         // `bindPreparedQueue` (including `UnboundDraftError` and, since
-                        // G-02, a much wider set of `CompressionGraphError`s) and
-                        // `projectPostInstallState`. All three sit AFTER
-                        // `prepareStagedQueue`'s own try block, so they previously reached
-                        // only the outer catch — which settled two of the obligation's five
-                        // acts and left the phase able to close over a still-staged queue.
+                        // G-02, a much wider set of `CompressionGraphError`s),
+                        // `prepareDegradedCommitCandidate`, and `projectPostInstallState`.
+                        // All four sit AFTER `prepareStagedQueue`'s own try block, so they
+                        // previously reached only the outer catch — which settled two of
+                        // the obligation's five acts and left the phase able to close over
+                        // a still-staged queue.
                         //
                         // Scoped to `prepare` rather than raised to the outer catch on
                         // purpose: the outer catch also spans `sendExecuteNotification`,
@@ -242,13 +244,18 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                       logger,
                                   })
                                 : null
+                            const commitPrepared = prepareDegradedCommitCandidate(
+                                state,
+                                prepared,
+                                bound,
+                            )
                             return {
                                 now,
-                                prepared,
+                                prepared: commitPrepared,
                                 bound,
                                 projected: projectPostInstallState(
                                     state,
-                                    prepared,
+                                    commitPrepared,
                                     bound,
                                     now,
                                     evidenceCapture,
@@ -533,7 +540,7 @@ export function withBoundEffects(
  */
 export function projectPostInstallState(
     state: SessionState,
-    prepared: PreparedQueueApplication,
+    prepared: CommitReadyQueueApplication,
     bound: BoundCommit | null,
     // `now` and `evidenceCapture` are both captured BEFORE mutation and threaded in, so the
     // persisted candidate and the live install carry identical values. Kept adjacent because

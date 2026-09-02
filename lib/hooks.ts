@@ -50,6 +50,7 @@ import {
     clearStagedOps,
     installStagedQueue,
     logQueueExecuted,
+    prepareDegradedCommitCandidate,
     prepareStagedQueue,
     settleFailedManagementAttempt,
     type ApplyStagedQueueResult,
@@ -396,7 +397,8 @@ export function applyQueueOnOverflowPreflight(
             path: "overflow-preflight",
             logger,
         })
-        applied = installStagedQueue(state, prepared, bound)
+        const commitPrepared = prepareDegradedCommitCandidate(state, prepared, bound)
+        applied = installStagedQueue(state, commitPrepared, bound)
     } catch (error) {
         // `prepareStagedQueue` settles its own throws before rethrowing; settling again is
         // free (every act is an assignment to a fixed value) and is what keeps every other

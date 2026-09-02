@@ -67,6 +67,7 @@ import { renderSystemPrompt, loadPrompt } from "../lib/prompts/index.js"
 import {
     applyStagedQueue,
     installStagedQueue,
+    prepareDegradedCommitCandidate,
     prepareStagedQueue,
     resolveAuthoredKey,
     stageOperation,
@@ -1942,12 +1943,13 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         const bound = bindOn(state, prepared, live, "execute-management")
         assert.notEqual(bound, null, "FIXTURE GUARD: the queue must bind")
         const capture = capturePreApplyEvidence(state, 90, "explicit")
+        const commitPrepared = prepareDegradedCommitCandidate(state, prepared, bound)
 
         // This is the object `saveSessionState` writes BEFORE the live mutation, so a defect
         // here is persisted and survives a restart even if live state were somehow correct.
         const projected: any = projectPostInstallState(
             state,
-            prepared,
+            commitPrepared,
             bound,
             1_000,
             capture,
@@ -2005,7 +2007,11 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         const prepared = prepareStagedQueue(state, live, noopLogger, measure)
         // The supported no-bound path (CB-3 could not resolve a boundary): the flat stores still
         // mutate, so this is exactly where inherited accounting would over-credit unchecked.
-        const applied = installStagedQueue(state, prepared, null)
+        const applied = installStagedQueue(
+            state,
+            prepareDegradedCommitCandidate(state, prepared, null),
+            null,
+        )
 
         assert.equal(state.manage.messageIds.has("u_A"), false, "excluded from the flat cache too")
         assert.equal(
@@ -2040,7 +2046,11 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             noopLogger,
             measureMessageTokensFor(state),
         )
-        const applied = installStagedQueue(state, prepared, null)
+        const applied = installStagedQueue(
+            state,
+            prepareDegradedCommitCandidate(state, prepared, null),
+            null,
+        )
 
         assert.equal(state.manage.messageIds.has("u_A"), true, "A is removed when it is not current")
         assert.equal(applied.totalDelta, staged, "and its full planned delta is credited")
@@ -2154,7 +2164,11 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         assert.equal(prepared.effectiveOps.length, 0, "and every operation dropped")
         const bound = bindOn(state, prepared, live, "execute-management")
         assert.equal(bound, null, "nothing to commit, so no commit boundary is bound")
-        const applied = installStagedQueue(state, prepared, bound)
+        const applied = installStagedQueue(
+            state,
+            prepareDegradedCommitCandidate(state, prepared, bound),
+            bound,
+        )
 
         assert.equal(applied.opCount, 0, "a zero-applied result must present opCount 0 (CP-036 §4.1)")
         assert.equal(applied.totalDelta, 0, "and claim no savings")
