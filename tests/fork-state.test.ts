@@ -109,7 +109,6 @@ function asJournalAuthority(source: any): any {
  */
 function renderTarget(restored: any, messageIds: string[]): string[] {
     const live: any = createSessionState()
-    live.manage.messageIds = new Set(restored.manage.messageIds ?? [])
     live.legacyCompressedMessageIds = [...(restored.legacyCompressedMessageIds ?? [])]
     live.compressSummaries = restored.compressSummaries ?? []
     live.compressJournal = restored.compressJournal ?? []
@@ -519,7 +518,9 @@ describe("ICM fork state remapping", () => {
         const live = createSessionState()
         live.sessionId = "source-live"
         live.manage.toolIds.add("live-call")
-        live.manage.messageIds.add("msg-source-1")
+        live.legacyPersistedMigrationPending = true
+        live.pendingLegacyManageMessageIds = ["msg-source-1"]
+        live.legacyCompressedMessageIds = []
         live.compressSummaries = [
             {
                 blockId: 1,
@@ -719,11 +720,14 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
     function v4Source(): any {
         const state = sourceState()
         state.persistedVersion = 4
-        state.manage.revisions = sourceRevisions()
+        state.manage = {
+            toolIds: state.manage.toolIds,
+            origins: state.manage.origins,
+            revisions: sourceRevisions(),
+        }
         // A marked current-era legacy floor can arise from a post-authority CB-3 commit without
         // union-demoting old flat input. It is therefore safe for the partial-fork controls below
         // and must not trigger DD-14 merely because its journal contains a legacy record.
-        delete state.manage.messageIds
         state.compressionOmissionAuthority = "journal"
         state.compressJournal = [legacyRecord(1, "msg-source-1")]
         // Keep the source's only block-producing record carried. The second base summary would
@@ -2589,24 +2593,33 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             omittedMessageIds: ["s2"],
             marginallyNewlyOmittedMessageIds: ["s2"],
         })
-        const live = createSessionState()
-        live.sessionId = "dd14-r4-orphan-live"
-        live.compressJournal = [exact]
-        live.nextCompressBlockId = 2
-        live.manage.messageIds.add("s2")
-        live.manage.messageIds.add("s4")
+        const sourceId = "dd14-r4-orphan-live"
+        await fs.mkdir(ICM_DIR, { recursive: true })
+        await fs.writeFile(
+            join(ICM_DIR, `${sourceId}.json`),
+            JSON.stringify({
+                manage: { toolIds: [], messageIds: ["s2", "s4"] },
+                compressSummaries: [],
+                compressJournal: [exact],
+                legacyCompressedMessageIds: [],
+                nextCompressBlockId: 2,
+                stats: { manageTokenCounter: 0, totalManageTokens: 0 },
+                persistedVersion: 4,
+                lastUpdated: "2026-01-01T00:00:00.000Z",
+            }),
+            "utf8",
+        )
 
         assert.equal(
-            composeCompressionJournal(live).some((record: any) => record.kind === "legacy-compress"),
+            composeCompressionJournal({
+                compressJournal: [exact],
+                compressSummaries: [],
+            }).some((record: any) => record.kind === "legacy-compress"),
             false,
             "the discriminator has no legacy record: R4-4 residue alone selects conservative union",
         )
 
-        const converted: any = await snapshotSourceState(
-            live.sessionId,
-            new Map([[live.sessionId, live]]),
-            noopLogger,
-        )
+        const converted: any = await snapshotSourceState(sourceId, new Map(), noopLogger)
         assert.equal(converted.compressionOmissionAuthority, "journal")
         assert.equal("legacyFloorDemoted" in converted, false, "Rule S needs no per-cause marker")
         assert.deepEqual(converted.legacyCompressedMessageIds, ["s2", "s4"])
@@ -3081,13 +3094,15 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             manage: { toolIds: [], messageIds: ["s5"], origins: {} },
         })
         await savePersistedSessionState("dd13-bounded", bounded, noopLogger)
+        const boundedResume = await loadSessionState("dd13-bounded", noopLogger)
         const boundedConverted = await snapshotSourceState("dd13-bounded", new Map(), noopLogger)
         const boundedProjection = projectForkedCompressionRaw(
             boundedConverted,
             widePayload,
             wideTarget(),
         )
-        assert.deepEqual(boundedConverted.legacyCompressedMessageIds, [], "bounded literal L")
+        assert.deepEqual(boundedResume.legacyCompressedMessageIds, [], "real-loader bounded literal L")
+        assert.deepEqual(boundedConverted.legacyCompressedMessageIds, boundedResume.legacyCompressedMessageIds)
         assert.deepEqual(
             persistedOmissionIds(boundedConverted, wideSource()),
             [],
@@ -3105,6 +3120,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             manage: { toolIds: [], messageIds: ["s2"], origins: {} },
         })
         await savePersistedSessionState("dd13-non-bounded", nonBounded, noopLogger)
+        const nonBoundedResume = await loadSessionState("dd13-non-bounded", noopLogger)
         const nonBoundedConverted = await snapshotSourceState(
             "dd13-non-bounded",
             new Map(),
@@ -3115,7 +3131,11 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             widePayload,
             wideTarget(),
         )
-        assert.deepEqual(nonBoundedConverted.legacyCompressedMessageIds, ["s2"], "non-bounded literal L")
+        assert.deepEqual(nonBoundedResume.legacyCompressedMessageIds, ["s2"], "real-loader non-bounded literal L")
+        assert.deepEqual(
+            nonBoundedConverted.legacyCompressedMessageIds,
+            nonBoundedResume.legacyCompressedMessageIds,
+        )
         assert.deepEqual(persistedOmissionIds(nonBoundedConverted, wideSource()), ["s2"])
         assert.deepEqual(projectedOmissionIds(nonBoundedProjection, wideTarget()), ["t2"])
 
@@ -3252,7 +3272,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
                 callId: "call-c3",
             },
         })
-        const source = wideSourceState({
+        const source = asJournalAuthority(wideSourceState({
             compressJournal: [b1, b2, b3, b9],
             legacyCompressedMessageIds: [],
             // s2/s4 are exact-owned; sc1 is DIRECT LEGACY RESIDUE — an omission that lives only
@@ -3260,7 +3280,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             // conversion's conservative union and the prior durable floor are the same set and
             // the widened derivation proves nothing the narrow one did not.
             manage: { toolIds: [], messageIds: ["s2", "s4", "sc1"], origins: {} },
-        })
+        }))
         const sourceMessages = wideSource()
         const targetMessagesWide = wideTarget()
 

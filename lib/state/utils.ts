@@ -113,15 +113,14 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // Reset management state (messages renumbered after compaction)
     state.toolParameters.clear()
     state.manage.toolIds = new Set<string>()
-    state.manage.messageIds = new Set<string>()
     state.manage.origins = new Map()
     state.compressSummaries = []
-    // F-19 — §4.13/CJ-10: compaction retires the JOURNALS too, not only the flat caches.
+    // F-19 — §4.13/CJ-10: compaction retires the JOURNALS too, not only derived caches.
     //
     // Leaving them behind was not inert. A surviving exact record whose commit still survives
     // is replayed against the REBUILT conversation, re-introducing its block and its omissions
     // into a history that no longer contains their source — the block renders with nothing
-    // behind it, or `assertRenderable` fails the request closed on a missing anchor. The flat
+    // behind it, or `assertRenderable` fails the request closed on a missing anchor. Derived
     // caches were already cleared here, so the journals were the half that outlived the
     // history they describe.
     //
@@ -132,9 +131,9 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.manage.revisions = {}
     // CP-040 §5.6 — THE REGION SIBLINGS RETIRE ON THE SAME EVENT, AND FOR F-19'S OWN REASON.
     //
-    // F-19 above retired the CallID journal because "the flat caches were already cleared here,
+    // F-19 above retired the CallID journal because "the derived caches were already cleared here,
     // so the journals were the half that outlived the history they describe." The async-region
-    // domain is a SIBLING of that journal (§3.3), and every flat region cache around it is
+    // domain is a SIBLING of that journal (§3.3), and every derived region cache around it is
     // already cleared on this path — `asyncRegionListMap` below, and both overflow region stores
     // — so `regionRevisions`/`regionEvidence` were the same surviving half, one class over. The
     // requirement is stated outright at §5.6: *"Clear or retire async target/revision state whose

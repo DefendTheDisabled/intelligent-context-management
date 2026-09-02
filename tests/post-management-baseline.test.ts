@@ -388,9 +388,7 @@ describe("estimatePostAnchorGrowth", () => {
     it("excludes compacted / managed messages", () => {
         const state = createSessionState()
         const managed = textMsg("m_managed", "assistant", 2000, "content from a managed message")
-        state.manage.messageIds.add("m_managed") // legacy flat marker, kept for parity
-        // CP-ctx-051: the flat marker above no longer feeds isMessageOutsideModelView on its
-        // own — the explicit replay set is what now says "m_managed" is outside the model view.
+        // CP-ctx-051: the explicit replay set says "m_managed" is outside the model view.
         assert.equal(
             estimatePostAnchorGrowth(state, [managed] as any, baseline, new Set(["m_managed"])),
             0,

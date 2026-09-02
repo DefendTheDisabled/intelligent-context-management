@@ -91,7 +91,6 @@ export interface ManageOrigin {
 
 export interface Manage {
     toolIds: Set<string>
-    messageIds: Set<string>
     origins: Map<string, ManageOrigin>
     /**
      * §2.3's append-only per-call output journal — the v4 authority for "what form does
@@ -604,7 +603,7 @@ export interface SessionState {
      * `[1, Number.MAX_SAFE_INTEGER]`.
      */
     nextCompressBlockId: number
-    /** CJ-8 legacy floor: v3 `manage.messageIds` seeded once, always unioned into the derived omit set. */
+    /** CJ-8 legacy floor: seeded once from version-scoped v3 flat input, then durable authority. */
     legacyCompressedMessageIds: string[]
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>

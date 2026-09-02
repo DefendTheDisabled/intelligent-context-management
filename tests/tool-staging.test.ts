@@ -503,7 +503,7 @@ describe("compress tool staging", () => {
         assert.equal(op.plannedDelta, op.liveRemoved - op.newSummaryTokens)
         assert.equal(state.compressSummaries.length, 0)
         assert.equal(state.manage.toolIds.has("call-read"), false)
-        assert.equal(state.manage.messageIds.size, 0)
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false)
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.phaseHadManagementTool, false)

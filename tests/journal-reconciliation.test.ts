@@ -327,14 +327,10 @@ describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass
         assert.ok(result.compressionUndoGrowth > 0)
     })
 
-    it("PRODUCTION SHAPE: the flat floor holds the source, so valuation and render agree at zero", () => {
-        // The test above is the fixture the delta re-audit called false-shaped, and it is:
-        // it installs `compressJournal` alone, while `installQueueApplication` ALWAYS also
-        // writes each commit's omissions to `manage.messageIds`. This pins what production
-        // actually does, so the pair reads as one truth rather than one truth and one wish.
+    it("a source independently owned by the durable floor adds no undo growth", () => {
         const state = makeState()
         state.compressJournal = [exactRecord({ omittedMessageIds: ["old1"] })]
-        state.manage.messageIds.add("old1") // ← the write production always performs
+        state.legacyCompressedMessageIds = ["old1"]
         const restored = {
             info: { id: "old1", role: "assistant", time: { created: 800 } },
             parts: [{ id: "prt_old1", type: "text", text: RESTORED_BODY }],
@@ -342,20 +338,8 @@ describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass
 
         const result = run(state, conversation({ withA3: false, extra: [restored] }))
 
-        // Zero, and NOT a missing charge. `legacyOmitFloor` unions `manage.messageIds`, seeds
-        // both replays, and outlives the record whose skip was meant to be the undo — so the
-        // source stays omitted and there is genuinely nothing restored to charge for.
         assert.equal(result.compressionUndoGrowth, 0)
-
-        // The half that makes the zero CORRECT rather than merely consistent: the
-        // authoritative renderer computes its floor from the identical function, so the same
-        // message does not render either. Charging here would project bytes the next request
-        // will not carry. Both move together when §15 step 9 demotes the flat field.
-        assert.equal(
-            legacyOmitFloor(state).includes("old1"),
-            true,
-            "the renderer's floor still omits it — so the projection is right not to charge",
-        )
+        assert.equal(legacyOmitFloor(state).includes("old1"), true)
     })
 
     it("a message the undo did NOT bring back into raw is not charged", () => {

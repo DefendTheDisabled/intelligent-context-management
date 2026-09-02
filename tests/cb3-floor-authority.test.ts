@@ -324,7 +324,6 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
         stageOperation(state, compressDraft("b", ["m2"], [99]))
         const before = {
             floor: [...state.legacyCompressedMessageIds],
-            flat: [...state.manage.messageIds],
             summaries: structuredClone(state.compressSummaries),
             journal: structuredClone(state.compressJournal),
         }
@@ -338,7 +337,6 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
                 error instanceof CompressionGraphError && error.message.includes("b99"),
         )
         assert.deepEqual(state.legacyCompressedMessageIds, before.floor)
-        assert.deepEqual([...state.manage.messageIds], before.flat)
         assert.deepEqual(state.compressSummaries, before.summaries)
         assert.deepEqual(state.compressJournal, before.journal)
         assert.equal(state.stagedOps.length, 1, "the failed commit retains the queue")

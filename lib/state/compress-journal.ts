@@ -406,7 +406,8 @@ function validateCommitGroups(
     // CJ-4.2's `marginal` equality is an EXACT-record property: only an exact record carries an
     // omission set of its own. A removal omits nothing (it removes a summary, not source), and
     // a degraded record's authority is grade-external in the supplied legacy floor. B1 writes
-    // that authority durably for new CB-3 commits; A2 converts the pre-B1/unmarked residue.
+    // that authority durably for new CB-3 commits; A2 converts pre-authority unmarked residue
+    // before this validator sees it.
     for (const record of (groups.get(bindingKey) ?? []).filter(isExact)) {
         const expected = record.omittedMessageIds.filter(
             (messageId) => !preCommitOmittedMessageIds.has(messageId),
@@ -639,87 +640,18 @@ function validateExactRecordTopology(
 }
 
 /**
- * F-20 — the ONE definition of CJ-8's legacy omit floor.
+ * F-20 / CP-ctx-051 A2 — the ONE definition of CJ-8's legacy omit floor.
  *
- * Two call sites consume it and they disagreed: the renderer passed `state.manage.messageIds`
- * while bind passed `state.legacyCompressedMessageIds`, which is `[]` until the v3→v4
- * migration lands. CJ-4.2 defines `marginallyNewlyOmittedMessageIds` by subtraction from
- * exactly this set, so two floors meant two answers to "already omitted" — and bind's,
- * being empty, over-reported every already-omitted message as newly omitted.
- *
- * Homed beside `composeCompressionJournal` for the same reason that one is: it is a derived
- * set both the renderer and the commit paths need, and a second inline copy is the defect.
- *
- * **§15 step 8 switches the source, not the site.** Once the journals persist (v4 onward), CJ-8's
- * `legacyCompressedMessageIds` is seeded once from v3 `manage.messageIds` and becomes
- * authoritative — *"a valid v4 field (including empty) is authoritative: never remigrate it
- * from stale flat fields"* — at which point this function returns that field and
- * `manage.messageIds` finishes its demotion to a process-local cache. Until then the flat
- * field is the only place the floor exists, so it is what both sides read.
+ * `legacyCompressedMessageIds` is now the sole live authority. Unmarked v4-v6 compatibility
+ * input is converted at the loader before a `SessionState` exists; pre-v4 input stays in its
+ * migration-only transient until the raw-dependent v3→v4 conversion. Neither can re-enter this
+ * runtime floor through a second field. The Set normalization preserves the historical contract
+ * for callers that construct malformed duplicate arrays across an `any` boundary.
  */
 export function legacyOmitFloor(state: {
-    // CP-ctx-050 §5's fork projection needs this floor from a PERSISTED source, whose
-    // `manage.messageIds` is a `string[]` where a live `SessionState`'s is a `Set<string>`.
-    // The input is therefore stated as the minimal shared structural shape — an ITERABLE of
-    // message IDs — rather than as a `Pick<SessionState, …>`, so the one single-homed union
-    // serves both callers without a cast at the fork site or a second copy of the formula.
-    // The implementation and behaviour below are unchanged.
-    //
-    // `manage.messageIds` is REQUIRED, and the requirement is the useful half of the widening.
-    // Both real shapes always carry it; making it optional would let a future caller compile
-    // against `{}` and receive a silently EMPTY floor. The failure direction is worth stating
-    // exactly, because it is the opposite of the intuitive reading: a floor that under-reports
-    // omissions omits too LITTLE, so raw messages a compression already replaced render again
-    // ALONGSIDE their summary — duplicated content and a larger request, never hidden content.
-    // `legacyCompressedMessageIds` stays optional because a
-    // pre-migration state genuinely has no such field. The `?? []` guards below are retained
-    // deliberately: the type constrains callers, it does not validate JSON that reaches this
-    // through an `as any` boundary.
-    manage: { messageIds: Iterable<string> }
     legacyCompressedMessageIds?: readonly string[]
 }): string[] {
-    // §15 step 8 switched the SOURCE, and switched it to a UNION rather than a replacement.
-    //
-    // `legacyCompressedMessageIds` is authority for the v3-era floor: seeded once by the
-    // migration from v3 `manage.messageIds`, never re-seeded from stale flat fields, and
-    // persisted. That is the half §16 step 2 owns, and reading it here is what makes it
-    // authoritative rather than write-only.
-    //
-    // The flat set is still read during the authority transition. Lane C moved every executable
-    // consumer onto an explicit native-only or derived whole-view predicate, but an unmarked
-    // v4-v6 sidecar can still restore pre-authority flat input until A2 wires the read-side
-    // conversion. B2 stops NEW queue commits from writing the mirror; it does not discard those
-    // restored bytes or delete the field. Reading the compatibility input here is not
-    // remigration — nothing here writes it back into the durable field.
-    //
-    // CP-ctx-051 B1 moved each NEW CB-3 commit's complete direct-plus-ancestry authority to
-    // `legacyCompressedMessageIds`; that retired the former claim that degraded omissions exist
-    // only in the flat set. A2 finishes the read-side transition after conversion has accounted
-    // for every unmarked file.
-    //
-    // Both sets are retired together by `resetOnCompaction`, so the union cannot outlive
-    // either half.
-    //
-    // ── THE COST OF THE UNION, recorded here because this is where step 9 is tracked ──
-    //
-    // While this function returns a union, EVERY clear, retract or carry of compression state
-    // is a TWO-FIELD operation, and the second field is not named in its own type. Two
-    // independent audit lanes and two independent fix lanes each reasoned about "the floor" as
-    // though it were `legacyCompressedMessageIds` alone; the same assumption produced three
-    // separate findings — a fork that cleared three fields and rendered history with holes
-    // (D-1/F2), a residual documented as legacy-only that is grade-neutral in fact (D-2/
-    // F17-PROSE), and an exact-compression undo that does not restore its source messages
-    // (B1-FLAT). None is a defect in this function. All three are the shape of the union.
-    //
-    // WHY THE TRANSITION HAS TWO REMAINING STEPS. Lane C has removed the broad predicate
-    // dependency, and B1 has supplied CB-3's durable home, so B2 may now stop queue application
-    // from authoring the flat mirror. The union remains until A2 because already-persisted
-    // unmarked input still reaches the live field; A2 first converts that input under DD-12,
-    // then removes the field and reduces this function to the durable floor alone. Collapsing
-    // both steps into B2 would make existing unmarked sidecars lose omissions before conversion.
-    const floor = new Set<string>(state.legacyCompressedMessageIds ?? [])
-    for (const messageId of state.manage?.messageIds ?? []) floor.add(messageId)
-    return [...floor]
+    return [...new Set(state.legacyCompressedMessageIds ?? [])]
 }
 
 /**
@@ -741,9 +673,8 @@ export function legacyOmitFloor(state: {
  * value each step; sealed once, at the commit that adopts it, the value is fixed by the state
  * that actually adopted it — which is exactly what §16 step 3's persisted migration does.
  *
- * The floor evidence is SORTED because it stands for a set: `manage.messageIds` is a Set whose
- * iteration order is insertion order, so two sessions reaching the same floor by different
- * routes must not fingerprint differently.
+ * The floor evidence is SORTED because it stands for a set: two sessions reaching the same
+ * floor by different routes must not fingerprint differently.
  */
 export function sealLegacyRecord(
     record: LegacyCompressRecord,
@@ -1080,8 +1011,8 @@ export function replayCompressionJournal(input: ReplayInput): ReplayResult {
         activeBlocks.set(record.createdBlockId, toSummary(record))
         // Only an exact record carries its own omission set. A new degraded record's complete
         // direct-plus-ancestry omissions are adopted into `legacyCompressedMessageIds` by the
-        // B1 candidate; older unmarked residue reaches this replay through the caller-supplied
-        // transitional floor until A2 converts it. Both are what legacy grade means here.
+        // B1 candidate; older unmarked residue is DD-12-converted before replay. Both enter here
+        // only through the caller-supplied durable legacy floor.
         if (isExact(record)) {
             for (const messageId of record.omittedMessageIds) omittedMessageIds.add(messageId)
         }

@@ -1993,9 +1993,9 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         )
         assert.equal(exact[0].omittedMessageIds.includes("a1"), true, "POSITIVE CONTROL: it omits the range")
         assert.equal(
-            projected.manage.messageIds.has("u_A"),
+            Object.hasOwn(projected.manage, "messageIds"),
             false,
-            "B2 does not duplicate the persisted exact record into the live flat compatibility field",
+            "A2 removes the live flat compatibility field",
         )
     })
 
@@ -2046,7 +2046,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             null,
         )
 
-        assert.equal(state.manage.messageIds.has("u_A"), false, "no flat mirror is written")
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "no flat field exists")
         assert.equal(
             applied.totalDelta,
             stagedPlannedDelta - withheldCost,
@@ -2219,7 +2219,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
 
         assert.equal(applied.opCount, 0, "a zero-applied result must present opCount 0 (CP-036 §4.1)")
         assert.equal(applied.totalDelta, 0, "and claim no savings")
-        assert.equal(state.manage.messageIds.has("u_A"), false, "the message is not removed")
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "the flat field stays absent")
         assert.equal(state.compressSummaries.length, summariesBefore, "no summary block was created")
         assert.equal(state.nextCompressBlockId, nextBlockBefore, "and no block ID was consumed")
         assert.equal(state.compressJournal.length, 0, "no journal record — not even a degraded one")

@@ -1426,7 +1426,7 @@ describe("queue-first overflow preflight", () => {
 
     it("does not duplicate already-injected compress summaries", () => {
         const state = makeState(49_000, 50_000)
-        state.manage.messageIds.add("a-anchor")
+        state.legacyCompressedMessageIds = ["a-anchor"]
         state.compressSummaries.push({
             blockId: 1,
             anchorMessageId: "a-anchor",

@@ -99,6 +99,7 @@ describe("FAMILY accounting — computeReconciliation", () => {
     it("the baseline growth diagnostic charges a journal-omitted post-anchor message only when its id is in the supplied set", () => {
         const state: any = createSessionState()
         state.lastCompaction = 500
+        state.legacyCompressedMessageIds = ["journalOnly"]
         state.modelContextLimit = 1_000_000
         state.contextAwareness.usableCapacity = 900_000
         const anchorCreatedAt = 400
@@ -382,13 +383,9 @@ describe("FAMILY commands' command-local derived views — analyzeTokens", () =>
 describe("FAMILY suppression charge (native-only) — computeSuppressionCharge via applyManagement", () => {
     /**
      * A single EXACT-compress record with an ABSENT anchor -> unrenderable -> suppressed.
-     * `state.manage.messageIds` is deliberately left untouched (empty), so this fixture is
-     * NOT what `installQueueApplication`'s current duplicate write would produce (which puts
-     * the same id in the flat set too). That duplicate write is exactly what CP-ctx-051 COA-1
-     * retires; constructing the state directly, bypassing it, is what isolates
-     * computeSuppressionCharge's OWN native-only check rather than testing a currently-inert
-     * path. See legacyOmitFloor (compress-journal.ts) for why the ordinary staged-queue path
-     * cannot yet produce this shape, and the final report for the honest scope note this earns.
+     * No durable floor owns the record-local omission. Constructing the exact record directly
+     * isolates computeSuppressionCharge's OWN native-only check from queue/bind mechanics and
+     * makes suppression's restoration observable.
      */
     function suppressionState(): any {
         const state: any = createSessionState()
@@ -488,8 +485,8 @@ describe("FAMILY journal-reconciliation guards (native-only) — computeJournalR
     /**
      * A record whose commit references a message/part ABSENT from `messages` -> commitSurvives
      * is false -> the record is SKIPPED on replay ("the skip IS the undo", CJ-1) -> its omitted
-     * "target" is a restoration candidate. `state.manage.messageIds` is left empty, for the same
-     * isolation reason as family 6's fixture.
+     * "target" is a restoration candidate. No durable floor owns it, for the same isolation
+     * reason as family 6's fixture.
      */
     function reconciliationState(targetCreatedAt: number): any {
         const state: any = createSessionState()
@@ -599,7 +596,6 @@ describe("FAMILY target-classification (native-only) — buildAsyncRegionContext
     it("buildAsyncRegionContext's nativeCompactedMessageIds contains only the natively-compacted message, never a merely-later one", () => {
         const state: any = createSessionState()
         state.lastCompaction = 500
-        state.manage.messageIds.add("journalOnly")
 
         const nativeOnly = msg("nativeOnly", "user", 100)
         const journalOnly = msg("journalOnly", "user", 900)
@@ -627,7 +623,6 @@ describe("FAMILY target-classification (native-only) — buildAsyncRegionContext
 
         const notCompactedState: any = createSessionState()
         notCompactedState.lastCompaction = 0 // parent is NOT natively compacted
-        notCompactedState.manage.messageIds.add("parent")
 
         const compactedView: any = buildManagementActiveView(compactedState, messages, ["call_x"]).get("call_x")
         const notCompactedView: any = buildManagementActiveView(notCompactedState, messages, ["call_x"]).get("call_x")

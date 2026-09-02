@@ -531,7 +531,7 @@ describe("applyStagedQueue", () => {
         assert.equal(state.manage.toolIds.has("tool-pre"), true)
         assert.equal(state.manage.toolIds.has("tool-distill"), true)
         assert.equal(state.manage.toolIds.has("tool-compress"), true)
-        assert.equal(state.manage.messageIds.has("m-compress"), false, "B2 writes no flat mirror")
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "A2 removes the flat field")
         assert.equal(
             deriveCurrentCompressionSnapshot(state, messages as any).view.omittedMessageIds.has(
                 "m-compress",
@@ -871,8 +871,7 @@ describe("applyStagedQueue", () => {
             [],
         )
         directState.manage.toolIds.add("tool-compress")
-        directState.manage.messageIds.add("m-compress")
-        directState.manage.messageIds.add("m-end")
+        directState.legacyCompressedMessageIds = ["m-compress", "m-end"]
         applyManagement(directState, noopLogger, noConfig, directMessages as any)
 
         assert.equal(normalizedRendered(stagedMessages), normalizedRendered(directMessages))

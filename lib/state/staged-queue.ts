@@ -446,7 +446,7 @@ export interface QueueApplicationCandidate {
      *
      * WHY THIS EXISTS. A degraded batch writes no bound records, and a block's render authority
      * is the JOURNAL (CJ-1), not `compressSummaries`. A degraded block prune that still mutated
-     * the flat cache would therefore leave the block RENDERED — its creating record replays and
+     * the summary/address cache would therefore leave the block RENDERED — its creating record replays and
      * `activeBlocks.set` re-creates it, footer and all — while every agent-facing surface that
      * addresses a block resolves against `compressSummaries`, which no longer holds it:
      * `promoteBlockRef`, `stageBlockPrune`, `buildSearchContext`'s `summaryByBlockId` and
@@ -454,8 +454,8 @@ export interface QueueApplicationCandidate {
      * That is exactly the unreachable-block class §2.2/§2.3 exists to close, recreated by this
      * CP's own degrade path.
      *
-     * Blocks are the FIRST operation class with this property. For tool outputs the flat stores
-     * ARE render authority, so a degraded tool prune genuinely applies — which is why the
+     * Blocks are the FIRST operation class with this property. For tool outputs the management
+     * stores ARE render authority, so a degraded tool prune genuinely applies — which is why the
      * operator warning could truthfully say "applied in full" before this CP.
      *
      * Keeping the effects separable lets `installStagedQueue` withhold ALL of them when no
@@ -541,11 +541,12 @@ export type MeasureMessageTokens = (message: WithParts) => number
  * behaviour rather than a side effect of one, and it extends the witness: a delivered async
  * callback re-exposes A exactly as an attachment-only prompt does.
  *
- * B-1's first implementation filtered `candidate.manageMessageIds` — the legacy FLAT cache —
- * and that was only one of CP-038's two representations of a compression. Bind recompiles from
+ * B-1's first implementation filtered only `candidate.manageMessageIds` — the candidate's
+ * direct omission list — and that was only one of CP-038's two representations of a
+ * compression. Bind recompiles from
  * the staged operation, `compressDraftFor` copies `op.manageableMessageIds` into
  * `removable`/`omitted`, and the resulting exact record is the one replay reads: the journal,
- * not the flat cache, is render authority. So the excluded message came straight back on both
+ * not the candidate list, is render authority. So the excluded message came straight back on both
  * production paths, and the committed witness could not see it because it drove
  * `applyStagedQueue`, the no-journal wrapper with no production caller.
  *
@@ -829,7 +830,7 @@ function computeQueueApplication(
         }
 
         if (isBlockPrune(op)) {
-            // CP-033 §4.5 — the removal, in the flat cache and in the counter.
+            // CP-033 §4.5 — the removal, in the summary/address cache and in the counter.
             //
             // The ID is taken BEFORE the filter below, from the pre-removal array. Both terms
             // of the `max` are then at least as high as they would be afterwards, which is the
@@ -840,15 +841,15 @@ function computeQueueApplication(
             nextBlockId = blockId + 1
             removalBlockIdBySeq.set(op.seq, blockId)
 
-            // B-1 — the flat-cache removal is NOT performed here. It is coupled to the record
+            // B-1 — the summary-cache removal is NOT performed here. It is coupled to the record
             // and lands in `installBoundCommit`, so the two stores can never disagree: either
             // the removal record is written AND the block leaves `compressSummaries`, or
             // neither happens. Performing it here would apply unconditionally, including on a
             // degraded batch that writes no record — leaving the block rendered by the journal
-            // but unaddressable through the flat cache (see `blockRemovals` on the candidate).
+            // but unaddressable through the summary cache (see `blockRemovals` on the candidate).
             //
             // NOTHING ELSE is touched when it does land: no stub, no tombstone, and no raw
-            // message, `manage.messageIds`, `manage.toolIds` or extract-distill overlay,
+            // message, `manage.toolIds` or extract-distill overlay,
             // because a block is a synthetic user message under no tool_call/tool_result
             // pairing constraint — it simply goes.
             blockRemovals.seqs.push(op.seq)
@@ -1156,9 +1157,9 @@ function buildDegradedCommitCandidate(
 
     const legacyCompressedMessageIds = [
         ...new Set([
-            // Deliberately the durable field, NOT `legacyOmitFloor(state)`: the latter also
-            // contains the interim exact-cache mirror. Harvesting that cache here would turn
-            // exact omissions into permanent legacy authority and defeat DD-12 conversion.
+            // Start from the sole durable legacy authority. Never seed this union from a
+            // replay-derived omission set: that would turn ordinary exact-record omissions into
+            // permanent legacy authority and defeat DD-12.
             ...state.legacyCompressedMessageIds,
             ...directIds,
             ...ancestry.ids,
@@ -1201,12 +1202,12 @@ function buildDegradedCommitCandidate(
 }
 
 function installBoundCommit(state: SessionState, bound: BoundCommit): void {
-    // CP-033 B-1 — the block's departure from the flat cache is COUPLED to its record, and this
+    // CP-033 B-1 — the block's departure from the summary/address cache is COUPLED to its record, and this
     // is the only site that performs it. Either both happen or neither does, so the two stores
     // cannot disagree about whether a block exists. Driven off the RECORDS rather than off the
     // staged operation, because the records are what replay will read: anything that reaches
     // `compressJournal` here is exactly what stops rendering the block, so taking the same
-    // source for the cache makes divergence unrepresentable rather than merely unlikely.
+    // source for the derived cache makes divergence unrepresentable rather than merely unlikely.
     if (bound.removalRecords.length > 0) {
         const removed = new Set<number>()
         for (const record of bound.removalRecords) {
@@ -1242,7 +1243,7 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
         bound.compressRecords.length > 0 ||
         // CP-033 §4.5 — a batch of nothing but block prunes still has history to write. Omitting
         // this disjunct would leave `compressJournal` untouched while `installQueueApplication`
-        // had already dropped the block from the flat cache, and since the journal is render
+        // had already dropped the block from the summary cache, and since the journal is render
         // authority the block would simply come back on the next replay: the removal silently
         // undone, with the agent told it applied.
         bound.removalRecords.length > 0
@@ -1511,7 +1512,7 @@ export function installStagedQueue(
 
     // CP-033 B-1 — with no bound commit there is no removal record, so a block prune must be a
     // TRUE NO-OP rather than a silent non-effect. Every effect it contributed is withheld here:
-    // it does not mutate the flat cache (that is coupled to the record in `installBoundCommit`),
+    // it does not mutate the summary cache (that is coupled to the record in `installBoundCommit`),
     // it contributes no line item the agent could read as applied, and it is credited nothing.
     //
     // This is the disposition CP-037 already chose for an operation that cannot honestly apply
@@ -1543,7 +1544,7 @@ export function installStagedQueue(
     // producer lookup afterwards would miss exactly the blocks whose consumption must be
     // recorded. Post-bind preparation already ran every throw-capable ancestry/validation step,
     // so the projection and live install consume one byte-identical, no-throw candidate. The
-    // durable floor — not the interim flat cache — is the authority this candidate extends.
+    // durable floor — not the candidate's direct omission list — is the authority this candidate extends.
     const degraded = bound ? null : prepared.degradedCommitCandidate
 
     installQueueApplication(state, candidate)

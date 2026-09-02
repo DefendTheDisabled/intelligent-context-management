@@ -371,11 +371,11 @@ describe("CP-036 §6.6 — the final applied-reset tuple", () => {
     it("preserves applied overlays — completion ends the elevation, it does not undo the work", () => {
         const state = dirtyResetState()
         state.manage.toolIds.add("call-managed")
-        state.manage.messageIds.add("msg-managed")
+        state.legacyCompressedMessageIds = ["msg-managed"]
         state.extractDistillReplacements.set("call-d", "distilled")
         completeAppliedReset(state, 1)
         assert.equal(state.manage.toolIds.has("call-managed"), true)
-        assert.equal(state.manage.messageIds.has("msg-managed"), true)
+        assert.deepEqual(state.legacyCompressedMessageIds, ["msg-managed"])
         assert.equal(state.extractDistillReplacements.get("call-d"), "distilled")
     })
 

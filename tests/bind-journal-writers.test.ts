@@ -201,11 +201,11 @@ describe("F-22 — every record entering the journal carries real fingerprints",
 
     it("seals a legacy record materialized for a pre-journal block a commit consumes", () => {
         const state = createSessionState()
-        // A v3-era block: live in the flat cache, absent from the journal. Consuming it forces
+        // A legacy block: live in the summary cache, absent from the journal. Consuming it forces
         // bind to materialize a legacy record so the graph closes.
         state.compressSummaries = [{ blockId: 1, anchorMessageId: "m1", summary: "LEGACY" }]
         state.nextCompressBlockId = 2
-        state.manage.messageIds = new Set(["m0"])
+        state.legacyCompressedMessageIds = ["m0"]
 
         commit(state, compressDraft("s", { consumedBlockIds: [1] }), commitFor("s"))
 
@@ -219,7 +219,7 @@ describe("F-22 — every record entering the journal carries real fingerprints",
 
     it("seals the legacy records the CB-3 degrade path writes", () => {
         const state = createSessionState()
-        state.manage.messageIds = new Set(["m0"])
+        state.legacyCompressedMessageIds = ["m0"]
 
         degradedCommit(state, compressDraft("d"))
 
@@ -236,14 +236,14 @@ describe("F-22 — every record entering the journal carries real fingerprints",
         // something rather than being a constant dressed as a proof.
         const seal = (floor: string[]): string => {
             const state = createSessionState()
-            state.manage.messageIds = new Set(floor)
+            state.legacyCompressedMessageIds = [...floor]
             degradedCommit(state, compressDraft("d"))
             const record = state.compressJournal.find((r) => r.kind === "legacy-compress")!
             return record.recordIntegrityFingerprint
         }
         assert.equal(seal(["m0"]), seal(["m0"]), "same inputs, same value")
-        // Order must NOT matter: the floor stands for a set, and `manage.messageIds` is a Set
-        // whose iteration order is insertion order.
+        // Order must NOT matter: the floor stands for a set even though its durable array retains
+        // an insertion order.
         assert.equal(seal(["m0", "m9"]), seal(["m9", "m0"]), "sorted, so insertion order is inert")
     })
 })

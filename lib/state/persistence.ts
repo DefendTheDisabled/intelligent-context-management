@@ -25,7 +25,11 @@ import type {
     AsyncRegionTargetEvidenceStore,
 } from "../messages/async-task-return"
 import type { Logger } from "../logger"
-import { assignLegacyBlockIds, COMPRESSION_OMISSION_AUTHORITY } from "./compress-journal"
+import {
+    assignLegacyBlockIds,
+    COMPRESSION_OMISSION_AUTHORITY,
+    convertUnmarkedFloor,
+} from "./compress-journal"
 import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
 
 /**
@@ -44,7 +48,6 @@ import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from 
  */
 export interface PersistedManage {
     toolIds: string[]
-    messageIds: string[]
     origins?: Record<string, { source: string; originMessageId: string }>
     /** v4 (§4.12): the append-only per-callID output revision journal. Absent in v0–v3;
      *  seeded form-aware by the §16 migration. A valid v4 file's store is authority even
@@ -73,12 +76,12 @@ export interface PersistedManage {
 }
 
 /** CP-ctx-051 §7.2 — unmarked decode input; flat omission IDs are optional and conversion-only. */
-export type LegacyPersistedManage = Omit<PersistedManage, "messageIds"> & {
+export type LegacyPersistedManage = PersistedManage & {
     messageIds?: string[]
 }
 
 /** CP-ctx-051 §7.2 — marked/current write shape after the authority switch in lane A2. */
-export type JournalAuthorityPersistedManage = Omit<PersistedManage, "messageIds">
+export type JournalAuthorityPersistedManage = PersistedManage
 
 /**
  * The v3 (and earlier) on-disk baseline record: a flat, message-only anchor.
@@ -133,6 +136,8 @@ export interface PersistedContextAwareness {
 export interface PersistedSessionState {
     sessionName?: string
     manage: PersistedManage
+    /** CP-ctx-051 §7 — current omission authority. Exactly one marker; no second grade flag. */
+    compressionOmissionAuthority: typeof COMPRESSION_OMISSION_AUTHORITY
     compressSummaries: CompressSummary[]
     /** v4 (§2.15 CJ-1): the append-only compression journal — authority for the active block
      *  set and for what each record omits. Absent in v0–v3, where `compressSummaries` was the
@@ -233,15 +238,15 @@ export interface PersistedSessionState {
  * flat member. These types keep optionality on the untrusted legacy input and make the eventual
  * marked constructor incapable of emitting flat authority.
  */
-export type LegacyPersistedSessionState = Omit<PersistedSessionState, "manage"> & {
+export type LegacyPersistedSessionState = Omit<
+    PersistedSessionState,
+    "manage" | "compressionOmissionAuthority"
+> & {
     manage: LegacyPersistedManage
     compressionOmissionAuthority?: undefined
 }
 
-export type JournalAuthorityPersistedSessionState = Omit<PersistedSessionState, "manage"> & {
-    manage: JournalAuthorityPersistedManage
-    compressionOmissionAuthority: typeof COMPRESSION_OMISSION_AUTHORITY
-}
+export type JournalAuthorityPersistedSessionState = PersistedSessionState
 
 export type DecodedPersistedSessionState =
     | LegacyPersistedSessionState
@@ -357,6 +362,18 @@ function getLegacySessionFilePath(sessionId: string): string {
 // Promise per session that has ever saved; bounded by session count.
 const saveQueues = new Map<string, Promise<void>>()
 
+// Process-local handoff from the decode boundary to live restore. Conversion is pure and the
+// returned object is fresh, so identity records exactly which restore owes the coalesced marker
+// write without adding a persisted field or weakening the decode union.
+const compressionAuthorityConvertedOnLoad = new WeakSet<object>()
+export function consumeCompressionAuthorityConversion(
+    state: DecodedPersistedSessionState,
+): boolean {
+    const converted = compressionAuthorityConvertedOnLoad.has(state)
+    if (converted) compressionAuthorityConvertedOnLoad.delete(state)
+    return converted
+}
+
 // Physical temp-write+rename, extracted as an overridable seam so tests can deterministically
 // delay or fail the write to exercise the DD-6 per-session-queue ordering and atomic-rename
 // guarantees (audit F4). Production always uses the default; NOT public API.
@@ -401,7 +418,7 @@ async function writeStateFile(
 export function snapshotPersistedSessionState(
     sessionState: SessionState,
     sessionName?: string,
-): PersistedSessionState {
+): DecodedPersistedSessionState {
     // §16's ONE-UNIT gate, enforced here rather than argued in prose.
     //
     // While a v0–v3 file is restored but not yet converted, this snapshot must not claim v4
@@ -415,48 +432,25 @@ export function snapshotPersistedSessionState(
     // between the restore and the first reconciliation is therefore an ordinary event, not a
     // corner case. The snapshot is either fully v4 or v3-shaped, never a mixture.
     const migrationPending = sessionState.legacyPersistedMigrationPending
-    return {
+    const legacyManage: LegacyPersistedManage = {
+        toolIds: [...sessionState.manage.toolIds],
+        messageIds: [...(sessionState.pendingLegacyManageMessageIds ?? [])],
+        origins: Object.fromEntries(sessionState.manage.origins),
+        regionRevisions: sessionState.manage.regionRevisions,
+        regionEvidence: sessionState.manage.regionEvidence,
+    }
+    const currentManage: PersistedManage = {
+        toolIds: [...sessionState.manage.toolIds],
+        origins: Object.fromEntries(sessionState.manage.origins),
+        revisions: sessionState.manage.revisions,
+        regionRevisions: sessionState.manage.regionRevisions,
+        regionEvidence: sessionState.manage.regionEvidence,
+    }
+    const common = {
         sessionName: sessionName,
         isSubAgent: sessionState.isSubAgent,
         agentName: sessionState.agentName,
-        manage: {
-            toolIds: [...sessionState.manage.toolIds],
-            // CP-ctx-051 §7.2: while the one-unit v3→v4 conversion is pending, reconstruct
-            // the legacy member from its migration-only carrier. It must never be sourced from
-            // live render authority. Lane A2 removes this member from the converted branch.
-            messageIds: [
-                ...(migrationPending
-                    ? sessionState.pendingLegacyManageMessageIds ?? []
-                    : sessionState.manage.messageIds),
-            ],
-            origins: Object.fromEntries(sessionState.manage.origins),
-            ...(migrationPending ? {} : { revisions: sessionState.manage.revisions }),
-            // CP-040 §5.2 — written UNCONDITIONALLY, unlike `revisions` above, and the
-            // difference is not an oversight of the §16 one-unit gate.
-            //
-            // That gate exists because §4.12 makes a valid v4 field AUTHORITATIVE even when
-            // empty, so stamping v4 over an unconverted v3 file would make its empty journal
-            // and empty floor authority and discard the legacy baseline. The region stores
-            // have no such baseline to discard: nothing converts INTO them, so an empty
-            // region graph on a conversion-pending file is not a lossy claim — it is the
-            // truth about a session that cannot yet have authored a region revision.
-            //
-            // The keys do ride a file still stamped v3, and that is inert by the decode
-            // gate: `REGION_STATE_VERSION` restores them only at 6 and above, and
-            // `validatePersistedV4` returns before the region checks below the conversion
-            // version. Writing them unconditionally is what keeps this literal's omission a
-            // COMPILE error rather than a conditional a future edit can silently unbalance.
-            regionRevisions: sessionState.manage.regionRevisions,
-            regionEvidence: sessionState.manage.regionEvidence,
-        },
         compressSummaries: sessionState.compressSummaries,
-        ...(migrationPending
-            ? {}
-            : {
-                  compressJournal: sessionState.compressJournal,
-                  nextCompressBlockId: sessionState.nextCompressBlockId,
-                  legacyCompressedMessageIds: sessionState.legacyCompressedMessageIds,
-              }),
         // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
         // as manage.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
         extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
@@ -541,14 +535,31 @@ export function snapshotPersistedSessionState(
         // empty journal and empty floor as authoritative. That is the exact trap §16 names:
         // "never merely stamped". Anchored here, the claim stays truthful across every future
         // bump. (Caught by `state-persistence.test.ts`'s forward-migration fixture.)
-        persistedVersion: migrationPending ? V4_CONVERSION_VERSION - 1 : PERSISTED_VERSION,
         lastUpdated: new Date().toISOString(),
     }
+    if (migrationPending) {
+        const legacy: LegacyPersistedSessionState = {
+            ...common,
+            manage: legacyManage,
+            persistedVersion: V4_CONVERSION_VERSION - 1,
+        }
+        return legacy
+    }
+    const current: PersistedSessionState = {
+        ...common,
+        manage: currentManage,
+        compressionOmissionAuthority: COMPRESSION_OMISSION_AUTHORITY,
+        compressJournal: sessionState.compressJournal,
+        nextCompressBlockId: sessionState.nextCompressBlockId,
+        legacyCompressedMessageIds: sessionState.legacyCompressedMessageIds,
+        persistedVersion: PERSISTED_VERSION,
+    }
+    return current
 }
 
 export async function savePersistedSessionState(
     sessionId: string,
-    state: PersistedSessionState | JournalAuthorityPersistedSessionState,
+    state: PersistedSessionState,
     logger: Logger,
     options?: { backupExisting?: boolean },
 ): Promise<boolean> {
@@ -716,7 +727,7 @@ function enqueueSerializedWrite(
  */
 export async function saveCandidateSessionState(
     sessionId: string,
-    candidate: PersistedSessionState,
+    candidate: DecodedPersistedSessionState,
     logger: Logger,
 ): Promise<boolean> {
     let content: string
@@ -813,7 +824,7 @@ export function normalizeLegacyPersisted(parsed: any): any {
 export async function loadSessionState(
     sessionId: string,
     logger: Logger,
-): Promise<PersistedSessionState | null> {
+): Promise<DecodedPersistedSessionState | null> {
     try {
         let filePath = getSessionFilePath(sessionId)
 
@@ -835,7 +846,7 @@ export async function loadSessionState(
         // null and hand the caller a silent empty initialization) and past the block-ID
         // assignment (which would otherwise renumber a graph it must not touch).
         validatePersistedV4(parsed, PERSISTED_VERSION, sessionId, filePath)
-        const state = parsed as PersistedSessionState
+        let state = parsed as DecodedPersistedSessionState
 
         if (!state || !state.manage || !Array.isArray(state.manage.toolIds) || !state.stats) {
             logger.warn("Invalid session state file, ignoring", {
@@ -880,6 +891,20 @@ export async function loadSessionState(
             })
         }
 
+        // CP-ctx-051 §7.3/§7.5 — current unmarked files (v4-v6) are converted exactly once at
+        // the read boundary. Pre-v4 remains raw-dependent and travels to the existing transient;
+        // marked files are already authoritative and never re-enter conversion.
+        const persistedVersion = state.persistedVersion ?? 0
+        if (
+            persistedVersion >= V4_CONVERSION_VERSION &&
+            state.compressionOmissionAuthority === undefined
+        ) {
+            const conversion = convertUnmarkedFloor(state as LegacyPersistedSessionState)
+            state = conversion.state as PersistedSessionState
+            compressionAuthorityConvertedOnLoad.add(state)
+            logger.info("Converted unmarked compression omission authority", conversion.summary)
+        }
+
         logger.info("Loaded session state from disk", {
             sessionId: sessionId,
             persistedVersion: state.persistedVersion ?? 0,
@@ -914,6 +939,7 @@ export function countDistinctManagedMessages(state: any): number {
         if (!Array.isArray(values) || values.some((value) => typeof value !== "string")) {
             throw new Error(`${field} is not a string array`)
         }
+
         for (const value of values) ids.add(value)
     }
 

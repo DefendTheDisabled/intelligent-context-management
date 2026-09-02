@@ -900,19 +900,12 @@ export function migratePersistedStateToV4(
     // §7.4: output migration must see the SAME pre-v4 omission bytes when deciding which raw
     // messages were outside the v3 model view. Give the existing classifier a short-lived view;
     // the migration-only carrier never becomes live `Manage` authority.
-    const revisions = migrateOutputRevisions(
-        {
-            ...state,
-            manage: { ...state.manage, messageIds: new Set(legacyFlat) },
-        },
-        messages,
-    )
+    const revisions = migrateOutputRevisions(state, messages)
 
     state.compressJournal = journal
     state.legacyCompressedMessageIds = floor
     state.nextCompressBlockId = highWater
     state.manage.revisions = revisions
-    state.manage.messageIds = new Set()
     state.pendingLegacyManageMessageIds = null
     state.legacyPersistedMigrationPending = false
 

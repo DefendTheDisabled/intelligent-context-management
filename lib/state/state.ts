@@ -3,11 +3,15 @@ import type { Logger } from "../logger"
 import {
     PERSISTED_VERSION,
     RESET_SEMANTICS_VERSION,
+    consumeCompressionAuthorityConversion,
     loadSessionState,
     markPersistPending,
     saveSessionState,
 } from "./persistence"
-import type { PersistedSessionState } from "./persistence"
+import type {
+    DecodedPersistedSessionState,
+    LegacyPersistedSessionState,
+} from "./persistence"
 import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from "./migration"
 import {
     isSubAgentSession,
@@ -57,7 +61,6 @@ export function createSessionState(): SessionState {
         modelId: undefined,
         manage: {
             toolIds: new Set<string>(),
-            messageIds: new Set<string>(),
             origins: new Map(),
             revisions: {},
             regionRevisions: {},
@@ -188,7 +191,6 @@ export function resetSessionState(state: SessionState): void {
     state.modelId = undefined
     state.manage = {
         toolIds: new Set<string>(),
-        messageIds: new Set<string>(),
         origins: new Map(),
         revisions: {},
         regionRevisions: {},
@@ -362,8 +364,8 @@ export async function restoreFromPersistence(
     state: SessionState,
     sessionId: string,
     logger: Logger,
-): Promise<PersistedSessionState | null> {
-    let persisted: PersistedSessionState | null
+): Promise<DecodedPersistedSessionState | null> {
+    let persisted: DecodedPersistedSessionState | null
     try {
         persisted = await loadSessionState(sessionId, logger)
     } catch (error) {
@@ -382,6 +384,7 @@ export async function restoreFromPersistence(
     if (persisted === null) {
         return null
     }
+    const compressionAuthorityConverted = consumeCompressionAuthorityConversion(persisted)
 
     // §16: a pre-v4 file must be CONVERTED, not merely read. The conversion needs the raw
     // messages (its output table reads each part's form and status), which this function
@@ -396,16 +399,11 @@ export async function restoreFromPersistence(
     const persistedVersion = persisted.persistedVersion ?? 0
     state.legacyPersistedMigrationPending = persistedVersion < V4_CONVERSION_VERSION
     state.pendingLegacyManageMessageIds = state.legacyPersistedMigrationPending
-        ? [...(persisted.manage.messageIds ?? [])]
+        ? [...((persisted as LegacyPersistedSessionState).manage.messageIds ?? [])]
         : null
 
     state.manage = {
         toolIds: new Set(persisted.manage.toolIds || []),
-        // CP-ctx-051 §7.2: pre-v4 flat bytes are conversion input, not live render authority.
-        // Unmarked v4-v6 state still restores here until lane A2 performs the authority switch.
-        messageIds: new Set(
-            state.legacyPersistedMigrationPending ? [] : persisted.manage.messageIds || [],
-        ),
         origins: new Map(Object.entries(persisted.manage?.origins ?? {})) as Map<
             string,
             ManageOrigin
@@ -654,6 +652,10 @@ export async function restoreFromPersistence(
         persisted.resetNoticeShown != null
     ) {
         state.resetNoticeShown = persisted.resetNoticeShown
+    }
+
+    if (compressionAuthorityConverted) {
+        markPersistPending(state, "compression-omission-authority-converted")
     }
 
     return persisted

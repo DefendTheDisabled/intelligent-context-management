@@ -410,8 +410,8 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
         //
         // THIS ALSO CLOSES A RENDER DEFECT, not merely an omission. `manageTokenCounter` is
         // credited per applied candidate without regard to occurrence class, so a region prune
-        // moves `totalManageTokens` while adding nothing to `manage.toolIds` or
-        // `manage.messageIds`. A region-only session therefore entered this branch with an EMPTY
+        // moves `totalManageTokens` while adding nothing to the tool or message omission counts.
+        // A region-only session therefore entered this branch with an EMPTY
         // `managed` array and rendered `Managed:          (~5.2K)` — a figure attributed to
         // nothing at all. Naming the class is what makes the tokens accountable.
         if (breakdown.managedRegionCount > 0)

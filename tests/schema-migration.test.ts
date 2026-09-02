@@ -140,11 +140,7 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
             ["m1"],
             "pre-v4 flat input survives the schema-key rename in the migration-only carrier",
         )
-        assert.equal(
-            r.manage.messageIds.has("m1"),
-            false,
-            "conversion input is not installed as live render authority",
-        )
+        assert.equal(Object.hasOwn(r.manage, "messageIds"), false, "conversion input is not live authority")
         migratePersistedStateToV4(r, [], noopLogger)
         assert.deepEqual(
             r.legacyCompressedMessageIds,

@@ -62,17 +62,16 @@ export const applyManagement = (
      */
     options: ApplyManagementOptions = {},
 ): CompressionSnapshot => {
-    // CQ-11: rendering derives from CJ-1 survival-filtered replay, not from flat state.
-    // `compressSummaries` is a bridge/cache and the journal is authority. After CP-ctx-051 B2,
-    // queue commits no longer write `manage.messageIds`; its remaining read is compatibility
-    // input for unmarked sidecars until A2 converts and deletes it.
+    // CQ-11: rendering derives from CJ-1 survival-filtered replay, never from a derived cache.
+    // `compressSummaries` is a bridge/cache; the journal plus durable legacy floor are authority.
+    // CP-ctx-051 A2 converts unmarked v4-v6 input before it reaches this boundary.
     //
     // `composeCompressionJournal` is what makes that true now that bind writes exact
     // records: it returns the real records, plus the v3 bridge for blocks that predate any
     // record. That residue is no longer "restored sidecar state" — the journals persist
     // and a v4 restore carries its journal directly, while a pre-v4 file is migration-
     // converted before it ever reaches rendering — so what the bridge now covers is anything
-    // created before the first bind, plus whatever that conversion left flat. A block
+    // created before the first bind. A block
     // covered by a real record is EXCLUDED from the bridge, or the graph would carry a
     // duplicate `createdBlockId` and CJ-4 would fail closed on it.
     //
@@ -393,12 +392,9 @@ const writeCanonicalAsyncRegions = (
  * omission set: its sources remain in `legacyCompressedMessageIds`, whose attribution cannot
  * safely be subdivided when one legacy record is suppressed.
  *
- * One compatibility residue remains until A2: `legacyOmitFloor` still unions flat IDs restored
- * from an unmarked sidecar, so an exact omission mirrored by a PRE-B2 build can remain omitted
- * until DD-12 conversion classifies and drops that input. B2 stops creating new mirrors; it does
- * not pretend already-persisted ones have been converted. The floor is computed ONCE below and
- * passed unchanged into every re-derive. The operator warning stays grade-neutral across this
- * transition; after A2, only the legacy-grade residual remains.
+ * The floor is computed ONCE below and passed unchanged into every re-derive. Unmarked v4-v6
+ * sidecars are DD-12-converted at load, so an exact-owned compatibility duplicate does not
+ * survive here unless conservative conversion deliberately made it legacy-grade.
  *
  * ONE CONSEQUENCE WORTH STATING, because it bounds what suppression can cost: with omissions
  * held by the floor, the view change is confined to summaries — the suppressed block's stops

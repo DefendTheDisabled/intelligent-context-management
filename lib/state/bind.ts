@@ -216,13 +216,14 @@ export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
  * Deliberately NOT in the agent-visible result text at any site — but the reason BRANCHES, and
  * one reason for all of them would now be false at one branch. It branches by RENDER AUTHORITY,
  * the same axis the operator warning below distinguishes on:
- *   · at the two DEGRADE sites, for TOOL OUTPUTS — the flat stores ARE render authority, so the
- *     queue applied exactly as the agent asked. Its only consequence, that those compressions
- *     are legacy-grade and hence not exact-undoable, is one the agent has no available action
- *     against;
+ *   · at the two DEGRADE sites, for TOOL OUTPUTS — the management stores remain render
+ *     authority, so the queue applied exactly as the agent asked. Its only consequence, that
+ *     those compressions are legacy-grade and hence not exact-undoable, is one the agent has no
+ *     available action against;
  *   · at the two DEGRADE sites, for a BLOCK PRUNE — it applied NOTHING. The JOURNAL is render
  *     authority for a block, so with no record there is nothing to apply, and CP-033 B-1
- *     withholds the operation whole rather than letting the flat cache drift. Re-issuing the
+ *     withholds the operation whole rather than letting the summary/address cache drift.
+ *     Re-issuing the
  *     prune IS an available action, so the former clause is false here. It is still not
  *     surfaced at this site, and the ground is STRUCTURAL rather than hopeful: the withholding
  *     leaves the block both rendered and addressable, so the condition is discoverable at the
@@ -259,9 +260,10 @@ export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
  * false for one operation class. The distinction the text must carry is real rather than
  * pedantic, and it runs along render authority:
  *
- *   · For TOOL OUTPUTS the flat stores (`manage.toolIds`, `manage.messageIds`,
- *     `extractDistillReplacements`) ARE render authority, so a degraded tool prune or
- *     extract-distill genuinely applies — at reduced fidelity, because no record proves it.
+ *   · For TOOL OUTPUTS the management stores (`manage.toolIds`,
+ *     `extractDistillReplacements`, and the compression journal/floor) ARE render authority, so
+ *     a degraded tool prune or extract-distill genuinely applies — at reduced fidelity, because
+ *     no exact record proves it.
  *   · For a COMPRESSED BLOCK the JOURNAL is render authority, so with no record there is
  *     nothing to apply. The block prune is withheld whole (see `installStagedQueue`).
  *
@@ -1172,10 +1174,11 @@ export function bindPreparedQueue(input: {
     // CP-037 B-1F — bind compiles the EFFECTIVE operations, never the staged attempt.
     //
     // This is where B-1's first implementation leaked. `computeQueueApplication` had excluded
-    // the now-current message from the flat candidate, but this function recompiled from the
+    // the now-current message from the candidate's direct omission list, but this function
+    // recompiled from the
     // original staged op, `compressDraftFor` copied its unfiltered `manageableMessageIds` into
     // `removable`/`omitted`, and the resulting exact record — which replay treats as authority
-    // over the flat cache — put the message straight back. Overflow then removed it later in
+    // over the candidate list — put the message straight back. Overflow then removed it later in
     // the same transform, and explicit execute persisted the wrong record through
     // `projectPostInstallState` before removing it on the next replay.
     //

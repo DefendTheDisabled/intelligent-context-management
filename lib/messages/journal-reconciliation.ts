@@ -324,22 +324,12 @@ export function computeJournalReconciliation(input: {
         //
         // ── TWO PROPERTIES OF THIS BLOCK THAT ARE NOT DEFECTS HERE ──
         //
-        // (a) THE SOURCE-RESTORATION LOOP ABOVE IS STRUCTURALLY ZERO TODAY, and it is right to
-        // be. `legacyOmitFloor` seeds BOTH replays, and it unions `manage.messageIds`, which
-        // `installQueueApplication` populates for every commit regardless of grade. So a
-        // skipped exact record's own `omittedMessageIds` contribution vanishes while the same
-        // IDs remain in the floor, and the loop finds nothing to restore. That reads like a
-        // missing charge and is not one: the AUTHORITATIVE RENDERER computes its floor from
-        // the identical `legacyOmitFloor(state)`, so those messages do not render either.
-        // Valuation and render agree, which is the property that matters here. Charging for
-        // content the next request will not carry would be an over-projection with no referent
-        // — it would withhold real capacity to cover bytes that are not there.
-        //
-        // The genuine defect this exposes is upstream and is NOT an accounting one: ordinary
-        // exact-compression undo does not restore its source messages, because the flat floor
-        // outlives the record whose skip was supposed to be the undo. Its home is the
-        // dual-home note on `legacyOmitFloor`, and its fix is §15 step 9 — at which point this
-        // loop starts producing the charge it was written for, with no change here.
+        // (a) THE SOURCE-RESTORATION LOOP IS NOW LOAD-BEARING. Exact omissions live on their
+        // record, so skipping that record removes its `omittedMessageIds` contribution and this
+        // loop charges the source messages that return. A message separately owned by the
+        // durable legacy floor remains omitted in both replays and correctly contributes no
+        // restoration charge. Reconciliation and the authoritative renderer use the same
+        // journal-derived view, which keeps their accounting in one currency.
         //
         // (b) THIS PASS CANNOT SEE RENDER SUPPRESSION — a real limit of the pass, and CLOSED
         // DOWNSTREAM rather than outstanding. F-17 may filter an unrenderable record at RENDER

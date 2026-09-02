@@ -166,7 +166,7 @@ describe("CP-038 §16 — compression journal, floor and high-water", () => {
             "duplicates removed, first-seen order stable",
         )
         assert.equal(state.pendingLegacyManageMessageIds, null, "successful conversion clears input")
-        assert.deepEqual([...state.manage.messageIds], [], "legacy bytes never become live authority")
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "legacy bytes never become live authority")
     })
 
     it("converts each active block to a SEALED legacy-unanchored record", async () => {
@@ -239,8 +239,8 @@ describe("CP-038 CJ-2 — the restart bridge is a floor, and both terms are load
 // ================================================================
 // §4.12 — a valid v4 field is authority, even when empty
 // ================================================================
-describe("CP-038 §4.12 — never remigrate a valid v4 file", () => {
-    it("an empty v4 journal and floor are NOT re-seeded from stale flat fields", async () => {
+describe("CP-ctx-051 A2 — unmarked v4 authority conversion", () => {
+    it("conservatively unions orphan flat input into an empty v4 floor", async () => {
         const state = await restored("v4-empty", {
             persistedVersion: 4,
             // Stale flat fields a remigration would wrongly harvest.
@@ -250,7 +250,11 @@ describe("CP-038 §4.12 — never remigrate a valid v4 file", () => {
             nextCompressBlockId: 1,
         })
         assert.equal(state.legacyPersistedMigrationPending, false, "no conversion is armed")
-        assert.deepEqual(state.legacyCompressedMessageIds, [], "empty v4 floor is authoritative")
+        assert.deepEqual(
+            state.legacyCompressedMessageIds,
+            ["stale-1", "stale-2"],
+            "unmarked v4 is conversion input until the journal marker is written",
+        )
         assert.deepEqual(state.compressJournal, [])
     })
 })
@@ -522,10 +526,7 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
     })
 
     // --- THE DATA-DESTRUCTION GUARD -------------------------------------------
-    it("a v4 file's floor, revisions and high-water survive the v5 build intact", async () => {
-        // THE DISCRIMINATOR: `legacyCompressedMessageIds` deliberately does NOT match what the
-        // conversion would rebuild from `manage.messageIds`. Had the conversion run, the floor
-        // would read ["m-raw-1"]. Its authoritative value surviving is the proof it did not.
+    it("an unmarked v4 file preserves its fields while conservatively unioning flat residue", async () => {
         const state = await restored("guard-v4", {
             persistedVersion: V4_CONVERSION_VERSION,
             manage: {
@@ -546,8 +547,8 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
 
         assert.deepEqual(
             state.legacyCompressedMessageIds,
-            ["m-floor-authoritative"],
-            "the omit floor must not be rebuilt from manage.messageIds",
+            ["m-floor-authoritative", "m-raw-1"],
+            "A2 converts the unmarked authority without losing the prior durable floor",
         )
         assert.deepEqual(Object.keys(state.manage.revisions), ["call-x"], "revisions preserved")
         assert.equal(state.nextCompressBlockId, 7, "block high-water preserved")

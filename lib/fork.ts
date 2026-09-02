@@ -1,6 +1,7 @@
 import type { Logger } from "./logger"
 import type {
     JournalAuthorityPersistedSessionState,
+    LegacyPersistedSessionState,
     PersistedSessionState,
 } from "./state/persistence"
 import {
@@ -238,16 +239,13 @@ export async function snapshotSourceState(
     // CP-ctx-051 §9.3.1 / DD-13 — the fork and resume entry paths answer the omission question
     // through the same single-homed conversion. This is deliberately read-side and pure: a raw
     // source sidecar is never rewritten merely because another session forked from it.
-    if (
-        (source as PersistedSessionState & { compressionOmissionAuthority?: unknown })
-            .compressionOmissionAuthority === COMPRESSION_OMISSION_AUTHORITY
-    ) {
-        return source as unknown as JournalAuthorityPersistedSessionState
-    }
-    // DD-13 — the fork-side conversion covers only unmarked v4+ state. Pre-v4 conversion is
-    // raw-dependent (tool bodies and message chronology participate), so the loader owns it via
-    // `pendingLegacyManageMessageIds`; the fork never guesses at that missing raw input.
-    return convertUnmarkedFloor(source).state as JournalAuthorityPersistedSessionState
+    if (source.compressionOmissionAuthority === COMPRESSION_OMISSION_AUTHORITY) return source
+    // DD-13 — every unmarked source converts here, including pre-v4. A pre-v4 composed journal
+    // is all legacy, so the conservative branch is forced and yields the same stable-unique flat
+    // floor as loader migration; version-gating this call would instead seal its bridge against
+    // an empty floor. The fork does NOT perform the other transient job: raw-dependent v3→v4
+    // output-revision migration remains loader-owned.
+    return convertUnmarkedFloor(source).state
 }
 
 export function remapForkedState(

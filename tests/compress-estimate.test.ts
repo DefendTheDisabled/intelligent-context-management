@@ -169,7 +169,11 @@ describe("computeLiveRemoved (§1.3.2)", () => {
             0,
             "the hypothetical view does not price bytes an earlier staged compress already removes",
         )
-        assert.equal(state.manage.messageIds.size, 0, "the estimate never revives the retired writer")
+        assert.equal(
+            Object.hasOwn(state.manage, "messageIds"),
+            false,
+            "the estimate never revives the retired field",
+        )
         assert.equal(state.compressJournal.length, 0, "the overlay does not become durable authority")
         assert.equal(state.stagedOps.length, 1, "the overlay is discarded without mutating the queue")
     })
@@ -382,10 +386,8 @@ describe("sumRemovedMessages (§1.3.2 helper)", () => {
 
     it("skips compacted / already-managed messages", () => {
         const state = createSessionState()
-        state.manage.messageIds.add("a") // already pruned — legacy flat marker, kept for parity
         const a = msg("a", "assistant", 1000, [text("should be skipped")])
-        // CP-ctx-051: the flat marker above no longer feeds isMessageOutsideModelView on its
-        // own — the explicit replay set is what now says "a" is outside the model view.
+        // CP-ctx-051: the explicit replay set says "a" is outside the model view.
         assert.equal(
             sumRemovedMessages(state, new Set(["a"]), [a] as any, new Set(["a"])),
             0,

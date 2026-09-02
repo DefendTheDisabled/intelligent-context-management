@@ -827,7 +827,6 @@ describe("CP-040 4b — §4.8 category: a classified callback's bytes are Tools,
             stats: { totalManageTokens: 0 },
             manage: {
                 toolIds: new Set<string>(),
-                messageIds: new Set<string>(),
                 regionRevisions: {},
                 regionEvidence: {},
             },

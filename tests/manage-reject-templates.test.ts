@@ -672,7 +672,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 const state = promoteState()
                 state.overflowWithheldCallIds.add(PROMOTE_CALL)
                 // Parent in the omit floor → folded into a block → no longer active.
-                state.manage.messageIds.add("a1")
+                state.legacyCompressedMessageIds = ["a1"]
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
             expect: `${PROMOTE_REF}: nothing to promote — no live body, and its containing message is no longer active.`,

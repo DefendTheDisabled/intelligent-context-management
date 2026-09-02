@@ -938,10 +938,14 @@ describe("CP-039 policy resolution and lifecycle", () => {
             sourceConfig.contextAwareness,
             "source-agent",
         )
+        const sourceSnapshot = await forkApi.snapshotSourceState(
+            "fork-source",
+            new Map([["fork-source", source]]),
+            noopLogger,
+        )
+        assert.ok(sourceSnapshot)
         const remapped = forkApi.remapForkedState(
-            compressionJournalApi.convertUnmarkedFloor(
-                persistenceApi.snapshotPersistedSessionState(source),
-            ).state,
+            sourceSnapshot,
             {
                 sourceSessionID: "fork-source",
                 targetSessionID: "fork-target",

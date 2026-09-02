@@ -43,40 +43,32 @@ function summary(over: Record<string, unknown>): CompressSummary {
 // ---------------------------------------------------------------------------
 
 describe("legacyOmitFloor", () => {
-    it("unions the seeded v3 field with the live flat set", () => {
+    it("normalizes the durable floor in stable first-seen order", () => {
         const floor = legacyOmitFloor({
-            manage: { messageIds: new Set(["flat-only", "shared"]) },
-            legacyCompressedMessageIds: ["seeded-only", "shared"],
+            legacyCompressedMessageIds: ["seeded-first", "shared", "seeded-first", "seeded-last"],
         } as any)
-        assert.deepEqual([...floor].sort(), ["flat-only", "seeded-only", "shared"])
-        assert.equal(floor.length, 3, "a message in both halves appears once")
+        assert.deepEqual(floor, ["seeded-first", "shared", "seeded-last"])
     })
 
-    it("keeps a flat-only message, which is what renders a degraded commit's omissions", () => {
-        // The discriminating control for one direction. A CB-3 DEGRADED record carries no
-        // omission set of its own — its omissions ride in the flat floor — so returning only
-        // the seeded field would stop rendering every degraded commit's omissions.
+    it("reads a current CB-3 omission from its sole durable authority", () => {
+        // CP-ctx-051 B1 moved direct and exact-ancestry omissions into the durable floor before
+        // B2 retired the flat writer. A degraded record still carries no record-local omission
+        // array, so this field alone must render the omission.
         const floor = legacyOmitFloor({
-            manage: { messageIds: new Set(["degraded-omission"]) },
-            legacyCompressedMessageIds: [],
+            legacyCompressedMessageIds: ["degraded-omission"],
         } as any)
         assert.deepEqual(floor, ["degraded-omission"])
     })
 
-    it("keeps a seeded message when the flat set is empty", () => {
-        // The control for the other direction, and the bug this closed: bind read
-        // `legacyCompressedMessageIds` while the renderer read `manage.messageIds`, so the two
-        // sides answered "already omitted?" differently. Reading only the flat set here would
-        // reintroduce bind's empty floor, which over-reported every already-omitted message as
-        // newly omitted.
+    it("ignores planted legacy flat input after the authority switch", () => {
         const floor = legacyOmitFloor({
-            manage: { messageIds: new Set<string>() },
+            manage: { messageIds: ["flat-only"] },
             legacyCompressedMessageIds: ["seeded"],
         } as any)
         assert.deepEqual(floor, ["seeded"])
     })
 
-    it("tolerates both halves being absent", () => {
+    it("tolerates the durable floor being absent", () => {
         assert.deepEqual(legacyOmitFloor({ manage: {} } as any), [])
     })
 })

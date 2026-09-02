@@ -97,7 +97,6 @@ function restoredSession(): any {
     // The floor and journal are empty: nothing is omitted any more. The previously
     // compressed message is therefore restored into the model-visible set.
     state.compressSummaries = []
-    state.manage.messageIds = new Set<string>()
     return state
 }
 

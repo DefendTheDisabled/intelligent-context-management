@@ -931,7 +931,7 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
         )
         assert.equal(restored, null)
         assert.match(state.persistedStateUnreadable, /nonempty under journal omission authority/)
-        assert.equal(state.manage.messageIds.size, 0, "no partial authority is installed")
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "no partial authority is installed")
     })
 
     it("continues to reject a numerically newer version before installation", async () => {
@@ -945,10 +945,61 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
         )
     })
 
-    it("does not emit the marker before lane A2 switches the writer authority", () => {
+    it("emits the marker and no flat member after lane A2 switches writer authority", () => {
         const snapshot = snapshotPersistedSessionState(createSessionState())
-        assert.equal("compressionOmissionAuthority" in snapshot, false)
-        assert.deepEqual(snapshot.manage.messageIds, [])
+        assert.equal(snapshot.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
+        assert.equal("messageIds" in snapshot.manage, false)
+    })
+
+    it("repeats the same conversion after a failed write, then a written marker prevents re-entry", async () => {
+        const sessionId = "authority-failed-write-idempotence"
+        await writeRawSessionFile(sessionId, {
+            ...legacyBase(),
+            persistedVersion: 4,
+            manage: { toolIds: [], messageIds: ["m-orphan"] },
+            compressJournal: [],
+            legacyCompressedMessageIds: [],
+            nextCompressBlockId: 1,
+        })
+        let conversions = 0
+        const logger = {
+            ...noopLogger,
+            info(message: string) {
+                if (message === "Converted unmarked compression omission authority") conversions++
+            },
+        }
+
+        const first = createSessionState()
+        first.sessionId = sessionId
+        await restoreFromPersistence(first, sessionId, logger)
+        assert.deepEqual(first.legacyCompressedMessageIds, ["m-orphan"])
+        assert.equal(conversions, 1)
+        assert.equal(first.persistPending, true)
+        assert.equal(first.persistPendingReason, "compression-omission-authority-converted")
+
+        setPhysicalWriteForTests(async () => {
+            throw new Error("crash before publish")
+        })
+        try {
+            assert.equal(await saveSessionState(first, logger), false)
+        } finally {
+            setPhysicalWriteForTests(null)
+        }
+
+        const second = createSessionState()
+        second.sessionId = sessionId
+        await restoreFromPersistence(second, sessionId, logger)
+        assert.deepEqual(second.legacyCompressedMessageIds, ["m-orphan"])
+        assert.equal(conversions, 2, "the untouched unmarked bytes repeat the same pure conversion")
+        assert.equal(second.persistPending, true, "each conversion owes its marker write")
+        assert.equal(await saveSessionState(second, logger), true)
+
+        const written = JSON.parse(await fs.readFile(join(ICM_DIR, `${sessionId}.json`), "utf8"))
+        assert.equal(written.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
+        assert.equal("messageIds" in written.manage, false)
+        const third = await loadSessionState(sessionId, logger)
+        assert.deepEqual(third.legacyCompressedMessageIds, ["m-orphan"])
+        assert.equal(conversions, 2, "a written marker never re-enters conversion")
     })
 })
 
@@ -964,9 +1015,15 @@ describe("CP-ctx-051 §7.2/§7.4 — pre-v4 flat handoff", () => {
 
         assert.equal(state.legacyPersistedMigrationPending, true)
         assert.deepEqual(state.pendingLegacyManageMessageIds, ["m-old"])
-        assert.deepEqual([...state.manage.messageIds], [], "migration input is not render authority")
+        assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "migration input is not live authority")
+        const pendingSnapshot = snapshotPersistedSessionState(state)
+        assert.equal(
+            "compressionOmissionAuthority" in pendingSnapshot,
+            false,
+            "conversion-pending state must not claim current authority",
+        )
         assert.deepEqual(
-            snapshotPersistedSessionState(state).manage.messageIds,
+            pendingSnapshot.manage.messageIds,
             ["m-old"],
             "a save before raw reconciliation preserves the conversion input",
         )
@@ -974,11 +1031,9 @@ describe("CP-ctx-051 §7.2/§7.4 — pre-v4 flat handoff", () => {
         resetOnCompaction(state, noopLogger)
         assert.equal(state.legacyPersistedMigrationPending, false)
         assert.equal(state.pendingLegacyManageMessageIds, null)
-        assert.deepEqual(
-            snapshotPersistedSessionState(state).manage.messageIds,
-            [],
-            "no pre-compaction flat ID reaches a later snapshot",
-        )
+        const retiredSnapshot = snapshotPersistedSessionState(state)
+        assert.equal("messageIds" in retiredSnapshot.manage, false)
+        assert.equal(retiredSnapshot.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
     })
 })
 
