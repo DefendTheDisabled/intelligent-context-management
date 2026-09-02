@@ -220,10 +220,15 @@ export type AuthoredMutationTool = StagedManagementTool | "execute-management"
 /**
  * Read the invoking plugin tool call's own identifier from the runtime context.
  *
- * The published `ToolContext` type does not declare `callID`, but OpenCode's current
- * `fromPlugin` bridge spreads the internal tool context — including `callID` — into the
- * object passed to plugin tools. Keep the undeclared-field widening single-homed here so a
- * host that stops supplying a usable identifier degrades to the name-only authored-key scan.
+ * The published `ToolContext` type does not declare `callID`, while OpenCode's current
+ * `fromPlugin` bridge populates it at runtime by spreading the internal tool context. That
+ * value is the same identifier the resulting tool part carries, which makes it a valid scan
+ * key. If the runtime value is absent or unusable, this returns `undefined` and callers retain
+ * the name-only scan.
+ *
+ * The native route's `toolCallId: ctx?.id ?? name` can give same-tool calls identical
+ * identifiers if `ctx.id` is absent. An exact scan then returns null on 0/≥2 matches rather
+ * than guessing, preserving the fallback's fail-closed result.
  */
 export function invocationCallId(toolCtx: ToolContext): string | undefined {
     const callId = (toolCtx as ToolContext & { readonly callID?: unknown }).callID
@@ -233,19 +238,16 @@ export function invocationCallId(toolCtx: ToolContext): string | undefined {
 /**
  * Resolve a mutating tool's own §2.14 authored position from authoritative raw part order.
  *
- * ML-1: "Plugin tools resolve the unique expected part within `toolCtx.messageID`." That
- * indirection is forced, not chosen — the plugin `ToolContext`
- * (`@opencode-ai/plugin/dist/tool.d.ts`) carries `sessionID` and `messageID` but NO
- * `callID`, so a tool cannot name its own call directly and must locate its part.
- *
- * Fails closed (returns null) on an absent authoring message, or on 0/≥2 matching parts —
- * §4.2's CB-3 rule. Two same-tool parts in one message (parallel calls) are genuinely
- * ambiguous: picking either would attribute the mutation to a call that may not be ours.
+ * When `invokingCallId` is supplied, only the part carrying that exact identifier is a
+ * candidate. When it is omitted, the resolver retains the name-only scan. Both paths fail
+ * closed (return null) on an absent authoring message or 0/≥2 matching parts — §4.2's CB-3
+ * rule — rather than attributing a mutation to a part that may not be this invocation's.
  */
 export function resolveAuthoredKey(
     messages: readonly WithParts[],
     messageId: string,
     tool: AuthoredMutationTool,
+    invokingCallId?: string,
 ): AuthoredMutationKey | null {
     if (!messageId) {
         return null
@@ -266,6 +268,9 @@ export function resolveAuthoredKey(
         const callId = part.callID
         const partId = part.id
         if (typeof callId !== "string" || !callId || typeof partId !== "string" || !partId) {
+            continue
+        }
+        if (invokingCallId !== undefined && callId !== invokingCallId) {
             continue
         }
         if (found !== null) {

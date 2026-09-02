@@ -13,8 +13,8 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
  * CP-038 §2.14 authored key — the Strain-1 split.
  *
  * `authoredKey` is optional on the staged intent because capture can fail closed. The three
- * handlers should still capture it whenever raw identity is unambiguous; these tests pin that
- * positive path and the resolver's ambiguity behavior. The compiler/bind integration tests
+ * handlers should still capture it whenever raw identity is available; these tests pin the
+ * identifier-aware path and the name-only fallback. The compiler/bind integration tests
  * separately pin the narrower gate: only counted/record-producing intents require a key.
  */
 
@@ -151,9 +151,8 @@ describe("resolveAuthoredKey (ML-1 / §4.2 CB-3)", () => {
         assert.equal(resolveAuthoredKey(messages, "m0", "prune"), null)
     })
 
-    it("fails closed when two same-tool parts are ambiguous (≥2 candidates, CB-3)", () => {
-        // Parallel calls of the same tool in one assistant message. Picking either would
-        // attribute the mutation to a call that may not be the one executing.
+    it("falls back to the name scan and fails closed on ≥2 same-tool parts", () => {
+        // The optional invoking identifier is deliberately omitted: this is fallback coverage.
         const messages = [
             msg("m0", 10, [
                 toolPart("prune", "c-first", "p-first"),
@@ -161,6 +160,75 @@ describe("resolveAuthoredKey (ML-1 / §4.2 CB-3)", () => {
             ]),
         ]
         assert.equal(resolveAuthoredKey(messages, "m0", "prune"), null)
+    })
+
+    it("selects the first same-tool part by the invoking call identifier", () => {
+        const messages = [
+            msg("m0", 10, [
+                toolPart("prune", "c-first", "p-first"),
+                toolPart("prune", "c-second", "p-second"),
+            ]),
+        ]
+
+        assert.equal(resolveAuthoredKey(messages, "m0", "prune", "c-first")?.partId, "p-first")
+    })
+
+    it("selects the second same-tool part by the invoking call identifier", () => {
+        const messages = [
+            msg("m0", 10, [
+                toolPart("prune", "c-first", "p-first"),
+                toolPart("prune", "c-second", "p-second"),
+            ]),
+        ]
+
+        assert.equal(
+            resolveAuthoredKey(messages, "m0", "prune", "c-second")?.partId,
+            "p-second",
+        )
+    })
+
+    it("does not fall back mid-call when the invoking identifier matches no part", () => {
+        const messages = [
+            msg("m0", 10, [
+                toolPart("prune", "c-prune", "p-prune"),
+                toolPart("read", "c-read", "p-read"),
+            ]),
+        ]
+
+        assert.equal(resolveAuthoredKey(messages, "m0", "prune", "c-missing"), null)
+    })
+
+    it("resolves the no-match fixture through the name-only fallback control", () => {
+        const messages = [
+            msg("m0", 10, [
+                toolPart("prune", "c-prune", "p-prune"),
+                toolPart("read", "c-read", "p-read"),
+            ]),
+        ]
+
+        assert.equal(resolveAuthoredKey(messages, "m0", "prune")?.partId, "p-prune")
+    })
+
+    it("fails closed when its identified part is malformed and a sibling is well-formed", () => {
+        const messages = [
+            msg("m0", 10, [
+                { type: "tool", tool: "prune", callID: "c-own" },
+                toolPart("prune", "c-sibling", "p-sibling"),
+            ]),
+        ]
+
+        assert.equal(resolveAuthoredKey(messages, "m0", "prune", "c-own"), null)
+    })
+
+    it("documents the mixed-state limit inherited by the name-only fallback", () => {
+        const messages = [
+            msg("m0", 10, [
+                { type: "tool", tool: "prune", callID: "c-own" },
+                toolPart("prune", "c-sibling", "p-sibling"),
+            ]),
+        ]
+
+        assert.equal(resolveAuthoredKey(messages, "m0", "prune")?.partId, "p-sibling")
     })
 
     it("fails closed on an empty messageId", () => {
