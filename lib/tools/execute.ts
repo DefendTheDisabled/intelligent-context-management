@@ -5,6 +5,7 @@ import type { CommitReadyQueueApplication } from "../state/staged-queue"
 import {
     installStagedQueue,
     intentDispositions,
+    invocationCallId,
     logQueueExecuted,
     prepareDegradedCommitCandidate,
     prepareStagedQueue,
@@ -194,6 +195,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 messages,
                                 toolCtx.messageID,
                                 "execute-management",
+                                invocationCallId(toolCtx),
                             )
                             if (!authoredKey) {
                                 // CB-3's fail-closed scopes to the BOUNDARY, not to the

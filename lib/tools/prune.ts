@@ -2,6 +2,7 @@ import { tool } from "@opencode-ai/plugin"
 import type { ManageToolContext } from "./types"
 import { executePruneOperation } from "./prune-shared"
 import { loadPrompt } from "../prompts"
+import { invocationCallId } from "../state/staged-queue"
 
 const PRUNE_TOOL_DESCRIPTION = loadPrompt("prune-tool-spec")
 
@@ -16,6 +17,7 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
                 ),
         },
         async execute(args, toolCtx) {
+            const invokingCallId = invocationCallId(toolCtx)
             // M1 fix: phase gate BEFORE argument validation (§5.4)
             const state = ctx.getState(toolCtx.sessionID)
             // Session-scoped logger (DD-1/R1): arg-validation logs land in this
@@ -43,7 +45,15 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
                 const numericIds = args.ids
                 const reason = "noise"
 
-                return await executePruneOperation(ctx, toolCtx, numericIds, reason, "Prune")
+                return await executePruneOperation(
+                    ctx,
+                    toolCtx,
+                    numericIds,
+                    reason,
+                    "Prune",
+                    undefined,
+                    invokingCallId,
+                )
             } catch (error) {
                 state.lastManagementSucceeded = false
                 state.turnHasUnresolvedManagementRetry = true

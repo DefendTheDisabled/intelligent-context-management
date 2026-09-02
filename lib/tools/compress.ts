@@ -30,6 +30,7 @@ import {
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
 import {
+    invocationCallId,
     isBlockPrune,
     isRegionExtractDistill,
     isRegionPrune,
@@ -638,7 +639,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // `compileQueue` requires it at record production because every compress intent
                 // is counted). Resolved against the same raw fetch this call used.
                 authoredKey:
-                    resolveAuthoredKey(rawMessages, toolCtx.messageID, "compress") ?? undefined,
+                    resolveAuthoredKey(
+                        rawMessages,
+                        toolCtx.messageID,
+                        "compress",
+                        invocationCallId(toolCtx),
+                    ) ?? undefined,
                 newSummaryTokens,
                 liveRemoved,
                 plannedDelta,

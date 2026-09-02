@@ -1834,3 +1834,493 @@ describe("CP-033 §4.2 — staged block ownership is BIDIRECTIONAL and covers ca
         assert.deepEqual((state.stagedOps[0] as any).consumedBlockIds, [1])
     })
 })
+
+function cp055Deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+        resolve = done
+    })
+    return { promise, resolve }
+}
+
+function cp055RecordingLogger(): {
+    logger: any
+    entries: Array<{ level: string; message: string; fields: any }>
+} {
+    const entries: Array<{ level: string; message: string; fields: any }> = []
+    const logger: any = {
+        info(message: string, fields?: any) {
+            entries.push({ level: "info", message, fields })
+        },
+        debug(message: string, fields?: any) {
+            entries.push({ level: "debug", message, fields })
+        },
+        warn(message: string, fields?: any) {
+            entries.push({ level: "warn", message, fields })
+        },
+        error(message: string, fields?: any) {
+            entries.push({ level: "error", message, fields })
+        },
+        forSession() {
+            return logger
+        },
+    }
+    return { logger, entries }
+}
+
+async function runCp055ParallelCompressFixture(
+    partCount: 2 | 3,
+    carryCallID = true,
+): Promise<{
+    state: any
+    entries: Array<{ level: string; message: string; fields: any }>
+    stagedAuthoredKeys: any[]
+}> {
+    const state = makeState()
+    const config = makeConfig()
+    const rangeMessages = Array.from({ length: partCount }, (_, index) =>
+        assistantMessage([text(`range body ${index + 1}`)], `range-${index + 1}`, 200 + index * 100),
+    )
+    const compressParts = Array.from({ length: partCount }, (_, index) => ({
+        ...toolPart(`call-compress-${index + 1}`, "compress", "", {
+            topic: `Staging ${index + 1}`,
+            content: {
+                startId: `msg000${index + 1}`,
+                endId: `msg000${index + 1}`,
+                summary: `staging-summary-${index + 1}`,
+            },
+        }),
+        id: `part-compress-${index + 1}`,
+    }))
+    const executePart = {
+        ...toolPart("call-execute", "execute-management", "", {}),
+        id: "part-execute",
+    }
+    const messages = [
+        userMessage(),
+        ...rangeMessages,
+        assistantMessage(compressParts, "compress-authoring", 600),
+        assistantMessage([executePart], "execute-authoring", 700),
+    ]
+    const { logger, entries } = cp055RecordingLogger()
+    const capture = { prompts: [] as string[] }
+    const client = makeClient(messages, capture)
+    const toolContext = {
+        client,
+        config,
+        workingDirectory: "",
+        logger,
+        getState: () => state,
+    } as any
+    const compress = createCompressTool(toolContext) as any
+
+    for (let index = partCount - 1; index >= 0; index--) {
+        const invocation: any = {
+            sessionID: null,
+            messageID: "compress-authoring",
+            ask: async () => {},
+        }
+        if (carryCallID) invocation.callID = `call-compress-${index + 1}`
+        await compress.execute(
+            {
+                topic: `Staging ${index + 1}`,
+                content: {
+                    startId: `msg000${index + 1}`,
+                    endId: `msg000${index + 1}`,
+                    summary: `staging-summary-${index + 1}`,
+                },
+            },
+            invocation,
+        )
+    }
+
+    const stagedAuthoredKeys = state.stagedOps.map((operation: any) => operation.authoredKey)
+    const execute = createExecuteTool(toolContext) as any
+    await execute.execute(
+        {},
+        {
+            sessionID: null,
+            messageID: "execute-authoring",
+            callID: "call-execute",
+        },
+    )
+
+    return { state, entries, stagedAuthoredKeys }
+}
+
+describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
+    for (const partCount of [2, 3] as const) {
+        it(`${partCount}-part: bind reports every operation as keyed`, async () => {
+            const { state, entries } = await runCp055ParallelCompressFixture(partCount)
+            const bound = entries.filter((entry) => entry.message === "Commit boundary bound")
+            assert.equal(bound.length, 1)
+            assert.equal(bound[0].fields.opCount, partCount)
+            assert.equal(bound[0].fields.keyedOps, partCount)
+            assert.equal(state.pendingDegradeWarnings, 0)
+        })
+
+        it(`${partCount}-part: compile reports no missing authored key`, async () => {
+            const { entries } = await runCp055ParallelCompressFixture(partCount)
+            assert.equal(
+                entries.some((entry) =>
+                    JSON.stringify(entry.fields).includes("missing-authored-key"),
+                ),
+                false,
+            )
+        })
+
+        it(`${partCount}-part: the exact path emits no unresolved-boundary warning`, async () => {
+            const { state, entries } = await runCp055ParallelCompressFixture(partCount)
+            assert.equal(
+                entries.filter((entry) => entry.message === COMMIT_BOUNDARY_UNRESOLVED).length,
+                0,
+            )
+            assert.equal(state.pendingDegradeWarnings, 0)
+        })
+
+        it(`${partCount}-part: one exact compress record exists per staging call`, async () => {
+            const { state } = await runCp055ParallelCompressFixture(partCount)
+            assert.equal(
+                state.compressJournal.filter((record: any) => record.kind === "exact-compress")
+                    .length,
+                partCount,
+            )
+        })
+
+        it(`${partCount}-part: each record carries its own distinct staging-call identity`, async () => {
+            const { state } = await runCp055ParallelCompressFixture(partCount)
+            const exactRecords = state.compressJournal.filter(
+                (record: any) => record.kind === "exact-compress",
+            )
+            const observed = new Set<string>()
+            for (let index = 1; index <= partCount; index++) {
+                const record = exactRecords.find((candidate: any) =>
+                    candidate.storedSummary.includes(`staging-summary-${index}`),
+                )
+                assert.ok(record, `summary ${index} has an exact record`)
+                assert.equal(record.authoredKey.callId, `call-compress-${index}`)
+                assert.equal(record.authoredKey.partIndex, index - 1)
+                observed.add(record.authoredKey.callId)
+            }
+            assert.equal(observed.size, partCount)
+        })
+
+        it(`${partCount}-part: lower authored part indexes receive lower block IDs`, async () => {
+            const { state } = await runCp055ParallelCompressFixture(partCount)
+            const exactRecords = state.compressJournal.filter(
+                (record: any) => record.kind === "exact-compress",
+            )
+            const authoredOrder = [...exactRecords].sort(
+                (left: any, right: any) =>
+                    left.authoredKey.partIndex - right.authoredKey.partIndex,
+            )
+            assert.deepEqual(
+                authoredOrder.map((record: any) => record.createdBlockId),
+                Array.from({ length: partCount }, (_, index) => index + 1),
+            )
+        })
+    }
+
+    it("falls back to the name scan and degrades when invocation callID is absent", async () => {
+        const { state, entries, stagedAuthoredKeys } =
+            await runCp055ParallelCompressFixture(2, false)
+        const unresolved = entries.filter(
+            (entry) => entry.message === COMMIT_BOUNDARY_UNRESOLVED,
+        )
+        const exactRecords = state.compressJournal.filter(
+            (record: any) => record.kind === "exact-compress",
+        )
+
+        assert.deepEqual(stagedAuthoredKeys, [undefined, undefined])
+        assert.equal(unresolved.length, 1)
+        assert.equal(
+            unresolved[0].fields.errors.filter((error: string) =>
+                error.startsWith("missing-authored-key:"),
+            ).length,
+            2,
+        )
+        assert.equal(exactRecords.length, 0)
+        assert.equal(state.pendingDegradeWarnings, 1)
+    })
+})
+
+describe("CP-ctx-055 C3 — every staging handler receives invocation identity", () => {
+    it("extract-distill stages each target under its invoking call", async () => {
+        const state = makeState()
+        addManageable(state, "call-other", "msg0001-other1")
+        const config = makeConfig()
+        const messages = [
+            userMessage(),
+            assistantMessage([
+                toolPart("call-read"),
+                toolPart("call-other", "read", "OTHER OUTPUT ".repeat(120)),
+            ]),
+            assistantMessage(
+                [
+                    {
+                        ...toolPart("call-extract-distill-1", "extract-distill", "", {}),
+                        id: "part-extract-distill-1",
+                    },
+                    {
+                        ...toolPart("call-extract-distill-2", "extract-distill", "", {}),
+                        id: "part-extract-distill-2",
+                    },
+                ],
+                "distill-authoring",
+                300,
+            ),
+        ]
+        const distill = createDistillTool(
+            context(state, makeClient(messages, { prompts: [] }), config),
+        ) as any
+
+        await distill.execute(
+            { targets: [{ id: "msg0001-other1", distillation: "second" }] },
+            {
+                sessionID: null,
+                messageID: "distill-authoring",
+                callID: "call-extract-distill-2",
+            },
+        )
+        await distill.execute(
+            { targets: [{ id: "msg0001-read01", distillation: "first" }] },
+            {
+                sessionID: null,
+                messageID: "distill-authoring",
+                callID: "call-extract-distill-1",
+            },
+        )
+
+        assert.deepEqual(
+            state.stagedOps.map((operation: any) => operation.authoredKey?.callId),
+            ["call-extract-distill-2", "call-extract-distill-1"],
+        )
+    })
+
+    it("tool-output prune stages each target under its invoking call", async () => {
+        const state = makeState()
+        addManageable(state, "call-other", "msg0001-other1")
+        const config = makeConfig()
+        const messages = [
+            userMessage(),
+            assistantMessage([toolPart("call-read"), toolPart("call-other")]),
+            assistantMessage(
+                [
+                    { ...toolPart("call-prune-1", "prune", "", {}), id: "part-prune-1" },
+                    { ...toolPart("call-prune-2", "prune", "", {}), id: "part-prune-2" },
+                ],
+                "prune-authoring",
+                300,
+            ),
+        ]
+        const prune = createPruneTool(
+            context(state, makeClient(messages, { prompts: [] }), config),
+        ) as any
+
+        await prune.execute(
+            { ids: ["msg0001-other1"] },
+            { sessionID: null, messageID: "prune-authoring", callID: "call-prune-2" },
+        )
+        await prune.execute(
+            { ids: ["msg0001-read01"] },
+            { sessionID: null, messageID: "prune-authoring", callID: "call-prune-1" },
+        )
+
+        assert.deepEqual(
+            state.stagedOps.map((operation: any) => operation.authoredKey?.callId),
+            ["call-prune-2", "call-prune-1"],
+        )
+    })
+
+    it("block prune stages each target under its invoking call", async () => {
+        const state = makeState()
+        state.compressSummaries = [
+            { blockId: 1, anchorMessageId: "block-one", summary: "block one summary" },
+            { blockId: 2, anchorMessageId: "block-two", summary: "block two summary" },
+        ]
+        state.promotedCallIds.add(blockGrantKey(1))
+        state.promotedCallIds.add(blockGrantKey(2))
+        const config = makeConfig()
+        const messages = [
+            userMessage(),
+            assistantMessage([text("first block anchor")], "block-one", 200),
+            assistantMessage([text("second block anchor")], "block-two", 300),
+            assistantMessage(
+                [
+                    { ...toolPart("call-prune-1", "prune", "", {}), id: "part-prune-1" },
+                    { ...toolPart("call-prune-2", "prune", "", {}), id: "part-prune-2" },
+                ],
+                "prune-authoring",
+                400,
+            ),
+        ]
+        const prune = createPruneTool(
+            context(state, makeClient(messages, { prompts: [] }), config),
+        ) as any
+
+        await prune.execute(
+            { ids: ["b2"] },
+            { sessionID: null, messageID: "prune-authoring", callID: "call-prune-2" },
+        )
+        await prune.execute(
+            { ids: ["b1"] },
+            { sessionID: null, messageID: "prune-authoring", callID: "call-prune-1" },
+        )
+
+        assert.deepEqual(
+            state.stagedOps.map((operation: any) => operation.authoredKey?.callId),
+            ["call-prune-2", "call-prune-1"],
+        )
+    })
+})
+
+async function runCp055ConcurrentExecuteFixture(): Promise<{
+    state: any
+    entries: Array<{ level: string; message: string; fields: any }>
+    persistenceWrites: number
+}> {
+    const state = makeState()
+    state.sessionId = "ses_cp055_parallel_execute"
+    stageOperation(state, {
+        tool: "prune",
+        callIDs: ["call-read"],
+        plannedDelta: 200,
+        origins: new Map(),
+        authoredKey: {
+            messageOrdinal: 1,
+            messageId: "read-authoring",
+            messageCreatedAt: 200,
+            partIndex: 0,
+            partId: "part-read",
+            callId: "call-read",
+        },
+    })
+    const messages = [
+        userMessage(),
+        assistantMessage(
+            [{ ...toolPart("call-read"), id: "part-read" }],
+            "read-authoring",
+            200,
+        ),
+        assistantMessage(
+            [
+                {
+                    ...toolPart("call-execute-1", "execute-management", "", {}),
+                    id: "part-execute-1",
+                },
+                {
+                    ...toolPart("call-execute-2", "execute-management", "", {}),
+                    id: "part-execute-2",
+                },
+            ],
+            "execute-authoring",
+            300,
+        ),
+    ]
+    const bothFetched = cp055Deferred()
+    const persistEntered = cp055Deferred()
+    const releasePersist = cp055Deferred()
+    let fetchCount = 0
+    let persistenceWrites = 0
+    const client: any = {
+        session: {
+            messages: async () => {
+                fetchCount++
+                if (fetchCount === 2) bothFetched.resolve()
+                await bothFetched.promise
+                return { data: messages }
+            },
+            prompt: async () => {},
+        },
+        tui: { showToast: async () => {} },
+    }
+    const { logger, entries } = cp055RecordingLogger()
+    const execute = createExecuteTool({
+        client,
+        config: makeConfig(),
+        workingDirectory: "",
+        logger,
+        getState: () => state,
+    } as any) as any
+
+    __setPhysicalWriteForTests(async () => {
+        persistenceWrites++
+        if (persistenceWrites === 1) {
+            persistEntered.resolve()
+            await releasePersist.promise
+        }
+    })
+    try {
+        const first = execute.execute(
+            {},
+            {
+                sessionID: null,
+                messageID: "execute-authoring",
+                callID: "call-execute-1",
+            },
+        )
+        const second = execute.execute(
+            {},
+            {
+                sessionID: null,
+                messageID: "execute-authoring",
+                callID: "call-execute-2",
+            },
+        )
+        await bothFetched.promise
+        await persistEntered.promise
+        assert.equal(fetchCount, 2, "both invocations passed the empty-queue guard")
+        releasePersist.resolve()
+        await Promise.all([first, second])
+    } finally {
+        releasePersist.resolve()
+        __setPhysicalWriteForTests(null)
+    }
+
+    return { state, entries, persistenceWrites }
+}
+
+describe("CP-ctx-055 §8.3 — concurrent execute attribution", () => {
+    it("both execute calls resolve their own distinct boundary", async () => {
+        const { entries } = await runCp055ConcurrentExecuteFixture()
+        const resolved = entries.filter((entry) => entry.message === "Commit boundary resolved")
+        assert.equal(resolved.length, 2)
+        assert.deepEqual(
+            new Set(resolved.map((entry) => entry.fields.callId)),
+            new Set(["call-execute-1", "call-execute-2"]),
+        )
+    })
+
+    it("exactly one invocation applies the nonempty queue", async () => {
+        const { entries } = await runCp055ConcurrentExecuteFixture()
+        const nonzero = entries.filter(
+            (entry) => entry.message === "Queue executed" && entry.fields.count > 0,
+        )
+        assert.equal(nonzero.length, 1)
+        assert.equal(nonzero[0].fields.count, 1)
+    })
+
+    it("the serialized second invocation completes as a clean zero-op", async () => {
+        const { entries, persistenceWrites } = await runCp055ConcurrentExecuteFixture()
+        const zero = entries.filter(
+            (entry) => entry.message === "Queue executed" && entry.fields.count === 0,
+        )
+        assert.equal(zero.length, 1)
+        assert.equal(persistenceWrites, 2)
+    })
+
+    it("the second invocation adds no output revision or compression record", async () => {
+        const { state } = await runCp055ConcurrentExecuteFixture()
+        assert.equal(state.manage.revisions["call-read"].length, 1)
+        assert.deepEqual(state.compressJournal, [])
+    })
+
+    it("neither invocation degrades", async () => {
+        const { state, entries } = await runCp055ConcurrentExecuteFixture()
+        assert.equal(
+            entries.filter((entry) => entry.message === COMMIT_BOUNDARY_UNRESOLVED).length,
+            0,
+        )
+        assert.equal(state.pendingDegradeWarnings, 0)
+    })
+})

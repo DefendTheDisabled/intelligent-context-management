@@ -67,6 +67,7 @@ export async function executePruneOperation(
     reason: PruneReason,
     toolName: string,
     distillation?: string[],
+    invokingCallId?: string,
 ): Promise<string> {
     const { client, config, workingDirectory } = ctx
     const sessionId = toolCtx.sessionID
@@ -147,7 +148,14 @@ export async function executePruneOperation(
     // applies (protected tool, protected file path, protected user message, the §2.11 matrix)
     // is a fact about a tool output. Reusing it would mean disabling all of them.
     if (blockRefs.length > 0) {
-        return await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages)
+        return await stageBlockPrune(
+            ctx,
+            toolCtx,
+            blockRefs,
+            toolName,
+            messages,
+            invokingCallId,
+        )
     }
 
     // CP-040 §3.5.2 — REGION REFS SPLIT OUT HERE, INSIDE the body-tool path rather than beside
@@ -352,7 +360,8 @@ export async function executePruneOperation(
     // describes the AUTHORING act — this prune tool call — not the target, and one call authoring
     // several records is already the norm (a multi-target extract-distill stages one record per
     // target under one authored key).
-    const authoredKey = resolveAuthoredKey(messages, toolCtx.messageID, "prune") ?? undefined
+    const authoredKey =
+        resolveAuthoredKey(messages, toolCtx.messageID, "prune", invokingCallId) ?? undefined
 
     // CP-040 §3.5.2 — TWO RECORDS, NOT ONE MIXED RECORD. The payloads are
     // presence-discriminated precisely so neither is assignable to the other, so a mixed call
@@ -612,6 +621,7 @@ async function stageBlockPrune(
     blockRefs: string[],
     toolName: string,
     messages: WithParts[],
+    invokingCallId?: string,
 ): Promise<string> {
     const { config } = ctx
     const sessionId = toolCtx.sessionID
@@ -708,7 +718,8 @@ async function stageBlockPrune(
         // A block has no callID, and `ManageOrigin` is keyed by one. Empty rather than
         // fabricated: origins record where a TOOL OUTPUT's management came from.
         origins: new Map(),
-        authoredKey: resolveAuthoredKey(messages, toolCtx.messageID, "prune") ?? undefined,
+        authoredKey:
+            resolveAuthoredKey(messages, toolCtx.messageID, "prune", invokingCallId) ?? undefined,
     })
     recomposeStagedPlan(state, messages, resolveQueueCurrencyIdentity(state, config, messages))
     logger.debug("Operation staged", {

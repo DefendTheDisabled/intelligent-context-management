@@ -12,7 +12,7 @@ import { getLastUserMessage } from "../shared-utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { sendDistillNotification } from "../ui/notification"
 import { loadPrompt } from "../prompts"
-import { resolveAuthoredKey, stageOperation } from "../state/staged-queue"
+import { invocationCallId, resolveAuthoredKey, stageOperation } from "../state/staged-queue"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
@@ -702,7 +702,12 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // extract-distill invocation stages one operation per target, and §6.1
                 // expects a single authored key to yield several target revisions.
                 const authoredKey =
-                    resolveAuthoredKey(messages, toolCtx.messageID, "extract-distill") ?? undefined
+                    resolveAuthoredKey(
+                        messages,
+                        toolCtx.messageID,
+                        "extract-distill",
+                        invocationCallId(toolCtx),
+                    ) ?? undefined
 
                 // CP-040 §3.5.2 — one record per region target, mirroring the tool-output loop
                 // below. `origins` is empty rather than fabricated: `ManageOrigin` is keyed by
