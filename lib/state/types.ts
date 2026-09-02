@@ -146,11 +146,12 @@ export interface StagedOperationBase {
      * §2.14 authored position, captured at stage time from authoritative raw part order.
      *
      * OPTIONAL on the staged intent (Strain-1 ruling, 2026-08-23): capture can legitimately
-     * fail closed when `resolveAuthoredKey` sees an absent authoring message or 0/≥2 matching
-     * parts (§4.2 CB-3). `compileQueue` requires the key only when an intent is counted and
-     * record-producing, before it constructs any draft. A subsumed intent may remain keyless
-     * because it contributes no independent effect or record. Every draft that reaches bind
-     * therefore carries the key §4.7 sorts by and CJ-1 uses as replay position and identity.
+     * fail closed when `resolveAuthoredKey` sees an absent authoring message or when the
+     * applicable identifier-aware or name-only scan has 0/≥2 candidates (§4.2 CB-3).
+     * `compileQueue` requires the key only when an intent is counted and record-producing,
+     * before it constructs any draft. A subsumed intent may remain keyless because it contributes
+     * no independent effect or record. Every draft that reaches bind therefore carries the key
+     * §4.7 sorts by and CJ-1 uses as replay position and identity.
      */
     authoredKey?: AuthoredMutationKey
 }

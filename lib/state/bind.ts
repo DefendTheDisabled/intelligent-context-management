@@ -419,10 +419,10 @@ export function recomposeStagedPlan(
  * CB-3 — the explicit `execute-management` commit boundary.
  *
  * The authored key already IS the resolved unique part: `resolveAuthoredKey` scans within
- * `toolCtx.messageID` for the one part of the given tool and fails closed on 0 or ≥2
- * candidates, which is CB-3's rule verbatim. Deriving the boundary from the key rather
- * than re-scanning keeps one resolver, so the commit and the authored position can never
- * disagree about which part authored the mutation.
+ * `toolCtx.messageID`, narrows by the invocation's runtime `callID` when supplied, otherwise
+ * uses the name-only fallback, and fails closed when the applicable scan has 0 or ≥2 candidates.
+ * Deriving the boundary from the key rather than re-scanning keeps one resolver, so the commit
+ * and the authored position can never disagree about which part authored the mutation.
  */
 export function toolCallBoundaryFromKey(key: AuthoredMutationKey): ToolCallBoundary {
     return { kind: "tool-call", messageId: key.messageId, partId: key.partId, callId: key.callId }

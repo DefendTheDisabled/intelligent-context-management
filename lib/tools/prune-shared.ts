@@ -60,8 +60,9 @@ import { asyncRegionTargets } from "./queue-result"
 export async function executePruneOperation(
     ctx: ManageToolContext,
     // `messageID` widens the former `{ sessionID }` narrowing so the §2.14 authored key can
-    // be resolved from the authoring message. The sole caller (prune.ts) passes the real
-    // plugin `ToolContext`, where both fields are required.
+    // be resolved from the authoring message. The sole caller (prune.ts) reads the real plugin
+    // context's undeclared runtime `callID` once and threads it separately as `invokingCallId`,
+    // so this deliberately narrowed shape stays honest.
     toolCtx: { sessionID: string; messageID: string },
     ids: string[],
     reason: PruneReason,
@@ -356,10 +357,10 @@ export async function executePruneOperation(
 
     // §2.14 authored position, captured at stage time (Strain-1: optional here; `compileQueue`
     // requires it at record production only when this intent is counted). Null on an absent
-    // authoring message or 0/≥2 matching parts. Resolved ONCE and shared by both records: it
-    // describes the AUTHORING act — this prune tool call — not the target, and one call authoring
-    // several records is already the norm (a multi-target extract-distill stages one record per
-    // target under one authored key).
+    // authoring message or when the applicable identifier-aware or name-only scan has 0/≥2
+    // candidates. Resolved ONCE and shared by both records: it describes the AUTHORING act —
+    // this prune tool call — not the target, and one call authoring several records is already
+    // the norm (a multi-target extract-distill stages one record per target under one authored key).
     const authoredKey =
         resolveAuthoredKey(messages, toolCtx.messageID, "prune", invokingCallId) ?? undefined
 

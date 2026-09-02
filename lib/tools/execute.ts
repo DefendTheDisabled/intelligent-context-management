@@ -187,10 +187,11 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         try {
                             // CB-3 — the explicit execute-management commit boundary. The
                             // authored key IS the resolved unique part: `resolveAuthoredKey`
-                            // scans within `toolCtx.messageID` and fails closed on 0/≥2
-                            // candidates, which is CB-3's rule verbatim. Deriving the boundary
-                            // from it keeps ONE resolver, so the commit and the authored
-                            // position can never disagree about which part authored this batch.
+                            // scans within `toolCtx.messageID`, narrows by the invocation's
+                            // runtime `callID` when supplied, otherwise uses the name-only
+                            // fallback, and fails closed when that scan has 0/≥2 candidates.
+                            // Deriving the boundary from it keeps ONE resolver, so the commit and
+                            // authored position cannot disagree about which part authored this batch.
                             const invokingCallId = invocationCallId(toolCtx)
                             const authoredKey = resolveAuthoredKey(
                                 messages,
@@ -199,23 +200,23 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                 invokingCallId,
                             )
                             if (!authoredKey) {
-                                // CB-3's fail-closed scopes to the BOUNDARY, not to the
-                                // execute (§2.4, §4.2, §14). On 0/≥2 the queue applies and
-                                // commits NO journal records; it does not refuse the agent's
-                                // execute. Fabricating a boundary would be the real defect —
-                                // CB-2 makes it what every revision in a commit shares, so an
-                                // invented one yields revisions no survival check (RJ-2) could
-                                // ever evaluate. Committing none instead degrades this batch to
-                                // what CJ-8's legacy bridge already represents, PROVIDED its
-                                // consumed edges are still recorded: `buildDegradedRecords`
-                                // writes a `legacy-compress` record per created block, or
-                                // replay would resurrect a consumed predecessor (F-1).
+                                // CB-3's fail-closed scopes to the BOUNDARY, not to the execute
+                                // (§2.4, §4.2, §14). When boundary identity remains unresolved,
+                                // the queue applies and commits NO journal records; it does not
+                                // refuse the agent's execute. Fabricating a boundary would be the
+                                // real defect — CB-2 makes it what every revision in a commit
+                                // shares, so an invented one yields revisions no survival check
+                                // (RJ-2) could ever evaluate. Committing none instead degrades this
+                                // batch to what CJ-8's legacy bridge already represents, PROVIDED
+                                // its consumed edges are still recorded: `buildDegradedRecords`
+                                // writes a `legacy-compress` record per created block, or replay
+                                // would resurrect a consumed predecessor (F-1).
                                 //
-                                // This was authored as a DEVIATION from a §14 that read 0/≥2
-                                // as failing the whole execute. It is no longer one: §14 and
-                                // §2.4 now state this contract, so the comment no longer
-                                // claims to depart from them. F-4 closes it end to end, for
-                                // both the 0-candidate and ≥2-candidate entrances, in
+                                // This was authored as a DEVIATION from a §14 that read an
+                                // unresolved boundary as failing the whole execute. It is no
+                                // longer one: §14 and §2.4 now state this contract, so the
+                                // comment no longer claims to depart from them. F-4 closes it
+                                // end to end, for both unresolved entrances, in
                                 // `tests/tool-staging.test.ts` (the execute-tool harness).
                                 noteCommitDegraded(state, logger, {
                                     path: "execute-management",
@@ -223,12 +224,13 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                     messageId: toolCtx.messageID,
                                 })
                             } else {
-                                // F-5's first precondition, observed. `resolveAuthoredKey`
-                                // needs the authoring part to carry an `id`; if the host does
-                                // not expose one, this line never appears and EVERY commit in
-                                // the session degrades — silently, and permanently. Every
-                                // fixture supplies the id, so only a field reading can tell
-                                // the two worlds apart.
+                                // F-5's first two preconditions, observed. `resolveAuthoredKey`
+                                // needs the authoring part to carry an `id`; same-tool multiplicity
+                                // also needs the invocation's runtime `callID` so the exact scan can
+                                // identify this part. If the host omits `id`, this line never appears
+                                // and EVERY commit degrades. If it omits `callID`, `keyedBy` exposes
+                                // the name-only fallback, which degrades only when that scan is not
+                                // unique. The field reading distinguishes all three worlds.
                                 logger.debug("Commit boundary resolved", {
                                     path: "execute-management",
                                     messageId: authoredKey.messageId,

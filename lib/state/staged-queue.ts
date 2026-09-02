@@ -239,9 +239,9 @@ export function invocationCallId(toolCtx: ToolContext): string | undefined {
  * Resolve a mutating tool's own §2.14 authored position from authoritative raw part order.
  *
  * When `invokingCallId` is supplied, only the part carrying that exact identifier is a
- * candidate. When it is omitted, the resolver retains the name-only scan. Both paths fail
- * closed (return null) on an absent authoring message or 0/≥2 matching parts — §4.2's CB-3
- * rule — rather than attributing a mutation to a part that may not be this invocation's.
+ * candidate. When it is omitted, the resolver retains the name-only scan. The applicable scan
+ * fails closed (returns null) on an absent authoring message or an empty or ambiguous candidate
+ * set — §4.2's CB-3 rule — rather than attributing a mutation to the wrong invocation.
  */
 export function resolveAuthoredKey(
     messages: readonly WithParts[],
@@ -329,10 +329,11 @@ export function authoredKeyId(key: AuthoredMutationKey): string {
  *
  * The fallback is real, not defensive. `authoredKey` is OPTIONAL at the intent (Strain-1):
  * `resolveAuthoredKey` legitimately returns null when the authoring message is absent from
- * raw or when 0/≥2 candidate parts match (CB-3). A keyless intent can reach a commit only
- * when it is subsumed and therefore emits no record; when it is counted/record-producing,
- * `compileQueue` fails it closed. Either kind can sit in a queue being prepared, so the
- * comparator must total-order the mixed case rather than throw inside a sort.
+ * raw or when the applicable identifier-aware or name-only scan has 0/≥2 candidates (CB-3).
+ * A keyless intent can reach a commit only when it is subsumed and therefore emits no record;
+ * when it is counted/record-producing, `compileQueue` fails it closed. Either kind can sit in
+ * a queue being prepared, so the comparator must total-order the mixed case rather than throw
+ * inside a sort.
  *
  * In ordinary operation the two orders AGREE: a tool call staged earlier in the same
  * message has the lower part index, and later messages stage later. They diverge only under

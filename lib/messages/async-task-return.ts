@@ -872,8 +872,8 @@ export const evidenceTargetAgrees = (evidence: AsyncRegionTargetEvidence): boole
  *
  * `authoredKey` describes the AUTHORING act, not the target — its `callId` is the prune /
  * extract-distill tool call's own CallID, exactly as `resolveAuthoredKey(messages, ctx.messageID,
- * "prune")` already supplies for tool-output revisions. A region having no CallID of its own is
- * therefore no obstacle here. It is REQUIRED rather than optional (unlike `ToolRevision`'s)
+ * "prune", invokingCallId)` supplies for tool-output revisions. A region having no CallID of its
+ * own is therefore no obstacle here. It is REQUIRED rather than optional (unlike `ToolRevision`'s)
  * because this class has no migrated legacy baseline: every region revision that can exist is
  * authored post-v6.
  */

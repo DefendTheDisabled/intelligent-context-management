@@ -6,8 +6,8 @@ import type { ToolCallBoundary, WithParts } from "./types"
  * Two boundary kinds share the `ToolCallBoundary` shape and must not be confused:
  *
  *   · the **stage** boundary (QF-1) — resolved by `resolveAuthoredKey` WITHIN a known
- *     `toolCtx.messageID` by `(tool, canonical input)`, because a plugin tool cannot name
- *     its own call: the plugin `ToolContext` carries no `callID`.
+ *     `toolCtx.messageID`, narrowed by the invocation's runtime `callID` when usable and
+ *     otherwise by the name-only fallback.
  *   · the **invoker** boundary (QF-2, this module) — resolved by the callID ICM itself
  *     handed the CLI through `shell.env`. Here the caller DOES know its own call ID, so the
  *     resolution is a lookup, not a search: the question is not "which part authored this?"
