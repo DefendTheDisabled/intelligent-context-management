@@ -1149,10 +1149,10 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
      * repository-wide grep for the constant found only the definition, two emit sites, and
      * overflow's own tests — so the ordinary execute case had no protection at all.
      *
-     * Both entrances are exercised, because they are reached by different means and one of
-     * them is an ORDINARY model behaviour rather than an exotic one: two `execute-management`
-     * parts in a single assistant message is a plain parallel-tool-call shape, and it makes
-     * BOTH calls fail to resolve.
+     * Both fallback entrances are exercised through tool contexts that intentionally omit
+     * `callID`. The ≥2 case uses a plain parallel-tool-call message shape, but its degradation
+     * is specifically the name-only fallback result: with the runtime identifier present,
+     * each `execute-management` call resolves its own part instead.
      *
      * The discriminating assertion is `manage.revisions`. "The queue applied" is equally true
      * on the degrade path — that is exactly what degrading means — so it cannot tell a bound

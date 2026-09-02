@@ -209,11 +209,11 @@ export function regionTargetsOf(
  *
  * Wider than `StagedManagementTool` because the same scan serves two callers with the same
  * rule: the three STAGING handlers capturing their §2.14 authored position, and
- * `execute-management` resolving CB-3's commit boundary. §4.2 states CB-3 in exactly the
- * terms this function implements — "resolve within `toolCtx.messageID` the unique
- * `tool==="execute-management"` part … 0/≥2 → fail closed" — so giving the commit boundary
- * its own near-duplicate resolver would be two implementations of one rule, free to drift
- * about which part authored a mutation.
+ * `execute-management` resolving CB-3's commit boundary. When the runtime invocation
+ * identifier is usable, the scan narrows to the same-tool part carrying that identifier;
+ * otherwise it retains name-only matching. Either scan fails closed on 0/≥2 candidates, so
+ * giving the commit boundary its own near-duplicate resolver would be two implementations of
+ * one rule, free to drift about which part authored a mutation.
  */
 export type AuthoredMutationTool = StagedManagementTool | "execute-management"
 
