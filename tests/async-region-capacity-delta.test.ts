@@ -22,13 +22,22 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { insertManagementContext } from "../lib/messages/inject.js"
+import {
+    deriveAsyncRegionListEntries,
+    insertManagementContext,
+    type AsyncRegionListInput,
+} from "../lib/messages/inject.js"
+import { buildAsyncRegionContext } from "../lib/messages/target-classification.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import { stepChronology } from "../lib/state/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
-import { asyncRegionKey, asyncRegionTargetFor } from "../lib/messages/async-task-return.js"
+import {
+    asyncRegionKey,
+    asyncRegionTargetFor,
+    classifyAsyncCallbacks,
+} from "../lib/messages/async-task-return.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -89,7 +98,12 @@ const taskStartMessage = (): any => ({
             state: {
                 status: "completed",
                 input: { description: TASK_DESCRIPTION },
-                metadata: { background: true, sessionId: CHILD, jobId: CHILD, parentSessionId: PARENT },
+                metadata: {
+                    background: true,
+                    sessionId: CHILD,
+                    jobId: CHILD,
+                    parentSessionId: PARENT,
+                },
                 output: bytes("running.started"),
             },
         },
@@ -123,7 +137,11 @@ const protectedToolMessage = (): any => ({
             type: "tool",
             callID: READ_CALL,
             tool: "write",
-            state: { status: "completed", input: { filePath: "/w/out.txt" }, output: "W".repeat(400) },
+            state: {
+                status: "completed",
+                input: { filePath: "/w/out.txt" },
+                output: "W".repeat(400),
+            },
         },
     ],
 })
@@ -135,11 +153,15 @@ const asstText = (text: string): any => ({
         sessionID: PARENT,
         time: { created: 1_756_000_020_000 },
     },
-    parts: [{ id: partId(), type: "step-start" }, { id: partId(), type: "text", text }],
+    parts: [
+        { id: partId(), type: "step-start" },
+        { id: partId(), type: "text", text },
+    ],
 })
 
 /** Comfortably past the default stepProtection (4) — promotion grants over protection, not recency. */
-const agingSteps = (n = 5): any[] => Array.from({ length: n }, (_, i) => asstText(`AGING STEP ${i}`))
+const agingSteps = (n = 5): any[] =>
+    Array.from({ length: n }, (_, i) => asstText(`AGING STEP ${i}`))
 
 const makeConfig = (over: (c: any) => void = () => {}): any => {
     const config = deepCloneConfig(defaultConfig)
@@ -206,6 +228,36 @@ function injectedText(messages: any[]): string {
         }
     }
     return out
+}
+
+function regionInput(
+    state: any,
+    transformMessages: any[],
+    persistedMessages = transformMessages,
+): AsyncRegionListInput {
+    return {
+        context: buildAsyncRegionContext(
+            state,
+            persistedMessages,
+            classifyAsyncCallbacks(transformMessages),
+        ),
+        deliverySteps: stepChronology(state, transformMessages, new Set<string>()).stepAtMessage,
+    }
+}
+
+function injectWithRegionEvidence(
+    state: any,
+    config: any,
+    view: any[],
+    persistedMessages: any[],
+): void {
+    insertManagementContext(
+        state,
+        config,
+        noopLogger,
+        view,
+        regionInput(state, view, persistedMessages),
+    )
 }
 
 const DELTA = /become manageable since this phase began/
@@ -361,6 +413,157 @@ describe("CP-040 §4.2 — `promote msgNNNN` records the region for the list", (
     })
 })
 
+describe("CP-ctx-054 L3 — storage evidence and mint-once region candidates", () => {
+    it("admits a host-recorded callback but rejects the request-only lookalike", () => {
+        const { messages, state, regionRef } = conversation()
+        const config = makeConfig()
+        config.tools.settings.protectedTools = []
+        config.tools.compress.protectedTools = []
+
+        const withoutStoredCallback = messages.filter((_: any, i: number) => i !== 2)
+        deriveAsyncRegionListEntries(
+            state,
+            config,
+            regionInput(state, messages, withoutStoredCallback),
+        )
+        assert.equal(state.asyncRegionListMap.has(regionRef), false)
+
+        deriveAsyncRegionListEntries(state, config, regionInput(state, messages, messages))
+        assert.equal(state.asyncRegionListMap.has(regionRef), true)
+    })
+
+    it("mints and tokenizes once across repeated entry/delta/revalidation passes", () => {
+        const { messages, state, regionRef } = conversation()
+        const config = makeConfig()
+        config.tools.settings.protectedTools = []
+        config.tools.compress.protectedTools = []
+        const input = regionInput(state, messages, messages)
+        let calls = 0
+        const estimate = (body: string): number => {
+            calls++
+            return body.length
+        }
+
+        deriveAsyncRegionListEntries(state, config, input, estimate)
+        const first = state.asyncRegionListMap.get(regionRef)
+        deriveAsyncRegionListEntries(state, config, input, estimate)
+
+        assert.equal(calls, 1)
+        assert.equal(state.asyncRegionListMap.get(regionRef), first, "the minted entry is reused")
+    })
+
+    it("rebuilds lazily on the next injection after reset clears the derived cache", () => {
+        const { messages, state, regionRef } = conversation()
+        const config = makeConfig()
+        config.tools.settings.protectedTools = ["task"]
+        config.tools.compress.protectedTools = ["task"]
+        state.allPromoted = true
+        state.resetActive = true
+        state.asyncRegionListMap.clear()
+        state.managementListInitialized = false
+        state.manageableIdMapFrozen = false
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        state.phaseReason = "in-session-reset"
+
+        assert.equal(state.asyncRegionListMap.size, 0, "reset itself does not rebuild eagerly")
+        const view = [...messages]
+        injectWithRegionEvidence(state, config, view, messages)
+        assert.equal(state.asyncRegionListMap.has(regionRef), true)
+    })
+
+    it("keeps a region line through frozen-base revalidation by ref class", async () => {
+        const { messages, state, regionRef } = conversation()
+        const config = makeConfig()
+        config.tools.settings.protectedTools = []
+        config.tools.compress.protectedTools = []
+        enterCapacityPhase(state)
+        state.phaseReason = "optimization-checkpoint"
+        state.managementListInitialized = false
+        state.manageableIdMapFrozen = false
+
+        const first = [...messages]
+        injectWithRegionEvidence(state, config, first, messages)
+        assert.ok(injectedText(first).includes(`${regionRef}: task`))
+
+        const second = [...messages]
+        injectWithRegionEvidence(state, config, second, messages)
+        assert.ok(injectedText(second).includes(`${regionRef}: task`))
+    })
+
+    it("surfaces an unprotected S=0 region that arrives after capacity entry", () => {
+        const { messages, state, regionRef } = conversation()
+        const config = makeConfig()
+        config.tools.settings.protectedTools = []
+        config.tools.compress.protectedTools = []
+        enterCapacityPhase(state)
+
+        const view = [...messages]
+        injectWithRegionEvidence(state, config, view, messages)
+        const text = injectedText(view)
+        assert.ok(text.includes("has become manageable since this phase began"), text)
+        assert.ok(text.includes(`${regionRef}: task`), text)
+    })
+
+    it("CP-ctx-054 delists a withheld sync output and restores its frozen ref when withholding clears", () => {
+        const { messages, state } = conversation()
+        const config = makeConfig()
+        state.contextAwareness.activated = true
+        state.phaseReason = "optimization-checkpoint"
+        state.managementListInitialized = false
+        state.manageableIdMapFrozen = true
+        state.toolParameters.set(READ_CALL, {
+            tool: "write",
+            parameters: { filePath: "/w/out.txt" },
+            step: 0,
+            tokenCount: 100,
+        })
+        state.toolIdList.push(READ_CALL)
+        state.manageableIdMap.set(READ_REF, READ_CALL)
+        state.promotedCallIds.add(READ_CALL)
+
+        const visible = [...messages]
+        insertManagementContext(state, config, noopLogger, visible)
+        assert.ok(injectedText(visible).includes(`${READ_REF}: write, /w/out.txt`))
+
+        state.overflowWithheldCallIds.add(READ_CALL)
+        const withheld = [...messages]
+        insertManagementContext(state, config, noopLogger, withheld)
+        assert.equal(injectedText(withheld).includes(`${READ_REF}: write, /w/out.txt`), false)
+
+        state.overflowWithheldCallIds.delete(READ_CALL)
+        const restored = [...messages]
+        insertManagementContext(state, config, noopLogger, restored)
+        assert.ok(injectedText(restored).includes(`${READ_REF}: write, /w/out.txt`))
+    })
+
+    it("never admits an already-withheld sync output during entry-map construction", () => {
+        const { messages, state } = conversation()
+        const config = makeConfig()
+        state.contextAwareness.activated = true
+        state.phaseReason = "optimization-checkpoint"
+        state.managementListInitialized = false
+        state.manageableIdMapFrozen = false
+        state.toolParameters.set(READ_CALL, {
+            tool: "write",
+            parameters: { filePath: "/w/out.txt" },
+            step: 0,
+            tokenCount: 100,
+        })
+        state.toolIdList.push(READ_CALL)
+        state.promotedCallIds.add(READ_CALL)
+        state.overflowWithheldCallIds.add(READ_CALL)
+
+        const view = [...messages]
+        insertManagementContext(state, config, noopLogger, view)
+        assert.equal(
+            [...state.manageableIdMap.values()].includes(READ_CALL),
+            false,
+            "isManageableEligible rejects before a ref can be minted",
+        )
+    })
+})
+
 // ===========================================================================
 // 3. The region reaches the delta — and only there
 // ===========================================================================
@@ -394,7 +597,7 @@ describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () 
         const entry = state.asyncRegionListMap.get(regionRef)
 
         const view = [...messages]
-        insertManagementContext(state, makeConfig(), noopLogger, view)
+        injectWithRegionEvidence(state, makeConfig(), view, messages)
         const text = injectedText(view)
 
         assert.match(text, DELTA)
@@ -407,11 +610,11 @@ describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () 
     it("surfaces once — a rendered region is recorded as surfaced, like every other ref", async () => {
         const { messages, state, regionRef } = await promotedInCapacityPhase()
         const first = [...messages]
-        insertManagementContext(state, makeConfig(), noopLogger, first)
+        injectWithRegionEvidence(state, makeConfig(), first, messages)
         assert.equal(state.manageableListSurfacedRefs.has(regionRef), true)
 
         const second = [...messages]
-        insertManagementContext(state, makeConfig(), noopLogger, second)
+        injectWithRegionEvidence(state, makeConfig(), second, messages)
         assert.equal(
             injectedText(second).includes(`${regionRef}: task,`),
             false,
@@ -430,17 +633,19 @@ describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () 
         const ctx = await promotedInCapacityPhase()
         const replaced = configure(ctx.state, ctx)
         const view = replaced ? [...replaced] : [...ctx.messages]
-        insertManagementContext(ctx.state, makeConfig(), noopLogger, view)
+        injectWithRegionEvidence(ctx.state, makeConfig(), view, ctx.messages)
         return injectedText(view).includes(`${ctx.regionRef}: task,`)
     }
 
-    it("does NOT render in an optimize phase — parity is scoped to where callIDs surface", async () => {
+    it("renders in an optimize entry base as well as the capacity delta", async () => {
         assert.equal(await rendersRegion(), true, "control: it renders without the condition")
         assert.equal(
             await rendersRegion((s) => {
                 s.phaseReason = "optimization-checkpoint"
+                s.managementListInitialized = false
+                s.entryListLines = []
             }),
-            false,
+            true,
         )
     })
 
@@ -469,14 +674,35 @@ describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () 
         )
     })
 
-    it("does NOT render once MANAGED — a surviving region revision retires the line", async () => {
+    it("a granted journal body remains renderable while a journal prune does not", async () => {
         assert.equal(await rendersRegion(), true, "control: it renders without the condition")
         assert.equal(
             await rendersRegion((s, ctx) => {
                 const entry = s.asyncRegionListMap.get(ctx.regionRef)
-                s.manage.regionRevisions[entry.regionKey] = [{ any: "revision" } as any]
+                s.manage.regionRevisions[entry.regionKey] = [
+                    {
+                        representation: { kind: "extract-distill", text: "REFINED" },
+                        commit: { kind: "legacy-message", messageId: ctx.messages[2].info.id },
+                        source: "extract-distill",
+                    } as any,
+                ]
+            }),
+            true,
+            "journal-body is grant-aware and re-refinable",
+        )
+        assert.equal(
+            await rendersRegion((s, ctx) => {
+                const entry = s.asyncRegionListMap.get(ctx.regionRef)
+                s.manage.regionRevisions[entry.regionKey] = [
+                    {
+                        representation: { kind: "prune" },
+                        commit: { kind: "legacy-message", messageId: ctx.messages[2].info.id },
+                        source: "prune",
+                    } as any,
+                ]
             }),
             false,
+            "journal-prune has no live body",
         )
     })
 
@@ -525,7 +751,7 @@ describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () 
         enterCapacityPhase(state)
         assert.equal(state.asyncRegionListMap.size, 0)
         const view = [...messages]
-        insertManagementContext(state, makeConfig(), noopLogger, view)
+        injectWithRegionEvidence(state, makeConfig(), view, messages)
         assert.equal(injectedText(view).includes(regionRef), false)
     })
 })

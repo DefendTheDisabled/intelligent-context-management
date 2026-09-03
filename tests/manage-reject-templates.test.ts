@@ -738,6 +738,11 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 PROMOTE_CALL,
                 "raw output is admitted even when S=0/C=0 declines to mint",
             )
+            assert.equal(
+                state.manageableListSurfacedRefs.has(PROMOTE_REF),
+                !granted,
+                "the S=0/C=0 result names its admitted ref, so no duplicate delta is due",
+            )
         })
     }
 

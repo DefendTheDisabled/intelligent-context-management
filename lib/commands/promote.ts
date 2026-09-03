@@ -495,6 +495,7 @@ function promoteCompoundRef(
             // same collision-aware path as list construction, but mint no protection grant and
             // emit no capacity delta from this decline.
             const admittedRef = admitManageableCallID(state, callID, messages) ?? ref
+            state.manageableListSurfacedRefs.add(admittedRef)
             return branch.kind === "raw-ordinary"
                 ? {
                       success: false,

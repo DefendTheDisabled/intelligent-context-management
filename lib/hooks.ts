@@ -43,7 +43,7 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
-import { countSteps } from "./state/utils"
+import { countSteps, stepChronology } from "./state/utils"
 import {
     capturePreApplyEvidence,
     postApplyThresholdPct,
@@ -65,8 +65,11 @@ import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
 import { migratePersistedStateToV4 } from "./state/migration"
 import {
     classifyAsyncCallbacks,
+    isClassifiedAsyncCallback,
     reconcileRestoredRegionEvidence,
 } from "./messages/async-task-return"
+import { buildAsyncRegionContext } from "./messages/target-classification"
+import type { AsyncRegionListInput } from "./messages/inject"
 import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
@@ -299,19 +302,17 @@ export function applyQueueOnOverflowPreflight(
     // re-arm, and by `compileQueue`'s fail-closed validation of any stale queue resurrected
     // afterwards. Same class as the `flushPendingPersistence` last-step residual.
     if (state.persistFailedOutstanding) {
-        logger.warn("Overflow queue auto-apply skipped — persistence unhealthy; withholding instead", {
-            opCount: state.stagedOps.length,
-            persistPendingReason: state.persistPendingReason,
-        })
+        logger.warn(
+            "Overflow queue auto-apply skipped — persistence unhealthy; withholding instead",
+            {
+                opCount: state.stagedOps.length,
+                persistPendingReason: state.persistPendingReason,
+            },
+        )
         return null
     }
 
-    const projection = projectOverflow(
-        state,
-        config,
-        messages,
-        compressionOmittedMessageIds,
-    )
+    const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds)
     if (projection === null || projection.projected <= projection.triggerThreshold) {
         return null
     }
@@ -436,7 +437,8 @@ export function applyQueueOnOverflowPreflight(
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
         postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
-        const adjustedPct = displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
+        const adjustedPct =
+            displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
         if (isResetApply && adjustedPct !== null) {
             // §5.1 item 4 / §6.4 — SUPERSEDE the held pre-reset baseline at the first reset
             // apply. DD-18 now preserves that baseline through reset ENTRY, and this path
@@ -840,9 +842,7 @@ function logContextUsage(
             thresholdPct: diag.thresholdPct,
             exitTier: diag.exitTier,
             ...(diag.exitTier === 1 ? { overManagementFloor: diag.overManagementFloor } : {}),
-            ...(diag.exitTier === 3
-                ? { stepsSinceManagement: phase.stepsSinceManagement }
-                : {}),
+            ...(diag.exitTier === 3 ? { stepsSinceManagement: phase.stepsSinceManagement } : {}),
         })
     }
 
@@ -956,8 +956,7 @@ export function preflightOverflowAccounting(
 
         setContextCount(state, {
             count,
-            usagePct:
-                displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
+            usagePct: displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
             provenance: "measured",
         })
         state.contextAwareness.overflowReasoningCarry = reasoning
@@ -1105,8 +1104,7 @@ function narrowCatalogLimit(
         typeof output !== "number" ||
         !Number.isFinite(output) ||
         output < 0 ||
-        (input !== undefined &&
-            (typeof input !== "number" || !Number.isFinite(input) || input < 0))
+        (input !== undefined && (typeof input !== "number" || !Number.isFinite(input) || input < 0))
     ) {
         return null
     }
@@ -1145,9 +1143,7 @@ function hasCurrentModelLimits(state: SessionState, identity: ModelLimitIdentity
 }
 
 type CatalogFetchResult =
-    | { kind: "response"; response: unknown }
-    | { kind: "error" }
-    | { kind: "timeout" }
+    { kind: "response"; response: unknown } | { kind: "error" } | { kind: "timeout" }
 
 /**
  * Supply the missing current-request model limits before the existing accounting gate. This is a
@@ -1760,14 +1756,7 @@ export function createChatMessageTransformHandler(
             output.messages,
             modelLimitCatalogTimeoutMs,
         )
-        updateContextUsage(
-            state,
-            config,
-            slog,
-            output.messages,
-            preAccountingOmissions,
-            isNewTurn,
-        )
+        updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
         // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
@@ -1796,13 +1785,7 @@ export function createChatMessageTransformHandler(
 
         syncToolOrigins(state, slog, output.messages)
 
-        applyQueueOnOverflowPreflight(
-            state,
-            config,
-            slog,
-            output.messages,
-            preAccountingOmissions,
-        )
+        applyQueueOnOverflowPreflight(state, config, slog, output.messages, preAccountingOmissions)
 
         // CP-040 §4.7 — the pre-management CORRELATION VERDICT, resolved on the last line at
         // which `output.messages` still holds the conversation the host recorded. Below this,
@@ -1830,6 +1813,42 @@ export function createChatMessageTransformHandler(
         // state, and a heuristic that guessed wrong would silently restore the defect on the
         // survival path.
         const preManagementClassifications = classifyAsyncCallbacks(output.messages)
+
+        // CP-ctx-054 §4.2 — positive MessageID+PartID membership must come from host storage,
+        // never from this transform array (which may contain request-only messages). Acquire it
+        // in the async hook, combine it with the already-computed classification verdict, and
+        // pass the prepared context to the synchronous injection path. A failed read safely
+        // withholds region enumeration rather than guessing addressability.
+        let asyncRegionListInput: AsyncRegionListInput | undefined
+        const capabilities = resolveManagementCapabilities(state, config)
+        const hasRegionCandidate = [...preManagementClassifications.values()].some(
+            isClassifiedAsyncCallback,
+        )
+        if (
+            state.contextAwareness.managementPhaseActive &&
+            (capabilities.prune || capabilities.distill) &&
+            hasRegionCandidate
+        ) {
+            try {
+                const persistedResponse = await client.session.messages({
+                    path: { id: sessionID },
+                })
+                const persistedMessages: WithParts[] = persistedResponse.data || persistedResponse
+                asyncRegionListInput = {
+                    context: buildAsyncRegionContext(
+                        state,
+                        persistedMessages,
+                        preManagementClassifications,
+                    ),
+                    deliverySteps: stepChronology(state, output.messages, preAccountingOmissions)
+                        .stepAtMessage,
+                }
+            } catch (error: any) {
+                slog.warn("Async region list evidence unavailable", {
+                    error: error?.message || String(error),
+                })
+            }
+        }
 
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
@@ -1895,7 +1914,7 @@ export function createChatMessageTransformHandler(
         // assessment-close notice or close an exiting management phase.
         const saveSnapshotThisStep = shouldSaveContextSnapshot(config.snapshots, state)
 
-        insertManagementContext(state, config, slog, output.messages)
+        insertManagementContext(state, config, slog, output.messages, asyncRegionListInput)
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
         // entry detection. Read AFTER inject — inject flips managementPhaseActive=false on the

@@ -394,11 +394,19 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         const alreadyActive = createSessionState()
         setReading(alreadyActive)
         alreadyActive.contextAwareness.managementPhaseActive = true
-        cases.push({ label: "already active", state: alreadyActive, reason: /already in management/ })
+        cases.push({
+            label: "already active",
+            state: alreadyActive,
+            reason: /already in management/,
+        })
 
         const notActivated = createSessionState()
         setReading(notActivated)
-        cases.push({ label: "not activated", state: notActivated, reason: /no assessment checkpoint/ })
+        cases.push({
+            label: "not activated",
+            state: notActivated,
+            reason: /no assessment checkpoint/,
+        })
 
         const policyAbsent = createSessionState()
         setReading(policyAbsent)
@@ -411,7 +419,11 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         setPolicy(zeroInterval, "cyclic", 0)
         zeroInterval.contextAwareness.activated = true
         zeroInterval.initManagementUsedThisEpoch = true
-        cases.push({ label: "zero interval", state: zeroInterval, reason: /No accumulation checkpoint/ })
+        cases.push({
+            label: "zero interval",
+            state: zeroInterval,
+            reason: /No accumulation checkpoint/,
+        })
 
         const epochUsed = createSessionState()
         setReading(epochUsed)
@@ -492,7 +504,11 @@ describe("context-status CLI purity and init-management refusal figures (CP-045)
         assert.equal(result.success, false)
         assert.match(result.message, /The next assessment checkpoint distance is unavailable/)
         assert.doesNotMatch(result.message, /after ~\d+K/)
-        assert.ok(result.message.endsWith("[context: 250K/1000K tokens (25%) | ~750K before model input limit]"))
+        assert.ok(
+            result.message.endsWith(
+                "[context: 250K/1000K tokens (25%) | ~750K before model input limit]",
+            ),
+        )
         assert.equal(state.accumulationNeedsDerive, true)
     })
 
@@ -775,7 +791,11 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const result = await handlePromote(cmdCtx(state, makeConfig(), [], ["msg0005-01NFqK"]))
         assert.equal(result.success, false)
         assert.match(result.message, /Promotion requires active management phase/)
-        assert.equal(state.turnHasUnresolvedManagementRetry, false, "inactive gate never creates retry")
+        assert.equal(
+            state.turnHasUnresolvedManagementRetry,
+            false,
+            "inactive gate never creates retry",
+        )
         assert.equal(state.managementActivityGeneration, 0)
     })
 
@@ -830,7 +850,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         assert.equal(state.managementActivityGeneration, 1)
     })
 
-    it("A1 (defect-2): a purely-pruned item now PROMOTES, carrying compress as what remains", async () => {
+    it("A1 (defect-2): a C-protected purely-pruned item promotes for compress reach", async () => {
         // REVERSED by §4.15.5. This asserted the reject `content was already removed —
         // nothing to re-manage`, which the CP lists under Removed as a false blocker: a pruned
         // stub still sits in a message compress can fold, so refusing the grant withheld the
@@ -854,10 +874,15 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
             ]),
         ]
 
-        const result = await handlePromote(cmdCtx(state, makeConfig(), messages6, [ref]))
+        const config = makeConfig()
+        config.tools.compress.protectedTools = [...config.tools.compress.protectedTools, "bash"]
+        const result = await handlePromote(cmdCtx(state, config, messages6, [ref]))
 
         assert.equal(result.success, true)
-        assert.match(result.message, /\(pruned stub\) — compress can fold its containing message/)
+        assert.match(
+            result.message,
+            /\(pruned stub\) — this output no longer anchors its containing message against compress/,
+        )
         // The grant must not silently undo the prune: dropping the callID from manage.toolIds
         // would re-inflate the original body as a side effect of granting authority.
         assert.equal(state.manage.toolIds.has(callID), true, "stub retained — prune not undone")
@@ -987,7 +1012,10 @@ describe("queue-clear CLI command", () => {
         const result = handleQueueClear(state, ["distill"], noopLogger, [], makeConfig())
 
         assert.equal(result.success, false)
-        assert.match(result.message, /Usage: icm-cmd queue-clear \[prune\|extract-distill\|compress\]/)
+        assert.match(
+            result.message,
+            /Usage: icm-cmd queue-clear \[prune\|extract-distill\|compress\]/,
+        )
         assert.equal(state.stagedOps.length, 3)
         assert.equal(state.turnHasUnresolvedManagementRetry, true)
         assert.equal(state.managementActivityGeneration, 3)
@@ -1064,7 +1092,10 @@ describe("queue-clear CLI command", () => {
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 1 staged prune operation(s).")
-        assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["extract-distill", "compress"])
+        assert.deepEqual(
+            state.stagedOps.map((op: any) => op.tool),
+            ["extract-distill", "compress"],
+        )
         assert.deepEqual([...state.stagedPrimaryTargets], ["call-distill"])
         assert.equal(state.composedPlan.valid, true)
         assert.equal(state.composedPlan.empty, false)
@@ -1085,7 +1116,10 @@ describe("queue-clear CLI command", () => {
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 1 staged compress operation(s).")
-        assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["prune", "extract-distill"])
+        assert.deepEqual(
+            state.stagedOps.map((op: any) => op.tool),
+            ["prune", "extract-distill"],
+        )
         assert.deepEqual([...state.stagedPrimaryTargets].sort(), [
             "call-distill",
             "call-prune-a",
@@ -1208,7 +1242,10 @@ describe("queue-clear CLI command", () => {
 
         assert.equal(result.success, true)
         assert.equal(result.message, "Cleared 1 staged compress operation(s).")
-        assert.deepEqual(state.stagedOps.map((op: any) => op.tool), ["prune"])
+        assert.deepEqual(
+            state.stagedOps.map((op: any) => op.tool),
+            ["prune"],
+        )
         assert.deepEqual([...state.stagedPrimaryTargets], ["call-valid-remainder"])
         assert.equal(state.composedPlan.valid, true)
         assert.equal(state.composedPlan.empty, false)

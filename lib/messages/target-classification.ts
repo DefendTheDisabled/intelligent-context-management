@@ -304,6 +304,7 @@ export type AsyncRegionContext = {
 export function buildAsyncRegionContext(
     state: SessionState,
     persistedMessages: WithParts[],
+    classifications: AsyncCallbackClassificationMap = classifyAsyncCallbacks(persistedMessages),
 ): AsyncRegionContext {
     const raw = buildRawMessageIndex(persistedMessages)
 
@@ -322,7 +323,10 @@ export function buildAsyncRegionContext(
 
     return {
         raw,
-        classifications: classifyAsyncCallbacks(persistedMessages),
+        // The transform hook already classifies the pre-management request once. Accept that
+        // verdict while deriving raw/membership exclusively from host storage, so request-only
+        // lookalikes can never manufacture positive addressability evidence.
+        classifications,
         membership: membershipFromPersistedMessages(raw),
         journal: state.manage.regionRevisions,
         compressionView,
@@ -363,7 +367,12 @@ export function materializeRegionRef(
     const parsed = parseCompoundRef(ref)
     if (!parsed || classifyCompoundRefFragment(parsed.fragment) !== "region") return null
 
-    return materializeRegionAt(context, rawMessageId, parsed.fragment as AsyncCallbackRegionTag, ref)
+    return materializeRegionAt(
+        context,
+        rawMessageId,
+        parsed.fragment as AsyncCallbackRegionTag,
+        ref,
+    )
 }
 
 /**

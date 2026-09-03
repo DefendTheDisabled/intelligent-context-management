@@ -15,6 +15,7 @@ import {
     parseCompoundRef,
     createSyntheticUserMessage,
     formatPositionHint,
+    regionGrantKey,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
@@ -29,6 +30,11 @@ import { markPersistPending } from "../state/persistence"
 import { stagedTotals, stagedRegionToolFor } from "../state/staged-queue"
 import { classifyCompoundRefFragment } from "../ref-grammar"
 import type { AsyncRegionListEntry } from "./async-task-return"
+import { isClassifiedAsyncCallback } from "./async-task-return"
+import type { AsyncRegionContext } from "./target-classification"
+import { materializeRegionAt } from "./target-classification"
+import { estimateTokensBatch } from "../token-utils"
+import { isStepProtected } from "../state/utils"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
@@ -340,6 +346,9 @@ function isManageableEligible(
     messages: WithParts[],
 ): boolean {
     if (state.manage.toolIds.has(callID)) return false
+    // Withholding removes the live body from this request; both body tools reject the resulting
+    // external-bodyless form, so the eligibility map must not advertise it.
+    if (state.overflowWithheldCallIds.has(callID)) return false
     // Protected tools — honor promotedCallIds and allPromoted (C1 fix)
     if (
         !state.allPromoted &&
@@ -463,6 +472,89 @@ interface ManageableDisplayCandidate {
     messageIdx: number
 }
 
+export interface AsyncRegionListInput {
+    /** Built from host session storage, never from the request-transform array. */
+    context: AsyncRegionContext
+    /** Delivery chronology from the pre-management request view. */
+    deliverySteps: ReadonlyMap<string, number>
+}
+
+type RegionTokenEstimator = (body: string) => number
+
+function regionListEligible(
+    state: SessionState,
+    config: PluginConfig,
+    grantKey: string,
+    active: ReturnType<typeof materializeRegionAt>["active"],
+    deliveryStep: number,
+): boolean {
+    if (isStepProtected(state, config, deliveryStep)) return false
+    const granted = state.allPromoted || state.promotedCallIds.has(grantKey)
+    switch (active.kind) {
+        case "raw":
+            return !config.tools.settings.protectedTools.includes("task") || granted
+        case "journal-body":
+            return granted
+        case "journal-prune":
+        case "bodyless":
+        case "absent":
+            return false
+    }
+}
+
+/**
+ * Populate the phase-local mint-once candidate cache from storage-backed evidence. The optional
+ * estimator is a verification seam: production uses the shared estimator; tests count calls to
+ * prove entry/delta/revalidation never re-tokenize an already-minted region.
+ */
+export function deriveAsyncRegionListEntries(
+    state: SessionState,
+    config: PluginConfig,
+    input: AsyncRegionListInput,
+    estimate: RegionTokenEstimator = (body) => estimateTokensBatch([body]),
+): void {
+    for (const [rawMessageId, outcome] of input.context.classifications) {
+        if (!isClassifiedAsyncCallback(outcome)) continue
+        const messageRef = state.messageRefs.byRawId.get(rawMessageId)
+        if (!messageRef) continue
+        const regionRef = `${messageRef}-${outcome.value.regionTag}`
+        if (state.asyncRegionListMap.has(regionRef)) continue
+
+        const materialized = materializeRegionAt(
+            input.context,
+            rawMessageId,
+            outcome.value.regionTag,
+            regionRef,
+        )
+        if (materialized.resolution.kind === "absent") continue
+        const deliveryStep = input.deliverySteps.get(rawMessageId) ?? 0
+        if (
+            !regionListEligible(
+                state,
+                config,
+                regionGrantKey(
+                    materialized.resolution.target.parentMessageId,
+                    materialized.resolution.target.partId,
+                    materialized.resolution.target.region,
+                ),
+                materialized.active,
+                deliveryStep,
+            )
+        )
+            continue
+        if (materialized.active.kind !== "raw" && materialized.active.kind !== "journal-body")
+            continue
+
+        const sourceTask = state.toolParameters.get(outcome.value.sourceTaskCallId)
+        state.asyncRegionListMap.set(regionRef, {
+            regionKey: materialized.resolution.key,
+            messageRef,
+            description: sourceTask ? extractParameterKey("task", sourceTask.parameters) : "",
+            tokens: estimate(materialized.active.body),
+        })
+    }
+}
+
 // CP-ICM-capacity-list-refresh (MF-A): the SINGLE render-eligibility gate. capacityHasNew (the
 // fire decision) and the delta renderer MUST agree on what is renderable. A ref that is in the map
 // + unsurfaced but whose toolParameters entry was FIFO-evicted (>1000 tool outputs) would otherwise
@@ -475,6 +567,7 @@ function renderableCallID(state: SessionState, ref: string): string | null {
     if (!callID) return null
     if (state.stagedPrimaryTargets.has(callID)) return null
     if (state.manage.toolIds.has(callID)) return null
+    if (state.overflowWithheldCallIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
     return callID
@@ -522,15 +615,43 @@ function messageIndexOf(state: SessionState, ref: string, messages: WithParts[])
 // Returns the entry iff renderable, else null — the same shape, so the two walks read alike.
 function renderableRegionRef(
     state: SessionState,
+    config: PluginConfig,
     ref: string,
     messages: WithParts[],
+    input: AsyncRegionListInput | undefined,
 ): AsyncRegionListEntry | null {
     const entry = state.asyncRegionListMap.get(ref)
     if (!entry) return null
+    if (!input) return null
     if (stagedRegionToolFor(state, entry.regionKey)) return null
-    if ((state.manage.regionRevisions[entry.regionKey]?.length ?? 0) > 0) return null
-    if (state.overflowWithheldRegionKeys.has(entry.regionKey)) return null
     if (messageIndexOf(state, ref, messages) < 0) return null
+    const rawMessageId = state.messageRefs.byRef.get(entry.messageRef)
+    if (!rawMessageId) return null
+    const outcome = input.context.classifications.get(rawMessageId)
+    if (!isClassifiedAsyncCallback(outcome)) return null
+    if (`${entry.messageRef}-${outcome.value.regionTag}` !== ref) return null
+    const materialized = materializeRegionAt(
+        input.context,
+        rawMessageId,
+        outcome.value.regionTag,
+        ref,
+    )
+    if (materialized.resolution.kind === "absent") return null
+    const deliveryStep = input.deliverySteps.get(rawMessageId) ?? 0
+    if (
+        !regionListEligible(
+            state,
+            config,
+            regionGrantKey(
+                materialized.resolution.target.parentMessageId,
+                materialized.resolution.target.partId,
+                materialized.resolution.target.region,
+            ),
+            materialized.active,
+            deliveryStep,
+        )
+    )
+        return null
     return entry
 }
 
@@ -541,12 +662,14 @@ function collectDisplayCandidates(
     state: SessionState,
     refs: Iterable<string>,
     messages: WithParts[],
+    config: PluginConfig,
+    regionInput?: AsyncRegionListInput,
 ): ManageableDisplayCandidate[] {
     const out: ManageableDisplayCandidate[] = []
     for (const ref of refs) {
         const parsed = parseCompoundRef(ref)
         if (parsed && classifyCompoundRefFragment(parsed.fragment) === "region") {
-            const entry = renderableRegionRef(state, ref, messages)
+            const entry = renderableRegionRef(state, config, ref, messages, regionInput)
             if (!entry) continue
             out.push({
                 ref,
@@ -569,6 +692,19 @@ function collectDisplayCandidates(
         })
     }
     return out
+}
+
+function isRenderableRef(
+    state: SessionState,
+    config: PluginConfig,
+    ref: string,
+    messages: WithParts[],
+    regionInput?: AsyncRegionListInput,
+): boolean {
+    const parsed = parseCompoundRef(ref)
+    return parsed && classifyCompoundRefFragment(parsed.fragment) === "region"
+        ? renderableRegionRef(state, config, ref, messages, regionInput) !== null
+        : renderableCallID(state, ref) !== null
 }
 
 function renderManageableLine(
@@ -612,8 +748,15 @@ function buildCapacityDeltaNotice(
     config: PluginConfig,
     messages: WithParts[],
     unsurfacedRefs: string[],
+    regionInput?: AsyncRegionListInput,
 ): string | null {
-    const candidates = collectDisplayCandidates(state, unsurfacedRefs, messages)
+    const candidates = collectDisplayCandidates(
+        state,
+        unsurfacedRefs,
+        messages,
+        config,
+        regionInput,
+    )
     if (candidates.length === 0) return null
     const cap = config.contextAwareness.manageableListCap ?? 40
     const { shown, hidden } = applyDisplayCap(candidates, cap)
@@ -658,6 +801,7 @@ const buildManageableItemsList = (
     logger: Logger,
     messages: WithParts[],
     configuredMode: ManagementMode,
+    regionInput?: AsyncRegionListInput,
 ): string => {
     // B6: capture the entry-frozen base ONCE per phase, then re-render it byte-stably every
     // management step. The map is frozen by buildManageableIdMap; the rendered lines (with the
@@ -672,7 +816,8 @@ const buildManageableItemsList = (
             buildManageableIdMap(state, config, logger, messages)
             state.manageableIdMapFrozen = true
         }
-        const candidates = collectDisplayCandidates(state, state.manageableIdMap.keys(), messages)
+        const refs = [...state.manageableIdMap.keys(), ...state.asyncRegionListMap.keys()]
+        const candidates = collectDisplayCandidates(state, refs, messages, config, regionInput)
 
         // CP-ICM-capacity-list-refresh (D7 + MF-C): the display cap is CAPACITY-SCOPED and pairs
         // with Path-B surfacing (which paginates the capped-out overflow into view as the agent
@@ -710,7 +855,7 @@ const buildManageableItemsList = (
     // Surviving lines are byte-identical to entry → cache-safe across non-management steps.
     const survivingLines: string[] = []
     for (const { ref, line } of state.entryListLines) {
-        if (renderableCallID(state, ref)) survivingLines.push(line)
+        if (isRenderableRef(state, config, ref, messages, regionInput)) survivingLines.push(line)
     }
 
     if (survivingLines.length === 0) {
@@ -933,6 +1078,7 @@ export const insertManagementContext = (
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    regionInput?: AsyncRegionListInput,
 ): void => {
     // === ACTIVATION GATE ===
     // If ICM has not activated, no operational injection of any kind
@@ -1013,6 +1159,15 @@ export const insertManagementContext = (
     if (capacityActive && state.managementListInitialized && (pruneEnabled || distillEnabled)) {
         growManageableIdMap(state, config, logger, messages)
     }
+    // One derivation feeds entry, capacity delta, and frozen revalidation. Candidate entries are
+    // minted only from storage-backed evidence and only on their first eligible encounter.
+    if (
+        regionInput &&
+        state.contextAwareness.managementPhaseActive &&
+        (pruneEnabled || distillEnabled)
+    ) {
+        deriveAsyncRegionListEntries(state, config, regionInput)
+    }
     // Unsurfaced = in the map, eligible, not yet DISPLAYED (MF2 — includes capped-out overflow).
     // MF-A: filter through the SAME renderableCallID gate the delta renderer uses (incl. the
     // toolParameters-presence check) so capacityHasNew cannot drift from what actually renders — a
@@ -1031,7 +1186,7 @@ export const insertManagementContext = (
         // ever arrives mid-phase from `icm-cmd promote` — so it is structurally delta-only.
         for (const ref of state.asyncRegionListMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
-            if (!renderableRegionRef(state, ref, messages)) continue
+            if (!renderableRegionRef(state, config, ref, messages, regionInput)) continue
             capacityUnsurfaced.push(ref)
         }
     }
@@ -1427,6 +1582,7 @@ export const insertManagementContext = (
                 logger,
                 messages,
                 enrolledPolicy.configuredMode,
+                regionInput,
             )
             if (manageableItemsList) {
                 // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
@@ -1449,6 +1605,7 @@ export const insertManagementContext = (
                 config,
                 messages,
                 capacityUnsurfaced,
+                regionInput,
             )
             if (deltaNotice) {
                 contentParts.push(deltaNotice)

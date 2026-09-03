@@ -20,6 +20,7 @@ import {
     regionTargetsOf,
     stageOperation,
 } from "../lib/state/staged-queue.js"
+import { asyncRegionKey, asyncRegionTargetFor } from "../lib/messages/async-task-return.js"
 import { countTokens } from "../lib/token-utils.js"
 
 /**
@@ -353,6 +354,15 @@ describe("CP-040 B2b — prune routes a region ref to the sibling domain", () =>
         assert.match(message, /Queued prune for 1 target/, message)
         assert.equal(s.state.promotedCallIds.has(s.grantKey), false)
     })
+
+    it("S=1 refuses before disclosing a bodyless representation", async () => {
+        const s = scenario({ promote: false })
+        s.state.lastCompaction = 1_756_000_200_000
+        const message = await prune(s.state, s.messages, [REGION_REF], protectedTaskConfig())
+
+        assert.match(message, /protected/, message)
+        assert.doesNotMatch(message, /native compaction|no live body/, message)
+    })
 })
 
 /* ------------------------------------------------------------------------------------------ *
@@ -540,6 +550,32 @@ describe("CP-040 B2b — extract-distill matches the region interior, never the 
 
         assert.match(message, /protected/, message)
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 0)
+    })
+
+    it("an ungranted journal body remains protected even when S=0/C=0", async () => {
+        const s = scenario({ promote: false })
+        const target = asyncRegionTargetFor({
+            parentMessageId: s.callbackId,
+            partId: s.callbackPartId,
+            region: "task_result",
+        })
+        assert.ok(target)
+        const regionKey = asyncRegionKey(target)
+        s.state.manage.regionRevisions[regionKey] = [
+            {
+                representation: { kind: "extract-distill", text: "REFINED" },
+                commit: { kind: "legacy-message", messageId: s.callbackId },
+                source: "extract-distill",
+            } as any,
+        ]
+
+        const distillMessage = await distill(s.state, s.messages, [
+            { id: REGION_REF, distillation: "again" },
+        ])
+        const pruneMessage = await prune(s.state, s.messages, [REGION_REF], makeConfig())
+        assert.match(distillMessage, /protected/, distillMessage)
+        assert.match(pruneMessage, /protected/, pruneMessage)
+        assert.equal(s.state.stagedOps.length, 0)
     })
 })
 
