@@ -127,4 +127,22 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         )
         assert.match(compress, /compress relation/i)
     })
+
+    it("does not make raw S0 callback addressing depend on promotion", () => {
+        const source = read("README.md")
+        assert.doesNotMatch(
+            source,
+            /promote msgNNNN` grants it, after which its \*\*returned content\*\*/,
+        )
+        const paragraph = source
+            .split("\n")
+            .find((line) =>
+                line.startsWith("**Asynchronous Task returns are reached at two scales."),
+            )
+        assert.ok(paragraph)
+        assert.match(paragraph, /returned content.*compound ref/is)
+        assert.match(paragraph, /raw region needs no promotion.*tools\.settings\.protectedTools/is)
+        assert.match(paragraph, /journal body always requires a phase grant/is)
+        assert.match(paragraph, /message ref.*compress.*preserve/is)
+    })
 })

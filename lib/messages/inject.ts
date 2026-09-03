@@ -643,6 +643,42 @@ function renderableRegionRef(
     return entry
 }
 
+/**
+ * Display-only fallback for an entry-frozen region when this step's storage evidence read failed.
+ * It cannot mint a ref or authorize a body tool. Apply every invalidator knowable without raw
+ * storage; uncertain revision survival waits for the next successful evidence read.
+ */
+function regionRefSurvivesEvidenceFailure(
+    state: SessionState,
+    ref: string,
+    messages: WithParts[],
+): boolean {
+    const entry = state.asyncRegionListMap.get(ref)
+    if (!entry) return false
+    if (stagedRegionToolFor(state, entry.regionKey)) return false
+    if (state.overflowWithheldRegionKeys.has(entry.regionKey)) return false
+    if (messageIndexOf(state, ref, messages) < 0) return false
+
+    const latestRevision = state.manage.regionRevisions[entry.regionKey]?.at(-1)
+    if (!latestRevision) return true
+    if (latestRevision.representation.kind === "prune") return false
+
+    // A journal body remains grant-gated in every S state. The durable evidence supplies the
+    // exact target needed to reconstruct the relation-local grant key without consulting raw.
+    const evidence = state.manage.regionEvidence[entry.regionKey]
+    if (!evidence) return false
+    return (
+        state.allPromoted ||
+        state.promotedCallIds.has(
+            regionGrantKey(
+                evidence.target.parentMessageId,
+                evidence.target.partId,
+                evidence.target.region,
+            ),
+        )
+    )
+}
+
 // Collect renderable candidates for the given refs, preserving the given ref order. Dispatches on
 // the ref's own form — `classifyCompoundRefFragment` is the same discriminator the body tools use,
 // so the list cannot disagree with them about what a ref names.
@@ -688,10 +724,15 @@ function isRenderableRef(
     ref: string,
     messages: WithParts[],
     regionInput?: AsyncRegionListInput,
+    regionEvidenceReadFailed = false,
 ): boolean {
     const parsed = parseCompoundRef(ref)
     return parsed && classifyCompoundRefFragment(parsed.fragment) === "region"
-        ? renderableRegionRef(state, config, ref, messages, regionInput) !== null
+        ? regionInput
+            ? renderableRegionRef(state, config, ref, messages, regionInput) !== null
+            : regionEvidenceReadFailed
+              ? regionRefSurvivesEvidenceFailure(state, ref, messages)
+              : false
         : renderableCallID(state, ref) !== null
 }
 
@@ -796,6 +837,7 @@ const buildManageableItemsList = (
     messages: WithParts[],
     configuredMode: ManagementMode,
     regionInput?: AsyncRegionListInput,
+    regionEvidenceReadFailed = false,
 ): string => {
     // B6: capture the entry-frozen base ONCE per phase, then re-render it byte-stably every
     // management step. The map is frozen by buildManageableIdMap; the rendered lines (with the
@@ -846,10 +888,22 @@ const buildManageableItemsList = (
 
     // B6: re-render the entry-frozen base, emitting only still-renderable refs (a managed/removed/
     // FIFO-evicted item drops off — that drop rides the management op's own cache invalidation).
-    // Surviving lines are byte-identical to entry → cache-safe across non-management steps.
+    // Surviving lines are byte-identical to entry → cache-safe across non-management steps. On a
+    // transient storage-read failure, only this already-proven base may use the local-invalidator
+    // fallback; fresh admission, capacity deltas, and body tools still require positive evidence.
     const survivingLines: string[] = []
     for (const { ref, line } of state.entryListLines) {
-        if (isRenderableRef(state, config, ref, messages, regionInput)) survivingLines.push(line)
+        if (
+            isRenderableRef(
+                state,
+                config,
+                ref,
+                messages,
+                regionInput,
+                regionEvidenceReadFailed,
+            )
+        )
+            survivingLines.push(line)
     }
 
     if (survivingLines.length === 0) {
@@ -1076,6 +1130,7 @@ export const insertManagementContext = (
     logger: Logger,
     messages: WithParts[],
     regionInput?: AsyncRegionListInput,
+    regionEvidenceReadFailed = false,
 ): void => {
     // === ACTIVATION GATE ===
     // If ICM has not activated, no operational injection of any kind
@@ -1585,6 +1640,7 @@ export const insertManagementContext = (
                 messages,
                 enrolledPolicy.configuredMode,
                 regionInput,
+                regionEvidenceReadFailed,
             )
             if (manageableItemsList) {
                 // Route the durable base to U1 (byte-stable bucket), not the volatile U2.

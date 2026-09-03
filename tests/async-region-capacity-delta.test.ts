@@ -33,6 +33,7 @@ import { stepChronology } from "../lib/state/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
+import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import {
     asyncRegionKey,
     asyncRegionTargetFor,
@@ -753,5 +754,245 @@ describe("CP-040 §4.2 — a promoted region renders in the capacity delta", () 
         const view = [...messages]
         injectWithRegionEvidence(state, makeConfig(), view, messages)
         assert.equal(injectedText(view).includes(regionRef), false)
+    })
+})
+
+describe("CP-ctx-054 post-audit region evidence supply", () => {
+    const hookLogger: any = {
+        info() {},
+        debug() {},
+        warn() {},
+        error() {},
+        async saveContext() {},
+        forSession() {
+            return hookLogger
+        },
+    }
+
+    async function runProductionEntry(reason: "overflow" | "capacity-threshold") {
+        const { messages, state } = conversation()
+        const config = makeConfig()
+        config.compactionAuto = false
+        config.snapshots = "off"
+        config.manageNotification = "off"
+        config.tools.settings.protectedTools = []
+        config.tools.compress.protectedTools = []
+        config.contextAwareness.stepProtection = 0
+        config.contextAwareness.thresholds = { advisory: 0, managementPhase: 0, critical: 0 }
+        config.contextAwareness.overflowProtection.safetyMargin = 0
+        config.contextAwareness.overflowProtection.operationalRoom = 0
+
+        state.contextAwareness.activated = true
+        state.resolvedMode = "cyclic"
+        state.modelContextLimit = reason === "overflow" ? 4_000 : 1_000_000
+        state.modelInputLimit = state.modelContextLimit
+        state.contextAwareness.usableCapacity = state.modelContextLimit
+        state.contextAwareness.lastTokenCount = reason === "overflow" ? 3_900 : 1_000
+        state.contextAwareness.lastUsagePct = reason === "overflow" ? 98 : 1
+        state.accumulationAnchor = state.contextAwareness.lastTokenCount
+        state.lastUserMessageId = messages[2].info.id
+
+        if (reason === "capacity-threshold") {
+            state.contextAwareness.managementPhaseActive = true
+            state.phaseReason = "capacity-threshold"
+        } else {
+            state.contextAwareness.managementPhaseActive = false
+            state.phaseReason = null
+            const lastAssistant = messages.at(-1)
+            lastAssistant.info.tokens = {
+                input: 3_900,
+                output: 0,
+                reasoning: 0,
+                cache: { read: 0, write: 0 },
+            }
+            lastAssistant.parts.push({
+                id: partId(),
+                type: "tool",
+                tool: "read",
+                callID: "toolu_overflow_supplier",
+                state: {
+                    status: "completed",
+                    input: { filePath: "/tmp/reproducible.txt" },
+                    output: "R".repeat(50_000),
+                },
+            })
+        }
+
+        const storageMessages = structuredClone(messages)
+        const client: any = {
+            session: {
+                messages: async () => ({ data: storageMessages }),
+                prompt: async () => ({}),
+            },
+            tui: { showToast: async () => ({}) },
+        }
+        const handler = createChatMessageTransformHandler(
+            client,
+            new Map([[PARENT, state]]),
+            hookLogger,
+            config,
+        )
+        await handler({}, { messages })
+
+        const callbackRef = state.messageRefs.byRawId.get(storageMessages[2].info.id)
+        assert.ok(callbackRef)
+        return { state, regionRef: `${callbackRef}-task_result` }
+    }
+
+    it("supplies storage evidence after a fresh overflow entry captures its frozen base", async () => {
+        const { state, regionRef } = await runProductionEntry("overflow")
+        assert.equal(state.phaseReason, "overflow")
+        assert.equal(state.managementListInitialized, true)
+        assert.ok(state.entryListLines.some((entry: any) => entry.ref === regionRef))
+    })
+
+    it("keeps the already-working capacity-entry supplier as a positive control", async () => {
+        const { state, regionRef } = await runProductionEntry("capacity-threshold")
+        assert.equal(state.phaseReason, "capacity-threshold")
+        assert.ok(state.entryListLines.some((entry: any) => entry.ref === regionRef))
+    })
+
+    function capturedRegion() {
+        const ctx = conversation()
+        const config = makeConfig()
+        config.tools.settings.protectedTools = []
+        config.tools.compress.protectedTools = []
+        ctx.state.contextAwareness.activated = true
+        ctx.state.phaseReason = "optimization-checkpoint"
+        ctx.state.managementListInitialized = false
+        ctx.state.manageableIdMapFrozen = false
+        const first = [...ctx.messages]
+        injectWithRegionEvidence(ctx.state, config, first, ctx.messages)
+        const line = ctx.state.entryListLines.find((entry: any) => entry.ref === ctx.regionRef)?.line
+        assert.ok(line)
+        return { ...ctx, config, line }
+    }
+
+    it("retains an already-proven frozen line on transient failure but never mints a fresh one", () => {
+        const ctx = capturedRegion()
+        const failed = [...ctx.messages]
+        insertManagementContext(ctx.state, ctx.config, noopLogger, failed, undefined, true)
+        assert.ok(injectedText(failed).includes(ctx.line))
+        assert.equal(
+            ctx.state.entryListLines.find((entry: any) => entry.ref === ctx.regionRef)?.line,
+            ctx.line,
+        )
+
+        const fresh = conversation()
+        fresh.state.contextAwareness.activated = true
+        fresh.state.phaseReason = "optimization-checkpoint"
+        const freshConfig = makeConfig()
+        freshConfig.tools.settings.protectedTools = []
+        freshConfig.tools.compress.protectedTools = []
+        const freshView = [...fresh.messages]
+        insertManagementContext(fresh.state, freshConfig, noopLogger, freshView, undefined, true)
+        assert.equal(fresh.state.asyncRegionListMap.size, 0)
+        assert.equal(injectedText(freshView).includes(fresh.regionRef), false)
+    })
+
+    it("applies staged, managed-form, withheld, and missing-parent invalidators despite failure", () => {
+        const cases: Array<(ctx: any) => any[]> = [
+            (ctx) => {
+                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
+                stageOperation(ctx.state, {
+                    tool: "prune",
+                    regions: [{ regionKey: entry.regionKey }],
+                    plannedDelta: entry.tokens,
+                    origins: new Map(),
+                } as any)
+                return [...ctx.messages]
+            },
+            (ctx) => {
+                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
+                ctx.state.manage.regionRevisions[entry.regionKey] = [
+                    { representation: { kind: "prune" } } as any,
+                ]
+                return [...ctx.messages]
+            },
+            (ctx) => {
+                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
+                const callback = ctx.messages[2]
+                ctx.state.manage.regionRevisions[entry.regionKey] = [
+                    { representation: { kind: "extract-distill", text: "distilled" } } as any,
+                ]
+                ctx.state.manage.regionEvidence[entry.regionKey] = {
+                    target: asyncRegionTargetFor({
+                        parentMessageId: callback.info.id,
+                        partId: callback.parts[0].id,
+                        region: "task_result",
+                    }),
+                } as any
+                return [...ctx.messages]
+            },
+            (ctx) => {
+                const entry = ctx.state.asyncRegionListMap.get(ctx.regionRef)
+                ctx.state.overflowWithheldRegionKeys.add(entry.regionKey)
+                return [...ctx.messages]
+            },
+            (ctx) => ctx.messages.filter((_: any, index: number) => index !== 2),
+        ]
+
+        for (const invalidate of cases) {
+            const ctx = capturedRegion()
+            const failed = invalidate(ctx)
+            insertManagementContext(ctx.state, ctx.config, noopLogger, failed, undefined, true)
+            assert.equal(injectedText(failed).includes(ctx.regionRef), false)
+        }
+
+        const granted = capturedRegion()
+        const entry = granted.state.asyncRegionListMap.get(granted.regionRef)
+        const callback = granted.messages[2]
+        const target = asyncRegionTargetFor({
+            parentMessageId: callback.info.id,
+            partId: callback.parts[0].id,
+            region: "task_result",
+        })
+        granted.state.manage.regionRevisions[entry.regionKey] = [
+            { representation: { kind: "extract-distill", text: "distilled" } } as any,
+        ]
+        granted.state.manage.regionEvidence[entry.regionKey] = { target } as any
+        granted.state.promotedCallIds.add(
+            regionGrantKey(callback.info.id, callback.parts[0].id, "task_result"),
+        )
+        const failed = [...granted.messages]
+        insertManagementContext(granted.state, granted.config, noopLogger, failed, undefined, true)
+        assert.ok(injectedText(failed).includes(granted.line))
+    })
+
+    it("lets later successful evidence decide negative or preserve the exact survivor bytes", () => {
+        const negative = capturedRegion()
+        const failed = [...negative.messages]
+        insertManagementContext(negative.state, negative.config, noopLogger, failed, undefined, true)
+        const negativeView = [...negative.messages]
+        insertManagementContext(
+            negative.state,
+            negative.config,
+            noopLogger,
+            negativeView,
+            regionInput(
+                negative.state,
+                negative.messages,
+                negative.messages.filter((_: any, index: number) => index !== 2),
+            ),
+        )
+        assert.equal(injectedText(negativeView).includes(negative.regionRef), false)
+
+        const positive = capturedRegion()
+        const failedPositive = [...positive.messages]
+        insertManagementContext(
+            positive.state,
+            positive.config,
+            noopLogger,
+            failedPositive,
+            undefined,
+            true,
+        )
+        const recovered = [...positive.messages]
+        injectWithRegionEvidence(positive.state, positive.config, recovered, positive.messages)
+        assert.ok(injectedText(recovered).includes(positive.line))
+        assert.equal(
+            positive.state.entryListLines.find((entry: any) => entry.ref === positive.regionRef)?.line,
+            positive.line,
+        )
     })
 })

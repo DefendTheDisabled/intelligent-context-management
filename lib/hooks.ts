@@ -1789,11 +1789,11 @@ export function createChatMessageTransformHandler(
         // (`requiresFullCurrentViewProjection`). There is no lifecycle transition to site, so
         // there is no line here to get wrong.
 
-        // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry)
-        // for the status-injection event predicate, regardless of entry path. Capacity entry
-        // flips managementPhaseActive inside updateContextUsage (above); init-management / reset
-        // flip it in a prior hook — both are caught here as active-now AND not-active-last-step.
-        // Nothing between updateContextUsage and insertManagementContext mutates managementPhaseActive.
+        // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry) for
+        // the status-injection event predicate. Capacity entry flips managementPhaseActive inside
+        // updateContextUsage (above); init-management / reset flip it in a prior hook — all three
+        // are caught here as active-now AND not-active-last-step. Overflow entry happens later and
+        // sets both managementPhaseActive and managementPhaseEntryThisStep at its own transition.
         state.managementPhaseEntryThisStep =
             state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
 
@@ -1831,41 +1831,17 @@ export function createChatMessageTransformHandler(
         // survival path.
         const preManagementClassifications = classifyAsyncCallbacks(output.messages)
 
-        // CP-ctx-054 §4.2 — positive MessageID+PartID membership must come from host storage,
-        // never from this transform array (which may contain request-only messages). Acquire it
-        // in the async hook, combine it with the already-computed classification verdict, and
-        // pass the prepared context to the synchronous injection path. A failed read safely
-        // withholds region enumeration rather than guessing addressability.
-        let asyncRegionListInput: AsyncRegionListInput | undefined
+        // CP-ctx-054 §4.2/§4.10 — delivery age must be captured beside the classification
+        // verdict, before applyManagement mutates this array. Positive MessageID+PartID
+        // membership still comes only from host storage, but that read occurs after overflow can
+        // open a fresh phase.
         const capabilities = resolveManagementCapabilities(state, config)
         const hasRegionCandidate = [...preManagementClassifications.values()].some(
             isClassifiedAsyncCallback,
         )
-        if (
-            state.contextAwareness.managementPhaseActive &&
-            (capabilities.prune || capabilities.distill) &&
-            hasRegionCandidate
-        ) {
-            try {
-                const persistedResponse = await client.session.messages({
-                    path: { id: sessionID },
-                })
-                const persistedMessages: WithParts[] = persistedResponse.data || persistedResponse
-                asyncRegionListInput = {
-                    context: buildAsyncRegionContext(
-                        state,
-                        persistedMessages,
-                        preManagementClassifications,
-                    ),
-                    deliverySteps: stepChronology(state, output.messages, preAccountingOmissions)
-                        .stepAtMessage,
-                }
-            } catch (error: any) {
-                slog.warn("Async region list evidence unavailable", {
-                    error: error?.message || String(error),
-                })
-            }
-        }
+        const preManagementDeliverySteps = hasRegionCandidate
+            ? stepChronology(state, output.messages, preAccountingOmissions).stepAtMessage
+            : undefined
 
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
@@ -1927,11 +1903,51 @@ export function createChatMessageTransformHandler(
         )
         pendingUserWarnings.push(...overflowResult.warnings)
 
+        // Acquire storage membership only after overflow has had the opportunity to enter a fresh
+        // management phase. The classification and chronology above remain pre-management; this
+        // read supplies membership, not a replacement verdict. A failed read is distinguished
+        // from ordinary absence so only an already-proven frozen line may survive uncertainty.
+        let asyncRegionListInput: AsyncRegionListInput | undefined
+        let asyncRegionListEvidenceReadFailed = false
+        if (
+            state.contextAwareness.managementPhaseActive &&
+            (capabilities.prune || capabilities.distill) &&
+            hasRegionCandidate &&
+            preManagementDeliverySteps
+        ) {
+            try {
+                const persistedResponse = await client.session.messages({
+                    path: { id: sessionID },
+                })
+                const persistedMessages: WithParts[] = persistedResponse.data || persistedResponse
+                asyncRegionListInput = {
+                    context: buildAsyncRegionContext(
+                        state,
+                        persistedMessages,
+                        preManagementClassifications,
+                    ),
+                    deliverySteps: preManagementDeliverySteps,
+                }
+            } catch (error: any) {
+                asyncRegionListEvidenceReadFailed = true
+                slog.warn("Async region list evidence unavailable", {
+                    error: error?.message || String(error),
+                })
+            }
+        }
+
         // CP-044 C-23 decision table: sample before insertion, which may consume an
         // assessment-close notice or close an exiting management phase.
         const saveSnapshotThisStep = shouldSaveContextSnapshot(config.snapshots, state)
 
-        insertManagementContext(state, config, slog, output.messages, asyncRegionListInput)
+        insertManagementContext(
+            state,
+            config,
+            slog,
+            output.messages,
+            asyncRegionListInput,
+            asyncRegionListEvidenceReadFailed,
+        )
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
         // entry detection. Read AFTER inject — inject flips managementPhaseActive=false on the
