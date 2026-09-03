@@ -133,13 +133,15 @@ function evidenceFromClassifier(messages: any[], messageId: string, partId: stri
     return {
         key: asyncRegionKey(target),
         // `""` BECAUSE THAT IS WHAT THE WRITER EMITS — not a placeholder, and not a detail.
-        // `resolveAsyncRegion`'s `sourceDescription` input is optional and NO caller supplies it
-        // (`target-classification.ts`, `bind.ts`), so `presentResolvedRegion` defaults every
-        // record ICM has ever written to the empty string. This field was previously retyped here
-        // as `"run the analysis"` — a value no producer can emit — while the witness beside it was
-        // correctly taken FROM the classifier. That one retyped field is what let a non-empty
-        // requirement ship in `validateRegionGraphShape` and take every region-carrying session
-        // offline: the fixture agreed with the validator, and neither agreed with the writer.
+        // `resolveAsyncRegion`'s `sourceDescription` input is optional and neither current
+        // production caller supplies it (`target-classification.ts`, `bind.ts`), so records those
+        // paths author default to the empty string. Restore/fork paths may preserve a persisted
+        // non-empty description, which remains valid because the schema requires a string rather
+        // than emptiness. This field was previously retyped here as `"run the analysis"` — a value
+        // no current producer supplies — while the witness beside it was correctly taken FROM the
+        // classifier. That one retyped field is what let a non-empty requirement ship in
+        // `validateRegionGraphShape` and take every region-carrying session offline: the fixture
+        // agreed with the validator, and neither agreed with the current writer.
         // Keeping the producer's real value here is what makes every case below exercise the
         // shape production actually persists.
         record: { target, witness: outcome.witness, sourceDescription: "" },
