@@ -387,7 +387,19 @@ function validateRegionGraphShape(rawEvidence: unknown, rawJournal: unknown): vo
         if (witness.pairing !== "one-to-one" || witness.trustBoundary !== "cooperative-plugin") {
             throw new Error(`region evidence ${key} witness has a foreign trust boundary`)
         }
-        if (!isNonEmptyString(record.sourceDescription)) {
+        // PRESENCE IS THE CONTRACT; CONTENT IS NOT — and the distinction is the whole defect this
+        // replaced. `sourceDescription` is diagnostic provenance, never a correlation conjunct
+        // (`AsyncRegionTargetEvidence`), and `""` is a value the writer legitimately produces:
+        // `presentResolvedRegion` defaults it, and `AsyncRegionListEntry` states `""` outright for
+        // a source Task that has aged out of the tool cache. A non-empty requirement was therefore
+        // unsatisfiable BY CONSTRUCTION — no producer could ever clear it — so the whole v6 graph
+        // decoded clean and then failed this one line, taking every session carrying region
+        // evidence permanently offline. It was landed at B4a while the machinery was still inert,
+        // against a shape no writer existed to check it against.
+        //
+        // ABSENT and NON-STRING still fail: a missing field is a malformed record, and the
+        // asymmetry with the graph's other checks is deliberate rather than inherited.
+        if (typeof record.sourceDescription !== "string") {
             throw new Error(`region evidence ${key} lacks sourceDescription`)
         }
         // The decoder's cross-check, stated as code in the class module so the two field sets —

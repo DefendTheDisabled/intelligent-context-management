@@ -132,7 +132,17 @@ function evidenceFromClassifier(messages: any[], messageId: string, partId: stri
     }
     return {
         key: asyncRegionKey(target),
-        record: { target, witness: outcome.witness, sourceDescription: "run the analysis" },
+        // `""` BECAUSE THAT IS WHAT THE WRITER EMITS — not a placeholder, and not a detail.
+        // `resolveAsyncRegion`'s `sourceDescription` input is optional and NO caller supplies it
+        // (`target-classification.ts`, `bind.ts`), so `presentResolvedRegion` defaults every
+        // record ICM has ever written to the empty string. This field was previously retyped here
+        // as `"run the analysis"` — a value no producer can emit — while the witness beside it was
+        // correctly taken FROM the classifier. That one retyped field is what let a non-empty
+        // requirement ship in `validateRegionGraphShape` and take every region-carrying session
+        // offline: the fixture agreed with the validator, and neither agreed with the writer.
+        // Keeping the producer's real value here is what makes every case below exercise the
+        // shape production actually persists.
+        record: { target, witness: outcome.witness, sourceDescription: "" },
     }
 }
 
@@ -408,6 +418,43 @@ describe("CP-040 §5.2 — a v6 graph is strict", () => {
             () => validate(v6Sidecar({ manage: { toolIds: [], messageIds: [] } })),
             (e: any) => e instanceof PersistedStateError && /required from v6/.test(e.message),
         )
+    })
+
+    it("ADMITS the empty sourceDescription the writer actually emits, and still refuses absence", () => {
+        // THE REGRESSION. `isNonEmptyString` here was unsatisfiable by construction: the only
+        // producer defaults the field to `""`, so a well-formed graph decoded clean and then died
+        // on this check. It reached production and blocked a live session outright — the failure
+        // is at LOAD, so nothing warns at write time and the file is only discovered on resume.
+        //
+        // The CONTROL above already covers the empty-string case now that the fixture carries the
+        // producer's real value, which is the point; this states it as its own named claim so a
+        // future tightening has to argue with a test rather than merely pass one.
+        const messageId = nextId("msg_cb")
+        const partId = nextId("prt_cb")
+        const messages = [taskStartMessage(nextId("toolu_")), callbackMessage(messageId, partId)]
+        const { key, record } = evidenceFromClassifier(messages, messageId, partId)
+        assert.equal(record.sourceDescription, "", "fixture must carry the writer's real value")
+
+        const graph = (sourceDescription: unknown) => ({
+            manage: {
+                toolIds: [],
+                messageIds: [],
+                regionRevisions: {},
+                regionEvidence: { [key]: { ...record, sourceDescription } },
+            },
+        })
+        validate(v6Sidecar(graph("")))
+        validate(v6Sidecar(graph("Challenge CP054 design")))
+
+        // NEGATIVE CONTROLS — presence is still the contract. Loosening to `typeof === "string"`
+        // must not slide into accepting anything, or the check stops discriminating at all.
+        for (const bad of [undefined, null, 42, {}]) {
+            assert.throws(
+                () => validate(v6Sidecar(graph(bad))),
+                (e: any) => e instanceof PersistedStateError && /lacks sourceDescription/.test(e.message),
+                `a ${typeof bad} description must still be refused`,
+            )
+        }
     })
 
     it("refuses a stored key that is not its own target's canonical key", () => {
