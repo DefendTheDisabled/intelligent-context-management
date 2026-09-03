@@ -249,7 +249,14 @@ export async function executePruneOperation(
                 callId,
                 tool: metadata.tool,
             })
-            skipped.push({ ref, message: authorityReject(ref) })
+            skipped.push({
+                ref,
+                message: authorityReject(
+                    ref,
+                    config.contextAwareness.promotion.enabled,
+                    config.tools.compress.protectedTools.includes(metadata.tool),
+                ),
+            })
             continue
         }
 
@@ -317,6 +324,8 @@ export async function executePruneOperation(
                   skipped,
                   logger,
                   config.tools.settings.protectedTools.includes("task"),
+                  config.contextAwareness.promotion.enabled,
+                  config.tools.compress.protectedTools.includes("task"),
               )
 
     if (validCallIds.length === 0 && regions.length === 0) {
@@ -523,6 +532,8 @@ function resolveRegionPruneTargets(
         error: (msg: string, meta?: unknown) => void
     },
     taskBodyProtected: boolean,
+    promotionEnabled: boolean,
+    taskCompressAnchored: boolean,
 ): StagedRegionTarget[] {
     const targets: StagedRegionTarget[] = []
 
@@ -560,12 +571,28 @@ function resolveRegionPruneTargets(
         const granted = state.allPromoted || state.promotedCallIds.has(grantKey)
         // Raw body authority is S-governed; preserve authority-before-form disclosure while S holds.
         if (taskBodyProtected && !granted) {
-            skipped.push({ ref, message: regionAuthorityReject(ref, messageRef) })
+            skipped.push({
+                ref,
+                message: regionAuthorityReject(
+                    ref,
+                    messageRef,
+                    promotionEnabled,
+                    taskCompressAnchored,
+                ),
+            })
             continue
         }
         // Re-pruning an active distillation requires the re-refinement grant under every S state.
         if (active.kind === "journal-body" && !granted) {
-            skipped.push({ ref, message: regionAuthorityReject(ref, messageRef) })
+            skipped.push({
+                ref,
+                message: regionAuthorityReject(
+                    ref,
+                    messageRef,
+                    promotionEnabled,
+                    taskCompressAnchored,
+                ),
+            })
             continue
         }
 

@@ -115,7 +115,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 .array(tool.schema.string())
                 .optional()
                 .describe(
-                    "Compound refs of tool outputs to preserve within the range — each keeps its whole containing message beside the summary; a promoted asynchronous Task callback's message ref keeps that message",
+                    "Compound refs of tool outputs to preserve within the range — each keeps its whole containing message beside the summary; an asynchronous Task callback's message ref keeps that message",
                 ),
             replace: tool.schema
                 .array(tool.schema.string())

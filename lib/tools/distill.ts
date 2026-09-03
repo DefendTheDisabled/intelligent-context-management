@@ -223,6 +223,8 @@ function resolveRegionDistillTarget(
     context: AsyncRegionContext,
     ref: string,
     taskBodyProtected: boolean,
+    promotionEnabled: boolean,
+    taskCompressAnchored: boolean,
     extractions: Array<{ startString: string; endString: string }> | undefined,
     distillation: string | undefined,
 ): { ok: true; success: RegionTargetSuccess } | { ok: false; message: string } {
@@ -253,11 +255,17 @@ function resolveRegionDistillTarget(
     // Raw body authority is S-governed. Under S=1 this refusal precedes every form-specific
     // response, so an ungranted protected region does not disclose its representation.
     if (taskBodyProtected && !granted) {
-        return { ok: false, message: regionAuthorityReject(ref, messageRef) }
+        return {
+            ok: false,
+            message: regionAuthorityReject(ref, messageRef, promotionEnabled, taskCompressAnchored),
+        }
     }
     // An active distillation is re-refinable only through promotion, independent of S.
     if (active.kind === "journal-body" && !granted) {
-        return { ok: false, message: regionAuthorityReject(ref, messageRef) }
+        return {
+            ok: false,
+            message: regionAuthorityReject(ref, messageRef, promotionEnabled, taskCompressAnchored),
+        }
     }
 
     const rejection = regionMatrixReject(ref, active, "extract-distill")
@@ -334,7 +342,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         id: tool.schema
                             .string()
                             .describe(
-                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or of a region of a promoted asynchronous Task callback (e.g., "msg0042-task_result")',
+                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or of a region of an asynchronous Task callback (e.g., "msg0042-task_result")',
                             ),
                         extractions: tool.schema
                             .array(
@@ -460,6 +468,8 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             regionContext,
                             ref,
                             config.tools.settings.protectedTools.includes("task"),
+                            config.contextAwareness.promotion.enabled,
+                            config.tools.compress.protectedTools.includes("task"),
                             hasExtractions ? target.extractions : undefined,
                             hasDistillation ? target.distillation : undefined,
                         )
@@ -554,7 +564,14 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                             callID,
                             tool: metadata.tool,
                         })
-                        failures.push({ ref, message: authorityReject(ref) })
+                        failures.push({
+                            ref,
+                            message: authorityReject(
+                                ref,
+                                config.contextAwareness.promotion.enabled,
+                                config.tools.compress.protectedTools.includes(metadata.tool),
+                            ),
+                        })
                         continue
                     }
 

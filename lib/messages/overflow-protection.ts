@@ -17,6 +17,7 @@ import type {
 } from "../state"
 import { setContextCount } from "../state"
 import { applyRequestPresentation } from "./request-presentation"
+import { TASK_FOLD_LINE } from "./task-fold-line"
 import {
     asyncRegionKey,
     asyncRegionTargetFor,
@@ -480,6 +481,10 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // Deliberately NOT done: calling `enterOverflowPhase` here (contradicts §6.4's "no second
     // same-transform pass"), or suppressing the event (discards the completion disclosure).
     const toolsLicensed = state.contextAwareness.managementPhaseActive
+    const taskFoldLine =
+        toolsLicensed && !config.tools.compress.protectedTools.includes("task")
+            ? TASK_FOLD_LINE
+            : ""
     const recoverLine = hasWithheld
         ? "What to do with the withheld output(s) is your call:"
         : "What to do next is your call:"
@@ -498,7 +503,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
 
 ${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
 
-${headroomLine} ${recoverLine}
+${headroomLine}${taskFoldLine} ${recoverLine}
 ${actionLines}
 
 ${closingLine}`

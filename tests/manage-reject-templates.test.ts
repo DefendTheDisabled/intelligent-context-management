@@ -5,7 +5,11 @@ import { createSessionState } from "../lib/state/state.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import { matrixReject } from "../lib/tools/manage-rejects.js"
+import {
+    authorityReject,
+    matrixReject,
+    regionAuthorityReject,
+} from "../lib/tools/manage-rejects.js"
 import type {
     ActiveOutput,
     CommitBoundary,
@@ -79,6 +83,55 @@ function makeConfig(overrides: any = {}): any {
 
 const REF = "msg0001-aaaaaa"
 const CALL = "call-target"
+
+describe("CP-ctx-054 L7a authority rejects are truthful under promotion configuration", () => {
+    it("keeps the actionable promote form under E=true", () => {
+        assert.equal(
+            regionAuthorityReject(REF, "msg0001", true, true),
+            `${REF}: protected — run \`icm-cmd promote msg0001\` first.`,
+        )
+        assert.equal(
+            authorityReject(REF, true, true),
+            `${REF}: protected — run \`icm-cmd promote ${REF}\` first.`,
+        )
+    })
+
+    it("distinguishes C=1 stop from C=0 relation-local standing under E=false", () => {
+        assert.equal(
+            regionAuthorityReject(REF, "msg0001", false, true),
+            `${REF}: protected — promotion is disabled in this configuration.`,
+        )
+        assert.equal(
+            regionAuthorityReject(REF, "msg0001", false, false),
+            `${REF}: protected — promotion is disabled in this configuration; this return does not anchor its message against compress.`,
+        )
+        assert.equal(
+            authorityReject(REF, false, true),
+            `${REF}: protected — promotion is disabled in this configuration.`,
+        )
+        assert.equal(
+            authorityReject(REF, false, false),
+            `${REF}: protected — promotion is disabled in this configuration; this output does not anchor its containing message against compress.`,
+        )
+    })
+
+    it("uses the same configuration vocabulary for whole-command refusal", async () => {
+        const state: any = createSessionState()
+        state.contextAwareness.managementPhaseActive = true
+        const result = await handlePromote({
+            client: {},
+            state,
+            config: makeConfig({ contextAwareness: { promotion: { enabled: false } } }),
+            logger: noopLogger,
+            sessionId: "ses_rejects",
+            messages: [],
+            args: [REF],
+        })
+
+        assert.equal(result.success, false)
+        assert.equal(result.message, "Promotion is disabled in this configuration.")
+    })
+})
 
 function toolPart(opts: {
     tool?: string
@@ -195,6 +248,42 @@ async function prune(
         return (e as Error).message
     }
 }
+
+describe("CP-ctx-054 L7a E=false config reaches both synchronous body-tool reject sites", () => {
+    for (const bodyProtected of [false, true]) {
+        for (const compressAnchored of [false, true]) {
+            it(`S=${Number(bodyProtected)}/C=${Number(compressAnchored)} stays relation-correct`, async () => {
+                const config = makeConfig({
+                    contextAwareness: { promotion: { enabled: false } },
+                    tools: {
+                        settings: { protectedTools: bodyProtected ? ["task"] : [] },
+                        compress: {
+                            permission: "ask",
+                            showCompression: false,
+                            protectedTools: compressAnchored ? ["task"] : [],
+                        },
+                    },
+                })
+                const messages = conversation(toolPart({ tool: "task" }))
+                const expected = compressAnchored
+                    ? `${REF}: protected — promotion is disabled in this configuration.`
+                    : `${REF}: protected — promotion is disabled in this configuration; this output does not anchor its containing message against compress.`
+
+                const distillResult = await distill(makeState(), messages, config)
+                const pruneResult = await prune(makeState(), messages, config)
+                if (bodyProtected) {
+                    assert.ok(distillResult.includes(expected), distillResult)
+                    assert.ok(pruneResult.includes(expected), pruneResult)
+                } else {
+                    assert.match(distillResult, /Queued extract-distill for 1 target/)
+                    assert.match(pruneResult, /Queued prune for 1 target/)
+                    assert.equal(distillResult.includes("Promotion is disabled"), false)
+                    assert.equal(pruneResult.includes("Promotion is disabled"), false)
+                }
+            })
+        }
+    }
+})
 
 describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
     // Each entry: a fixture that genuinely produces the variant, and the §4.15.6 string.

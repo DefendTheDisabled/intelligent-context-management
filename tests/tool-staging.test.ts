@@ -34,6 +34,7 @@ function makeConfig(overrides: any = {}): any {
             enabled: true,
             hardFloor: { enabled: true, retentionPct: 0.5 },
             stepProtection: 0,
+            promotion: { enabled: true },
             ...overrides.contextAwareness,
         },
         tools: {

@@ -42,6 +42,7 @@ import {
 } from "../state/reset-eligibility"
 import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
+import { TASK_FOLD_LINE } from "./task-fold-line"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -784,15 +785,21 @@ function buildQueueStatusLine(state: SessionState): string {
     return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm-cmd queue-clear [tool] revises.`
 }
 
-function buildCapacityRearmNotice(state: SessionState): string {
+function buildCapacityRearmNotice(state: SessionState, config: PluginConfig): string {
     if (state.stagedOps.length > 0) {
         const totals = stagedTotals(state)
-        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (\`icm-cmd promote <ref>\` for protected outputs, compress for message ranges); or \`icm-cmd queue-clear\` releases it if you've reconsidered.`
+        const extendHint = config.contextAwareness.promotion.enabled
+            ? "`icm-cmd promote <ref>` for protected outputs, compress for message ranges"
+            : "compress for message ranges"
+        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (${extendHint}); or \`icm-cmd queue-clear\` releases it if you've reconsidered.`
     }
     // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
     // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
     // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
-    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (extract-distill / prune; \`icm-cmd promote <ref>\` reaches protected outputs) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
+    const bodyHint = config.contextAwareness.promotion.enabled
+        ? "extract-distill / prune; `icm-cmd promote <ref>` reaches protected outputs"
+        : "extract-distill / prune"
+    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (${bodyHint}) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
 }
 
 const buildManageableItemsList = (
@@ -863,7 +870,10 @@ const buildManageableItemsList = (
         if (state.contextAwareness.managementPhaseActive) {
             if (state.stagedOps.length > 0) {
                 const totals = stagedTotals(state)
-                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm-cmd promote <ref>\` can make protected outputs eligible, and compress handles message ranges.\n</manageable-outputs>`
+                const queuedHint = config.contextAwareness.promotion.enabled
+                    ? " Execute to apply them; `icm-cmd promote <ref>` can make protected outputs eligible, and compress handles message ranges."
+                    : " Execute to apply them; compress handles message ranges."
+                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned).${queuedHint}\n</manageable-outputs>`
             }
             const promotionHint = config.contextAwareness.promotion.enabled
                 ? " Use the `icm-cmd promote <ref>` CLI command to make protected outputs eligible, or use compress for message-range management."
@@ -1556,9 +1566,15 @@ export const insertManagementContext = (
             } else {
                 const capacityLabel =
                     state.phaseReason === "capacity-threshold" ? " — capacity" : ""
+                const taskFoldLine = config.tools.compress.protectedTools.includes("task")
+                    ? ""
+                    : TASK_FOLD_LINE
+                const promoteClause = config.contextAwareness.promotion.enabled
+                    ? ", promoting anything protected you *determined* needs to be refined"
+                    : ""
                 contentParts.push(
                     wrapDirective(
-                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
                     ),
                 )
             }
@@ -1613,7 +1629,7 @@ export const insertManagementContext = (
                 state.capacityRearmCount = 0 // new content surfaced → not stuck
             }
         } else if (capacitySurfaceDueThisStep) {
-            contentParts.push(buildCapacityRearmNotice(state))
+            contentParts.push(buildCapacityRearmNotice(state, config))
             if (state.stagedOps.length === 0) {
                 state.capacityRearmCount++
             }

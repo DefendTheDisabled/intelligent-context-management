@@ -97,7 +97,7 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
 
     if (!config.contextAwareness.promotion.enabled) {
         state.turnHasUnresolvedManagementRetry = true
-        const message = "Promotion is disabled in the current configuration."
+        const message = "Promotion is disabled in this configuration."
         logger.info("promote rejected — promotion disabled")
         return { success: false, message }
     }

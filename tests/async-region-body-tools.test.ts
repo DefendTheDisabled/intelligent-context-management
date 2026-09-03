@@ -284,6 +284,54 @@ async function compressPreserving(
     }
 }
 
+describe("CP-ctx-054 L7a E=false config reaches both async body-tool reject sites", () => {
+    for (const bodyProtected of [false, true]) {
+        for (const compressAnchored of [false, true]) {
+            it(`S=${Number(bodyProtected)}/C=${Number(compressAnchored)} stays relation-correct`, async () => {
+                const config = makeConfig({
+                    contextAwareness: { promotion: { enabled: false } },
+                    tools: {
+                        settings: { protectedTools: bodyProtected ? ["task"] : [] },
+                        compress: {
+                            permission: "ask",
+                            showCompression: false,
+                            protectedTools: compressAnchored ? ["task"] : [],
+                        },
+                    },
+                })
+                const expected = compressAnchored
+                    ? `${REGION_REF}: protected — promotion is disabled in this configuration.`
+                    : `${REGION_REF}: protected — promotion is disabled in this configuration; this return does not anchor its message against compress.`
+
+                const pruneCase = scenario({ promote: false })
+                const pruneResult = await prune(
+                    pruneCase.state,
+                    pruneCase.messages,
+                    [REGION_REF],
+                    config,
+                )
+                const distillCase = scenario({ promote: false })
+                const distillResult = await distill(
+                    distillCase.state,
+                    distillCase.messages,
+                    [{ id: REGION_REF, distillation: "short core" }],
+                    config,
+                )
+
+                if (bodyProtected) {
+                    assert.ok(pruneResult.includes(expected), pruneResult)
+                    assert.ok(distillResult.includes(expected), distillResult)
+                } else {
+                    assert.match(pruneResult, /Queued prune for 1 target/)
+                    assert.match(distillResult, /Queued extract-distill for 1 target/)
+                    assert.equal(pruneResult.includes("Promotion is disabled"), false)
+                    assert.equal(distillResult.includes("Promotion is disabled"), false)
+                }
+            })
+        }
+    }
+})
+
 /* ------------------------------------------------------------------------------------------ *
  * 1. Prune reaches the sibling domain
  * ------------------------------------------------------------------------------------------ */

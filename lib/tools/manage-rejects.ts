@@ -182,8 +182,19 @@ export const scaleMismatchReject = (ref: string, exposedRegion?: string): string
  * agent to promote the address it just used would be a command that fails, at the exact moment
  * it is trying to recover.
  */
-export const regionAuthorityReject = (ref: string, messageRef: string): string =>
-    `${ref}: protected — run \`icm-cmd promote ${messageRef}\` first.`
+export const regionAuthorityReject = (
+    ref: string,
+    messageRef: string,
+    promotionEnabled: boolean,
+    taskCompressAnchored: boolean,
+): string => {
+    if (promotionEnabled) {
+        return `${ref}: protected — run \`icm-cmd promote ${messageRef}\` first.`
+    }
+    return taskCompressAnchored
+        ? `${ref}: protected — promotion is disabled in this configuration.`
+        : `${ref}: protected — promotion is disabled in this configuration; this return does not anchor its message against compress.`
+}
 
 /** The §3.5.5 matrix's per-form cause, or `null` when the operation is `supported`. */
 export function regionMatrixReject(
@@ -230,8 +241,16 @@ export function regionMatrixReject(
     }
 }
 
-export const authorityReject = (ref: string): string =>
-    `${ref}: protected — run \`icm-cmd promote ${ref}\` first.`
+export const authorityReject = (
+    ref: string,
+    promotionEnabled: boolean,
+    compressAnchored: boolean,
+): string => {
+    if (promotionEnabled) return `${ref}: protected — run \`icm-cmd promote ${ref}\` first.`
+    return compressAnchored
+        ? `${ref}: protected — promotion is disabled in this configuration.`
+        : `${ref}: protected — promotion is disabled in this configuration; this output does not anchor its containing message against compress.`
+}
 
 export const protectedFileReject = (ref: string): string =>
     `${ref}: protected file path — not manageable.`

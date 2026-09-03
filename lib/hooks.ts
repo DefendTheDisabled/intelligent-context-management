@@ -1418,6 +1418,8 @@ export function createSystemPromptHandler(
             // can be gated while `compress.md` must condition-scope its sentence in prose: tool
             // descriptions are module-level constants evaluated before config exists.
             protectedUserMessages: config.protectedUserMessages,
+            promotionEnabled: config.contextAwareness.promotion.enabled,
+            taskCompressAnchored: config.tools.compress.protectedTools.includes("task"),
         }
 
         // DELIBERATELY `anyStageTool`, not the resolver's `execute` term. This gates whether

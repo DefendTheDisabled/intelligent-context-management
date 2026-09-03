@@ -5,6 +5,7 @@ import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
     applyOverflowProtection,
+    buildOverflowDirectiveText,
     buildOverflowReplacementNotice,
     projectOverflow,
 } from "../lib/messages/overflow-protection.js"
@@ -22,6 +23,35 @@ const createSessionState = (): any => {
     state.agentName = "test-agent"
     return state
 }
+
+const TASK_FOLD_LINE =
+    "Task returns are not compress anchors in this configuration — a range containing one can fold its whole message into your summary; to keep it, name it in `preserve` (a callback by its message ref, `msgNNNN`)."
+
+describe("CP-ctx-054 L7a overflow-entry Task-anchor disclosure", () => {
+    function directive(taskAnchored: boolean, toolsLicensed: boolean): string {
+        const state = makeState()
+        state.contextAwareness.managementPhaseActive = toolsLicensed
+        state.lastOverflowProjection = { headroomAfter: 1_000 }
+        const config = makeConfig()
+        config.tools.compress.protectedTools = taskAnchored ? ["task"] : []
+        return buildOverflowDirectiveText(state, config)
+    }
+
+    it("renders the exact C=0 line once, after headroom and before action verbs, when tools are licensed", () => {
+        const text = directive(false, true)
+        assert.ok(
+            text.includes(
+                `under the model input limit. ${TASK_FOLD_LINE} What to do next is your call:`,
+            ),
+        )
+        assert.equal(text.split(TASK_FOLD_LINE).length - 1, 1)
+    })
+
+    it("omits the line under C=1 or when the completion variant has no licensed tools", () => {
+        assert.equal(directive(true, true).includes(TASK_FOLD_LINE), false)
+        assert.equal(directive(false, false).includes(TASK_FOLD_LINE), false)
+    })
+})
 
 function makeConfig(over: any = {}): any {
     const { compactionAuto, ...contextAwarenessOverrides } = over
