@@ -5,7 +5,14 @@ import { createSessionState } from "../lib/state/state.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { handlePromote } from "../lib/commands/promote.js"
-import type { CommitBoundary, ToolRevision } from "../lib/state/types.js"
+import { matrixReject } from "../lib/tools/manage-rejects.js"
+import type {
+    ActiveOutput,
+    CommitBoundary,
+    ExternalBodylessReason,
+    MatrixOperation,
+    ToolRevision,
+} from "../lib/state/types.js"
 
 /**
  * CP-038 §4.15.6 — per-ref reject causes for `extract-distill`, proved by discrimination.
@@ -199,8 +206,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         },
         {
             cause: "identity — stale map entry, callID has no tool part to sync from",
-            run: () =>
-                distill(makeState({ mapTo: "call-ghost" }), conversation(toolPart({}))),
+            run: () => distill(makeState({ mapTo: "call-ghost" }), conversation(toolPart({}))),
             expect: `${REF}: no matching tool output — check the compound ref against <manageable-outputs>.`,
         },
         {
@@ -245,7 +251,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
                 state.overflowWithheldCallIds.add(CALL)
                 return distill(state, conversation(toolPart({})))
             },
-            expect: `${REF}: no live body to distill (its output is in storage only).`,
+            expect: `${REF}: no live body to distill (its output was withheld to keep the request sendable).`,
         },
         {
             cause: "legacy-opaque — migrated question replacement",
@@ -282,7 +288,10 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         {
             cause: "question-form — raw completed question",
             run: () =>
-                distill(makeState({ tool: "question" }), conversation(toolPart({ tool: "question" }))),
+                distill(
+                    makeState({ tool: "question" }),
+                    conversation(toolPart({ tool: "question" })),
+                ),
             expect: `${REF}: a question output keeps its answer verbatim and can't be extract-distilled; prune scrubs its inputs instead.`,
         },
         {
@@ -292,7 +301,8 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         },
         {
             cause: "edit-write-invisible — raw completed edit",
-            run: () => distill(makeState({ tool: "edit" }), conversation(toolPart({ tool: "edit" }))),
+            run: () =>
+                distill(makeState({ tool: "edit" }), conversation(toolPart({ tool: "edit" }))),
             expect: `${REF}: an edit/write output has no distillable body; prune removes the whole part.`,
         },
     ]
@@ -439,7 +449,10 @@ describe("CP-038 §19 item 32 — `[extract-distill output]` stays matchable, an
             )
             // The superseded standalone-sentence forms, which said nothing about WHAT to match.
             assert.ok(!result.includes("Use more specific boundary strings."), result)
-            assert.ok(!result.includes("Expand boundary strings with more surrounding context."), result)
+            assert.ok(
+                !result.includes("Expand boundary strings with more surrounding context."),
+                result,
+            )
         })
     }
 })
@@ -687,7 +700,10 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
         },
         {
             branch: "absent / unresolved (defect-1 fix — replaces bare `ref not found`)",
-            run: () => promote(promoteState({ mapped: false }), promoteMessages(promotePart()), ["msg0001-zzzzzz"]),
+            run: () =>
+                promote(promoteState({ mapped: false }), promoteMessages(promotePart()), [
+                    "msg0001-zzzzzz",
+                ]),
             expect: `msg0001-zzzzzz: no matching tool part in the conversation — check the <icm-id> tag and compound ref (protected targets are not listed in <manageable-outputs>).`,
         },
         {
@@ -845,7 +861,7 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
                 state.overflowWithheldCallIds.add(CALL)
                 return prune(state, conversation(toolPart({})))
             },
-            expect: `${REF}: no live body to prune (its output is in storage only).`,
+            expect: `${REF}: no live body to prune (its output was withheld to keep the request sendable).`,
         },
         {
             cause: "stub-idempotent — already an ordinary prune stub",
@@ -893,7 +909,10 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
     for (const c of cases) {
         it(`${c.cause}`, async () => {
             const result = await c.run()
-            assert.ok(result.includes(c.expect), `expected the ${c.cause} template.\n  got: ${result}`)
+            assert.ok(
+                result.includes(c.expect),
+                `expected the ${c.cause} template.\n  got: ${result}`,
+            )
         })
     }
 
@@ -990,6 +1009,56 @@ describe("CP-038 §4.15.6 — prune per-ref reject causes", () => {
             result,
         )
         assert.ok(!result.includes("were skipped (invalid, protected, or missing metadata)"))
+    })
+})
+
+describe("CP-ctx-054 L1 — sync external-bodyless causes are operation-specific and exhaustive", () => {
+    const cases: Array<{
+        reason: ExternalBodylessReason
+        distill: string
+        prune: string
+    }> = [
+        {
+            reason: "compressed-parent",
+            distill: `${REF}: its containing message is already folded into a compressed block — its output body is no longer live.`,
+            prune: `${REF}: its containing message is already folded into a compressed block — its output body is no longer live.`,
+        },
+        {
+            reason: "overflow-withheld",
+            distill: `${REF}: no live body to distill (its output was withheld to keep the request sendable).`,
+            prune: `${REF}: no live body to prune (its output was withheld to keep the request sendable).`,
+        },
+        {
+            reason: "storage-only",
+            distill: `${REF}: no live body to distill (its output is in storage only).`,
+            prune: `${REF}: no live body to prune (its output is in storage only).`,
+        },
+        {
+            reason: "native-compacted",
+            distill: `${REF}: this output was removed by native compaction — its body is no longer live.`,
+            prune: `${REF}: this output was removed by native compaction — its body is no longer live.`,
+        },
+    ]
+
+    const reject = (reason: ExternalBodylessReason, op: MatrixOperation): string => {
+        const active: ActiveOutput = { kind: "external-bodyless", reason }
+        const result = matrixReject(REF, active, op)
+        assert.ok(result, `${reason}/${op} must reject`)
+        return result
+    }
+
+    for (const c of cases) {
+        it(`${c.reason} reports its exact cause for both body tools`, () => {
+            assert.equal(reject(c.reason, "extract-distill"), c.distill)
+            assert.equal(reject(c.reason, "prune"), c.prune)
+        })
+    }
+
+    it("DISCRIMINATION: the four causes remain distinguishable within each operation", () => {
+        for (const op of ["extract-distill", "prune"] as const) {
+            const results = cases.map((c) => reject(c.reason, op))
+            assert.equal(new Set(results).size, cases.length)
+        }
     })
 })
 
