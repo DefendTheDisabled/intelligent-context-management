@@ -157,6 +157,7 @@ export function createSessionState(): SessionState {
         lastOverflowProjection: undefined,
             compactionMisconfigWarned: false,
             overflowMarginConfigWarned: false,
+            protectionConfigLogged: false,
             pendingDegradeWarnings: 0,
             pendingUnrenderableBlockIds: [],
             unrenderableBlocksWarned: new Set<number>(),
@@ -291,6 +292,7 @@ export function resetSessionState(state: SessionState): void {
     state.lastOverflowProjection = undefined
         state.compactionMisconfigWarned = false
         state.overflowMarginConfigWarned = false
+        state.protectionConfigLogged = false
         state.pendingDegradeWarnings = 0
         state.pendingUnrenderableBlockIds = []
         // Cleared with the journals this reset retires: a block that no longer exists cannot

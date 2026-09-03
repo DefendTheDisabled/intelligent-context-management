@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
+import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import {
     ASYNC_CALLBACK_STATES,
     DECLINED_PRIOR_OUTPUT,
@@ -836,7 +837,14 @@ describe("CP-040 4b — §4.8 category: a classified callback's bytes are Tools,
         }
         const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
         const { handleContextCommand } = await import("../lib/commands/context.js")
-        await handleContextCommand({ client, state, logger, sessionId: PARENT, messages })
+        await handleContextCommand({
+            client,
+            state,
+            config: deepCloneConfig(defaultConfig),
+            logger,
+            sessionId: PARENT,
+            messages,
+        })
         assert.equal(captured.length, 1, "handleContextCommand must emit exactly one report")
         return JSON.parse(captured[0]!).body.parts.map((p: any) => p.text ?? "").join("\n")
     }

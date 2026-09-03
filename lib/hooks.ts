@@ -10,6 +10,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import type { ConfigProvidersResponses, Model, Provider } from "@opencode-ai/sdk/v2"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
+import { deriveEffectiveProtection } from "./effective-protection"
 import {
     ensureEnrolledContextAwarenessPolicy,
     resolveEnrolledContextAwarenessPolicy,
@@ -1496,6 +1497,20 @@ export function createChatMessageTransformHandler(
         // session's per-session daily file.
         const slog = logger.forSession(sessionID)
 
+        if (!state.protectionConfigLogged) {
+            const protection = deriveEffectiveProtection(config)
+            slog.info("Protection (effective)", {
+                settingsProtectedTools: protection.settingsProtectedTools.join(","),
+                compressProtectedTools: protection.compressProtectedTools.join(","),
+                commandsProtectedTools: protection.commandsProtectedTools.join(","),
+                protectedUserMessages: protection.protectedUserMessages,
+                filePatterns: protection.protectedFilePatterns.length,
+                stepHold: protection.stepHoldLog,
+                promotionEnabled: protection.promotionEnabled,
+            })
+            state.protectionConfigLogged = true
+        }
+
         // CP-038 §4.12 row 4 — the persisted sidecar was REFUSED (malformed, or written by a
         // newer ICM), so this session has no state ICM can trust.
         //
@@ -2068,6 +2083,7 @@ export function createCommandExecuteHandler(
                 await handleContextCommand({
                     client,
                     state,
+                    config,
                     logger: slog,
                     sessionId: input.sessionID,
                     messages,

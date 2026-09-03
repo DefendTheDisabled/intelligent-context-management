@@ -8,6 +8,7 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 import { stepChronology } from "../lib/state/utils.js"
 import { syncToolCache, trimToolParametersCache } from "../lib/state/tool-cache.js"
+import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const TASK_FIXTURE = JSON.parse(
@@ -70,7 +71,10 @@ const toolPart = (
     },
 })
 
-function taskEpisode(created = 10): { source: any; callback: any; callID: string } {
+function taskEpisode(
+    created = 10,
+    status = "completed",
+): { source: any; callback: any; callID: string } {
     const callID = `call_task_${++sequence}`
     const source = assistant(`msg_task_source_${sequence}`, created, [
         step(),
@@ -80,7 +84,7 @@ function taskEpisode(created = 10): { source: any; callback: any; callID: string
             tool: "task",
             callID,
             state: {
-                status: "completed",
+                status,
                 input: { description: "run analysis" },
                 metadata: {
                     background: true,
@@ -143,13 +147,20 @@ function stateFor(messages: any[]): any {
 
 const ref = (index: number): string => `msg${String(index).padStart(4, "0")}`
 
-async function compress(
+interface CompressOptions {
+    preserve?: string[]
+    startRef?: string
+    endRef?: string
+}
+
+async function executeCompress(
     messages: any[],
     state: any,
     config: any,
     startIndex: number,
     endIndex: number,
-): Promise<{ op: any; result: string }> {
+    options: CompressOptions = {},
+): Promise<string> {
     const client: any = {
         session: { messages: async () => ({ data: messages }), prompt: async () => {} },
         tui: { showToast: async () => {} },
@@ -161,20 +172,54 @@ async function compress(
         logger,
         getState: () => state,
     } as any) as any
-    const result = await compressTool.execute(
+    return compressTool.execute(
         {
             topic: "Held Range",
             content: {
-                startId: ref(startIndex),
-                endId: ref(endIndex),
+                startId: options.startRef ?? ref(startIndex),
+                endId: options.endRef ?? ref(endIndex),
                 summary: "A faithful consolidated summary with the held content left outside.",
             },
+            ...(options.preserve ? { preserve: options.preserve } : {}),
         },
         { sessionID: PARENT, messageID: "", ask: async () => {} },
     )
+}
+
+async function compress(
+    messages: any[],
+    state: any,
+    config: any,
+    startIndex: number,
+    endIndex: number,
+    options: CompressOptions = {},
+): Promise<{ op: any; result: string }> {
+    const result = await executeCompress(messages, state, config, startIndex, endIndex, options)
     const op = state.stagedOps.find((candidate: any) => candidate.tool === "compress")
     assert.ok(op, `compress did not stage: ${result}`)
     return { op, result }
+}
+
+const EMPTY_COMPRESS_RESULT =
+    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output."
+
+async function assertEmptyCompress(
+    messages: any[],
+    state: any,
+    config: any,
+    startIndex: number,
+    endIndex: number,
+    options: CompressOptions = {},
+): Promise<void> {
+    const before = state.stagedOps.length
+    await assert.rejects(
+        () => executeCompress(messages, state, config, startIndex, endIndex, options),
+        (error: any) => {
+            assert.equal(error?.message, EMPTY_COMPRESS_RESULT)
+            return true
+        },
+    )
+    assert.equal(state.stagedOps.length, before, "an empty-removal refusal must not stage")
 }
 
 describe("CP-ctx-054 L6 shared absolute chronology", () => {
@@ -402,5 +447,162 @@ describe("CP-ctx-054 L6 shared absolute chronology", () => {
         assert.equal(op.manageableToolIds.includes("call_unknown_step"), false)
         assert.equal(op.manageableMessageIds.includes("msg_before_unknown"), true)
         assert.equal(op.manageableMessageIds.includes("msg_known_step"), true)
+    })
+})
+
+describe("CP-ctx-054 L7b cause-complete empty compress result", () => {
+    it("names the same exact refusal for sync and classified/retryable callback compress protection", async () => {
+        const syncMessages = [
+            user("msg_open_protection", 1, "earlier instruction"),
+            assistant("msg_sync_protected", 2, [toolPart("call_sync_protected", "task", {})]),
+            user("msg_current_protection", 3, "current instruction"),
+        ]
+        const syncConfig = configFor()
+        syncConfig.tools.compress.protectedTools = ["task"]
+        await assertEmptyCompress(
+            syncMessages,
+            stateFor(syncMessages),
+            syncConfig,
+            1,
+            1,
+        )
+
+        const classified = taskEpisode(10)
+        const classifiedMessages = [
+            user("msg_open_classified", 1, "earlier instruction"),
+            classified.source,
+            classified.callback,
+            user("msg_current_classified", 20, "current instruction"),
+        ]
+        assert.equal(
+            classifyAsyncCallbacks(classifiedMessages).get(classified.callback.info.id)?.kind,
+            "classified",
+        )
+        const classifiedConfig = configFor()
+        classifiedConfig.tools.compress.protectedTools = ["task"]
+        await assertEmptyCompress(
+            classifiedMessages,
+            stateFor(classifiedMessages),
+            classifiedConfig,
+            2,
+            2,
+        )
+
+        const retryable = taskEpisode(30, "running")
+        const retryableMessages = [
+            user("msg_open_retryable", 21, "earlier instruction"),
+            retryable.source,
+            retryable.callback,
+            user("msg_current_retryable", 40, "current instruction"),
+        ]
+        assert.equal(
+            classifyAsyncCallbacks(retryableMessages).get(retryable.callback.info.id)?.kind,
+            "retryable",
+        )
+        const retryableConfig = configFor()
+        retryableConfig.tools.compress.protectedTools = ["task"]
+        await assertEmptyCompress(
+            retryableMessages,
+            stateFor(retryableMessages),
+            retryableConfig,
+            2,
+            2,
+        )
+    })
+
+    it("reaches the exact refusal through user-message protection", async () => {
+        const messages = [
+            user("msg_old_user", 1, "protected earlier instruction"),
+            assistant("msg_between_users", 2, [text("outside range")]),
+            user("msg_current_user", 3, "current instruction"),
+        ]
+        const value = configFor()
+        value.protectedUserMessages = true
+        await assertEmptyCompress(messages, stateFor(messages), value, 0, 0)
+    })
+
+    it("reaches the exact refusal through a file-pattern hold", async () => {
+        const messages = [
+            user("msg_open_file_empty", 1, "earlier instruction"),
+            assistant("msg_file_empty", 2, [
+                toolPart("call_file_empty", "read", { filePath: "secrets/private.pem" }),
+            ]),
+            user("msg_current_file_empty", 3, "current instruction"),
+        ]
+        await assertEmptyCompress(
+            messages,
+            stateFor(messages),
+            configFor({ patterns: ["**/*.pem"] }),
+            1,
+            1,
+        )
+    })
+
+    it("reaches the exact refusal through an ordinary recent step hold", async () => {
+        const messages = [
+            user("msg_open_step_empty", 1, "earlier instruction"),
+            assistant("msg_step_empty", 2, [step(), toolPart("call_step_empty")]),
+            user("msg_current_step_empty", 3, "current instruction"),
+        ]
+        await assertEmptyCompress(messages, stateFor(messages), configFor({ steps: 2 }), 1, 1)
+    })
+
+    it("reaches the exact refusal when duplicate message identity makes step chronology unknown", async () => {
+        const duplicate = "msg_unknown_empty"
+        const messages = [
+            user("msg_open_unknown_empty", 1, "earlier instruction"),
+            assistant(duplicate, 2, [text("earlier duplicate outside the resolved range")]),
+            assistant(duplicate, 3, [step(), toolPart("call_unknown_empty")]),
+            user("msg_current_unknown_empty", 4, "current instruction"),
+        ]
+        await assertEmptyCompress(
+            messages,
+            stateFor(messages),
+            configFor({ steps: 1 }),
+            2,
+            2,
+            { startRef: "msg0001", endRef: "msg0001" },
+        )
+    })
+
+    it("reaches the exact refusal through tool-ref preserve", async () => {
+        const target = toolPart("call_preserve_tool")
+        const messages = [
+            user("msg_open_preserve_tool", 1, "earlier instruction"),
+            assistant("msg_preserve_tool", 2, [target]),
+            user("msg_current_preserve_tool", 3, "current instruction"),
+        ]
+        const state = stateFor(messages)
+        const compoundRef = "msg0001-ABCDEF"
+        state.manageableIdMap.set(compoundRef, target.callID)
+        await assertEmptyCompress(messages, state, configFor(), 1, 1, {
+            preserve: [compoundRef],
+        })
+    })
+
+    it("reaches the exact refusal through message-ref preserve", async () => {
+        const messages = [
+            user("msg_open_preserve_message", 1, "earlier instruction"),
+            assistant("msg_preserve_message", 2, [text("preserved whole message")]),
+            user("msg_current_preserve_message", 3, "current instruction"),
+        ]
+        await assertEmptyCompress(messages, stateFor(messages), configFor(), 1, 1, {
+            preserve: ["msg0001"],
+        })
+    })
+
+    it("stages when one eligible sibling remains instead of emitting the empty result", async () => {
+        const held = toolPart("call_held_sibling", "task", {})
+        const free = toolPart("call_free_sibling", "read", {})
+        const messages = [
+            user("msg_open_mixed_empty", 1, "earlier instruction"),
+            assistant("msg_mixed_empty", 2, [held, free]),
+            user("msg_current_mixed_empty", 3, "current instruction"),
+        ]
+        const value = configFor()
+        value.tools.compress.protectedTools = ["task"]
+        const { op } = await compress(messages, stateFor(messages), value, 1, 1)
+        assert.deepEqual(op.manageableMessageIds, [])
+        assert.deepEqual(op.manageableToolIds, ["call_free_sibling"])
     })
 })

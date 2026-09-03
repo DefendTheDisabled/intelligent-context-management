@@ -40,6 +40,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
+import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -228,6 +229,7 @@ const render = async (s: Scene): Promise<string> => {
     await handleContextCommand({
         client,
         state: s.state,
+        config: deepCloneConfig(defaultConfig),
         logger,
         sessionId: PARENT,
         messages: s.messages,

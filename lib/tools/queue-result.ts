@@ -331,9 +331,10 @@ function isInsideStagedCompressRange(ops: StagedOperation[], callID: string): bo
  *
  * That list holds the messages the compress will REMOVE, after §4.6's anchor order has already
  * run. A callback that anchors — unpromoted and Task-protected, explicitly `preserve`d, held by a
- * protected co-part, or in the `retryable` window — never reaches it. So this fires exactly when
- * the region will actually be subsumed, and stays silent when the range merely spans a callback
- * that survives it. Testing span instead would warn on every compress crossing any callback.
+ * protected co-part, held by a file-pattern or step hold, or in the `retryable` window — never
+ * reaches it. So this fires exactly when the region will actually be subsumed, and stays silent
+ * when the range merely spans a callback that survives it. Testing span instead would warn on
+ * every compress crossing any callback.
  */
 function isFoldedByStagedCompress(ops: StagedOperation[], messageId: string): boolean {
     return ops.some((op) => op.tool === "compress" && op.manageableMessageIds.includes(messageId))

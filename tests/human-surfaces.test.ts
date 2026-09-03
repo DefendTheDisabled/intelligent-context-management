@@ -7,6 +7,7 @@ import { analyzeTokens, handleContextCommand } from "../lib/commands/context.js"
 import { handleStatsCommand } from "../lib/commands/stats.js"
 import { handleHelpCommand } from "../lib/commands/help.js"
 import { buildUnrenderableBlocksWarning } from "../lib/state/compress-journal.js"
+import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -100,7 +101,14 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         )
 
         const context = await capture((client) =>
-            handleContextCommand({ client, state, logger, sessionId: "session", messages }),
+            handleContextCommand({
+                client,
+                state,
+                config: deepCloneConfig(defaultConfig),
+                logger,
+                sessionId: "session",
+                messages,
+            }),
         )
         const stats = await capture((client) =>
             handleStatsCommand({ client, state, logger, sessionId: "session", messages }),

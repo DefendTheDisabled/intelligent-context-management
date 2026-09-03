@@ -41,7 +41,9 @@
  */
 
 import type { Logger } from "../logger"
+import type { PluginConfig } from "../config"
 import type { SessionState, WithParts } from "../state"
+import { deriveEffectiveProtection, formatEffectiveProtectionList } from "../effective-protection"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageOutsideModelView } from "../shared-utils"
@@ -61,6 +63,7 @@ import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 export interface ContextCommandContext {
     client: any
     state: SessionState
+    config: PluginConfig
     logger: Logger
     sessionId: string
     messages: WithParts[]
@@ -351,7 +354,7 @@ function createBar(value: number, maxValue: number, width: number, char: string 
     return bar
 }
 
-function formatContextMessage(breakdown: TokenBreakdown): string {
+function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): string {
     const lines: string[] = []
     const barWidth = 30
 
@@ -427,15 +430,38 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
 
     lines.push("")
 
+    const protection = deriveEffectiveProtection(config)
+    lines.push("Protection (effective):")
+    lines.push(
+        `  extract-distill / prune:   ${formatEffectiveProtectionList(protection.settingsProtectedTools)}   (tools.settings.protectedTools)`,
+    )
+    lines.push(
+        `  compress anchors:          ${formatEffectiveProtectionList(protection.compressProtectedTools)}   (tools.compress.protectedTools)`,
+    )
+    lines.push(
+        `  /icm sweep:                ${formatEffectiveProtectionList(protection.commandsProtectedTools)}   (commands.protectedTools)`,
+    )
+    lines.push(
+        `  user-authored messages:    ${protection.protectedUserMessages ? "protected" : "not protected"}   (protectedUserMessages: ${protection.protectedUserMessages})`,
+    )
+    lines.push(
+        `  file patterns:             ${protection.protectedFilePatterns.length} — ${formatEffectiveProtectionList(protection.protectedFilePatterns)}   (protectedFilePatterns)`,
+    )
+    lines.push(`  step hold:                 ${protection.stepHoldDisplay}`)
+    lines.push(
+        `  promotion:                 ${protection.promotionEnabled ? "enabled" : "disabled"}   (contextAwareness.promotion.enabled)`,
+    )
+    lines.push("")
+
     return lines.join("\n")
 }
 
 export async function handleContextCommand(ctx: ContextCommandContext): Promise<void> {
-    const { client, state, logger, sessionId, messages } = ctx
+    const { client, state, config, logger, sessionId, messages } = ctx
 
     const breakdown = analyzeTokens(state, messages)
 
-    const message = formatContextMessage(breakdown)
+    const message = formatContextMessage(breakdown, config)
 
     const params = getCurrentParams(state, messages, logger)
     await sendIgnoredMessage(client, sessionId, message, params, logger)

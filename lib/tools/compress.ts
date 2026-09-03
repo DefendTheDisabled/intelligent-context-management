@@ -198,11 +198,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // 6. Resolve range
             const range = resolveRange(searchContext, startReference, endReference)
 
-            // 7. ICM: Filter protected tool messages from range
-            // Separate from the global protectedTools (which guards distill/prune/sweep),
-            // this list is specific to compress's range-based operations. Default: ["task"]
-            // to protect irreplaceable subagent returns. Set to [] in config to revert
-            // to upstream DCP behavior (compress everything in range).
+            // 7. ICM: Filter tool messages protected in the compress relation from the range.
+            // `tools.settings.protectedTools` independently governs the body tools, while
+            // `commands.protectedTools` governs sweep. The default compress list is ["task"];
+            // an explicit [] makes every tool name ordinary for this relation.
             const protectedTools = ctx.config.tools.compress.protectedTools
             const protectedToolIds = new Set<string>()
             const manageableToolIds: string[] = []
@@ -510,14 +509,13 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 }
             }
 
-            // Empty-removal-set guard (§1.3.5 / DD-4): if every item in range is
-            // protected/preserved, compress would only inject a summary → net GROWTH.
-            // ICM preserves at message-level granularity (a message with a protected `task`
-            // part is excluded entirely), so a tight delegation-stretch range is genuinely
-            // all-protected. Error with actionable feedback rather than silently growing.
+            // Empty-removal-set guard (§1.3.5 / DD-4): if every item in range is retained by
+            // relation protection, a file/step hold, or `preserve`, compress would only inject
+            // a summary → net GROWTH. ICM preserves at message-level granularity, so a tight
+            // held range is genuinely empty. Error with actionable feedback rather than grow.
             if (manageableMessageIds.length === 0 && manageableToolIds.length === 0) {
                 throw new Error(
-                    "Nothing to compress in range — all content is protected or preserved. No changes applied. Choose a range containing manageable (non-protected) messages/tools.",
+                    "Nothing to compress in range — every message and tool output is retained by compress protection, user-message protection, a file-pattern or step hold, or `preserve`. No changes applied. Choose a range containing at least one eligible message or tool output.",
                 )
             }
 

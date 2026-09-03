@@ -891,6 +891,8 @@ export interface SessionState {
     compactionMisconfigWarned: boolean
     /** Session one-shot: overflow safety/room margins exceed the active boundary and are clamped. */
     overflowMarginConfigWarned: boolean
+    /** Session one-shot: the effective protection configuration has been logged. Process-local. */
+    protectionConfigLogged: boolean
     /**
      * F-6 — degraded commits (queue applied, no journal records) awaiting the operator channel.
      *

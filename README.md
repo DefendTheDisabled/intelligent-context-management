@@ -188,9 +188,9 @@ ICM does not run automatic pruning strategies. All context management is deliber
 | Command | Description |
 |---------|-------------|
 | `/icm` | Show available commands |
-| `/icm context` | Token usage breakdown by category (system, user, assistant, tools) and pruning savings |
+| `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, file patterns, the governing step hold, promotion) |
 | `/icm stats` | Cumulative pruning statistics |
-| `/icm sweep` | Prune all tools since last user message. Optional count: `/icm sweep 10` prunes the last 10. Respects `commands.protectedTools` |
+| `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection; an output whose metadata is not yet cached is skipped as unknown rather than pruned, and the report counts each skipped category |
 | `/icm help` | Detailed help information |
 
 ## Architecture Overview
@@ -307,8 +307,9 @@ If `chat.message` provides no authoritative agent identity, ICM emits a bounded 
 >     // Slash commands configuration
 >     "commands": {
 >         "enabled": true,
->         // Additional tools to protect from pruning via commands (e.g., /icm sweep)
->         "protectedTools": []
+>         // Tools /icm sweep must not prune. Omit the key to keep ICM's defaults (shown);
+>         // an explicit list replaces them, and [] turns sweep protection off.
+>         "protectedTools": ["task", "write", "edit", "multiedit", "apply_patch", "skill", "question"]
 >     },
 >
 >     // Protect from pruning for <turns> message turns past tool invocation
@@ -317,8 +318,8 @@ If `chat.message` provides no authoritative agent identity, ICM emits a bounded 
 >         "turns": 4
 >     },
 >
->     // Protect file operations from pruning via glob patterns
->     // Patterns match tool parameters.filePath (e.g. read/write/edit)
+>     // Protect matching file paths from deliberate management. Covers any tool's filePath,
+>     // multiedit's per-edit filePath, and apply_patch patchText; see details below.
 >     "protectedFilePatterns": [],
 >
 >     // === ICM Context Awareness ===
@@ -352,8 +353,9 @@ If `chat.message` provides no authoritative agent identity, ICM emits a bounded 
 >             // Token limit for compress nudge trigger.
 >             // Set to "model" to use the model's full context window.
 >             "contextLimit": "model",
->             // Additional tools to protect from pruning
->             "protectedTools": []
+>             // Tools whose outputs extract-distill and prune must not touch until promoted.
+>             // Omit the key to keep ICM's defaults (shown); an explicit list replaces them, and [] turns this protection off.
+>             "protectedTools": ["task", "write", "edit", "multiedit", "apply_patch", "skill", "question"]
 >         },
 >         // Distills key findings into preserved knowledge before removing raw content
 >         "distill": {
@@ -396,12 +398,31 @@ Setting `contextAwareness.enabled: false` disables the ICM threshold system and 
 
 ### Protected Tools
 
-These tools are protected by default (`DEFAULT_PROTECTED_TOOLS`, `lib/config.ts`):
-`task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question`
+Protection is **per relation**, and each relation has its own list:
 
-The `protectedTools` arrays in each section add to this default list. Protection is not absolute: `icm-cmd promote` makes a protected output eligible for the current management phase, and promotions clear when the phase ends.
+| List | Governs | Default |
+|---|---|---|
+| `tools.settings.protectedTools` | extract-distill, prune, and the manageable-outputs list — for synchronous tool outputs and asynchronous Task callback regions alike | `task`, `write`, `edit`, `multiedit`, `apply_patch`, `skill`, `question` |
+| `tools.compress.protectedTools` | compress anchoring: a range containing a protected output of such a tool keeps that output's whole containing message beside the summary | `task` |
+| `commands.protectedTools` | `/icm sweep` | the same seven |
 
-**Task protection is representation-independent.** A Task return is protected as a `task` return whether the host delivers it synchronously as a tool output or asynchronously as a callback message. Promotion and the body tools follow the same rule: a promoted async callback's returned content is addressed by a compound ref (`msg0042-task_result`) exactly as a tool output's body is, and prune and extract-distill replace only that region — the surrounding `<task id=… state=…>` record, carrying the outcome and the child session handle, is preserved, so the full result stays retrievable from session storage.
+**Each list replaces, it does not add.** An absent key inherits the default (or the lower config layer's list); an explicit list is used exactly as written; `[]` turns that protection off. To protect a tool, add it to the list; to unprotect one, leave it out — the schema default shows what ICM ships with, and the list in force is the list you see. To extend the defaults, restate them alongside the additions. Config layers — global (`$XDG_CONFIG_HOME/opencode/icm.jsonc`), `$OPENCODE_CONFIG_DIR/icm.jsonc`, then the project's `.opencode/icm.jsonc` — replace in that order for tool-name lists; `protectedFilePatterns` is the one list that accumulates across layers.
+
+Protection is not absolute: `icm-cmd promote` makes a protected output eligible for the current management phase (it releases every promotion-liftable tool relation that holds it), and promotions clear when the phase ends. `protectedFilePatterns` and step protection are holds promotion does not lift, and another protected output, a user-authored message, or an output named in `preserve` can keep a message whole regardless of any one promotion.
+
+**Task protection is representation-independent, per relation.** `tools.settings.protectedTools` governs body management for a Task return whether the host delivers it synchronously as a tool output or asynchronously as a callback message; `tools.compress.protectedTools` governs anchoring for both. An async callback's returned content is addressed by a compound ref (`msg0042-task_result`) exactly as a tool output's content is, and prune and extract-distill replace only that region — the surrounding `<task id=… state=…>` record, carrying the outcome and the child session handle, is preserved, so the full result stays retrievable from session storage.
+
+**Worked example — unprotect Task everywhere, keep the other six defaults.** Edit the deployed config and restart OpenCode (ICM config is read at startup only):
+
+```jsonc
+"commands": { "protectedTools": ["write", "edit", "multiedit", "apply_patch", "skill", "question"] },
+"tools": {
+    "settings": { "protectedTools": ["write", "edit", "multiedit", "apply_patch", "skill", "question"] },
+    "compress": { "protectedTools": [] }
+}
+```
+
+Each key can be edited alone: dropping `task` from `tools.settings` alone leaves its returns body-manageable but still compress anchors; dropping it from `compress` alone leaves them body-protected but no longer anchors. `/icm context` prints the protection in force, so a slip (a mistyped key, the wrong file, a forgotten third list) is visible before it costs a session.
 
 Overflow protection selects on a **separate axis** and the two must not be merged. A protected `task` output is a storage-only withholding candidate *without any promotion*, because overflow ranks recovery safety rather than content value. Protection and promotion govern deliberate management; they do not govern what overflow may withhold to keep a request sendable.
 
@@ -428,7 +449,7 @@ To replicate DCP's always-visible context management (tools and injection from e
 
 ### Protected File Patterns
 
-The `protectedFilePatterns` array accepts glob patterns matched against tool parameters. File operations matching these patterns are protected from pruning.
+The `protectedFilePatterns` array accepts glob patterns (`**`, `*`, `?`) matched against the file paths a tool call names — any tool's `filePath` parameter, `multiedit`'s top-level and per-edit `filePath`, and the file lines inside `apply_patch`'s `patchText`; other parameter shapes are not matched. A matching output is held from every deliberate management operation: the manageable-outputs list, extract-distill, prune, promote, `/icm sweep`, and compress (a matching output anchors its whole containing message). Neither promotion nor an in-session reset lifts the hold. This is the one protection list that accumulates across config files — a pattern in the global config survives a project config's additions. Overflow protection does not consult it.
 
 ```jsonc
 {
