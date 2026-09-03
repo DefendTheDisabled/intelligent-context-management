@@ -44,7 +44,7 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
-import { countSteps, stepChronology } from "./state/utils"
+import { stepChronology } from "./state/utils"
 import {
     capturePreApplyEvidence,
     postApplyThresholdPct,
@@ -1698,7 +1698,15 @@ export function createChatMessageTransformHandler(
         // overflow preflight. No catch: a failed derivation aborts the provider request.
         const preAccountingSnapshot = deriveCurrentCompressionSnapshot(state, output.messages)
         const preAccountingOmissions = preAccountingSnapshot.view.omittedMessageIds
-        state.currentStep = countSteps(state, output.messages, preAccountingOmissions)
+        // One absolute chronology supplies both the current step and the callback delivery map
+        // consumed later. Reusing it avoids a second full-transcript walk/allocation on steps that
+        // contain an async-region candidate while keeping both values on the same raw snapshot.
+        const preManagementChronology = stepChronology(
+            state,
+            output.messages,
+            preAccountingOmissions,
+        )
+        state.currentStep = preManagementChronology.total
 
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
@@ -1831,8 +1839,8 @@ export function createChatMessageTransformHandler(
         // survival path.
         const preManagementClassifications = classifyAsyncCallbacks(output.messages)
 
-        // CP-ctx-054 §4.2/§4.10 — delivery age must be captured beside the classification
-        // verdict, before applyManagement mutates this array. Positive MessageID+PartID
+        // CP-ctx-054 §4.2/§4.10 — reuse the delivery chronology captured from this same raw
+        // transcript before applyManagement mutates the array. Positive MessageID+PartID
         // membership still comes only from host storage, but that read occurs after overflow can
         // open a fresh phase.
         const capabilities = resolveManagementCapabilities(state, config)
@@ -1840,7 +1848,7 @@ export function createChatMessageTransformHandler(
             isClassifiedAsyncCallback,
         )
         const preManagementDeliverySteps = hasRegionCandidate
-            ? stepChronology(state, output.messages, preAccountingOmissions).stepAtMessage
+            ? preManagementChronology.stepAtMessage
             : undefined
 
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history

@@ -584,7 +584,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             "validateRestoredBaseline(",
             "stripHallucinations(",
             "const preAccountingSnapshot = deriveCurrentCompressionSnapshot(",
-            "state.currentStep = countSteps(",
+            "const preManagementChronology = stepChronology(",
+            "state.currentStep = preManagementChronology.total",
             "assignMessageRefs(",
             "observeTerminalAssistant(",
             "state.lastStepHadManagementTool =",
@@ -597,6 +598,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             "syncToolOrigins(",
             "applyQueueOnOverflowPreflight(",
             "const preManagementClassifications = classifyAsyncCallbacks(output.messages)",
+            "const preManagementDeliverySteps = hasRegionCandidate",
+            "preManagementChronology.stepAtMessage",
             "const renderSnapshot = applyManagement(",
             "const pendingUserWarnings",
             "applyOverflowProtection(",
@@ -615,6 +618,16 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             assert.ok(index > previous, `missing or reordered transform stage: ${stage}`)
             previous = index
         }
+        assert.equal(
+            handler.match(/\bstepChronology\(/g)?.length,
+            1,
+            "the transform derives one shared pre-management chronology",
+        )
+        assert.equal(
+            handler.match(/\bcountSteps\(/g)?.length ?? 0,
+            0,
+            "the transform does not repeat the chronology walk through countSteps",
+        )
     })
 })
 
