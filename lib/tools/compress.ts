@@ -29,6 +29,8 @@ import {
 } from "../messages/apply-management"
 import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
+import { isStepProtected, stepChronology } from "../state/utils"
+import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import {
     invocationCallId,
     isBlockPrune,
@@ -159,6 +161,29 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // 3. Assign message refs (ensures refs are current)
             assignMessageRefs(state, rawMessages)
 
+            // CP-ctx-054 §4.6 — delivery chronology is absolute over the full current raw
+            // transcript, before either range boundary narrows the operation. The CP-051
+            // journal-derived omission view is the same model-view authority `countSteps` and
+            // tool-cache use. `state.currentStep` remains the comparison clock: hooks derives it
+            // from the full transform transcript, and every body/list/promotion consumer reads
+            // that same value. A fresh tool-time fetch already contains the invoking assistant's
+            // `step-start`; treating its larger total as the clock here would release holds one
+            // step before those sibling consumers.
+            const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
+                state,
+                rawMessages,
+            ).view.omittedMessageIds
+            const absoluteChronology = stepChronology(
+                state,
+                rawMessages,
+                compressionOmittedMessageIds,
+                { includeToolParts: true },
+            )
+            // Classify once against the same full raw snapshot. Callback delivery age is
+            // message-granular by design; synchronous outputs use the chronology's distinct
+            // mid-message part index below.
+            const asyncClassifications = classifyAsyncCallbacks(rawMessages)
+
             // 4. Build search context
             const searchContext = buildSearchContext(state, rawMessages)
 
@@ -228,10 +253,41 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 }
             }
 
-            // CP-040 §4.6 step 1 — classify once for the whole operation. The classifier walks
-            // the snapshot deriving episode pairings across it, so it must not run per message.
-            const asyncClassifications = classifyAsyncCallbacks(rawMessages)
             const compressProtectsTask = protectedTools.includes("task")
+
+            // File and step holds are representation-independent hard holds, not authority
+            // grants. Derive them from raw in-range parts exactly once. File paths come directly
+            // from `part.state.input`, so FIFO cache eviction cannot withdraw the hold. Step age
+            // comes from the absolute pre-range walk above; a missing or ambiguous relation fails
+            // the containing message closed while step protection is active.
+            const hardHeldToolIds = new Set<string>()
+            const hardHeldMessageIds = new Set<string>()
+            const stepProtectionActive = isStepProtected(state, ctx.config, state.currentStep)
+            for (let index = startReference.rawIndex; index <= endReference.rawIndex; index++) {
+                const message = rawMessages[index]
+                if (!message) continue
+                if (isMessageOutsideModelView(state, message, compressionOmittedMessageIds))
+                    continue
+                const parts = Array.isArray(message.parts) ? message.parts : []
+                for (const part of parts) {
+                    if (part.type !== "tool") continue
+                    const fileHeld = isProtected(
+                        getFilePathsFromParameters(part.tool ?? "", part.state?.input),
+                        ctx.config.protectedFilePatterns,
+                    )
+                    const deliveryStep = absoluteChronology.toolStepAtPart.get(part)
+                    const chronologyUnknown =
+                        deliveryStep === undefined ||
+                        absoluteChronology.ambiguousMessageIds.has(message.info.id)
+                    const stepHeld =
+                        stepProtectionActive &&
+                        (chronologyUnknown ||
+                            isStepProtected(state, ctx.config, deliveryStep))
+                    if (!fileHeld && !stepHeld) continue
+                    hardHeldMessageIds.add(message.info.id)
+                    if (part.callID) hardHeldToolIds.add(part.callID)
+                }
+            }
 
             for (const toolCallId of range.toolIds) {
                 const toolName = getToolNameFromMessages(
@@ -242,10 +298,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 )
                 // Protection check with promotion override (§5.5)
                 if (
-                    toolName &&
-                    protectedTools.includes(toolName) &&
-                    !state.allPromoted &&
-                    !state.promotedCallIds.has(toolCallId)
+                    hardHeldToolIds.has(toolCallId) ||
+                    (toolName &&
+                        protectedTools.includes(toolName) &&
+                        !state.allPromoted &&
+                        !state.promotedCallIds.has(toolCallId))
                 ) {
                     protectedToolIds.add(toolCallId)
                 } else if (preserveCallIds.has(toolCallId)) {
@@ -270,6 +327,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 const msg = rawMessages.find((m) => m.info.id === msgId)
                 if (!msg) {
                     manageableMessageIds.push(msgId)
+                    continue
+                }
+                if (hardHeldMessageIds.has(msgId)) {
                     continue
                 }
                 // CP-037 C-3 — the user-role veto takes the shape its protected-tool sibling
@@ -310,6 +370,20 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // callback's Task hold.
                 const asyncOutcome = asyncClassifications.get(msgId)
                 if (isClassifiedAsyncCallback(asyncOutcome)) {
+                    const deliveryStep = absoluteChronology.stepAtMessage.get(msgId)
+                    if (
+                        stepProtectionActive &&
+                        !isMessageOutsideModelView(
+                            state,
+                            msg,
+                            compressionOmittedMessageIds,
+                        ) &&
+                        (deliveryStep === undefined ||
+                            absoluteChronology.ambiguousMessageIds.has(msgId) ||
+                            isStepProtected(state, ctx.config, deliveryStep))
+                    ) {
+                        continue
+                    }
                     const granted =
                         state.allPromoted ||
                         state.promotedCallIds.has(

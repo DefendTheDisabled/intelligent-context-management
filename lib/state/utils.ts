@@ -38,27 +38,59 @@ export function findLastCompactionTimestamp(messages: WithParts[]): number {
  * delivery step is simply the count standing when it arrived — which yields **age 0 on first
  * delivery** (`currentStep - deliveryStep === 0`) and is re-derived on every transform rather
  * than stored as a pseudo-tool step (§4.4). Nothing persists a step index for a callback.
+ *
+ * `toolStepAtPart` and `toolOccurrences` single-home tool-cache's deliberately different
+ * mid-message rule: a tool after `[step-start, tool]` receives the incremented step. Compress
+ * reads the object-keyed map from the same absolute walk; tool-cache consumes the ordered
+ * occurrences. Neither can silently fall back to message-granular or range-local chronology.
+ * Callers that need neither opt out of those per-tool allocations while retaining the same walk.
  */
 export function stepChronology(
     state: SessionState,
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
-): { total: number; stepAtMessage: Map<string, number> } {
+    options: { includeToolParts?: boolean } = {},
+): {
+    total: number
+    stepAtMessage: Map<string, number>
+    toolStepAtPart: Map<object, number>
+    toolOccurrences: Array<{
+        part: Extract<WithParts["parts"][number], { type: "tool" }>
+        step: number
+    }>
+    ambiguousMessageIds: Set<string>
+} {
     let turnCount = 0
     const stepAtMessage = new Map<string, number>()
+    const toolStepAtPart = new Map<object, number>()
+    const toolOccurrences: Array<{
+        part: Extract<WithParts["parts"][number], { type: "tool" }>
+        step: number
+    }> = []
+    const ambiguousMessageIds = new Set<string>()
     for (const msg of messages) {
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
             continue
         }
+        if (stepAtMessage.has(msg.info.id)) ambiguousMessageIds.add(msg.info.id)
         stepAtMessage.set(msg.info.id, turnCount)
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         for (const part of parts) {
             if (part.type === "step-start") {
                 turnCount++
+            } else if (part.type === "tool" && options.includeToolParts) {
+                toolStepAtPart.set(part, turnCount)
+                toolOccurrences.push({ part, step: turnCount })
             }
         }
     }
-    return { total: turnCount, stepAtMessage }
+    return {
+        total: turnCount,
+        stepAtMessage,
+        toolStepAtPart,
+        toolOccurrences,
+        ambiguousMessageIds,
+    }
 }
 
 /**
