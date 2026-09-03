@@ -112,6 +112,12 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
 
         assert.doesNotMatch(inject, /A withheld region is excluded; a withheld tool OUTPUT is not/)
         assert.match(inject, /overflow-withheld.*sync tool output.*async callback region/is)
+        assert.doesNotMatch(inject, /the ONLY surface on which a promoted region reaches the list/)
+        assert.doesNotMatch(inject, /structurally delta-only/)
+        assert.match(
+            inject,
+            /management-entry snapshot.*capacity\/overflow phase.*promotion\/reset.*separate survivor walk.*ref classes/is,
+        )
         assert.match(queue, /file-pattern or step hold/)
         assert.doesNotMatch(phase, /region enumeration rests with the grants that produced it/)
         assert.match(phase, /phase-local.*derived eligibility/is)

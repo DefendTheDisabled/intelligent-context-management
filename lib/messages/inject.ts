@@ -1176,11 +1176,10 @@ export const insertManagementContext = (
             if (!renderableCallID(state, ref)) continue
             capacityUnsurfaced.push(ref)
         }
-        // CP-040 §4.2 — promoted async regions, walked second and gated by the same rules. This
-        // is the ONLY surface on which a promoted region reaches the list, and it is exactly the
-        // surface on which a promoted callID reaches it: the two walks are parity, not a new
-        // affordance. A region can never be in the ENTRY snapshot, because its eligibility only
-        // ever arrives mid-phase from `icm-cmd promote` — so it is structurally delta-only.
+        // CP-ctx-054 L3 — async regions are walked second through their class-specific renderer.
+        // Entries may already have been admitted for the management-entry snapshot, grown during
+        // a capacity/overflow phase, or admitted after promotion/reset. The separate survivor walk
+        // preserves region-specific form and eligibility checks instead of conflating ref classes.
         for (const ref of state.asyncRegionListMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
             if (!renderableRegionRef(state, config, ref, messages, regionInput)) continue
