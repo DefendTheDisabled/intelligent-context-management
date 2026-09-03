@@ -1743,6 +1743,10 @@ function loadConfigFile(configPath: string): ConfigLoadResult {
     return parseConfigContent(fileContent)
 }
 
+function mergeToolNameList(base: string[], override?: string[]): string[] {
+    return override === undefined ? base : [...new Set(override)]
+}
+
 function mergeTools(
     base: PluginConfig["tools"],
     override?: Partial<PluginConfig["tools"]>,
@@ -1751,12 +1755,10 @@ function mergeTools(
 
     return {
         settings: {
-            protectedTools: [
-                ...new Set([
-                    ...base.settings.protectedTools,
-                    ...(override.settings?.protectedTools ?? []),
-                ]),
-            ],
+            protectedTools: mergeToolNameList(
+                base.settings.protectedTools,
+                override.settings?.protectedTools,
+            ),
         },
         distill: {
             permission: override.distill?.permission ?? base.distill.permission,
@@ -1765,7 +1767,10 @@ function mergeTools(
         compress: {
             permission: override.compress?.permission ?? base.compress.permission,
             showCompression: override.compress?.showCompression ?? base.compress.showCompression,
-            protectedTools: override.compress?.protectedTools ?? base.compress.protectedTools,
+            protectedTools: mergeToolNameList(
+                base.compress.protectedTools,
+                override.compress?.protectedTools,
+            ),
         },
         prune: {
             permission: override.prune?.permission ?? base.prune.permission,
@@ -2131,7 +2136,7 @@ function mergeCommands(
 
     return {
         enabled: override.enabled ?? base.enabled,
-        protectedTools: [...new Set([...base.protectedTools, ...(override.protectedTools ?? [])])],
+        protectedTools: mergeToolNameList(base.protectedTools, override.protectedTools),
     }
 }
 
