@@ -780,7 +780,14 @@ describe("validateRestoredBaseline (MED-2 consume)", () => {
 describe("T1 sweep self-arm (handleSweepCommand)", () => {
     const sweepLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
     const sweepClient: any = { session: { prompt: async () => ({}) } }
-    const sweepConfig: any = { commands: { protectedTools: [] }, protectedFilePatterns: [] }
+    const sweepConfig: any = {
+        commands: { protectedTools: [] },
+        protectedFilePatterns: [],
+        protectedUserMessages: false,
+        contextAwareness: { enabled: true, stepProtection: 0 },
+        stepProtection: { enabled: false, steps: 0 },
+        tools: { settings: { protectedTools: [] } },
+    }
 
     const toolPart = (callID: string): any => ({
         type: "tool",
