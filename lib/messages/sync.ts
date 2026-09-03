@@ -4,6 +4,8 @@ import type {
     ExitTier,
     ManagementMode,
     PostManagementBaseline,
+    OrdinaryReadingIdentity,
+    OrdinaryEpochRelation,
     SessionState,
     WithParts,
 } from "../state"
@@ -93,6 +95,14 @@ export interface ReconciliationInput {
     /** CP-ctx-051 §4.4 boundary-1 replay result; required for every whole-model-view walk. */
     compressionOmittedMessageIds: ReadonlySet<string>
     isNewTurn: boolean
+    selectedReading?: ProviderReadingSelection | null
+    ordinaryCurrency: {
+        identity: OrdinaryReadingIdentity
+        epoch: string
+        relation: OrdinaryEpochRelation
+        requestMismatch: boolean
+        preserveLegacyBaseline: boolean
+    }
     /**
      * PA-1's journal half, supplied by the caller as a bound producer rather than performed
      * here (`lib/messages/journal-reconciliation.ts`). Two constraints meet at this seam:
@@ -169,7 +179,7 @@ export type ReconciliationOutcome =
  * the loose fixtures the pinned suites build (`{ info: { id, role, time, tokens } }`),
  * exactly as the pre-extraction `as any` access did.
  */
-interface AssistantReadingInfo {
+export interface AssistantReadingInfo {
     id: string
     /** Optional because the pinned suites build token-only fixtures with no `time`. The
      *  pre-extraction code reached `time.created` ONLY on the sticky-baseline branch, so
@@ -185,6 +195,21 @@ interface AssistantReadingInfo {
         reasoning?: number
         cache?: { read?: number; write?: number }
     }
+}
+
+export interface ProviderReadingSelection {
+    message: WithParts
+    info: AssistantReadingInfo
+}
+
+export function selectProviderReading(messages: WithParts[]): ProviderReadingSelection | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]
+        if (message.info.role !== "assistant") continue
+        const info = message.info as AssistantReadingInfo
+        if (hasTokenizedAssistantUsage(info.tokens)) return { message, info }
+    }
+    return null
 }
 
 /**
@@ -230,6 +255,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         compressionOmittedMessageIds,
         isNewTurn,
         journalReconciliation,
+        ordinaryCurrency,
     } = input
 
     // --- provider reading -------------------------------------------------
@@ -237,23 +263,14 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // output > 0 OR reasoning > 0. MUST NOT use input > 0 — Anthropic's input excludes
     // cached tokens and can be 0 with efficient caching, and a completed reasoning-only
     // step (stored output = 0, reasoning > 0) is a valid omitted-reasoning source.
-    let selected: WithParts | null = null
-    let assistantInfo: AssistantReadingInfo | null = null
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i]
-        if (msg.info.role !== "assistant") continue
-        const info = msg.info as AssistantReadingInfo
-        if (hasTokenizedAssistantUsage(info.tokens)) {
-            selected = msg
-            assistantInfo = info
-            break
-        }
-    }
-    if (selected === null || assistantInfo === null) {
+    const reading = input.selectedReading ?? selectProviderReading(messages)
+    if (reading === null) {
         // PA-3 conservative-unknown: no reading → no phase logic, and overflow must
         // full-project the current provider view rather than relax on a guess.
         return { readingUsable: false, overflow: { fullProjectionRequired: true, growthCharge: 0 } }
     }
+    const selected = reading.message
+    const assistantInfo = reading.info
 
     // Single-homed so the identity and the sticky-baseline discriminator can never
     // disagree about which instant the reading came from.
@@ -278,7 +295,12 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     const durableReasons: string[] = []
 
     // --- sticky post-management baseline ----------------------------------
-    const baseline = state.contextAwareness.postManagementBaseline
+    const currencyTransition = ordinaryCurrency.relation === "transition"
+    const establishingCurrency = ordinaryCurrency.relation === "unestablished"
+    const baselineAllowed =
+        !currencyTransition &&
+        (!establishingCurrency || ordinaryCurrency.preserveLegacyBaseline)
+    const baseline = baselineAllowed ? state.contextAwareness.postManagementBaseline : null
     let nextBaseline: PostManagementBaseline | null = baseline
     let provenance: "measured" | "derived"
     let nextCarry: number
@@ -342,12 +364,28 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // --- accumulation anchor / resume derive ------------------------------
     // Runs ONLY on a clean-total step (RELEASE or no-baseline) so `count` is a fresh API
     // total. Precedence: resume-derive > deferred re-anchor > session-start seed.
-    const derivedThisStep = state.accumulationNeedsDerive
+    const resetsAccumulation = currencyTransition || establishingCurrency
+    const derivedThisStep = !resetsAccumulation && state.accumulationNeedsDerive
     let nextCounter = state.accumulationCounter
     let nextAnchor = state.accumulationAnchor
     let nextNeedsDerive = state.accumulationNeedsDerive
     let nextAnchorNeedsReset = state.accumulationAnchorNeedsReset
-    if (ranCleanTotal) {
+    if (resetsAccumulation) {
+        nextCounter = 0
+        nextNeedsDerive = false
+        // A true transition bypasses the old baseline and therefore has a clean raw reading to
+        // anchor immediately. Legacy establishment may preserve a matching sticky baseline; its
+        // held count is still derived, so keep the existing safe-capture path armed until a later
+        // clean total arrives rather than granting the old accumulation anchor invented currency.
+        if (ranCleanTotal) {
+            nextAnchor = count
+            nextAnchorNeedsReset = false
+        } else {
+            nextAnchor = undefined
+            nextAnchorNeedsReset = true
+        }
+        durableReasons.push("ordinary-counter-epoch-reanchor")
+    } else if (ranCleanTotal) {
         if (state.accumulationNeedsDerive) {
             if (state.accumulationAnchor !== undefined) {
                 nextCounter = Math.max(0, count - state.accumulationAnchor)
@@ -366,7 +404,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // Only positive deltas count. Skipped on a resume-derive step: the derive above
     // already reconstructed the FULL `count - anchor`, so adding the delta would
     // double-count a resume-mid-hold RELEASE whose genuine reading exceeds the estimate.
-    if (previousTokenCount !== null && !derivedThisStep) {
+    if (previousTokenCount !== null && !derivedThisStep && !resetsAccumulation) {
         const delta = count - previousTokenCount
         if (delta > 0) nextCounter += delta
     }
@@ -384,6 +422,14 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         effectiveMode === "optimize"
             ? policy.accumulationInterval.optimize
             : policy.accumulationInterval.cyclic
+
+    const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch
+    if (freezeOrdinaryDecisions) {
+        nextCounter = state.accumulationCounter
+        nextAnchor = state.accumulationAnchor
+        nextNeedsDerive = state.accumulationNeedsDerive
+        nextAnchorNeedsReset = state.accumulationAnchorNeedsReset
+    }
 
     const managementPhaseThreshold = policy.thresholds.managementPhase
     const wouldCapacityFire =
@@ -403,6 +449,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let assessmentClosed: ReconciliationDiagnostics["assessmentClosed"] = null
 
     if (
+        !freezeOrdinaryDecisions &&
+        !resetsAccumulation &&
         accumulationInterval > 0 &&
         !state.contextAwareness.managementPhaseActive &&
         !state.assessmentCheckpointActive &&
@@ -429,7 +477,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // --- assessment closure -----------------------------------------------
     // Reads the POST-fire value, exactly as the pre-extraction source did: a checkpoint
     // firing this step immediately advances its own step counter 0 → 1.
-    if (nextCheckpointActive) {
+    if (nextCheckpointActive && !freezeOrdinaryDecisions) {
         nextAssessmentStepCounter++
         if (isNewTurn) {
             nextCheckpointActive = false
@@ -445,7 +493,9 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // --- critical active ---------------------------------------------------
     const criticalThreshold = policy.thresholds.critical
     let nextCriticalActive = state.contextAwareness.criticalActive
-    if (criticalThreshold > 0) nextCriticalActive = thresholdPct >= criticalThreshold
+    if (!freezeOrdinaryDecisions && criticalThreshold > 0) {
+        nextCriticalActive = thresholdPct >= criticalThreshold
+    }
 
     // --- entry-relative hard floor (§11) -----------------------------------
     // Uses the PRE-entry managementEntryTokenCount, as the source does.
@@ -461,7 +511,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextPhaseReason = state.phaseReason
     let capacityEntered = false
 
-    if (managementPhaseThreshold > 0) {
+    if (!freezeOrdinaryDecisions && managementPhaseThreshold > 0) {
         if (
             thresholdPct >= managementPhaseThreshold &&
             !state.contextAwareness.managementPhaseActive
@@ -494,7 +544,8 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // --- exit evaluation ---------------------------------------------------
     // C3 (defect 13): a SIBLING of the capacity-entry gate, not nested inside it, so an
     // active phase exits regardless of managementPhaseThreshold.
-    let nextStepsSinceManagement = state.stepsSinceManagement
+    let nextStepsSinceManagement =
+        isNewTurn && !freezeOrdinaryDecisions ? 0 : state.stepsSinceManagement
     let nextTurnBoundaryExit = state.turnBoundaryExit
     let nextTurnBoundaryGeneration = state.turnBoundaryGeneration
     let nextTurnBoundaryVoluntary = state.turnBoundaryVoluntary
@@ -506,7 +557,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let exitTier: ExitTier = null
     let exited = false
 
-    if (nextManagementPhaseActive) {
+    if (nextManagementPhaseActive && !freezeOrdinaryDecisions) {
         // C1 (§3.5): consume the promote-management signal for this step before exit
         // evaluation. Its clear is part of the exit computation, not a separate write.
         const cliManaged = state.cliManagementOccurredLastStep
@@ -528,7 +579,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             managementActivityGeneration: state.managementActivityGeneration,
             lastStepHadManagementTool: state.lastStepHadManagementTool,
             lastManagementSucceeded: state.lastManagementSucceeded,
-            stepsSinceManagement: state.stepsSinceManagement,
+            stepsSinceManagement: nextStepsSinceManagement,
             sunsetTurns: config.contextAwareness.sunsetSteps,
             cliManagementOccurred: cliManaged,
             executeCompleted: state.executeCompletedPendingExit,
@@ -557,11 +608,13 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // --- surfacing latch re-arming (all use thresholdPct) -------------------
     let nextAdvisoryShown = state.contextAwareness.advisoryShown
     const advisoryRearmed =
+        !freezeOrdinaryDecisions &&
         nextAdvisoryShown && policy.thresholds.advisory > 0 && thresholdPct < policy.thresholds.advisory
     if (advisoryRearmed) nextAdvisoryShown = false
 
     let nextManagementPhaseShown = state.contextAwareness.managementPhaseShown
     const managementPhaseRearmed =
+        !freezeOrdinaryDecisions &&
         nextManagementPhaseShown &&
         managementPhaseThreshold > 0 &&
         thresholdPct < managementPhaseThreshold
@@ -569,7 +622,10 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
 
     let nextCriticalShown = state.contextAwareness.criticalShown
     const criticalRearmed =
-        nextCriticalShown && criticalThreshold > 0 && thresholdPct < criticalThreshold
+        !freezeOrdinaryDecisions &&
+        nextCriticalShown &&
+        criticalThreshold > 0 &&
+        thresholdPct < criticalThreshold
     if (criticalRearmed) nextCriticalShown = false
 
     // --- assemble ----------------------------------------------------------
@@ -691,6 +747,10 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             // Names the counting instrument the effective count is denominated in, so a
             // later `affectedViewDelta` cannot be summed across currencies (PA-3).
             counterId: provenance === "measured" ? "provider-usage" : "icm-estimate",
+            counterEpoch: ordinaryCurrency.epoch,
+            readingIdentity: ordinaryCurrency.identity,
+            epochRelation: ordinaryCurrency.relation,
+            requestMismatch: ordinaryCurrency.requestMismatch,
             affectedViewDelta: 0,
             effectiveCount: count,
         },

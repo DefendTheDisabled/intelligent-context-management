@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { TEST_ORDINARY_EPOCH } from "./ordinary-epoch-fixture.js"
 import { compileQueue } from "../lib/state/staged-queue.js"
 import type {
     ActiveOutput,
@@ -70,6 +71,7 @@ function view(entries: Array<[string, string]>): ActiveRepresentationTable {
  */
 const currency = {
     ordinaryCounterId: "provider-usage",
+    ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { kind: "provider-reading" } as any,
     overflowCounterId: "overflow-o200k",
     provider: "openai",
@@ -77,9 +79,14 @@ const currency = {
     tokenizer: "o200k",
 }
 
+function buildStaleEpoch(): string {
+    return TEST_ORDINARY_EPOCH.replace("alias:unknown-model", "alias:stale-model")
+}
+
 function prune(seq: number, callIDs: string[], plannedDelta = 100): StagedOperation {
     return {
         seq,
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "prune",
         plannedDelta,
         origins: new Map(),
@@ -91,6 +98,7 @@ function prune(seq: number, callIDs: string[], plannedDelta = 100): StagedOperat
 function distill(seq: number, callID: string, plannedDelta = 200): StagedOperation {
     return {
         seq,
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "extract-distill",
         plannedDelta,
         origins: new Map(),
@@ -113,6 +121,7 @@ function compress(
 ): StagedOperation {
     return {
         seq,
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "compress",
         plannedDelta: opts.plannedDelta ?? 900,
         origins: new Map(),
@@ -153,10 +162,43 @@ describe("§6.1 three exhaustive representable results", () => {
         assert.ok(plan.ordinaryEffects, "ordinaryEffects is required in a valid plan")
         assert.ok(plan.overflowEffects, "overflowEffects is required in a valid plan")
         assert.equal(plan.ordinaryEffects.counterId, "provider-usage")
+        assert.equal(plan.ordinaryEffects.counterEpoch, TEST_ORDINARY_EPOCH)
         assert.equal(plan.overflowEffects.tokenizer, "o200k")
         assert.equal(plan.overflowEffects.projectionBase.kind, "provider-reading")
         assert.equal(plan.intents.length, 2)
         assert.equal(plan.commitDraft.outputRevisionDrafts.length, 2)
+    })
+
+    it("rejects an unestablished currency before operation arithmetic", () => {
+        const result = compileQueue([], view([]), [prune(1, ["c1"])], {
+            ...currency,
+            ordinaryCounterEpoch: null,
+        })
+        assert.equal(result.valid, false)
+        assert.equal((result as any).errors[0].code, "ordinary-counter-epoch-unestablished")
+    })
+
+    it("rejects a stale operation before reading its token delta", () => {
+        const op = prune(1, ["c1"]) as any
+        op.counterEpoch = buildStaleEpoch()
+        Object.defineProperty(op, "plannedDelta", {
+            enumerable: true,
+            get() {
+                throw new Error("token arithmetic was reached")
+            },
+        })
+
+        const result = compileQueue([], view([]), [op], currency)
+
+        assert.equal(result.valid, false)
+        assert.deepEqual((result as any).errors, [
+            {
+                seq: 1,
+                code: "stale-counter-epoch",
+                message: "Staged operation belongs to a stale ordinary counter epoch",
+            },
+        ])
+        assert.equal(op.counterEpoch, buildStaleEpoch(), "compile does not mutate retained queue input")
     })
 
     it("an invalid result carries only errors and display — no plan", () => {

@@ -8,7 +8,7 @@
  */
 
 import type { Logger } from "../logger"
-import type { SessionState, WithParts, ToolParameterEntry } from "../state"
+import type { OrdinaryReadingIdentity, SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatManagedItemsList } from "../ui/utils"
@@ -19,6 +19,20 @@ import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { isMessageOutsideModelView, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
+import { selectProviderReading } from "../messages/sync"
+import {
+    buildOrdinaryCounterEpoch,
+    baselineAnchorMatchesOrdinaryIdentity,
+    classifyOrdinaryEpochRelation,
+    rekeyOrdinaryEpochState,
+    requestMatchesOrdinaryReading,
+    resolveReadingIdentity,
+    prepareStatsForPositiveCredit,
+    logOrdinaryEpochObservation,
+} from "../state/ordinary-counter-epoch"
+import { setContextCount } from "../state/context-count"
+import { recomposeStagedPlan } from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 
 export interface SweepCommandContext {
     client: any
@@ -231,6 +245,108 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         return
     }
 
+    const selected = selectProviderReading(messages)
+    const providerId =
+        selected?.info.providerID || state.modelLimitsFor?.providerId || "unknown-provider"
+    const modelId = selected?.info.modelID || state.modelLimitsFor?.modelId || "unknown-model"
+    const identity: OrdinaryReadingIdentity | null = selected
+        ? resolveReadingIdentity(
+              providerId,
+              modelId,
+              state.modelLimitsFor,
+              state.ordinaryReadingIdentity,
+          )
+        : null
+    if (
+        !selected ||
+        !identity ||
+        state.modelLimitsFor === null ||
+        !requestMatchesOrdinaryReading(state.modelLimitsFor, identity)
+    ) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            "Nothing swept: the current request has no accepted provider reading in the same ordinary counter epoch.",
+            params,
+            logger,
+        )
+        logger.info("Sweep command declined during ordinary model mismatch")
+        return
+    }
+
+    const nextEpoch = buildOrdinaryCounterEpoch(identity)
+    if (!nextEpoch) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            "Nothing swept: the ordinary counter epoch could not be established.",
+            params,
+            logger,
+        )
+        return
+    }
+    const relation = classifyOrdinaryEpochRelation(
+        state.ordinaryCounterEpoch,
+        nextEpoch,
+        identity,
+    )
+    const legacyBaseline = state.contextAwareness.postManagementBaseline
+    const preserveLegacyBaseline =
+        relation === "unestablished" &&
+        baselineAnchorMatchesOrdinaryIdentity(legacyBaseline, messages, identity)
+    const previousEpoch = state.ordinaryCounterEpoch
+    if (relation === "refinement" && previousEpoch !== null) {
+        rekeyOrdinaryEpochState(state, previousEpoch, nextEpoch)
+    } else {
+        state.ordinaryCounterEpoch = nextEpoch
+    }
+    state.ordinaryReadingIdentity = identity
+    if (relation === "transition" || (relation === "unestablished" && !preserveLegacyBaseline)) {
+        const tokens = selected.info.tokens
+        const rawCount =
+            (tokens?.input ?? 0) +
+            (tokens?.cache?.read ?? 0) +
+            (tokens?.cache?.write ?? 0) +
+            (tokens?.output ?? 0)
+        const displayCeiling = getDisplayCeiling(state)
+        setContextCount(state, {
+            count: rawCount,
+            usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
+            provenance: "measured",
+        })
+        state.contextAwareness.postManagementBaseline = null
+        state.postManagementBaselineNeedsValidation = false
+        state.contextAwareness.overflowReasoningCarry = tokens?.reasoning ?? 0
+        state.accumulationCounter = 0
+        state.accumulationAnchor = rawCount
+        state.accumulationNeedsDerive = false
+        state.accumulationAnchorNeedsReset = false
+    } else if (relation === "unestablished") {
+        // Matching legacy baselines remain valid, but their accumulation anchor has no proved
+        // epoch. Preserve the held estimate and arm a clean-reading capture exactly as ordinary
+        // reconciliation does; the sweep below may then replace the baseline atomically.
+        state.postManagementBaselineNeedsValidation = false
+        state.accumulationCounter = 0
+        state.accumulationAnchor = undefined
+        state.accumulationNeedsDerive = false
+        state.accumulationAnchorNeedsReset = true
+    }
+    if (relation !== "same") {
+        markPersistPending(state, `ordinary-counter-epoch-${relation}`)
+        recomposeStagedPlan(
+            state,
+            messages,
+            resolveQueueCurrencyIdentity(state, config, messages),
+        )
+    }
+    logOrdinaryEpochObservation(logger, {
+        source: "sweep",
+        relation,
+        requestMismatch: false,
+        identity,
+        counterEpoch: nextEpoch,
+    })
+
     // Add to manage list and record origins
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
     for (const id of newToolIds) {
@@ -247,6 +363,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         newToolIds,
         compressionOmittedMessageIds,
     )
+    prepareStatsForPositiveCredit(state, tokensSaved)
     state.stats.manageTokenCounter += tokensSaved
     state.stats.totalManageTokens += state.stats.manageTokenCounter
     state.stats.manageTokenCounter = 0

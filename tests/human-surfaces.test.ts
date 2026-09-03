@@ -7,6 +7,7 @@ import { analyzeTokens, handleContextCommand } from "../lib/commands/context.js"
 import { handleStatsCommand } from "../lib/commands/stats.js"
 import { handleHelpCommand } from "../lib/commands/help.js"
 import { buildUnrenderableBlocksWarning } from "../lib/state/compress-journal.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -108,6 +109,23 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         assert.match(context, /Messages omitted now: 0/)
         assert.match(stats, /Messages omitted now: 0/)
         assert.match(stats, /Distinct messages represented in retained compression history:/)
+    })
+
+    it("stats names the selected numeric epoch and discloses a pending positive-credit reset", async () => {
+        const state = createSessionState()
+        state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch({
+            providerId: "anthropic",
+            modelId: "opus-alias",
+            apiModelId: "claude-opus-5",
+        })
+
+        const text = await capture((client) =>
+            handleStatsCommand({ client, state, logger, sessionId: "session", messages: [] }),
+        )
+
+        assert.match(text, /Numeric epoch:\s+legacy-unscoped/)
+        assert.match(text, /Other-epoch sidecars omitted: 0/)
+        assert.match(text, /Current ordinary epoch is pending the next positive-credit stats reset\./)
     })
 
     it("help states the grade-accurate undo consequence byte-exactly", async () => {

@@ -33,6 +33,18 @@ export interface ModelLimitIdentity {
     modelId: string
 }
 
+/** Tuple-bound current-request observation. API identity is metadata, not ordinary authority. */
+export interface RequestModelObservation extends ModelLimitIdentity {
+    apiModelId: string | null
+}
+
+/** Provider reading whose count/estimate currently authorizes ordinary local accounting. */
+export interface OrdinaryReadingIdentity extends ModelLimitIdentity {
+    apiModelId: string | null
+}
+
+export type OrdinaryEpochRelation = "same" | "refinement" | "transition" | "unestablished"
+
 /** Process-local context policy selected once when an ICM session enrolls. */
 export interface EnrolledContextAwarenessPolicy {
     readonly configuredMode: ManagementMode
@@ -68,6 +80,8 @@ export interface ToolParameterEntry {
 export interface SessionStats {
     manageTokenCounter: number
     totalManageTokens: number
+    /** Currency of the numeric totals. Absent means a pre-CP-053 sidecar. */
+    counterEpoch?: string
 }
 
 export interface CompressSummary {
@@ -142,6 +156,8 @@ export interface StagedOperationBase {
     plannedDelta: number
     /** Manage-origin records captured at queue time, keyed by affected callID. */
     origins: Map<string, ManageOrigin>
+    /** Ordinary delta currency captured centrally by stageOperation. */
+    counterEpoch: string
     /**
      * §2.14 authored position, captured at stage time from authoritative raw part order.
      *
@@ -385,13 +401,11 @@ export type StagedOperation =
     | StagedRegionExtractDistillOperation
     | StagedCompressOperation
 
-export type StagedOperationDraft =
-    | Omit<StagedPruneOperation, "seq">
-    | Omit<StagedBlockPruneOperation, "seq">
-    | Omit<StagedRegionPruneOperation, "seq">
-    | Omit<StagedExtractDistillOperation, "seq">
-    | Omit<StagedRegionExtractDistillOperation, "seq">
-    | Omit<StagedCompressOperation, "seq">
+type StripStageOwnedFields<T> = T extends StagedOperation
+    ? Omit<T, "seq" | "counterEpoch">
+    : never
+
+export type StagedOperationDraft = StripStageOwnedFields<StagedOperation>
 
 /**
  * Sticky post-management baseline for honest cross-turn context accounting
@@ -685,7 +699,11 @@ export interface SessionState {
     modelInputLimit: number | undefined
     /** Exact request tuple that produced modelContextLimit/modelInputLimit/usableCapacity.
      *  Process-local only: enrollment identity remains in modelId and is never overwritten. */
-    modelLimitsFor: ModelLimitIdentity | null
+    modelLimitsFor: RequestModelObservation | null
+    /** Latest accepted provider reading/local-estimate identity. Process-local reconstruction. */
+    ordinaryReadingIdentity: OrdinaryReadingIdentity | null
+    /** Durable ordinary-accounting currency; null until a usable reading establishes it. */
+    ordinaryCounterEpoch: string | null
     contextAwareness: ContextAwareness
     // === ICM v2.0 State Fields ===
     /** True during assessment checkpoint (mutually exclusive with managementPhaseActive) */
@@ -1667,7 +1685,15 @@ export interface ContextUsageTransition {
         to: ToolRepresentation | null
         relation: "included-in-reading" | "same-assistant-post-reading" | "post-reading"
     }>
-    ordinary: { counterId: string; affectedViewDelta: number; effectiveCount: number | "unknown" }
+    ordinary: {
+        counterId: string
+        counterEpoch: string
+        readingIdentity: OrdinaryReadingIdentity
+        epochRelation: OrdinaryEpochRelation
+        requestMismatch: boolean
+        affectedViewDelta: number
+        effectiveCount: number | "unknown"
+    }
     overflow: { fullProjectionRequired: boolean; growthCharge: number }
     resultingContextAwareness: {
         /**
@@ -1739,6 +1765,7 @@ export type ProjectionBaseIdentity =
 
 export interface OrdinaryCurrencyEffects {
     counterId: string
+    counterEpoch: string
     reading: ProviderReadingIdentity
     finalSignedDelta: number
     baselineDelta: number

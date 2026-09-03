@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { TEST_ORDINARY_EPOCH } from "./ordinary-epoch-fixture.js"
 import {
     compileQueue,
     isBlockPrune,
@@ -96,6 +97,7 @@ function regionPruneDraft(
     regions: StagedRegionTarget[],
 ): Omit<StagedOperation, "seq"> {
     return {
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "prune",
         plannedDelta: regions.reduce((sum, t) => sum + (t.beforeTokens - t.afterTokens), 0),
         origins: new Map(),
@@ -110,6 +112,7 @@ function regionDistillDraft(
     replacementText = "distilled",
 ): Omit<StagedOperation, "seq"> {
     return {
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "extract-distill",
         plannedDelta: region.beforeTokens - region.afterTokens,
         origins: new Map(),
@@ -122,6 +125,7 @@ function regionDistillDraft(
 function callIdPrune(seq: number, callIDs: string[], plannedDelta = 100): StagedOperation {
     return {
         seq,
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "prune",
         plannedDelta,
         origins: new Map(),
@@ -133,6 +137,7 @@ function callIdPrune(seq: number, callIDs: string[], plannedDelta = 100): Staged
 function blockPrune(seq: number, blockIds: number[]): StagedOperation {
     return {
         seq,
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "prune",
         plannedDelta: 50,
         origins: new Map(),
@@ -144,6 +149,7 @@ function blockPrune(seq: number, blockIds: number[]): StagedOperation {
 function callIdDistill(seq: number, callID: string): StagedOperation {
     return {
         seq,
+        counterEpoch: TEST_ORDINARY_EPOCH,
         tool: "extract-distill",
         plannedDelta: 40,
         origins: new Map(),
@@ -159,6 +165,7 @@ function freshState(): SessionState {
     return {
         stagedOps: [] as StagedOperation[],
         stagedPrimaryTargets: new Set<string>(),
+        ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
         executeCompletedPendingExit: false,
         managementActivityGeneration: 0,
     } as unknown as SessionState
@@ -166,6 +173,7 @@ function freshState(): SessionState {
 
 const currency = {
     ordinaryCounterId: "provider-usage",
+    ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { kind: "provider-reading" } as any,
     overflowCounterId: "overflow-o200k",
     provider: "openai",

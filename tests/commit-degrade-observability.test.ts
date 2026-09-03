@@ -1,6 +1,9 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_EPOCH,
+} from "./ordinary-epoch-fixture.js"
 import { compileQueue, stageOperation } from "../lib/state/staged-queue.js"
 import { withBoundEffects } from "../lib/tools/execute.js"
 import { applyQueueOnOverflowPreflight, createChatMessageTransformHandler } from "../lib/hooks.js"
@@ -379,6 +382,7 @@ describe("F-6: the transform drains pending degrades into the operator channel",
 describe("F-25: the degraded total excludes subsumed intents, as the bound total does", () => {
     const CURRENCY: any = {
         ordinaryCounterId: "c",
+        ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
         reading: { messageId: "a1", stepPartId: "sf1", createdAt: 200 },
         overflowCounterId: "o",
         provider: "p",
@@ -391,6 +395,7 @@ describe("F-25: the degraded total excludes subsumed intents, as the bound total
         return [
             {
                 seq: 1,
+                counterEpoch: TEST_ORDINARY_EPOCH,
                 tool: "prune",
                 callIDs: ["call_x"],
                 plannedDelta: 100,
@@ -399,6 +404,7 @@ describe("F-25: the degraded total excludes subsumed intents, as the bound total
             },
             {
                 seq: 2,
+                counterEpoch: TEST_ORDINARY_EPOCH,
                 tool: "compress",
                 plannedDelta: 900,
                 origins: new Map(),

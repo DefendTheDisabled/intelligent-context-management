@@ -31,6 +31,10 @@ import {
     convertUnmarkedFloor,
 } from "./compress-journal"
 import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
+import {
+    LEGACY_STATS_EPOCH,
+    isValidOrdinaryCounterEpoch,
+} from "./ordinary-counter-epoch"
 
 /**
  * Manage state as stored on disk (arrays for JSON compatibility).
@@ -180,6 +184,8 @@ export interface PersistedSessionState {
     overflowWithheldRegionKeys?: string[]
     overflowWithheldRegions?: Record<string, OverflowWithheldRegionEntry>
     stats: SessionStats
+    /** CP-ctx-053 Phase A: ordinary accounting currency; absent in old-v6 sidecars. */
+    ordinaryCounterEpoch?: string
     contextAwareness?: PersistedContextAwareness
     // messageRefs is NOT persisted (DD-5/B6) — rebuilt by assignMessageRefs from the
     // current messages each transform; nothing persisted references the msgNNNN labels.
@@ -465,6 +471,9 @@ export function snapshotPersistedSessionState(
         overflowWithheldRegionKeys: [...sessionState.overflowWithheldRegionKeys],
         overflowWithheldRegions: Object.fromEntries(sessionState.overflowWithheldRegions),
         stats: sessionState.stats,
+        ...(sessionState.ordinaryCounterEpoch !== null
+            ? { ordinaryCounterEpoch: sessionState.ordinaryCounterEpoch }
+            : {}),
         contextAwareness: {
             usableCapacity: sessionState.contextAwareness.usableCapacity,
             activated: sessionState.contextAwareness.activated,
@@ -929,6 +938,8 @@ export interface AggregatedStats {
     totalTools: number
     totalMessages: number
     sessionCount: number
+    selectedEpoch: string
+    omittedEpochSidecars: number
 }
 
 /** CP-ctx-051 §7.6 — the era-aware, retained-history message population for one sidecar. */
@@ -960,12 +971,17 @@ export function countDistinctManagedMessages(state: any): number {
     return ids.size
 }
 
-export async function loadAllSessionStats(logger: Logger): Promise<AggregatedStats> {
+export async function loadAllSessionStats(
+    logger: Logger,
+    selectedEpoch = LEGACY_STATS_EPOCH,
+): Promise<AggregatedStats> {
     const result: AggregatedStats = {
         totalTokens: 0,
         totalTools: 0,
         totalMessages: 0,
         sessionCount: 0,
+        selectedEpoch,
+        omittedEpochSidecars: 0,
     }
 
     // Scan both ICM and legacy DCP storage directories
@@ -993,12 +1009,24 @@ export async function loadAllSessionStats(logger: Logger): Promise<AggregatedSta
                         JSON.parse(content),
                     ) as PersistedSessionState
 
-                    if (state?.stats?.totalManageTokens && state?.manage?.toolIds) {
-                        result.totalTokens += state.stats.totalManageTokens
-                        result.totalTools += state.manage.toolIds.length
-                        result.totalMessages += countDistinctManagedMessages(state)
-                        result.sessionCount++
+                    if (!state?.stats || !Array.isArray(state?.manage?.toolIds)) continue
+                    const messages = countDistinctManagedMessages(state)
+                    const tools = state.manage.toolIds.length
+                    const tokens = Number(state.stats.totalManageTokens) || 0
+                    const pendingTokens = Number(state.stats.manageTokenCounter) || 0
+                    const epoch = state.stats.counterEpoch ?? LEGACY_STATS_EPOCH
+                    if (epoch !== LEGACY_STATS_EPOCH && !isValidOrdinaryCounterEpoch(epoch)) {
+                        throw new Error("stats.counterEpoch is not canonical")
                     }
+                    const hasActivity =
+                        tokens !== 0 || pendingTokens !== 0 || tools > 0 || messages > 0
+                    if (!hasActivity) continue
+
+                    result.totalTools += tools
+                    result.totalMessages += messages
+                    result.sessionCount++
+                    if (epoch === selectedEpoch) result.totalTokens += tokens
+                    else result.omittedEpochSidecars++
                 } catch {
                     // Skip invalid files
                 }

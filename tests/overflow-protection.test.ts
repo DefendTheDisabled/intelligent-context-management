@@ -1,16 +1,20 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
+import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
+import { createSessionState as createUnestablishedSessionState } from "../lib/state/state.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
     applyOverflowProtection,
     buildOverflowReplacementNotice,
     projectOverflow,
+    resolveQueueCurrencyIdentity,
 } from "../lib/messages/overflow-protection.js"
 import { insertManagementContext } from "../lib/messages/inject.js"
 import { getEffectiveInputBoundary } from "../lib/shared-utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import {
     DEFAULT_ANTHROPIC_TOKEN_FACTOR,
     resolveOverflowTokenCounter,
@@ -1384,6 +1388,108 @@ describe("queue-first overflow preflight", () => {
         assert.equal(state.contextAwareness.postManagementBaseline, null)
     })
 
+    it("keeps A-currency overflow preflight available before request B and arms no sticky baseline", () => {
+        const modelA = {
+            providerId: "anthropic",
+            modelId: "alias-a",
+            apiModelId: "claude-opus-5",
+        }
+        const modelB = {
+            providerId: "anthropic",
+            modelId: "alias-b",
+            apiModelId: "claude-sonnet-5",
+        }
+        const state = makeState(49_000, 50_000)
+        establishTestOrdinaryEpoch(state, modelA)
+        state.modelLimitsFor = modelB
+        state.contextAwareness.managementPhaseActive = true
+        const target = toolPart("call-old", "read", bigOutput(500))
+        const reading = assistantWithTokenReading("a-reading", 49_000)
+        reading.info.providerID = "anthropic"
+        reading.info.modelID = "alias-a"
+        reading.info.time.created = 20
+        const current = userMessageForModel("anthropic", "alias-b", "u-b")
+        current.info.time.created = 30
+        const msgs = [
+            userMessage("u-a"),
+            assistantMessage("a-old", [target]),
+            reading,
+            current,
+        ]
+        stagePrune(state, "call-old", 5_000)
+        const currency = resolveQueueCurrencyIdentity(state, makeConfig(), msgs)
+
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            noopLogger,
+            msgs,
+            new Set<string>(),
+        )
+
+        assert.equal(currency.provider, "anthropic")
+        assert.equal(currency.model, "alias-b", "overflow identity remains request-bound")
+        assert.equal(applied?.opCount, 1)
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.manage.toolIds.has("call-old"), true)
+        assert.deepEqual(state.ordinaryReadingIdentity, modelA)
+        assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
+        assert.equal(state.contextAwareness.postManagementBaseline, null)
+    })
+
+    it("retains a stale-epoch queue without degrading, then lets overflow withhold", () => {
+        const modelA = {
+            providerId: "anthropic",
+            modelId: "alias-a",
+            apiModelId: "claude-opus-5",
+        }
+        const modelB = {
+            providerId: "anthropic",
+            modelId: "alias-b",
+            apiModelId: "claude-sonnet-5",
+        }
+        const state = makeState(49_000, 50_000)
+        establishTestOrdinaryEpoch(state, modelA)
+        state.contextAwareness.managementPhaseActive = true
+        const target = toolPart("call-old", "read", bigOutput(8_000))
+        const msgs = [
+            userMessageForModel("anthropic", "alias-b", "u-b"),
+            assistantMessage("a-old", [target]),
+            assistantWithTokenReading("a-b", 49_000),
+        ]
+        msgs[2].info.providerID = "anthropic"
+        msgs[2].info.modelID = "alias-b"
+        stagePrune(state, "call-old", 5_000)
+        const epochB = buildOrdinaryCounterEpoch(modelB)
+        assert.ok(epochB)
+        state.ordinaryCounterEpoch = epochB
+        state.ordinaryReadingIdentity = modelB
+        state.modelLimitsFor = modelB
+        state.stats.counterEpoch = epochB
+
+        const applied = applyQueueOnOverflowPreflight(
+            state,
+            makeConfig(),
+            noopLogger,
+            msgs,
+            new Set<string>(),
+        )
+        const overflow = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig(),
+            msgs,
+            new Set<string>(),
+        )
+
+        assert.equal(applied, null)
+        assert.equal(state.stagedOps.length, 1, "the stale queue remains retryable")
+        assert.equal(state.pendingDegradeWarnings, 0, "retention is not a commit degrade")
+        assert.equal(state.manage.toolIds.has("call-old"), false)
+        assert.equal(overflow.triggered, true, "transport recovery still withholds")
+        assert.equal(state.overflowWithheldCallIds.has("call-old"), true)
+    })
+
     it("adjusts lastTokenCount by preAnchorDelta only", () => {
         const state = makeState(49_000, 50_000)
         state.contextAwareness.managementPhaseActive = true
@@ -1498,6 +1604,31 @@ describe("queue-first overflow preflight", () => {
         assert.equal(state.persistPendingReason, "overflow-queue-apply")
         assert.match(text, /new summary with \(b1\)/)
         assert.doesNotMatch(text, /old summary/)
+    })
+})
+
+describe("CP-ctx-053 Phase A — unestablished ordinary currency does not gate overflow", () => {
+    it("still projects and withholds from an established transport base", () => {
+        const state = createUnestablishedSessionState()
+        state.modelContextLimit = 50_000
+        state.modelInputLimit = 50_000
+        state.contextAwareness.usableCapacity = 50_000
+        state.contextAwareness.lastTokenCount = 49_000
+        state.contextAwareness.lastTokenCountProvenance = "measured"
+        const part = toolPart("call-raw", "read", bigOutput(8_000))
+        const msgs = messages([part])
+
+        const result = applyOverflowProtection(
+            state,
+            noopLogger,
+            makeConfig(),
+            msgs,
+            new Set<string>(),
+        )
+
+        assert.equal(state.ordinaryCounterEpoch, null)
+        assert.equal(result.triggered, true)
+        assert.equal(state.overflowWithheldCallIds.has("call-raw"), true)
     })
 })
 

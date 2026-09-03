@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { createDistillTool } from "../lib/tools/distill.js"
@@ -12,6 +12,7 @@ import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 const noopLogger: any = {
     info() {},
@@ -763,6 +764,127 @@ describe("execute-management tool", () => {
         assert.match(capture.prompts[0], /extract-distill 1 \(~200→~20\)/)
         assert.match(capture.prompts[0], /compress 1 \(~100→~10\)/)
         assert.match(capture.prompts[0], /total ~370 recovered; session total ~382 tokens managed\./)
+    })
+
+    it("allows A-currency staging during request-B mismatch but rejects execute before fetch or mutation", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.modelLimitsFor = {
+            providerId: "provider-b",
+            modelId: "model-b",
+            apiModelId: "api-b",
+        }
+        const before = {
+            stagedOps: structuredClone(state.stagedOps),
+            stats: structuredClone(state.stats),
+            baseline: structuredClone(state.contextAwareness.postManagementBaseline),
+            persistPending: state.persistPending,
+            generation: state.managementActivityGeneration,
+            managedTools: [...state.manage.toolIds],
+        }
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /different model identities; queue retained/,
+        )
+
+        assert.equal(fetches, 0, "mismatch fence precedes raw fetch")
+        assert.deepEqual(state.stagedOps, before.stagedOps)
+        assert.deepEqual(state.stats, before.stats)
+        assert.deepEqual(state.contextAwareness.postManagementBaseline, before.baseline)
+        assert.equal(state.persistPending, before.persistPending)
+        assert.equal(state.managementActivityGeneration, before.generation)
+        assert.deepEqual([...state.manage.toolIds], before.managedTools)
+    })
+
+    it("rejects an unestablished currency before fetch and retains the queue", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.ordinaryCounterEpoch = null
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /epoch is not established; queue retained/,
+        )
+        assert.equal(fetches, 0)
+        assert.equal(state.stagedOps.length, 3)
+    })
+
+    it("rejects a persisted epoch that has no process-validated accepted reading", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.ordinaryReadingIdentity = null
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /not validated in this process; queue retained/,
+        )
+        assert.equal(fetches, 0)
+        assert.equal(state.stagedOps.length, 3)
+    })
+
+    it("retains a stale-epoch queue before fetch instead of degrading and applying it", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        const modelB = {
+            providerId: "provider-b",
+            modelId: "model-b",
+            apiModelId: "api-b",
+        }
+        const epochB = buildOrdinaryCounterEpoch(modelB)
+        assert.ok(epochB)
+        state.ordinaryCounterEpoch = epochB
+        state.ordinaryReadingIdentity = modelB
+        state.modelLimitsFor = modelB
+        const before = structuredClone(state.stagedOps)
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /different ordinary counter epoch; queue retained/,
+        )
+
+        assert.equal(fetches, 0, "stale-epoch fence precedes raw fetch")
+        assert.deepEqual(state.stagedOps, before)
+        assert.equal(state.pendingDegradeWarnings, 0)
+        assert.equal(state.manage.toolIds.size, 0)
+        assert.equal(state.lastManagementSucceeded, false)
+    })
+
+    it("resets a legacy stats group before the first positive queued credit", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.stats.counterEpoch = "legacy-unscoped"
+        state.stats.manageTokenCounter = 7
+        state.stats.totalManageTokens = 500
+
+        await runExecute(state, messages, config)
+
+        assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
+        assert.equal(state.stats.manageTokenCounter, 0)
+        assert.equal(state.stats.totalManageTokens, 370, "old-group values were reset, not appended")
     })
 
     it("empty queue is a no-op with no flags, baseline, notification, or record changes", async () => {

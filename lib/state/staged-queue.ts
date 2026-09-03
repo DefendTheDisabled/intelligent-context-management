@@ -38,6 +38,7 @@ import type { BoundCommit } from "./bind"
 import { markPersistPending } from "./persistence"
 import { restComposedPlan } from "./composed-plan"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
+import { prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
 // `allocateBlockId` is deliberately NOT imported: CJ-2 replaced its `max(active)+1`
 // allocation with the session high-water. It remains exported for the v3 compatibility
 // surface, but the queue must never call it again.
@@ -139,7 +140,9 @@ export interface ApplyStagedQueueResult {
 }
 
 /** Both forms the guard below has to answer for: a staged block prune before and after `seq`. */
-type StagedBlockPruneLike = StagedBlockPruneOperation | Omit<StagedBlockPruneOperation, "seq">
+type StagedBlockPruneLike =
+    | StagedBlockPruneOperation
+    | Omit<StagedBlockPruneOperation, "seq" | "counterEpoch">
 
 /**
  * CP-033 §4.5 — the single home for *"is this the block-domain prune?"*.
@@ -161,10 +164,12 @@ export function isBlockPrune(
     return op.tool === "prune" && "blocks" in op
 }
 
-type StagedRegionPruneLike = StagedRegionPruneOperation | Omit<StagedRegionPruneOperation, "seq">
+type StagedRegionPruneLike =
+    | StagedRegionPruneOperation
+    | Omit<StagedRegionPruneOperation, "seq" | "counterEpoch">
 type StagedRegionDistillLike =
     | StagedRegionExtractDistillOperation
-    | Omit<StagedRegionExtractDistillOperation, "seq">
+    | Omit<StagedRegionExtractDistillOperation, "seq" | "counterEpoch">
 
 /**
  * CP-040 §3.5.2 — the single home for *"is this the async-region prune?"*, and its
@@ -373,6 +378,9 @@ export function stageOperation(
     state: SessionState,
     draft: StagedOperationDraft,
 ): StageOperationResult {
+    if (state.ordinaryCounterEpoch === null) {
+        throw new Error("Ordinary counter epoch is not established")
+    }
     const normalized = normalizeDraft(draft)
     if (isExplicitQueueApplicationInFlight(state)) {
         throw new QueueApplicationInFlightError()
@@ -392,7 +400,11 @@ export function stageOperation(
     }
 
     rebuildStagedPrimaryTargets(state)
-    const operation = { ...normalized, seq } as StagedOperation
+    const operation = {
+        ...normalized,
+        seq,
+        counterEpoch: state.ordinaryCounterEpoch,
+    } as StagedOperation
     state.stagedOps.push(operation)
     for (const callID of primaryTargetsFor(operation)) {
         state.stagedPrimaryTargets.add(callID)
@@ -1013,10 +1025,13 @@ function computeQueueApplication(
 }
 
 /**
- * ML-3's single no-throw live-state application. Pure data movement by construction:
- * every value was already computed and validated in `computeQueueApplication`.
+ * ML-3's single live-state application. The epoch assertion is the first statement, so no partial
+ * live-state write can precede it. Production staging refuses a null epoch and staged operations
+ * are not persisted, making null currency unreachable there; direct internal callers can still
+ * violate that precondition and receive the assertion before any live mutation.
  */
 function installQueueApplication(state: SessionState, candidate: QueueApplicationCandidate): void {
+    prepareStatsForPositiveCredit(state, candidate.creditedTokens)
     for (const callID of candidate.manageToolIds) {
         state.manage.toolIds.add(callID)
     }
@@ -1626,6 +1641,7 @@ export function installStagedQueue(
  */
 export interface QueueCurrencyIdentity {
     ordinaryCounterId: string
+    ordinaryCounterEpoch: string | null
     reading: ProviderReadingIdentity
     overflowCounterId: string
     provider: string
@@ -1675,6 +1691,32 @@ export function compileQueue(
         // DD-61's unresolved half addresses. Documented, not aligned, because seq order is the
         // right choice for a plan preview: it is the order the agent staged them in.
         const ops = [...stagedIntents].sort((a, b) => a.seq - b.seq)
+        if (currency.ordinaryCounterEpoch === null) {
+            return {
+                valid: false,
+                errors: [
+                    {
+                        code: "ordinary-counter-epoch-unestablished",
+                        message: "Ordinary counter epoch is not established",
+                    },
+                ],
+                displaySummaries,
+            }
+        }
+        const stale = ops.find((op) => op.counterEpoch !== currency.ordinaryCounterEpoch)
+        if (stale) {
+            return {
+                valid: false,
+                errors: [
+                    {
+                        seq: stale.seq,
+                        code: "stale-counter-epoch",
+                        message: "Staged operation belongs to a stale ordinary counter epoch",
+                    },
+                ],
+                displaySummaries,
+            }
+        }
         // §2.13 AM-1: `absent` exposes no address at all, and `external-bodyless` carries one
         // only when the target still resolves. An unresolvable target therefore yields no
         // parent rather than a fabricated one — which is what keeps a preserve entry from
@@ -1882,6 +1924,7 @@ export function compileQueue(
             intents,
             ordinaryEffects: {
                 counterId: currency.ordinaryCounterId,
+                counterEpoch: currency.ordinaryCounterEpoch,
                 reading: currency.reading,
                 finalSignedDelta,
                 baselineDelta: finalSignedDelta,

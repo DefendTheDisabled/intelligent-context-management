@@ -2,7 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { evaluateExitCondition, type ExitEvaluationInput } from "../lib/state/phase-transitions.js"
 import { updateContextUsage } from "../lib/hooks.js"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { applyStagedQueue, stageOperation } from "../lib/state/staged-queue.js"
 
 const queueLogger: any = { info() {}, debug() {}, warn() {}, error() {} }

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { updateContextUsage } from "../lib/hooks.js"
 
 // --- Test Helpers ---

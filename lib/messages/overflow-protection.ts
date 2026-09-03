@@ -316,6 +316,7 @@ export function resolveQueueCurrencyIdentity(
             state.contextAwareness.lastTokenCountProvenance === "measured"
                 ? "provider-usage"
                 : "icm-estimate",
+        ordinaryCounterEpoch: state.ordinaryCounterEpoch,
         reading:
             state.overflowBoundEffects?.reading ?? {
                 messageId: "",

@@ -18,7 +18,8 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { TEST_ORDINARY_EPOCH } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
 import {
@@ -923,6 +924,7 @@ describe("CP-033 §4.5 — applying a staged block prune", () => {
         // the exact producer whose branch is under test.
         const compiled: any = compileQueue([] as any, new Map() as any, state.stagedOps, {
             ordinaryCounterId: "oc",
+            ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
             reading: { messageId: "m1", tokens: 0 },
             overflowCounterId: "fc",
             provider: "p",

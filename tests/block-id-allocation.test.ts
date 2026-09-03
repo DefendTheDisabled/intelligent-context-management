@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { applyStagedQueue, stageOperation } from "../lib/state/staged-queue.js"
 import type { SessionState } from "../lib/state/types.js"
 

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { handlePromote } from "../lib/commands/promote.js"

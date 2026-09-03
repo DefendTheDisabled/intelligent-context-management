@@ -5,6 +5,7 @@ import { existsSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { createHash } from "node:crypto"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 const TEST_XDG = join(tmpdir(), `icm-fork-${process.pid}-${Date.now()}`)
 const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
@@ -296,6 +297,36 @@ describe("ICM fork state remapping", () => {
         invoker,
         preCommandInitManagementUsedThisEpoch: false,
         checkpointEpoch: 1,
+    })
+
+    it("copies the durable epoch with its stats group but no transient request/reading identity", () => {
+        const epoch = buildOrdinaryCounterEpoch({
+            providerId: "anthropic",
+            modelId: "source-alias",
+            apiModelId: "claude-opus-5",
+        })!
+        const source: any = {
+            ...sourceState(),
+            ordinaryCounterEpoch: epoch,
+            stats: { manageTokenCounter: 1, totalManageTokens: 2, counterEpoch: epoch },
+            modelLimitsFor: {
+                providerId: "anthropic",
+                modelId: "request-alias",
+                apiModelId: "claude-sonnet-5",
+            },
+            ordinaryReadingIdentity: {
+                providerId: "anthropic",
+                modelId: "source-alias",
+                apiModelId: "claude-opus-5",
+            },
+        }
+
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        assert.equal(remapped.ordinaryCounterEpoch, epoch)
+        assert.equal(remapped.stats.counterEpoch, epoch)
+        assert.equal("modelLimitsFor" in remapped, false)
+        assert.equal("ordinaryReadingIdentity" in remapped, false)
     })
 
     it("remaps the init control record when its invoker was copied", () => {

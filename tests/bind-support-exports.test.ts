@@ -1,5 +1,9 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_EPOCH,
+} from "./ordinary-epoch-fixture.js"
 import { readFileSync, readdirSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -18,7 +22,6 @@ import {
     resolveAuthoredKey,
     stageOperation,
 } from "../lib/state/staged-queue.js"
-import { createSessionState } from "../lib/state/state.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import type {
     AuthoredMutationKey,
@@ -99,6 +102,7 @@ function messagesWithAmbiguousPruneAuthor(): WithParts[] {
 
 const currency: any = {
     ordinaryCounterId: "provider-usage",
+    ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 },
     overflowCounterId: "overflow-o200k",
     provider: "openai",

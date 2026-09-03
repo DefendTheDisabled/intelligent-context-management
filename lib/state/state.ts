@@ -21,6 +21,7 @@ import {
 import { getLastUserMessage } from "../shared-utils"
 import { setContextCount } from "./context-count"
 import { restComposedPlan } from "./composed-plan"
+import { LEGACY_STATS_EPOCH } from "./ordinary-counter-epoch"
 
 /**
  * Check session state for compaction events and update turn count.
@@ -106,6 +107,8 @@ export function createSessionState(): SessionState {
         modelContextLimit: undefined,
         modelInputLimit: undefined,
         modelLimitsFor: null,
+        ordinaryReadingIdentity: null,
+        ordinaryCounterEpoch: null,
         contextAwareness: {
             lastTokenCount: null,
             lastTokenCountProvenance: null,
@@ -240,6 +243,8 @@ export function resetSessionState(state: SessionState): void {
     state.modelContextLimit = undefined
     state.modelInputLimit = undefined
     state.modelLimitsFor = null
+    state.ordinaryReadingIdentity = null
+    state.ordinaryCounterEpoch = null
     state.contextAwareness = {
         lastTokenCount: null,
         lastTokenCountProvenance: null,
@@ -467,7 +472,10 @@ export async function restoreFromPersistence(
     state.stats = {
         manageTokenCounter: persisted.stats?.manageTokenCounter || 0,
         totalManageTokens: persisted.stats?.totalManageTokens || 0,
+        counterEpoch: persisted.stats?.counterEpoch ?? LEGACY_STATS_EPOCH,
     }
+    state.ordinaryCounterEpoch = persisted.ordinaryCounterEpoch ?? null
+    state.ordinaryReadingIdentity = null
     if (persisted.contextAwareness?.usableCapacity != null) {
         state.contextAwareness.usableCapacity = persisted.contextAwareness.usableCapacity
     }
@@ -609,9 +617,15 @@ export async function restoreFromPersistence(
     // max(0, count - accumulationAnchor). Anchor-absent (legacy/never-flushed file) → do
     // NOT derive (leaves the counter at its 0 default, anchor re-seeded at session-start) —
     // this is the guard that prevents max(0, count - undefined) → NaN.
-    if (persisted.accumulationAnchor != null) {
+    if (state.ordinaryCounterEpoch !== null && persisted.accumulationAnchor != null) {
         state.accumulationAnchor = persisted.accumulationAnchor
         state.accumulationNeedsDerive = true
+    } else if (persisted.accumulationAnchor != null) {
+        // An old-v6 anchor has no proved currency. Preserve no numeric derivation from it.
+        state.accumulationCounter = 0
+        state.accumulationAnchor = undefined
+        state.accumulationNeedsDerive = false
+        state.accumulationAnchorNeedsReset = true
     }
     // CP-036 §8.1 — the two reset fields restore ONLY from a snapshot written at the repaired
     // semantics version. A pre-repair value carries the old exit-time meaning (R-3/R-15): it

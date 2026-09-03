@@ -38,7 +38,8 @@
  */
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { TEST_ORDINARY_EPOCH } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress.js"
 import { projectPostInstallState } from "../lib/tools/execute.js"
@@ -1821,6 +1822,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
     }
     const currency: any = {
         ordinaryCounterId: "provider-usage",
+        ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
         reading: { messageId: "a1", stepFinishPartId: "sf1", timeCreated: 200 },
         overflowCounterId: "overflow-o200k",
         provider: "openai",

@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
 
 // ================================================================
 // CP-036 §6 — completion versus cancellation.
@@ -68,6 +69,7 @@ const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
 const createSessionState = (): any => {
     const state = createRawSessionState()
+    establishTestOrdinaryEpoch(state)
     state.agentName = "test-agent"
     state.sessionId = "ses_test"
     return state

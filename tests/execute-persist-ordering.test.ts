@@ -4,7 +4,7 @@ import { readFile, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import {
     installStagedQueue,
     isExplicitQueueApplicationInFlight,

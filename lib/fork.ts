@@ -317,6 +317,9 @@ export function remapForkedState(
         overflowWithheldRegionKeys,
         overflowWithheldRegions,
         stats: { ...source.stats },
+        ...(source.ordinaryCounterEpoch !== undefined
+            ? { ordinaryCounterEpoch: source.ordinaryCounterEpoch }
+            : {}),
         contextAwareness: source.contextAwareness
             ? {
                   usableCapacity: source.contextAwareness.usableCapacity,

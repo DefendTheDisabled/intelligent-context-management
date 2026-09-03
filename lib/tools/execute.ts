@@ -39,6 +39,10 @@ import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { formatGroupedExecutionLines } from "./queue-result"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import {
+    hasOrdinaryRequestMismatch,
+    hasStaleOrdinaryEpochOperation,
+} from "../state/ordinary-counter-epoch"
 
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
 
@@ -65,6 +69,25 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
 
             if (state.stagedOps.length === 0) {
                 return "Queue is empty — nothing to execute."
+            }
+
+            if (state.ordinaryCounterEpoch === null) {
+                throw new Error("Ordinary counter epoch is not established; queue retained.")
+            }
+            if (state.ordinaryReadingIdentity === null) {
+                throw new Error(
+                    "Accepted ordinary reading identity is not validated in this process; queue retained.",
+                )
+            }
+            if (hasOrdinaryRequestMismatch(state)) {
+                throw new Error(
+                    "Current request and accepted ordinary reading use different model identities; queue retained.",
+                )
+            }
+            if (hasStaleOrdinaryEpochOperation(state)) {
+                throw new Error(
+                    "Queued management was staged under a different ordinary counter epoch; queue retained.",
+                )
             }
 
             state.lastManagementSucceeded = false
