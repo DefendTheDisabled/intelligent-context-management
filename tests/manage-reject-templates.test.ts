@@ -509,11 +509,23 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
         state.manage.revisions[PROMOTE_CALL] = [{ representation, commit }]
     }
 
+    const protectedConfig = () =>
+        makeConfig({
+            tools: {
+                settings: { protectedTools: ["read", "question", "edit", "write"] },
+                compress: {
+                    permission: "ask",
+                    showCompression: false,
+                    protectedTools: ["read", "question", "edit", "write"],
+                },
+            },
+        })
+
     async function promote(
         state: any,
         messages: any[],
         args: string[],
-        config = makeConfig(),
+        config = protectedConfig(),
     ): Promise<string> {
         const client: any = {
             session: { messages: async () => ({ data: messages }), prompt: async () => {} },
@@ -538,7 +550,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
         {
             branch: "raw ordinary completed (kept verbatim — the only line carrying tokenStr)",
             run: () => promote(promoteState(), promoteMessages(promotePart()), [PROMOTE_REF]),
-            expect: `${PROMOTE_REF}: read, target.txt (~200 tokens)`,
+            expect: `${PROMOTE_REF}: read, target.txt (~200 tokens) — eligible for extract-distill and prune; this output no longer anchors its containing message against compress`,
         },
         {
             branch: "active extract-distill body",
@@ -547,7 +559,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "extract-distill", text: "refined" })
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: read, target.txt — managed content re-eligible`,
+            expect: `${PROMOTE_REF}: read, target.txt — managed content re-eligible; this output no longer anchors its containing message against compress`,
         },
         {
             branch: "raw question",
@@ -561,7 +573,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
             // description, which §4.15.5 keeps untouched, and `extractParameterKey` resolves
             // the question tool's key to its own name. Asserted as it truly renders rather
             // than reshaped by a tidier fixture — the clause is what this CP changes.
-            expect: `${PROMOTE_REF}: question, question (question) — prune scrubs its inputs; extract-distill is unavailable for this form`,
+            expect: `${PROMOTE_REF}: question, question (question) — prune scrubs its inputs; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
         },
         {
             branch: "raw ordinary error",
@@ -569,7 +581,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 promote(promoteState(), promoteMessages(promotePart({ status: "error" })), [
                     PROMOTE_REF,
                 ]),
-            expect: `${PROMOTE_REF}: read, target.txt (error) — prune scrubs its inputs; extract-distill is unavailable for this form`,
+            expect: `${PROMOTE_REF}: read, target.txt (error) — prune scrubs its inputs; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
         },
         {
             branch: "raw question error",
@@ -579,7 +591,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     promoteMessages(promotePart({ tool: "question", status: "error" })),
                     [PROMOTE_REF],
                 ),
-            expect: `${PROMOTE_REF}: question, question (question error) — prune scrubs its inputs; extract-distill is unavailable for this form`,
+            expect: `${PROMOTE_REF}: question, question (question error) — prune scrubs its inputs; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
         },
         {
             branch: "raw edit",
@@ -589,7 +601,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     promoteMessages(promotePart({ tool: "edit" })),
                     [PROMOTE_REF],
                 ),
-            expect: `${PROMOTE_REF}: edit, target.txt (edit) — prune removes the whole part; extract-distill is unavailable for this form`,
+            expect: `${PROMOTE_REF}: edit, target.txt (edit) — prune removes the whole part; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
         },
         {
             branch: "raw write",
@@ -599,7 +611,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     promoteMessages(promotePart({ tool: "write" })),
                     [PROMOTE_REF],
                 ),
-            expect: `${PROMOTE_REF}: write, target.txt (write) — prune removes the whole part; extract-distill is unavailable for this form`,
+            expect: `${PROMOTE_REF}: write, target.txt (write) — prune removes the whole part; extract-distill is unavailable for this form; this output no longer anchors its containing message against compress`,
         },
         {
             branch: "ordinary prune stub (defect-2 fix — was a reject)",
@@ -608,7 +620,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "prune" })
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: read, target.txt (pruned stub) — compress can fold its containing message`,
+            expect: `${PROMOTE_REF}: read, target.txt (pruned stub) — this output no longer anchors its containing message against compress`,
         },
         {
             branch: "question prune overlay",
@@ -619,7 +631,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     PROMOTE_REF,
                 ])
             },
-            expect: `${PROMOTE_REF}: question, question (question, already reduced) — compress can fold its containing message`,
+            expect: `${PROMOTE_REF}: question, question (question, already reduced) — this output no longer anchors its containing message against compress`,
         },
         {
             branch: "error prune overlay",
@@ -630,7 +642,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     PROMOTE_REF,
                 ])
             },
-            expect: `${PROMOTE_REF}: read, target.txt (error, already reduced) — compress can fold its containing message`,
+            expect: `${PROMOTE_REF}: read, target.txt (error, already reduced) — this output no longer anchors its containing message against compress`,
         },
         {
             branch: "edit removed-part journal address",
@@ -639,7 +651,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "prune" })
                 return promote(state, promoteMessages(promotePart({ tool: "edit" })), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: edit, target.txt (edit part removed) — compress can fold its containing message`,
+            expect: `${PROMOTE_REF}: edit, target.txt (edit part removed) — this output no longer anchors its containing message against compress`,
         },
         {
             branch: "write removed-part journal address",
@@ -650,7 +662,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                     PROMOTE_REF,
                 ])
             },
-            expect: `${PROMOTE_REF}: write, target.txt (write part removed) — compress can fold its containing message`,
+            expect: `${PROMOTE_REF}: write, target.txt (write part removed) — this output no longer anchors its containing message against compress`,
         },
         {
             branch: "external bodyless WITH an active containing message",
@@ -659,7 +671,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 state.overflowWithheldCallIds.add(PROMOTE_CALL)
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: read, target.txt (no live body) — compress can fold its containing message`,
+            expect: `${PROMOTE_REF}: read, target.txt (no live body) — this output no longer anchors its containing message against compress`,
         },
         {
             branch: "legacy opaque WITH an active containing message",
@@ -668,13 +680,64 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 reviseP(state, { kind: "legacy-opaque", form: "edit", text: "migrated" })
                 return promote(state, promoteMessages(promotePart({ tool: "edit" })), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: edit, target.txt (migrated form, not further refinable) — compress can fold its containing message`,
+            expect: `${PROMOTE_REF}: edit, target.txt (migrated form, not further refinable) — this output no longer anchors its containing message against compress`,
         },
     ]
 
     for (const c of successes) {
         it(`success — ${c.branch}`, async () => {
             assert.equal(await c.run(), SUCCESS + c.expect)
+        })
+    }
+
+    for (const { s, c, expected, granted } of [
+        {
+            s: false,
+            c: false,
+            granted: false,
+            expected: `${FAIL}${PROMOTE_REF}: already eligible for extract-distill and prune; this output does not anchor its containing message against compress — nothing to promote.`,
+        },
+        {
+            s: false,
+            c: true,
+            granted: true,
+            expected: `${SUCCESS}${PROMOTE_REF}: read, target.txt (~200 tokens) — was already eligible for extract-distill and prune; this output no longer anchors its containing message against compress`,
+        },
+        {
+            s: true,
+            c: false,
+            granted: true,
+            expected: `${SUCCESS}${PROMOTE_REF}: read, target.txt (~200 tokens) — eligible for extract-distill and prune; this output did not anchor its containing message against compress`,
+        },
+        {
+            s: true,
+            c: true,
+            granted: true,
+            expected: `${SUCCESS}${PROMOTE_REF}: read, target.txt (~200 tokens) — eligible for extract-distill and prune; this output no longer anchors its containing message against compress`,
+        },
+    ]) {
+        it(`CP-ctx-054 S=${Number(s)}/C=${Number(c)} reports relation-local raw authority`, async () => {
+            const state = promoteState({ mapped: false })
+            const config = makeConfig({
+                tools: {
+                    settings: { protectedTools: s ? ["read"] : [] },
+                    compress: {
+                        permission: "ask",
+                        showCompression: false,
+                        protectedTools: c ? ["read"] : [],
+                    },
+                },
+            })
+            assert.equal(
+                await promote(state, promoteMessages(promotePart()), [PROMOTE_REF], config),
+                expected,
+            )
+            assert.equal(state.promotedCallIds.has(PROMOTE_CALL), granted)
+            assert.equal(
+                state.manageableIdMap.get(PROMOTE_REF),
+                PROMOTE_CALL,
+                "raw output is admitted even when S=0/C=0 declines to mint",
+            )
         })
     }
 
@@ -740,11 +803,12 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 state.promotedCallIds.add(PROMOTE_CALL)
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
-            expect: `${PROMOTE_REF}: already eligible`,
+            expect: `${PROMOTE_REF}: already promoted in this phase — eligible for extract-distill and prune.`,
         },
         {
             branch: "message-ref with no promotable tool parts",
-            run: () => promote(promoteState(), promoteMessages(promotePart()), ["msg0001"]),
+            run: () =>
+                promote(promoteState(), promoteMessages(promotePart()), ["msg0001"], makeConfig()),
             expect: `msg0001: no promotable tool parts in this message.`,
         },
         {
@@ -777,7 +841,9 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
         }
         // "any success string offering body refinement for a stub/overlay/removed/bodyless/
         // legacy form" — the false-promise class the branch table exists to prevent.
-        const bodyless = successes.filter((c) => c.expect.includes("compress can fold"))
+        const bodyless = successes.filter((c) =>
+            c.expect.includes(") — this output no longer anchors"),
+        )
         assert.equal(bodyless.length, 7)
         for (const c of bodyless) {
             assert.ok(!c.expect.includes("re-distill"), c.branch)
@@ -797,7 +863,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
 
         const result = await promote(state, messages, [PROMOTE_REF])
 
-        assert.ok(result.includes("(pruned stub) — compress can fold its containing message"))
+        assert.ok(result.includes("(pruned stub) — this output no longer anchors"))
         assert.equal(state.promotedCallIds.has(PROMOTE_CALL), true, "authority granted")
         assert.equal(state.manage.toolIds.has(PROMOTE_CALL), true, "stub retained")
         assert.equal(JSON.stringify(messages), before, "canonical bytes unchanged")

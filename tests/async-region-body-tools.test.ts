@@ -89,6 +89,14 @@ function makeConfig(overrides: any = {}): any {
     }
 }
 
+const protectedTaskConfig = (): any =>
+    makeConfig({
+        tools: {
+            settings: { protectedTools: ["task"] },
+            compress: { permission: "ask", showCompression: false, protectedTools: ["task"] },
+        },
+    })
+
 const humanMessage = (): any => ({
     info: {
         id: `msg_human${String(++seq).padStart(21, "0")}`,
@@ -170,7 +178,9 @@ const TOOL_CALL = "call-ordinary"
  * seeded directly: `msg0002` is the callback, `msg0003` the read. Region resolution reads
  * `messageRefs.byRef`, which is exactly the session-local label→raw-id direction §3.3 permits.
  */
-function scenario(opts: { callbackText?: string; promote?: boolean; withToolOutput?: boolean } = {}) {
+function scenario(
+    opts: { callbackText?: string; promote?: boolean; withToolOutput?: boolean } = {},
+) {
     const human = humanMessage()
     const start = taskStartMessage()
     // `completed.evidence_line` rather than `completed.plain`, and the choice is load-bearing
@@ -234,7 +244,10 @@ async function prune(state: any, messages: any[], refs: string[], config = makeC
 async function distill(state: any, messages: any[], targets: any[], config = makeConfig()) {
     const tool = createDistillTool(toolCtx(state, messages, config)) as any
     try {
-        return (await tool.execute({ targets }, { sessionID: null as any, messageID: "" })) as string
+        return (await tool.execute(
+            { targets },
+            { sessionID: null as any, messageID: "" },
+        )) as string
     } catch (e) {
         return (e as Error).message
     }
@@ -277,7 +290,7 @@ async function compressPreserving(
 describe("CP-040 B2b — prune routes a region ref to the sibling domain", () => {
     it("a promoted region stages a region prune record", async () => {
         const s = scenario()
-        const message = await prune(s.state, s.messages, [REGION_REF])
+        const message = await prune(s.state, s.messages, [REGION_REF], protectedTaskConfig())
 
         assert.match(message, /Queued prune for 1 target/, message)
         assert.match(message, /msg0002-task_result/, message)
@@ -300,7 +313,7 @@ describe("CP-040 B2b — prune routes a region ref to the sibling domain", () =>
         // Same fixture, same ref, one bit different. Without this the test above would pass
         // equally if the grant were never consulted.
         const s = scenario({ promote: false })
-        const message = await prune(s.state, s.messages, [REGION_REF])
+        const message = await prune(s.state, s.messages, [REGION_REF], protectedTaskConfig())
 
         assert.match(message, /protected/, message)
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 0)
@@ -312,7 +325,7 @@ describe("CP-040 B2b — prune routes a region ref to the sibling domain", () =>
         // exactly two branches, `isMessageRef` and `isCompoundRef`, and grants a region only
         // through the former.
         const s = scenario({ promote: false })
-        const message = await prune(s.state, s.messages, [REGION_REF])
+        const message = await prune(s.state, s.messages, [REGION_REF], protectedTaskConfig())
 
         assert.match(message, /icm-cmd promote msg0002\b/, message)
         assert.doesNotMatch(
@@ -331,6 +344,14 @@ describe("CP-040 B2b — prune routes a region ref to the sibling domain", () =>
 
         assert.match(message, /Queued prune for 1 target/, message)
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionPrune(op)).length, 1)
+    })
+
+    it("CP-ctx-054 S=0/C=0 permits a raw region without minting a grant", async () => {
+        const s = scenario({ promote: false })
+        const message = await prune(s.state, s.messages, [REGION_REF], makeConfig())
+
+        assert.match(message, /Queued prune for 1 target/, message)
+        assert.equal(s.state.promotedCallIds.has(s.grantKey), false)
     })
 })
 
@@ -483,16 +504,22 @@ describe("CP-040 B2b — extract-distill matches the region interior, never the 
     it("its failure guidance names this class's own hazard, not the tool-output one", async () => {
         const s = scenario()
         const message = await distill(s.state, s.messages, [
-            { id: REGION_REF, extractions: [{ startString: "<task_result>", endString: "</task>" }] },
+            {
+                id: REGION_REF,
+                extractions: [{ startString: "<task_result>", endString: "</task>" }],
+            },
         ])
         assert.match(message, /not the surrounding <task> envelope/, message)
     })
 
     it("a distillation-only region target stages, and is valued on the complete part", async () => {
         const s = scenario()
-        const message = await distill(s.state, s.messages, [
-            { id: REGION_REF, distillation: "the short core" },
-        ])
+        const message = await distill(
+            s.state,
+            s.messages,
+            [{ id: REGION_REF, distillation: "the short core" }],
+            protectedTaskConfig(),
+        )
 
         assert.match(message, /Queued extract-distill for 1 target/, message)
         const op = s.state.stagedOps.find((x: any) => isRegionExtractDistill(x))
@@ -504,9 +531,12 @@ describe("CP-040 B2b — extract-distill matches the region interior, never the 
 
     it("DISCRIMINATING CONTROL: extract-distill on an unpromoted region is refused", async () => {
         const s = scenario({ promote: false })
-        const message = await distill(s.state, s.messages, [
-            { id: REGION_REF, distillation: "the short core" },
-        ])
+        const message = await distill(
+            s.state,
+            s.messages,
+            [{ id: REGION_REF, distillation: "the short core" }],
+            protectedTaskConfig(),
+        )
 
         assert.match(message, /protected/, message)
         assert.equal(s.state.stagedOps.filter((op: any) => isRegionExtractDistill(op)).length, 0)
@@ -527,7 +557,11 @@ describe("CP-040 §3.2 — body-tool rejections teach two different things", () 
         const message = await prune(s.state, s.messages, ["msg0002"])
 
         assert.match(message, /msg0002: names a message/, message)
-        assert.match(message, /msg0002-task_result reaches this callback's returned content/, message)
+        assert.match(
+            message,
+            /msg0002-task_result reaches this callback's returned content/,
+            message,
+        )
         assert.ok(
             !message.includes("no matching tool output"),
             `a message ref is not a missing tool output: ${message}`,
@@ -579,7 +613,11 @@ describe("CP-040 §3.2 — body-tool rejections teach two different things", () 
         ])
 
         assert.match(message, /msg0002: names a message/, message)
-        assert.match(message, /msg0002-task_result reaches this callback's returned content/, message)
+        assert.match(
+            message,
+            /msg0002-task_result reaches this callback's returned content/,
+            message,
+        )
     })
 })
 
@@ -663,7 +701,11 @@ describe("CP-040 B2b — the two tools supersede each other over one region", ()
         ])
         assert.equal(reductionOf(combined), longOnly, "accounting follows the SURVIVING operation")
         assert.notEqual(reductionOf(combined), shortOnly, "not the superseded one")
-        assert.match(String(combined), /for 1 target\(s\)/, "and it is still counted once, not twice")
+        assert.match(
+            String(combined),
+            /for 1 target\(s\)/,
+            "and it is still counted once, not twice",
+        )
     })
 
     it("CONTROL: across SEPARATE calls the same supersession holds", async () => {
@@ -716,12 +758,20 @@ function capturingCtx(state: any, messages: any[], config: any) {
     }
 }
 
-async function distillCapturing(state: any, messages: any[], targets: any[]) {
-    const { ctx, toasts } = capturingCtx(state, messages, notifyConfig())
+async function distillCapturing(
+    state: any,
+    messages: any[],
+    targets: any[],
+    config = notifyConfig(),
+) {
+    const { ctx, toasts } = capturingCtx(state, messages, config)
     const tool = createDistillTool(ctx) as any
     let result: string
     try {
-        result = (await tool.execute({ targets }, { sessionID: null as any, messageID: "" })) as string
+        result = (await tool.execute(
+            { targets },
+            { sessionID: null as any, messageID: "" },
+        )) as string
     } catch (e) {
         result = (e as Error).message
     }
@@ -756,9 +806,15 @@ function stageCompressFolding(state: any, foldedMessageIds: string[]) {
 describe("CP-040 §3.5.2 — a region-only extract-distill is not silent in the toolbox", () => {
     it("sends the rich notification, naming the region by its compound ref", async () => {
         const s = scenario()
-        const { result, toasts } = await distillCapturing(s.state, s.messages, [
-            { id: REGION_REF, distillation: "core" },
-        ])
+        const config = notifyConfig()
+        config.tools.settings.protectedTools = ["task"]
+        config.tools.compress.protectedTools = ["task"]
+        const { result, toasts } = await distillCapturing(
+            s.state,
+            s.messages,
+            [{ id: REGION_REF, distillation: "core" }],
+            config,
+        )
 
         // DNH-28 — anchor the subject before asserting about it. A notification assertion is
         // meaningless if nothing staged; this proves the call succeeded first.
@@ -773,9 +829,15 @@ describe("CP-040 §3.5.2 — a region-only extract-distill is not silent in the 
         // Without this, the test above cannot distinguish "the notification follows staged work"
         // from "the notification fires whenever the tool is called".
         const s = scenario({ promote: false })
-        const { result, toasts } = await distillCapturing(s.state, s.messages, [
-            { id: REGION_REF, distillation: "core" },
-        ])
+        const config = notifyConfig()
+        config.tools.settings.protectedTools = ["task"]
+        config.tools.compress.protectedTools = ["task"]
+        const { result, toasts } = await distillCapturing(
+            s.state,
+            s.messages,
+            [{ id: REGION_REF, distillation: "core" }],
+            config,
+        )
 
         assert.match(result, /failed/i, result)
         assert.equal(toasts.length, 0, "no work staged, so no notification")
@@ -866,11 +928,9 @@ describe("CP-040 §3.5.2 — a region inside a folding compress gets its subsump
     it("keeps direct message preserve and callID-map preserve behavior intact", async () => {
         const messageCase = scenario()
         messageCase.messages.push(humanMessage())
-        const keptMessage = await compressPreserving(
-            messageCase.state,
-            messageCase.messages,
-            ["msg0002"],
-        )
+        const keptMessage = await compressPreserving(messageCase.state, messageCase.messages, [
+            "msg0002",
+        ])
         assert.equal(keptMessage.ok, true, keptMessage.message)
         const messageOp = messageCase.state.stagedOps.find((op: any) => op.tool === "compress")
         assert.ok(messageOp, "message-preserve control must stage a real compress")

@@ -64,6 +64,7 @@ import {
 import { estimateTokensBatch } from "../token-utils"
 import { isStepProtected, stepChronology } from "../state/utils"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { admitManageableCallID } from "../messages/inject"
 import {
     activeOutputFor,
     buildAsyncRegionContext,
@@ -128,7 +129,8 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     let stepCache: Map<string, number> | null = null
     const deliverySteps = (): Map<string, number> => {
         if (!stepCache) {
-            const omissions = deriveCurrentCompressionSnapshot(state, messages).view.omittedMessageIds
+            const omissions = deriveCurrentCompressionSnapshot(state, messages).view
+                .omittedMessageIds
             stepCache = stepChronology(state, messages, omissions).stepAtMessage
         }
         return stepCache
@@ -199,11 +201,16 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
  * Resolve a compound ref to its underlying callID by matching the
  * fragment portion against tool parts in the referenced message.
  */
-function resolveRefToCallID(
+interface ResolvedToolOccurrence {
+    callID: string
+    parentMessageId: string
+}
+
+function resolveRefToOccurrence(
     ref: string,
     state: SessionState,
     messages: WithParts[],
-): string | null {
+): ResolvedToolOccurrence | null {
     const parsed = parseCompoundRef(ref)
     if (!parsed) return null
 
@@ -219,7 +226,7 @@ function resolveRefToCallID(
             // Match at the fragment's actual length (6 default, 8 for collision extension)
             const fragment = extractFragment(part.callID, parsed.fragment.length)
             if (fragment === parsed.fragment) {
-                return part.callID
+                return { callID: part.callID, parentMessageId: msg.info.id }
             }
         }
     }
@@ -239,6 +246,12 @@ function formatToolDescription(entry: ToolParameterEntry): string {
 const ABSENT_REJECT = (ref: string): string =>
     `${ref}: no matching tool part in the conversation — check the <icm-id> tag and compound ref (protected targets are not listed in <manageable-outputs>).`
 
+const STEP_HELD_REJECT = (ref: string): string =>
+    `${ref}: delivered too recently to manage — step protection clears on its own; no action needed.`
+
+const UNCACHED_REJECT = (ref: string): string =>
+    `${ref}: present in the conversation but not addressable by ref now; compress may still reach its containing message.`
+
 /**
  * §4.15.5 — the promote result branch for a resolved occurrence.
  *
@@ -256,8 +269,10 @@ const ABSENT_REJECT = (ref: string): string =>
  * live containing message by construction.
  */
 type PromoteBranch =
-    | { kind: "ordinary" }
-    | { kind: "clause"; clause: string }
+    | { kind: "raw-ordinary" }
+    | { kind: "raw-special"; form: string; clause: string }
+    | { kind: "journal-body" }
+    | { kind: "compress-only"; why: string }
     | { kind: "reject"; message: string }
 
 function promoteBranch(
@@ -265,10 +280,7 @@ function promoteBranch(
     active: ActiveOutput,
     flat: { distilled: boolean; pruned: boolean },
 ): PromoteBranch {
-    const compressOnly = (form: string): PromoteBranch => ({
-        kind: "clause",
-        clause: ` (${form}) — compress can fold its containing message`,
-    })
+    const compressOnly = (why: string): PromoteBranch => ({ kind: "compress-only", why })
 
     switch (active.kind) {
         case "absent":
@@ -307,7 +319,7 @@ function promoteBranch(
                 active.form.startsWith("edit") ? "edit part removed" : "write part removed",
             )
         case "journal-body":
-            return { kind: "clause", clause: " — managed content re-eligible" }
+            return { kind: "journal-body" }
         case "raw-terminal":
             switch (active.form) {
                 case "ordinary-completed":
@@ -320,25 +332,26 @@ function promoteBranch(
                     // not there. Scoped to the ordinary form, which is the only one the flat
                     // store's defect-2 language names.
                     if (flat.distilled) {
-                        return { kind: "clause", clause: " — managed content re-eligible" }
+                        return { kind: "journal-body" }
                     }
                     if (flat.pruned) return compressOnly("pruned stub")
-                    // The one branch kept verbatim: existing craft, not a defect.
-                    return { kind: "ordinary" }
+                    return { kind: "raw-ordinary" }
                 case "question-completed":
                 case "ordinary-error":
                 case "question-error":
                     return {
-                        kind: "clause",
-                        clause: ` (${rawSpecialForm(active.form)}) — prune scrubs its inputs; extract-distill is unavailable for this form`,
+                        kind: "raw-special",
+                        form: rawSpecialForm(active.form),
+                        clause: `(${rawSpecialForm(active.form)}) — prune scrubs its inputs; extract-distill is unavailable for this form`,
                     }
                 case "edit-completed":
                 case "edit-error":
                 case "write-completed":
                 case "write-error":
                     return {
-                        kind: "clause",
-                        clause: ` (${active.form.startsWith("edit") ? "edit" : "write"}) — prune removes the whole part; extract-distill is unavailable for this form`,
+                        kind: "raw-special",
+                        form: active.form.startsWith("edit") ? "edit" : "write",
+                        clause: `(${active.form.startsWith("edit") ? "edit" : "write"}) — prune removes the whole part; extract-distill is unavailable for this form`,
                     }
             }
     }
@@ -347,6 +360,27 @@ function promoteBranch(
 function rawSpecialForm(form: "question-completed" | "ordinary-error" | "question-error"): string {
     if (form === "question-completed") return "question"
     return form === "question-error" ? "question error" : "error"
+}
+
+const compressStanding = (compressProtected: boolean): string =>
+    compressProtected
+        ? "this output no longer anchors its containing message against compress"
+        : "this output did not anchor its containing message against compress"
+
+function alreadyPromotedOutput(
+    ref: string,
+    branch: Exclude<PromoteBranch, { kind: "reject" }>,
+): string {
+    switch (branch.kind) {
+        case "raw-ordinary":
+            return `${ref}: already promoted in this phase — eligible for extract-distill and prune.`
+        case "raw-special":
+            return `${ref}: already promoted in this phase ${branch.clause}.`
+        case "journal-body":
+            return `${ref}: already promoted in this phase — managed content re-eligible.`
+        case "compress-only":
+            return `${ref}: already promoted in this phase (${branch.why}).`
+    }
 }
 
 /**
@@ -365,8 +399,10 @@ function promoteCompoundRef(
     messages: WithParts[],
     config: PluginConfig,
 ): { success: boolean; line?: string; error?: string } {
-    // Resolve to callID: frozen map (authoritative this phase) then message scan.
-    const callID = state.manageableIdMap.get(ref) ?? resolveRefToCallID(ref, state, messages)
+    // Resolve to callID: frozen map (authoritative this phase) then message scan. Retain the
+    // occurrence proof so a real-but-uncached part earns a truthful cause.
+    const occurrence = resolveRefToOccurrence(ref, state, messages)
+    const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID
     if (!callID) {
         // Defect-1 fix: bare `ref not found` asserted a false identity — the ref may be
         // perfectly well-formed and name a real part that simply is not listed, which is the
@@ -376,13 +412,32 @@ function promoteCompoundRef(
 
     const entry = state.toolParameters.get(callID)
     if (!entry) {
+        if (occurrence?.callID === callID) {
+            const omissions = deriveCurrentCompressionSnapshot(state, messages).view
+                .omittedMessageIds
+            const deliveryStep =
+                stepChronology(state, messages, omissions).stepAtMessage.get(
+                    occurrence.parentMessageId,
+                ) ?? 0
+            return {
+                success: false,
+                error: isStepProtected(state, config, deliveryStep)
+                    ? STEP_HELD_REJECT(ref)
+                    : UNCACHED_REJECT(ref),
+            }
+        }
         return { success: false, error: ABSENT_REJECT(ref) }
     }
 
     // Hard guards, which promote did not have at all. Promoting a protected file path or a
     // user message would grant management authority over content two other guards refuse; the
     // verb differs from §4.15.6's only because the failed action does.
-    if (isProtected(getFilePathsFromParameters(entry.tool, entry.parameters), config.protectedFilePatterns)) {
+    if (
+        isProtected(
+            getFilePathsFromParameters(entry.tool, entry.parameters),
+            config.protectedFilePatterns,
+        )
+    ) {
         return { success: false, error: `${ref}: protected file path — not promotable.` }
     }
     if (config.protectedUserMessages) {
@@ -419,12 +474,44 @@ function promoteCompoundRef(
         return { success: false, error: branch.message }
     }
 
-    const fullyPromoted =
-        state.manageableIdMap.has(ref) &&
-        state.promotedCallIds.has(callID) &&
-        !state.manage.toolIds.has(callID)
-    if (fullyPromoted) {
-        return { success: false, error: `${ref}: already eligible` }
+    // A duplicate grant is not ordinary eligibility. Key directly on the one authority datum
+    // after form consultation so managed and compress-only forms cannot re-mint.
+    if (state.promotedCallIds.has(callID)) {
+        return { success: false, error: alreadyPromotedOutput(ref, branch) }
+    }
+
+    const bodyProtected = config.tools.settings.protectedTools.includes(entry.tool)
+    const compressProtected = config.tools.compress.protectedTools.includes(entry.tool)
+    const grantNeeded =
+        branch.kind === "journal-body"
+            ? true
+            : branch.kind === "compress-only"
+              ? compressProtected
+              : bodyProtected || compressProtected
+
+    if (!grantNeeded) {
+        if (branch.kind === "raw-ordinary" || branch.kind === "raw-special") {
+            // The output may have arrived after an optimize/reset map froze. Admit through the
+            // same collision-aware path as list construction, but mint no protection grant and
+            // emit no capacity delta from this decline.
+            const admittedRef = admitManageableCallID(state, callID, messages) ?? ref
+            return branch.kind === "raw-ordinary"
+                ? {
+                      success: false,
+                      error: `${admittedRef}: already eligible for extract-distill and prune; this output does not anchor its containing message against compress — nothing to promote.`,
+                  }
+                : {
+                      success: false,
+                      error: `${admittedRef}: already eligible for prune (${branch.form}: extract-distill is unavailable for this form); this output does not anchor its containing message against compress — nothing to promote.`,
+                  }
+        }
+        if (branch.kind === "compress-only") {
+            return {
+                success: false,
+                error: `${ref}: nothing to promote — ${branch.why}; this output does not anchor its containing message against compress.`,
+            }
+        }
+        throw new Error("ICM invariant: journal-body promotion always requires a grant")
     }
 
     // Grant the one binary authority. An extract-distilled item leaves the managed set so it
@@ -441,11 +528,31 @@ function promoteCompoundRef(
 
     const description = formatToolDescription(entry)
     const hint = formatPositionHint(ref, state, messages, config)
-    if (branch.kind === "ordinary") {
-        const tokenStr = entry.tokenCount ? ` (~${entry.tokenCount} tokens)` : ""
-        return { success: true, line: `${ref}: ${description}${tokenStr}${hint}` }
+    const standing = compressStanding(compressProtected)
+    switch (branch.kind) {
+        case "raw-ordinary": {
+            const tokenStr = entry.tokenCount ? ` (~${entry.tokenCount} tokens)` : ""
+            return {
+                success: true,
+                line: `${ref}: ${description}${tokenStr} — ${bodyProtected ? "eligible" : "was already eligible"} for extract-distill and prune; ${standing}${hint}`,
+            }
+        }
+        case "raw-special":
+            return {
+                success: true,
+                line: `${ref}: ${description} ${branch.clause}; ${standing}${hint}`,
+            }
+        case "journal-body":
+            return {
+                success: true,
+                line: `${ref}: ${description} — managed content re-eligible; ${standing}${hint}`,
+            }
+        case "compress-only":
+            return {
+                success: true,
+                line: `${ref}: ${description} (${branch.why}) — ${standing}${hint}`,
+            }
     }
-    return { success: true, line: `${ref}: ${description}${branch.clause}${hint}` }
 }
 
 /**
@@ -590,26 +697,27 @@ function promoteBlockRef(
  */
 type RegionPromoteBranch =
     | { kind: "grant"; tail: string }
+    | { kind: "decline"; message: string }
     | { kind: "reject"; message: string }
 
 function regionPromoteBranch(
     msgRef: string,
     regionRef: string,
+    region: string,
     active: ActiveAsyncRegion,
+    bodyProtected: boolean,
+    compressProtected: boolean,
 ): RegionPromoteBranch {
-    // The address is named ONLY where a body tool can actually take it. The wording is kept from
-    // the pre-existing line because that craft is what teaches the §6.1 S40-2 scale asymmetry —
-    // grant with `msgNNNN`, manage with `msgNNNN-<tag>` — at the moment the second ref is needed.
-    const addressable = (note: string): RegionPromoteBranch => ({
-        kind: "grant",
-        tail: ` — manage it as \`${regionRef}\`${note}; compress folds the whole message.`,
-    })
-    // No address: the matrix denies both body operations on this form, so naming the compound ref
-    // would hand back a handle that fails — the SF-1 defect itself.
-    const compressOnly = (why: string): RegionPromoteBranch => ({
-        kind: "grant",
-        tail: ` (${why}) — compress folds the whole message.`,
-    })
+    const anchorStanding = compressProtected
+        ? "this return no longer anchors its message against compress."
+        : "this return did not anchor its message against compress."
+    const bodyless = (reasonPhrase: string): RegionPromoteBranch =>
+        compressProtected
+            ? { kind: "grant", tail: ` (no live body: ${reasonPhrase}) — ${anchorStanding}` }
+            : {
+                  kind: "decline",
+                  message: `${msgRef}: nothing to promote — ${region} has no live body (${reasonPhrase}), and this return does not anchor its message against compress.`,
+              }
 
     switch (active.kind) {
         case "absent":
@@ -632,24 +740,72 @@ function regionPromoteBranch(
                         message: `${msgRef}: nothing to promote — no live body, and its message is already folded into a compressed block.`,
                     }
                 case "native-compacted":
-                    return compressOnly("no live body: removed by native compaction")
+                    return bodyless("removed by native compaction")
                 case "overflow-withheld":
-                    return compressOnly("no live body: withheld to keep the request sendable")
+                    return bodyless("withheld to keep the request sendable")
                 case "storage-only":
-                    return compressOnly("no live body: in storage only")
+                    return bodyless("in storage only")
             }
         }
         // eslint-disable-next-line no-fallthrough -- every reason above returns
         case "journal-prune":
-            // Prune is idempotent here and extract-distill rejects `no-body`, so the address buys
-            // nothing a body tool would accept. Mirrors `promoteBranch`'s pruned-stub arm.
-            return compressOnly("already a stub")
+            return compressProtected
+                ? { kind: "grant", tail: ` (already a stub) — ${anchorStanding}` }
+                : {
+                      kind: "decline",
+                      message: `${msgRef}: nothing to promote — ${region} is already a stub, and this return does not anchor its message against compress.`,
+                  }
         case "journal-body":
-            // An extract-distilled region is re-refinable FROM ITS ACTIVE TEXT and prunable, so
-            // the address is live. Mirrors `promoteBranch`'s "managed content re-eligible".
-            return addressable(" (managed content re-eligible)")
+            return {
+                kind: "grant",
+                tail: ` — manage it as \`${regionRef}\` (managed content re-eligible); ${anchorStanding}`,
+            }
         case "raw":
-            return addressable("")
+            if (!bodyProtected && !compressProtected) {
+                return {
+                    kind: "decline",
+                    message: `${msgRef}: already eligible — manage ${region} as \`${regionRef}\`; this return does not anchor its message against compress.`,
+                }
+            }
+            return {
+                kind: "grant",
+                tail:
+                    !bodyProtected && compressProtected
+                        ? ` — its returned content was already eligible as \`${regionRef}\`; ${anchorStanding}`
+                        : ` — manage it as \`${regionRef}\`; ${anchorStanding}`,
+            }
+    }
+}
+
+function alreadyPromotedRegion(
+    msgRef: string,
+    regionRef: string,
+    region: string,
+    active: ActiveAsyncRegion,
+): string {
+    switch (active.kind) {
+        case "raw":
+            return `${msgRef}: already promoted in this phase — manage ${region} as \`${regionRef}\`.`
+        case "journal-body":
+            return `${msgRef}: already promoted in this phase — manage ${region} as \`${regionRef}\` (managed content re-eligible).`
+        case "journal-prune":
+            return `${msgRef}: already promoted in this phase — ${region} is already a stub.`
+        case "bodyless": {
+            const phrases: Record<
+                Exclude<AsyncRegionBodylessReason, "callback-parent-omitted">,
+                string
+            > = {
+                "native-compacted": "removed by native compaction",
+                "overflow-withheld": "withheld to keep the request sendable",
+                "storage-only": "in storage only",
+            }
+            if (active.reason === "callback-parent-omitted") {
+                return `${msgRef}: nothing to promote — no live body, and its message is already folded into a compressed block.`
+            }
+            return `${msgRef}: already promoted in this phase — ${region} has no live body (${phrases[active.reason]}).`
+        }
+        case "absent":
+            return `${msgRef}: its region is no longer resolvable in this snapshot.`
     }
 }
 
@@ -730,33 +886,9 @@ function promoteAsyncCallbackMessage(
         }
     }
 
-    // §4.4 — logical Task-name protection. `promote` grants eligibility over PROTECTION; with
-    // `task` in neither list the region is ordinary eligible content already and a grant buys
-    // nothing. Same shape as the `protectedUserMessages: false` fall-through (CP-037 T-10).
-    const taskProtected =
-        config.tools.settings.protectedTools.includes("task") ||
-        config.tools.compress.protectedTools.includes("task")
-    if (!taskProtected) {
-        return { successes: [], failures: [`${msgRef}: ${region} is already eligible`] }
-    }
-
-    // Keyed over DURABLE host identity — never the rendered `msgNNNN` (§3.3). The witness
-    // carries the PartID that classification actually admitted, so the key cannot drift from
-    // the part the classifier validated.
-    const key = regionGrantKey(msg.info.id, witness.partId, classification.regionTag)
-    if (state.promotedCallIds.has(key)) {
-        return { successes: [], failures: [`${msgRef}: ${region} is already eligible`] }
-    }
-
-    // SF-1 — CONSULT THE ACTIVE FORM BEFORE PROMISING AN ADDRESS, and before minting the grant,
-    // because one arm declines to mint at all.
-    //
-    // The context is BUILT HERE rather than threaded. `promote` is a once-per-invocation CLI
-    // command, not a per-transform path, and `distill.ts`/`prune-shared.ts` build the same
-    // context lazily at their own entry for the same reason. It re-derives classifications this
-    // branch already holds — an accepted duplication at CLI cost, taken over threading a
-    // half-built context down the message-ref path, which would put a second assembly site
-    // beside the single one §3.5.4 requires.
+    // Consult the active form before deciding whether either relation needs a grant. This makes
+    // S=0/C=0 raw content a truthful no-op while journal bodies remain re-refinement-gated and
+    // bodyless forms can still release a C anchor without advertising body reach.
     const regionRef = `${msgRef}-${classification.regionTag}`
     const { active } = materializeRegionAt(
         buildAsyncRegionContext(state, messages),
@@ -764,8 +896,30 @@ function promoteAsyncCallbackMessage(
         classification.regionTag,
         regionRef,
     )
-    const branch = regionPromoteBranch(msgRef, regionRef, active)
+    const bodyProtected = config.tools.settings.protectedTools.includes("task")
+    const compressProtected = config.tools.compress.protectedTools.includes("task")
+    const branch = regionPromoteBranch(
+        msgRef,
+        regionRef,
+        region,
+        active,
+        bodyProtected,
+        compressProtected,
+    )
     if (branch.kind === "reject") {
+        return { successes: [], failures: [branch.message] }
+    }
+
+    // Keyed over durable host identity. Check the one authority datum only after form
+    // consultation, so duplicate feedback stays form-aware.
+    const key = regionGrantKey(msg.info.id, witness.partId, classification.regionTag)
+    if (state.promotedCallIds.has(key)) {
+        return {
+            successes: [],
+            failures: [alreadyPromotedRegion(msgRef, regionRef, region, active)],
+        }
+    }
+    if (branch.kind === "decline") {
         return { successes: [], failures: [branch.message] }
     }
 
@@ -776,7 +930,9 @@ function promoteAsyncCallbackMessage(
     const parts = Array.isArray(msg.parts) ? msg.parts : []
     const part = parts.find((p: any) => p.id === witness.partId)
     const text: string = typeof (part as any)?.text === "string" ? (part as any).text : ""
-    const tokens = estimateTokensBatch([text.slice(classification.bodyStart, classification.bodyEnd)])
+    const tokens = estimateTokensBatch([
+        text.slice(classification.bodyStart, classification.bodyEnd),
+    ])
     const tokenStr = tokens > 0 ? ` (~${tokens} tokens)` : ""
 
     // CP-040 §4.2 — APPEND THE ENUMERATION, so a capacity/overflow phase's delta can surface this

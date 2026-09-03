@@ -77,10 +77,7 @@ const callbackMessage = (text: string, over: { extraParts?: any[] } = {}): any =
         model: { providerID: "anthropic", modelID: "claude-opus-5" },
         time: { created: 1_756_000_100_000 },
     },
-    parts: [
-        { id: partId(), type: "text", synthetic: true, text },
-        ...(over.extraParts ?? []),
-    ],
+    parts: [{ id: partId(), type: "text", synthetic: true, text }, ...(over.extraParts ?? [])],
 })
 
 const taskStartMessage = (over: { status?: string } = {}): any => ({
@@ -264,7 +261,11 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
             "both body operations reject this form — the address must not be offered",
         )
         assert.match(result.message, /no live body: removed by native compaction/)
-        assert.match(result.message, /compress folds the whole message/, "the reach that remains")
+        assert.match(
+            result.message,
+            /this return no longer anchors its message against compress/,
+            "the relation the grant releases",
+        )
 
         // STILL MINTED. The grant is not withheld with the address: it is what compress reads.
         assert.equal(
@@ -295,7 +296,7 @@ describe("CP-040 §4.2 SF-1 — promotion never advertises an address the matrix
         // Wording borrowed from `regionMatrixReject`'s own arm — one vocabulary for one condition,
         // so promoting a withheld region and then distilling it read the same way.
         assert.match(result.message, /no live body: withheld to keep the request sendable/)
-        assert.match(result.message, /compress folds the whole message/)
+        assert.match(result.message, /this return no longer anchors its message against compress/)
     })
 
     it("the grant retained on a bodyless region is not empty — compress folds it, unpromoted holds", async () => {
@@ -389,14 +390,18 @@ describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one reg
             /manage it as `msg0002-task_result`/,
             "the address a body tool now resolves",
         )
-        assert.match(result.message, /compress folds the whole message/, "the message-scale reach")
+        assert.match(
+            result.message,
+            /this return no longer anchors its message against compress/,
+            "the message-scale relation",
+        )
         // The grant itself stays message-scale and durably keyed — asserted here too, because
         // handing back a compound ref must not tempt a future change into keying the GRANT on
         // one. That is the half of fix 3's concern which does NOT expire.
         assert.equal(state.promotedCallIds.has(`${callbackRef}-task_result`), false)
     })
 
-    it("a second promote of the same callback reports already eligible and adds nothing", async () => {
+    it("a second promote reports the form-aware existing grant and adds nothing", async () => {
         const { messages, state, callbackRef } = conversation(bytes("completed.plain"))
         const config = makeConfig()
         await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
@@ -404,7 +409,8 @@ describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one reg
 
         const again = await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
         assert.equal(again.success, false)
-        assert.match(again.message, /already eligible/)
+        assert.match(again.message, /already promoted in this phase/)
+        assert.match(again.message, /manage its task_result region as `msg0002-task_result`/)
         assert.equal(state.promotedCallIds.size, size)
     })
 
@@ -415,6 +421,71 @@ describe("CP-040 §4.2/§4.4 — promoting a callback message grants its one reg
 
         exitManagementPhase(state)
         assert.equal(state.promotedCallIds.size, 0)
+    })
+})
+
+describe("CP-ctx-054 L2 — async raw promotion reports the four S×C states", () => {
+    for (const { s, c, success, line } of [
+        {
+            s: false,
+            c: false,
+            success: false,
+            line: "Not promoted:\nmsg0002: already eligible — manage its task_result region as `msg0002-task_result`; this return does not anchor its message against compress.",
+        },
+        {
+            s: false,
+            c: true,
+            success: true,
+            line: "Promoted for management:\nmsg0002: task return, its task_result region (~4 tokens) — its returned content was already eligible as `msg0002-task_result`; this return no longer anchors its message against compress.",
+        },
+        {
+            s: true,
+            c: false,
+            success: true,
+            line: "Promoted for management:\nmsg0002: task return, its task_result region (~4 tokens) — manage it as `msg0002-task_result`; this return did not anchor its message against compress.",
+        },
+        {
+            s: true,
+            c: true,
+            success: true,
+            line: "Promoted for management:\nmsg0002: task return, its task_result region (~4 tokens) — manage it as `msg0002-task_result`; this return no longer anchors its message against compress.",
+        },
+    ]) {
+        it(`S=${Number(s)}/C=${Number(c)}`, async () => {
+            const { messages, state, callbackRef } = conversation(bytes("completed.plain"))
+            const config = makeConfig()
+            config.tools.settings.protectedTools = s ? ["task"] : []
+            config.tools.compress.protectedTools = c ? ["task"] : []
+
+            const result = await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+            assert.equal(result.success, success)
+            assert.equal(result.message, line)
+            assert.equal(state.promotedCallIds.size, success ? 1 : 0)
+            assert.equal(result.message.startsWith("Promoted for management:"), success)
+        })
+    }
+
+    it("C=0 declines a bodyless form without minting or leaking an address", async () => {
+        const { messages, state, callbackRef } = conversation(bytes("completed.plain"))
+        const callback = messages[2]
+        state.lastCompaction = 1_756_000_200_000
+        const config = makeConfig()
+        config.tools.settings.protectedTools = ["task"]
+        config.tools.compress.protectedTools = []
+
+        const result = await handlePromote(cmdCtx(state, config, messages, [callbackRef]))
+        assert.equal(result.success, false)
+        assert.equal(
+            result.message,
+            "Not promoted:\nmsg0002: nothing to promote — its task_result region has no live body (removed by native compaction), and this return does not anchor its message against compress.",
+        )
+        assert.doesNotMatch(result.message, /msg0002-task_result/)
+        assert.equal(
+            state.promotedCallIds.has(
+                regionGrantKey(callback.info.id, callback.parts[0].id, "task_result"),
+            ),
+            false,
+        )
     })
 })
 
@@ -522,7 +593,11 @@ describe("CP-040 §4.4 step 3 before step 4 — a decorated callback grants the 
         const { messages } = conversation(bytes("completed.plain"), {
             extraParts: [authoredCoPart()],
         })
-        assert.equal(isUserAuthoredMessage(messages[2]), true, "the non-synthetic co-part authors it")
+        assert.equal(
+            isUserAuthoredMessage(messages[2]),
+            true,
+            "the non-synthetic co-part authors it",
+        )
     })
 
     it("grants the region key and NOT the message key", async () => {
@@ -651,7 +726,10 @@ const asstText = (text: string): any => ({
         sessionID: PARENT,
         time: { created: 1_756_000_020_000 },
     },
-    parts: [{ id: partId(), type: "step-start" }, { id: partId(), type: "text", text }],
+    parts: [
+        { id: partId(), type: "step-start" },
+        { id: partId(), type: "text", text },
+    ],
 })
 
 /**
@@ -863,7 +941,9 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
         // flight in this snapshot. Before wave-end fix 4 this message was unprotected AND
         // unpromotable at once — it folded here with no promotion act, while `promote` refused
         // it. That inverts the CP's regime for the newest message in the session.
-        const { messages, state, callbackId, fillerId } = compressConversation({ status: "running" })
+        const { messages, state, callbackId, fillerId } = compressConversation({
+            status: "running",
+        })
         const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003")
         assert.equal(r.ok, true, `compress threw: ${r.error}`)
         const op = stagedCompress(state)
@@ -875,7 +955,9 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
         // `allPromoted` is the widest grant ICM has, and it still must not release this: it
         // means every PROMOTABLE occurrence is promoted, and a retryable callback is not one —
         // `promote` refuses it for want of a validated witness and region tag.
-        const { messages, state, callbackId, fillerId } = compressConversation({ status: "running" })
+        const { messages, state, callbackId, fillerId } = compressConversation({
+            status: "running",
+        })
         state.allPromoted = true
         const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003")
         assert.equal(r.ok, true, `compress threw: ${r.error}`)
@@ -901,7 +983,9 @@ describe("CP-040 §4.6 — compress consumes the region grant", () => {
 
     it("a preserve message ref outside the range is rejected, naming the ref", async () => {
         const { messages, state } = compressConversation()
-        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003", ["msg0004"])
+        const r = await runCompress(state, messages, makeConfig(), "msg0000", "msg0003", [
+            "msg0004",
+        ])
         assert.equal(r.ok, false, "must reject")
         assert.match(r.error ?? "", /msg0004/)
         assert.match(r.error ?? "", /No changes applied/)

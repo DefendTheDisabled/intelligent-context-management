@@ -149,14 +149,7 @@ export async function executePruneOperation(
     // applies (protected tool, protected file path, protected user message, the §2.11 matrix)
     // is a fact about a tool output. Reusing it would mean disabling all of them.
     if (blockRefs.length > 0) {
-        return await stageBlockPrune(
-            ctx,
-            toolCtx,
-            blockRefs,
-            toolName,
-            messages,
-            invokingCallId,
-        )
+        return await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages, invokingCallId)
     }
 
     // CP-040 §3.5.2 — REGION REFS SPLIT OUT HERE, INSIDE the body-tool path rather than beside
@@ -317,7 +310,14 @@ export async function executePruneOperation(
     const regions =
         regionRefs.length === 0
             ? []
-            : resolveRegionPruneTargets(state, regionContextFor(), regionRefs, skipped, logger)
+            : resolveRegionPruneTargets(
+                  state,
+                  regionContextFor(),
+                  regionRefs,
+                  skipped,
+                  logger,
+                  config.tools.settings.protectedTools.includes("task"),
+              )
 
     if (validCallIds.length === 0 && regions.length === 0) {
         // Header borrowed from extract-distill's existing all-failed line with the tool name
@@ -325,9 +325,10 @@ export async function executePruneOperation(
         // than a second shape for one situation. The per-ref reasons follow it verbatim.
         const errorMsg =
             skipped.length > 0
-                ? [`${toolName} failed for all targets:`, ...skipped.map((s) => `Failed: ${s.message}`)].join(
-                      "\n",
-                  )
+                ? [
+                      `${toolName} failed for all targets:`,
+                      ...skipped.map((s) => `Failed: ${s.message}`),
+                  ].join("\n")
                 : `No valid IDs provided to ${toolName.toLowerCase()}.`
         throw new Error(errorMsg)
     }
@@ -517,7 +518,11 @@ function resolveRegionPruneTargets(
     context: AsyncRegionContext,
     regionRefs: string[],
     skipped: Array<{ ref: string; message: string }>,
-    logger: { debug: (msg: string, meta?: unknown) => void; error: (msg: string, meta?: unknown) => void },
+    logger: {
+        debug: (msg: string, meta?: unknown) => void
+        error: (msg: string, meta?: unknown) => void
+    },
+    taskBodyProtected: boolean,
 ): StagedRegionTarget[] {
     const targets: StagedRegionTarget[] = []
 
@@ -551,11 +556,15 @@ function resolveRegionPruneTargets(
 
         const { target } = resolution
 
-        // THE ONE GRANT (CP-038 RA-1). `allPromoted` needs no branch and gets none: it already
-        // means every promotable occurrence is promoted, so a region enters its reach by being
-        // promotable rather than by a carve-out — the same property CP-033 relied on for blocks.
         const grantKey = regionGrantKey(target.parentMessageId, target.partId, target.region)
-        if (!state.allPromoted && !state.promotedCallIds.has(grantKey)) {
+        const granted = state.allPromoted || state.promotedCallIds.has(grantKey)
+        // Raw body authority is S-governed; preserve authority-before-form disclosure while S holds.
+        if (taskBodyProtected && !granted) {
+            skipped.push({ ref, message: regionAuthorityReject(ref, messageRef) })
+            continue
+        }
+        // Re-pruning an active distillation requires the re-refinement grant under every S state.
+        if (active.kind === "journal-body" && !granted) {
             skipped.push({ ref, message: regionAuthorityReject(ref, messageRef) })
             continue
         }

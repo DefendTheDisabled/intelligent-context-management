@@ -393,6 +393,18 @@ function addManageableEntry(
     return compoundRef
 }
 
+/** Admit a resolved callID without changing protection authority (CP-ctx-054 §4.3). */
+export function admitManageableCallID(
+    state: SessionState,
+    callID: string,
+    messages: WithParts[],
+): string | null {
+    for (const [ref, mappedCallID] of state.manageableIdMap) {
+        if (mappedCallID === callID) return ref
+    }
+    return addManageableEntry(state, callID, messages, seedFragmentOccupancy(state))
+}
+
 // Seed per-message fragment occupancy from existing map entries so capacity-append refs cannot
 // collide with already-issued refs (MF5).
 function seedFragmentOccupancy(state: SessionState): Map<string, Map<string, string>> {
@@ -850,8 +862,7 @@ const resolvePostOverflowDisposition = (
     const exitTier = state.lastExitTier
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
     const thresholdPct = getThresholdPct(state)
-    const pathABinds =
-        thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+    const pathABinds = thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
 
     if (pathABinds) {
         stayOpenManagementPhase(state)
@@ -1170,260 +1181,258 @@ export const insertManagementContext = (
     }
 
     if (state.cooldownPending) {
-            // UD-R4(B) can UNWIND a provisional exit here rather than closing it, so the
-            // persist-pending mark at the end of this block must follow the actual outcome
-            // instead of assuming the block always closes a phase.
-            let phaseClosed = true
-            if (state.resetActive && !state.phaseHadManagementTool) {
-                // CP-042 minimum reset routing: a reset that never applied a queue is a
-                // cancellation, not reset completion. Preserve maturity/capacity/grant evidence.
-                const discardedQueue = captureDiscardedQueue(state)
-                if (discardedQueue.count > 0) {
-                    logger.debug("Queue discarded at reset cancellation", {
-                        count: discardedQueue.count,
-                        plannedTokens: discardedQueue.plannedTokens,
-                        hadDistill: discardedQueue.hadDistill,
-                    })
-                }
-                const exitPct = getThresholdPct(state)
-                cancelUnappliedReset(state)
-                // CP-036 §7.4 — reset-specific cancellation wording. Until now this branch
-                // reused E.4b's generic no-tool close, which is true of an ordinary phase but
-                // silent about the thing the agent most needs to know: the reset it entered
-                // ended with nothing applied, and NOTHING WAS RECORDED. §14.1 forbids an
-                // unapplied close emitting completion wording; this states the opposite fact
-                // plainly rather than leaving the agent to infer it from silence. The E.4b
-                // string it used to share is deliberately left untouched at its own branch.
+        // UD-R4(B) can UNWIND a provisional exit here rather than closing it, so the
+        // persist-pending mark at the end of this block must follow the actual outcome
+        // instead of assuming the block always closes a phase.
+        let phaseClosed = true
+        if (state.resetActive && !state.phaseHadManagementTool) {
+            // CP-042 minimum reset routing: a reset that never applied a queue is a
+            // cancellation, not reset completion. Preserve maturity/capacity/grant evidence.
+            const discardedQueue = captureDiscardedQueue(state)
+            if (discardedQueue.count > 0) {
+                logger.debug("Queue discarded at reset cancellation", {
+                    count: discardedQueue.count,
+                    plannedTokens: discardedQueue.plannedTokens,
+                    hadDistill: discardedQueue.hadDistill,
+                })
+            }
+            const exitPct = getThresholdPct(state)
+            cancelUnappliedReset(state)
+            // CP-036 §7.4 — reset-specific cancellation wording. Until now this branch
+            // reused E.4b's generic no-tool close, which is true of an ordinary phase but
+            // silent about the thing the agent most needs to know: the reset it entered
+            // ended with nothing applied, and NOTHING WAS RECORDED. §14.1 forbids an
+            // unapplied close emitting completion wording; this states the opposite fact
+            // plainly rather than leaving the agent to infer it from silence. The E.4b
+            // string it used to share is deliberately left untouched at its own branch.
+            contentParts.push(
+                appendDiscardNotice(
+                    wrapDirective(
+                        "WORK PHASE. The in-session reset closed without an applied management queue — no reset was recorded, and reset remains available on the same terms. Return your full attention to the work — respect phase boundaries.",
+                    ),
+                    discardedQueue,
+                ),
+            )
+            logger.info("Reset cancelled before queue application", {
+                exitPct,
+                discardedCount: discardedQueue.count,
+            })
+        } else if (state.resetActive && state.stagedOps.length > 0) {
+            // UD-R4(B) — a newer staged tail DEFERS site-(b) completion and every passive
+            // close. The queue postdates the apply that earned completion, so preserving it
+            // extends DD-5's rule that reset never discards agent-authored work; reset and
+            // the queue stay live until the agent executes or explicitly clears it.
+            //
+            // Belt-and-braces by design rather than by redundancy.
+            // `resolvePostOverflowDisposition` already holds Tier-2 and Tier-3 exits in this
+            // state, and Tier 0 and Tier 1 both require an EMPTY queue — so nothing should
+            // reach here. But §14.1 makes "UD-R4(B)'s newer tail is discarded, stranded, or
+            // allowed to close the phase" a merge blocker, and today that guarantee lives
+            // entirely in a different function. This states the precondition at the site
+            // that must not violate it, which is where a later refactor would break it.
+            phaseClosed = false
+            stayOpenManagementPhase(state)
+            logger.debug("Reset completion deferred — newer staged tail (UD-R4(B))", {
+                stagedOps: state.stagedOps.length,
+                exitTier: state.lastExitTier,
+            })
+        } else if (state.resetActive) {
+            // CP-036 §6.1 completion SITE (b): an ordinary BELOW-threshold phase exit with
+            // prior applies (`A,!Q`). Reaching this branch IS the below-threshold proof —
+            // `resolvePostOverflowDisposition` re-checks PATH A against the freshest count
+            // and holds the phase open at or above the threshold — so a second threshold
+            // test here would be re-deciding a question already decided. Site (b) exists
+            // for post-apply estimate lag: a conservative estimate left capacity looking
+            // high at site (a), and the next real reading landed below.
+            //
+            // What stood here was the pre-CP minimum seam — an inline field list that
+            // completed on `phaseHadManagementTool` alone, with no capacity qualification
+            // and no settled tuple. The settlement now single-homes in
+            // `completeAppliedReset` so sites (a) and (b) cannot diverge.
+            const cycleCount = state.contextAwareness.managementCycleCount
+            const exitPct = getThresholdPct(state)
+            // Telemetry derived first (CQ-10) — the completion rests the queue and plan.
+            // Provably empty by this branch's own condition; captured anyway so the notice
+            // shape stays uniform with every other close path.
+            const discardedQueue = captureDiscardedQueue(state)
+
+            completeAppliedReset(state, Date.now())
+
+            // E.4: management genuinely occurred, so the ordinary complete notice is the
+            // truthful close. Site (a) has its own §7.4 result line instead, because it
+            // closes inside the tool call and never reaches this notice.
+            contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
+            logger.info("Reset complete", {
+                resetCount: state.resetCount,
+                cycleCount,
+                exitPct,
+                site: "b",
+            })
+        } else {
+            // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
+
+            // Capture before any reset — drives both cycle accounting and the C2 notice.
+            const hadManagementTool = state.phaseHadManagementTool
+            const wasOverflowPhase = state.phaseReason === "overflow"
+            const discardedQueue = captureDiscardedQueue(state)
+            if (discardedQueue.count > 0) {
+                logger.debug("Queue discarded at phase close", {
+                    count: discardedQueue.count,
+                    plannedTokens: discardedQueue.plannedTokens,
+                    hadDistill: discardedQueue.hadDistill,
+                })
+            }
+
+            // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
+            if (hadManagementTool) {
+                state.contextAwareness.managementCycleCount++
+            }
+            const cycleCount = state.contextAwareness.managementCycleCount
+            const exitPct = getThresholdPct(state)
+
+            // CP-036 change 4 — THE EXIT-TIME EVIDENCE ASSIGNMENT IS DELIBERATELY GONE.
+            // Do not reinstate it. It read:
+            //
+            //     if (phaseReason === "capacity-threshold" || (wasOverflowPhase && hadManagementTool))
+            //         state.capacityManagementOccurred = true
+            //
+            // and carried three defects at once. R-15: the first disjunct never tested
+            // `hadManagementTool`, so a capacity phase that timed out having managed
+            // NOTHING still recorded evidence — and E.12 then told the agent its context
+            // "has undergone multiple optimization cycles", which was simply false. R-3: // icm-sweep-allow: multiple optimization cycles
+            // recording at exit is the wrong boundary. R-4: it is also unreachable exactly
+            // when reset matters most — a session pinned above the threshold stays in one
+            // long phase that never exits (PATH A), so real management applied INSIDE it
+            // could never establish eligibility.
+            //
+            // Evidence now records at the successful nonempty apply, under §4.2's
+            // qualification, in `tools/execute.ts` (inside the persisted candidate) and in
+            // `hooks.ts`'s overflow queue-first path. A pinned phase becomes eligible on the
+            // next transform after its queue applies, which is R-4's repair.
+
+            // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4).
+            // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.
+            const exitTier = state.lastExitTier
+
+            // Shared phase-exit cleanup (D2) — see exitManagementPhase
+            exitManagementPhase(state)
+
+            if (wasOverflowPhase) {
                 contentParts.push(
                     appendDiscardNotice(
                         wrapDirective(
-                            "WORK PHASE. The in-session reset closed without an applied management queue — no reset was recorded, and reset remains available on the same terms. Return your full attention to the work — respect phase boundaries.",
+                            "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
                         ),
                         discardedQueue,
                     ),
                 )
-                logger.info("Reset cancelled before queue application", {
-                    exitPct,
-                    discardedCount: discardedQueue.count,
-                })
-            } else if (state.resetActive && state.stagedOps.length > 0) {
-                // UD-R4(B) — a newer staged tail DEFERS site-(b) completion and every passive
-                // close. The queue postdates the apply that earned completion, so preserving it
-                // extends DD-5's rule that reset never discards agent-authored work; reset and
-                // the queue stay live until the agent executes or explicitly clears it.
-                //
-                // Belt-and-braces by design rather than by redundancy.
-                // `resolvePostOverflowDisposition` already holds Tier-2 and Tier-3 exits in this
-                // state, and Tier 0 and Tier 1 both require an EMPTY queue — so nothing should
-                // reach here. But §14.1 makes "UD-R4(B)'s newer tail is discarded, stranded, or
-                // allowed to close the phase" a merge blocker, and today that guarantee lives
-                // entirely in a different function. This states the precondition at the site
-                // that must not violate it, which is where a later refactor would break it.
-                phaseClosed = false
-                stayOpenManagementPhase(state)
-                logger.debug("Reset completion deferred — newer staged tail (UD-R4(B))", {
-                    stagedOps: state.stagedOps.length,
-                    exitTier: state.lastExitTier,
-                })
-            } else if (state.resetActive) {
-                // CP-036 §6.1 completion SITE (b): an ordinary BELOW-threshold phase exit with
-                // prior applies (`A,!Q`). Reaching this branch IS the below-threshold proof —
-                // `resolvePostOverflowDisposition` re-checks PATH A against the freshest count
-                // and holds the phase open at or above the threshold — so a second threshold
-                // test here would be re-deciding a question already decided. Site (b) exists
-                // for post-apply estimate lag: a conservative estimate left capacity looking
-                // high at site (a), and the next real reading landed below.
-                //
-                // What stood here was the pre-CP minimum seam — an inline field list that
-                // completed on `phaseHadManagementTool` alone, with no capacity qualification
-                // and no settled tuple. The settlement now single-homes in
-                // `completeAppliedReset` so sites (a) and (b) cannot diverge.
-                const cycleCount = state.contextAwareness.managementCycleCount
-                const exitPct = getThresholdPct(state)
-                // Telemetry derived first (CQ-10) — the completion rests the queue and plan.
-                // Provably empty by this branch's own condition; captured anyway so the notice
-                // shape stays uniform with every other close path.
-                const discardedQueue = captureDiscardedQueue(state)
-
-                completeAppliedReset(state, Date.now())
-
-                // E.4: management genuinely occurred, so the ordinary complete notice is the
-                // truthful close. Site (a) has its own §7.4 result line instead, because it
-                // closes inside the tool call and never reaches this notice.
-                contentParts.push(
-                    appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
-                )
-                logger.info("Reset complete", {
-                    resetCount: state.resetCount,
-                    cycleCount,
-                    exitPct,
-                    site: "b",
-                })
-            } else {
-                // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
-
-                // Capture before any reset — drives both cycle accounting and the C2 notice.
-                const hadManagementTool = state.phaseHadManagementTool
-                const wasOverflowPhase = state.phaseReason === "overflow"
-                const discardedQueue = captureDiscardedQueue(state)
-                if (discardedQueue.count > 0) {
-                    logger.debug("Queue discarded at phase close", {
-                        count: discardedQueue.count,
-                        plannedTokens: discardedQueue.plannedTokens,
-                        hadDistill: discardedQueue.hadDistill,
-                    })
-                }
-
-                // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
-                if (hadManagementTool) {
-                    state.contextAwareness.managementCycleCount++
-                }
-                const cycleCount = state.contextAwareness.managementCycleCount
-                const exitPct = getThresholdPct(state)
-
-                // CP-036 change 4 — THE EXIT-TIME EVIDENCE ASSIGNMENT IS DELIBERATELY GONE.
-                // Do not reinstate it. It read:
-                //
-                //     if (phaseReason === "capacity-threshold" || (wasOverflowPhase && hadManagementTool))
-                //         state.capacityManagementOccurred = true
-                //
-                // and carried three defects at once. R-15: the first disjunct never tested
-                // `hadManagementTool`, so a capacity phase that timed out having managed
-                // NOTHING still recorded evidence — and E.12 then told the agent its context
-                // "has undergone multiple optimization cycles", which was simply false. R-3: // icm-sweep-allow: multiple optimization cycles
-                // recording at exit is the wrong boundary. R-4: it is also unreachable exactly
-                // when reset matters most — a session pinned above the threshold stays in one
-                // long phase that never exits (PATH A), so real management applied INSIDE it
-                // could never establish eligibility.
-                //
-                // Evidence now records at the successful nonempty apply, under §4.2's
-                // qualification, in `tools/execute.ts` (inside the persisted candidate) and in
-                // `hooks.ts`'s overflow queue-first path. A pinned phase becomes eligible on the
-                // next transform after its queue applies, which is R-4's repair.
-
-                // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4).
-                // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.
-                const exitTier = state.lastExitTier
-
-                // Shared phase-exit cleanup (D2) — see exitManagementPhase
-                exitManagementPhase(state)
-
-                if (wasOverflowPhase) {
-                    contentParts.push(
-                        appendDiscardNotice(
-                            wrapDirective(
-                                "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
-                            ),
-                            discardedQueue,
-                        ),
-                    )
-                    logger.info("Overflow phase exited", {
-                        cycleCount,
-                        exitPct,
-                        hadManagementTool,
-                    })
-                } else if (exitTier === 1) {
-                    // E.7: Hard-floor exit — distinct notice per SPEC E.7
-                    // No cycle count (implies agent chose to finish — inaccurate for forced exit)
-                    // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
-                    contentParts.push(
-                        // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
-                        // (system-forced, not the agent's choice — reads as a rebuke otherwise).
-                        appendDiscardNotice(
-                            wrapDirective(
-                                "WORK PHASE. Management phase reached its per-cycle retention floor.",
-                            ),
-                            discardedQueue,
-                        ),
-                    )
-                } else if (!hadManagementTool) {
-                    // C2 / E.4b: No-tool exit — agent entered management (init-management or
-                    // capacity) but no management tool succeeded. Neutral close; no cycle count
-                    // (managementCycleCount did not increment, §3.6) — "cycle 0 complete" is invalid.
-                    contentParts.push(
-                        // A7/B3 (E.4b): management phase entered but no tool ran. Phase-truthful —
-                        // NOT variant (a) "Management complete" (nothing managed), NOT variant (b)
-                        // "ASSESSMENT CHECKPOINT CLOSED" (a management phase was entered and left).
-                        appendDiscardNotice(
-                            wrapDirective(
-                                "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
-                            ),
-                            discardedQueue,
-                        ),
-                    )
-                } else {
-                    // E.4: Normal management complete notice
-                    contentParts.push(
-                        appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
-                    )
-                }
-                logger.info("Management cycle complete", {
+                logger.info("Overflow phase exited", {
                     cycleCount,
                     exitPct,
                     hadManagementTool,
                 })
-            }
-
-            // Every cooldown sub-branch that CLOSES mutates persisted fields (resetCount /
-            // managementCycleCount / capacityManagementOccurred / gates). Flag once here — the
-            // final statement INSIDE the cooldownPending true-branch. NEVER in the `else`
-            // below: it runs every management-phase step (entry directive + manageable-list
-            // injection), so a flag-set there would fire a write every step, violating §3.9.
-            //
-            // Gated on the outcome because UD-R4(B) can unwind instead of closing. A hold
-            // mutates only phase-local scalars and would otherwise be recorded under a reason
-            // — "phase-exit-cooldown" — describing an exit that did not happen.
-            if (phaseClosed) {
-                markPersistPending(state, "phase-exit-cooldown")
-            }
-        } else if (anyToolEnabled) {
-            // A7/B3 (Pass 2b): the standalone "Entering management" directive — the SINGLE entry
-            // imperative (folds in the former cyclic nudge so they never stack). Fires ONCE at
-            // management-phase entry (managementPhaseEntryThisStep); thereafter the durable list
-            // (B6) + the U1 phase indicator (B2) carry the standing state, so it does not repeat
-            // per step. The `— capacity` label distinguishes capacity-pressure entry from
-            // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
-            let overflowDirectiveEmitted = false
-            if (state.managementPhaseEntryThisStep) {
-                const entryCycleN = state.contextAwareness.managementCycleCount + 1
-                if (state.phaseReason === "overflow") {
-                    contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
-                    overflowDirectiveEmitted = true
-                } else {
-                    const capacityLabel =
-                        state.phaseReason === "capacity-threshold" ? " — capacity" : ""
-                    contentParts.push(
+            } else if (exitTier === 1) {
+                // E.7: Hard-floor exit — distinct notice per SPEC E.7
+                // No cycle count (implies agent chose to finish — inaccurate for forced exit)
+                // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
+                contentParts.push(
+                    // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
+                    // (system-forced, not the agent's choice — reads as a rebuke otherwise).
+                    appendDiscardNotice(
                         wrapDirective(
-                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                            "WORK PHASE. Management phase reached its per-cycle retention floor.",
                         ),
-                    )
-                }
-            }
-
-            if (state.overflowEventThisStep && !overflowDirectiveEmitted) {
-                contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
-            }
-
-            const pruneOrDistillEnabled = pruneEnabled || distillEnabled
-
-            // §3.7/§13.4 (B6): the manageable-items base is DURABLE during management — emitted
-            // EVERY management step (not once at entry). buildManageableItemsList captures the
-            // entry-frozen set on its first call (setting managementListInitialized) and re-renders
-            // it byte-stably thereafter; the starvation guard (E.5) rides the same every-step
-            // emission. `icm-cmd promote` confirmations and the landed capacity delta supplement it.
-            if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
-                const manageableItemsList = buildManageableItemsList(
-                    state,
-                    config,
-                    logger,
-                    messages,
-                    enrolledPolicy.configuredMode,
+                        discardedQueue,
+                    ),
                 )
-                if (manageableItemsList) {
-                    // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
-                    u1ListContent = manageableItemsList
-                }
+            } else if (!hadManagementTool) {
+                // C2 / E.4b: No-tool exit — agent entered management (init-management or
+                // capacity) but no management tool succeeded. Neutral close; no cycle count
+                // (managementCycleCount did not increment, §3.6) — "cycle 0 complete" is invalid.
+                contentParts.push(
+                    // A7/B3 (E.4b): management phase entered but no tool ran. Phase-truthful —
+                    // NOT variant (a) "Management complete" (nothing managed), NOT variant (b)
+                    // "ASSESSMENT CHECKPOINT CLOSED" (a management phase was entered and left).
+                    appendDiscardNotice(
+                        wrapDirective(
+                            "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                        ),
+                        discardedQueue,
+                    ),
+                )
+            } else {
+                // E.4: Normal management complete notice
+                contentParts.push(
+                    appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
+                )
             }
+            logger.info("Management cycle complete", {
+                cycleCount,
+                exitPct,
+                hadManagementTool,
+            })
+        }
+
+        // Every cooldown sub-branch that CLOSES mutates persisted fields (resetCount /
+        // managementCycleCount / capacityManagementOccurred / gates). Flag once here — the
+        // final statement INSIDE the cooldownPending true-branch. NEVER in the `else`
+        // below: it runs every management-phase step (entry directive + manageable-list
+        // injection), so a flag-set there would fire a write every step, violating §3.9.
+        //
+        // Gated on the outcome because UD-R4(B) can unwind instead of closing. A hold
+        // mutates only phase-local scalars and would otherwise be recorded under a reason
+        // — "phase-exit-cooldown" — describing an exit that did not happen.
+        if (phaseClosed) {
+            markPersistPending(state, "phase-exit-cooldown")
+        }
+    } else if (anyToolEnabled) {
+        // A7/B3 (Pass 2b): the standalone "Entering management" directive — the SINGLE entry
+        // imperative (folds in the former cyclic nudge so they never stack). Fires ONCE at
+        // management-phase entry (managementPhaseEntryThisStep); thereafter the durable list
+        // (B6) + the U1 phase indicator (B2) carry the standing state, so it does not repeat
+        // per step. The `— capacity` label distinguishes capacity-pressure entry from
+        // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
+        let overflowDirectiveEmitted = false
+        if (state.managementPhaseEntryThisStep) {
+            const entryCycleN = state.contextAwareness.managementCycleCount + 1
+            if (state.phaseReason === "overflow") {
+                contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
+                overflowDirectiveEmitted = true
+            } else {
+                const capacityLabel =
+                    state.phaseReason === "capacity-threshold" ? " — capacity" : ""
+                contentParts.push(
+                    wrapDirective(
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                    ),
+                )
+            }
+        }
+
+        if (state.overflowEventThisStep && !overflowDirectiveEmitted) {
+            contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
+        }
+
+        const pruneOrDistillEnabled = pruneEnabled || distillEnabled
+
+        // §3.7/§13.4 (B6): the manageable-items base is DURABLE during management — emitted
+        // EVERY management step (not once at entry). buildManageableItemsList captures the
+        // entry-frozen set on its first call (setting managementListInitialized) and re-renders
+        // it byte-stably thereafter; the starvation guard (E.5) rides the same every-step
+        // emission. `icm-cmd promote` confirmations and the landed capacity delta supplement it.
+        if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
+            const manageableItemsList = buildManageableItemsList(
+                state,
+                config,
+                logger,
+                messages,
+                enrolledPolicy.configuredMode,
+            )
+            if (manageableItemsList) {
+                // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
+                u1ListContent = manageableItemsList
+            }
+        }
     }
 
     // === CP-ICM-capacity-list-refresh: emit delta / re-arm (MF7/MF8) ===
