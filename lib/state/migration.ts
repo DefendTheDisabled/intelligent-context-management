@@ -231,7 +231,15 @@ function validateJournalRecordShape(record: unknown, index: number): CompressJou
     return record as CompressJournalRecord
 }
 
-function validateRevisionJournalShape(revisions: unknown): ToolRevisionJournal {
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 4A (2026-09-04) — EXPORTED, behavior unchanged, so the inert
+ * output-authority migration-candidate engine (`./output-authority-migration-candidate.ts`)
+ * decodes one persisted-shaped `manage.revisions` (its "old history" input) through the SAME
+ * fail-closed shape validator the live v6 restore path already runs, instead of a second
+ * hand-written parser that could silently diverge from it. No call site, signature, or behavior
+ * changes; only visibility does.
+ */
+export function validateRevisionJournalShape(revisions: unknown): ToolRevisionJournal {
     if (!revisions || typeof revisions !== "object" || Array.isArray(revisions)) {
         throw new Error("manage.revisions is not an object")
     }
@@ -799,7 +807,18 @@ export function migrateOutputRevisions(
     return revisions
 }
 
-function classifyLegacyRepresentation(input: {
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 4A (2026-09-04) — EXPORTED, behavior unchanged, so the
+ * inert output-authority migration-candidate engine (`./output-authority-migration-candidate.ts`)
+ * reuses this EXACT classification rather than hand-copying it. §3.11's migration algorithm
+ * requires grounding "the actual pre-cutover latent flat body disposition under the current
+ * five-mutator precedence" in EXECUTABLE source, not a restated copy that could silently drift
+ * from this function the next time the five mutators in `apply-management.ts` change. This is
+ * the single source of truth for "what does the flat classification currently compute" — the
+ * v3→v4 migration below and the Addendum candidate engine both call it, so neither can diverge
+ * from the other. No call site, signature, or behavior changes; only visibility does.
+ */
+export function classifyLegacyRepresentation(input: {
     tool: string | undefined
     status: "completed" | "error"
     marked: boolean

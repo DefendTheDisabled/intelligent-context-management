@@ -23,10 +23,12 @@
  * misclassify a malformed value as one of the two valid arms.
  */
 import type {
+    CommitBoundary,
     ExactCompressCommitRecordCandidate,
     MigrationBarrierRevision,
     RawMessageIndex,
     SurvivingParentBasis,
+    ToolRepresentation,
     ToolRevision,
     ToolRevisionStream,
 } from "./types"
@@ -457,18 +459,157 @@ export function validateExactCompressCommitRecordCandidateTopology(
     }
 }
 
-function isMigrationBarrierRevision(
-    revision: ToolRevision | MigrationBarrierRevision,
-): revision is MigrationBarrierRevision {
-    return (revision as MigrationBarrierRevision).source === "migration-barrier"
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 4A self-audit correction (2026-09-04) — validates one
+ * `ToolRepresentation` exactly: `prune` (no further fields required), `extract-distill` (`text`
+ * a string), and every `legacy-opaque` form — `edit`/`write` (`text` a string) or `question`
+ * (`text` a string, `questionInput` exactly `"raw"` or `"scrubbed"`). Shared by both barrier and
+ * non-barrier revision validation below, since `MigrationBarrierRepresentation` is exactly
+ * `ToolRepresentation | {kind:"raw-baseline"}` — the barrier caller handles the `raw-baseline`
+ * arm itself and falls through to this function for everything else.
+ */
+function assertValidToolRepresentation(
+    value: unknown,
+    context: Readonly<Record<string, unknown>>,
+): asserts value is ToolRepresentation {
+    assertIsRecordLike(value, "representation", context)
+    // Read through an explicitly `unknown`-typed local before comparing — same rationale as
+    // `rawDisposition`/`rawReason` above: a closed literal-typed field would otherwise let
+    // TypeScript prove a mismatch branch unreachable and collapse this runtime guard away.
+    const kind: unknown = value.kind
+    if (kind === "prune") return
+    if (kind === "extract-distill") {
+        if (typeof value.text !== "string") {
+            throw new OutputAuthorityCandidateError("extract-distill representation has a non-string text", context)
+        }
+        return
+    }
+    if (kind === "legacy-opaque") {
+        if (typeof value.text !== "string") {
+            throw new OutputAuthorityCandidateError("legacy-opaque representation has a non-string text", context)
+        }
+        const form: unknown = value.form
+        if (form === "edit" || form === "write") return
+        if (form === "question") {
+            const questionInput: unknown = value.questionInput
+            if (questionInput !== "raw" && questionInput !== "scrubbed") {
+                throw new OutputAuthorityCandidateError(
+                    `legacy-opaque question representation has an invalid questionInput ${JSON.stringify(questionInput)}`,
+                    context,
+                )
+            }
+            return
+        }
+        throw new OutputAuthorityCandidateError(`legacy-opaque representation has an invalid form ${JSON.stringify(form)}`, context)
+    }
+    throw new OutputAuthorityCandidateError(`representation has an unrecognized kind ${JSON.stringify(kind)}`, context)
+}
+
+/** `MigrationBarrierRepresentation = ToolRepresentation | {kind:"raw-baseline"}` — the
+ *  migration-only arm has no further fields; everything else defers to the shared validator. */
+function assertValidMigrationBarrierRepresentation(
+    value: unknown,
+    context: Readonly<Record<string, unknown>>,
+): void {
+    assertIsRecordLike(value, "representation", context)
+    const kind: unknown = value.kind
+    if (kind === "raw-baseline") return
+    assertValidToolRepresentation(value, context)
 }
 
 /**
- * Addendum §3.11 — validates one candidate `ToolRevisionStream`'s `renderFrom`/barrier shape:
- * a non-migrated stream has no barrier and `renderFrom === 0`; a migrated stream has exactly
- * one `MigrationBarrierRevision`, a safe-integer `renderFrom` strictly inside bounds, that
- * barrier at `revisions[renderFrom]`, and a barrier `commit.kind` restricted to the two
- * migration-only kinds (`legacy-message` / `legacy-unanchored`).
+ * Validates the FULL `CommitBoundary` union structurally (every field's required type per its
+ * `kind`), for NON-BARRIER revisions. `messageId`/`partId`/etc. are read via plain property
+ * access — task instruction 3's own-property requirement is scoped to the stream's own fields
+ * and the barrier's `messageId` specifically (see `assertValidMigrationBarrierCommit`), not to
+ * every nested field of every commit-boundary variant.
+ */
+function assertValidCommitBoundary(value: unknown, context: Readonly<Record<string, unknown>>): asserts value is CommitBoundary {
+    assertIsRecordLike(value, "commit", context)
+    const kind: unknown = value.kind
+    if (kind === "tool-call") {
+        if (typeof value.messageId !== "string" || typeof value.partId !== "string" || typeof value.callId !== "string") {
+            throw new OutputAuthorityCandidateError("tool-call commit boundary has a non-string messageId/partId/callId", context)
+        }
+        return
+    }
+    if (kind === "request-tail") {
+        if (
+            typeof value.messageId !== "string" ||
+            typeof value.messageCreatedAt !== "number" ||
+            typeof value.tailPartId !== "string" ||
+            typeof value.tailPartIndex !== "number" ||
+            typeof value.orderedPartIdsFingerprint !== "string"
+        ) {
+            throw new OutputAuthorityCandidateError("request-tail commit boundary has a malformed field", context)
+        }
+        return
+    }
+    if (kind === "after-part") {
+        if (typeof value.messageId !== "string" || typeof value.partId !== "string") {
+            throw new OutputAuthorityCandidateError("after-part commit boundary has a non-string messageId/partId", context)
+        }
+        return
+    }
+    if (kind === "legacy-message") {
+        if (typeof value.messageId !== "string" || value.messageId.length === 0) {
+            throw new OutputAuthorityCandidateError("legacy-message commit boundary has an empty/non-string messageId", context)
+        }
+        return
+    }
+    if (kind === "legacy-unanchored") return
+    throw new OutputAuthorityCandidateError(`commit boundary has an unrecognized kind ${JSON.stringify(kind)}`, context)
+}
+
+/**
+ * `MigrationBarrierRevision.commit: Extract<CommitBoundary, {kind:"legacy-message"|
+ * "legacy-unanchored"}>` — the ONLY two kinds a barrier's commit may carry, and (task
+ * instruction 3) a `legacy-message` barrier's `messageId` must be a genuine OWN property, not
+ * merely reachable via the prototype chain, and non-empty.
+ */
+function assertValidMigrationBarrierCommit(value: unknown, context: Readonly<Record<string, unknown>>): void {
+    assertIsRecordLike(value, "commit", context)
+    const kind: unknown = value.kind
+    if (kind === "legacy-unanchored") return
+    if (kind === "legacy-message") {
+        if (!Object.prototype.hasOwnProperty.call(value, "messageId")) {
+            throw new OutputAuthorityCandidateError("legacy-message barrier commit is missing an own messageId", context)
+        }
+        const messageId: unknown = value.messageId
+        if (typeof messageId !== "string" || messageId.length === 0) {
+            throw new OutputAuthorityCandidateError("legacy-message barrier commit has an empty/non-string messageId", context)
+        }
+        return
+    }
+    throw new OutputAuthorityCandidateError(
+        `migration barrier commit.kind ${JSON.stringify(kind)} is not one of the two migration-only kinds`,
+        context,
+    )
+}
+
+/**
+ * Addendum §3.11 — validates one candidate `ToolRevisionStream`'s revisions and barrier/
+ * `renderFrom` shape, fully fail-closed (CP-ctx-054 Addendum 1 Rev3, Lane 4A self-audit
+ * correction, 2026-09-04):
+ *
+ *  - `stream` itself, and its `revisions`/`renderFrom` fields, must be genuine OWN properties —
+ *    a prototype-inherited `revisions` or `renderFrom` never satisfies this schema (task
+ *    instruction 3).
+ *  - EVERY entry in `revisions` is confirmed to be a plain record BEFORE any property is read
+ *    from it, so a malformed `null`/primitive entry fails with a clean
+ *    `OutputAuthorityCandidateError` rather than an untyped `TypeError` from
+ *    `(revision as MigrationBarrierRevision).source` on `null`.
+ *  - The barrier discriminant (`source === "migration-barrier"`, exact match) is read from an
+ *    OWN property only — an inherited `source` does not make an ordinary `ToolRevision`
+ *    masquerade as a barrier (or vice differently: it is then validated as an ordinary
+ *    revision, which requires the FULL `CommitBoundary` union rather than the barrier's
+ *    restricted two kinds, so an inherited fake marker cannot relax validation either).
+ *  - A migration barrier's `representation` must be a valid `MigrationBarrierRepresentation`
+ *    (`raw-baseline`, or a structurally exact `ToolRepresentation` — every `prune`/
+ *    `extract-distill`/`legacy-opaque` form validated precisely) and its `commit` must be
+ *    `legacy-unanchored` or `legacy-message` with a genuine own, non-empty `messageId`.
+ *  - A non-barrier revision's `representation` must be a structurally exact `ToolRepresentation`
+ *    and its `commit` a structurally valid member of the FULL `CommitBoundary` union.
  *
  * A PRESENT stream with zero revisions is itself invalid (§3.11.1: an empty filtered stream is
  * OMITTED from the map entirely, never represented as an empty array — "valid empty is
@@ -480,6 +621,13 @@ export function validateToolRevisionStreamShape(
     context?: Readonly<Record<string, unknown>>,
 ): void {
     const ctx = context ?? {}
+    assertIsRecordLike(stream, "stream", ctx)
+    if (!Object.prototype.hasOwnProperty.call(stream, "revisions")) {
+        throw new OutputAuthorityCandidateError("stream is missing an own revisions field", ctx)
+    }
+    if (!Object.prototype.hasOwnProperty.call(stream, "renderFrom")) {
+        throw new OutputAuthorityCandidateError("stream is missing an own renderFrom field", ctx)
+    }
     assertIsArray(stream.revisions, "revisions", ctx)
     if (stream.revisions.length === 0) {
         throw new OutputAuthorityCandidateError(
@@ -491,7 +639,17 @@ export function validateToolRevisionStreamShape(
 
     const barrierIndices: number[] = []
     stream.revisions.forEach((revision, index) => {
-        if (isMigrationBarrierRevision(revision)) barrierIndices.push(index)
+        const entryCtx = { ...ctx, revisionIndex: index }
+        assertIsRecordLike(revision, `revisions[${index}]`, entryCtx)
+        const source: unknown = Object.prototype.hasOwnProperty.call(revision, "source") ? revision.source : undefined
+        if (source === "migration-barrier") {
+            barrierIndices.push(index)
+            assertValidMigrationBarrierRepresentation(revision.representation, entryCtx)
+            assertValidMigrationBarrierCommit(revision.commit, entryCtx)
+        } else {
+            assertValidToolRepresentation(revision.representation, entryCtx)
+            assertValidCommitBoundary(revision.commit, entryCtx)
+        }
     })
 
     if (barrierIndices.length > 1) {
@@ -531,14 +689,10 @@ export function validateToolRevisionStreamShape(
             ctx,
         )
     }
-    const barrier = stream.revisions[barrierIndex] as MigrationBarrierRevision
-    if (barrier.commit.kind !== "legacy-message" && barrier.commit.kind !== "legacy-unanchored") {
-        throw new OutputAuthorityCandidateError(
-            `migration barrier commit.kind "${(barrier.commit as { kind: string }).kind}" is ` +
-                `not one of the two migration-only kinds`,
-            ctx,
-        )
-    }
+    // The barrier's own representation/commit shape was already fully validated inside the
+    // `forEach` above (both branches of the `source` discriminant validate unconditionally),
+    // so no further re-validation is needed here — this block only locates and bounds-checks
+    // the floor itself.
 }
 
 /**
