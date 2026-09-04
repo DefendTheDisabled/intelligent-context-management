@@ -327,7 +327,23 @@ export function materializeActiveOutput(input: {
     return renderActiveOutputForTarget(
         target,
         address,
-        () => selectSurvivingRevision(journal, snapshot.raw, fingerprintOrderedPartIds)?.representation ?? null,
+        () => {
+            // Post-audit correction — deliberately NOT `?.representation ?? null`. That form
+            // coalesces TWO structurally different cases into one `null`: no surviving revision
+            // at all (the genuine raw-terminal sentinel), and a surviving revision whose OWN
+            // `representation` field is runtime-`undefined` despite `ToolRevision.representation`
+            // being typed as required (malformed live state — a defect this layer cannot itself
+            // cause, but must not paper over either). Collapsing the second case into `null`
+            // made a malformed revision silently render as `raw-terminal`, exposing raw content
+            // `renderActiveOutputForTarget` should instead have failed closed on. The ternary
+            // below preserves the distinction: only a genuinely absent revision becomes the
+            // `null` sentinel; an existing-but-malformed revision's `representation` passes
+            // through UNCOERCED (`undefined`, not `null`), so `representation === null` below is
+            // false for it and it reaches `repr.kind`, which throws — exactly the failure mode
+            // pre-extraction code had via `revision.representation.kind` on `undefined`.
+            const revision = selectSurvivingRevision(journal, snapshot.raw, fingerprintOrderedPartIds)
+            return revision ? revision.representation : null
+        },
         snapshot,
     )
 }
@@ -363,6 +379,19 @@ export function materializeActiveOutput(input: {
  * other candidate-stream revision, or a malformed stream) can never grant body reach — or fail
  * closed — over an occurrence AM-5 would otherwise keep bodyless: the precedence is structural,
  * not a convention the candidate caller has to remember to honor.
+ *
+ * `null` IS THE SOLE RAW SENTINEL (post-audit correction). The representation check below tests
+ * `representation === null`, never a bare falsy check. `null` means "the thunk found no
+ * surviving revision at all" — both callers' thunks emit it ONLY for that genuine case (see
+ * `materializeActiveOutput`'s own thunk above, and
+ * `output-authority-candidate-render.ts#materializeActiveOutputFromCandidateStream`'s, which
+ * already returns its selection's `representation` uncoerced on the `"representation"` arm). A
+ * runtime `undefined` — a malformed live `ToolRevision`/stream row whose `representation` field
+ * violates its own required type — is NOT `null` and must not be treated as one: it is meant to
+ * reach the representation switch below and throw at `repr.kind`, exactly as direct
+ * `revision.representation.kind` access did before this renderer was extracted. A falsy check
+ * (`!representation`) would silently treat that malformed `undefined` the same as a genuine
+ * absence and expose raw content instead of failing closed.
  */
 export function renderActiveOutputForTarget(
     target: ResolvedTargetIdentity,
@@ -394,7 +423,10 @@ export function renderActiveOutputForTarget(
 
     const representation = resolveRepresentation()
 
-    if (!representation) {
+    // Post-audit correction — `=== null`, not a falsy check. See this function's own doc
+    // comment ("`null` IS THE SOLE RAW SENTINEL") for why a runtime `undefined` must NOT take
+    // this branch.
+    if (representation === null) {
         return {
             kind: "raw-terminal",
             source: "raw",

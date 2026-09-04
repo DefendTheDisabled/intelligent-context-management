@@ -99,6 +99,23 @@ function stageCompress(
     })
 }
 
+// POST-AUDIT NOTE (2026-09-04) — `prepareStagedQueue`'s precondition below is a SEPARATE,
+// APPLICATION-time check from `validateNoStagedCompressOverlap`'s STAGE-time check further down
+// this file; the fallback correction applied to the latter (the other three candidate-failure
+// reasons no longer globally block a new STAGE) does not touch, weaken, or "gate off" this one.
+// This precondition remains the narrow, user-authorized exception `deriveOrRejectNewCandidateTopology`'s
+// own source doc comment names it as (`lib/state/exact-candidate-topology.ts`, §3.2 A2): an
+// unresolved authored-PRESERVE target is checked, and refused with `PreserveApplicationError`,
+// BEFORE either the normal EXACT commit path or the degraded CB-3 fallback runs — never merely
+// before the exact path while CB-3 quietly degrades around it. That matters concretely because
+// CB-3's own degraded record carries NO `preserveEvidence` at all (its omission floor derives
+// only from `candidate.manageMessageIds`), so without this shared precondition CB-3 could
+// silently apply a commit that drops an agent's affirmative retention commitment rather than
+// refusing. The tests below (especially "nothing applies or persists") already exercise this
+// refusal and its queue-unchanged/settled consequence; this note exists so a future reader does
+// not mistake it for a gap this session's stage-time correction should also have loosened — the
+// user explicitly required this strict application-time failure to stay unconditional, and the
+// CP's own prose describing it is being corrected in a separate pass outside this task's scope.
 describe("A-T11 — prepareStagedQueue's preserve-application precondition (§3.7.1)", () => {
     it("throws PreserveApplicationError with the EXACT §3.7.1 text when a counted compress's preserve target no longer resolves", () => {
         const state = createSessionState()
@@ -468,37 +485,82 @@ describe("A-T8(a)(b)(c) / F-A7 / F-A8 — extended stage-time overlap (§3.3, in
         assert.doesNotThrow(() => validateNoStagedCompressOverlap(state, ["M"], raw, newTopology))
     })
 
-    it("QUEUED-CANDIDATE-INVALID CONTROL (§9.3 item 2 last sentence): a queued compress whose removal target no longer resolves against current raw fails the new stage CLOSED with actionable guidance, rather than silently treating it as no-conflict", () => {
+    // POST-AUDIT CORRECTION (supersedes the former "QUEUED-CANDIDATE-INVALID CONTROL" /
+    // "§9.3 item 2 last sentence" pair below, which asserted the OLD, now-incorrect behavior:
+    // that ANY invalid queued candidate — including the other three reasons this correction
+    // exempts — globally blocked a new stage). Rev3 §3.7.2 authorizes an unconditional block
+    // for exactly ONE typed reason, `unresolved-preserve-targets` (see the dedicated "queued
+    // preserve stale remains exact refusal" test below); the other three
+    // (`unresolved-removal-targets` here, plus `unresolved-output-targets` and
+    // `impossible-surviving-parent`, both already covered structurally by the SAME fallback
+    // code path) now degrade to the message-only overlap projection instead.
+    it("POST-AUDIT CORRECTION — stale queued removal + disjoint new op succeeds: the other three candidate failures no longer globally block an unrelated stage", () => {
         const state = createSessionState()
         // Queued op claims removal of "m-gone" — present when it staged, ABSENT from the raw
-        // this test now supplies, simulating an intervening change UNRELATED to preserve
-        // staleness (which `assertNoStaleQueuedCompressPreserve` already owns and would have
-        // caught earlier in the real `compress.ts` flow, ahead of this function).
+        // this test now supplies (unresolved-removal-targets), simulating an intervening
+        // change UNRELATED to preserve staleness (which `assertNoStaleQueuedCompressPreserve`
+        // now owns unconditionally, checked BEFORE this per-op fallback ever runs).
         stageCompress(state, { manageableMessageIds: ["m-gone"] })
         const raw = rawIndexFromMessages([toolMessage("m-new", [])]) // "m-gone" is not in this raw
 
+        // Fully disjoint from the queued op's own manageableMessageIds ("m-gone") — the
+        // message-only fallback finds no overlap, so staging now succeeds.
+        const newTopology = topologyFor(raw, ["m-new"])
+        assert.doesNotThrow(() => validateNoStagedCompressOverlap(state, ["m-new"], raw, newTopology))
+    })
+
+    it("POST-AUDIT CORRECTION — stale removal + shared still-resolvable manageable message rejects: the fallback still proves a real conflict", () => {
+        const state = createSessionState()
+        // "m-gone" never resolves (unresolved-removal-targets); "m-shared" does. The fallback
+        // uses op.manageableMessageIds AS-IS (both members), so the still-resolvable shared
+        // member remains a provable conflict even though the op's OWN candidate topology is
+        // invalid overall.
+        stageCompress(state, { manageableMessageIds: ["m-gone", "m-shared"] })
+        const raw = rawIndexFromMessages([toolMessage("m-shared", []), toolMessage("m-new", [])])
+
+        assert.throws(
+            () => validateNoStagedCompressOverlap(state, ["m-shared"], raw, topologyFor(raw, ["m-shared"])),
+            /queued compress/i,
+        )
+    })
+
+    it("restoring mutation: the SAME stale-removal queued op does not block a disjoint retarget, but blocks once retargeted onto its still-resolvable shared message", () => {
+        const state = createSessionState()
+        stageCompress(state, { manageableMessageIds: ["m-gone", "m-shared"] })
+        const raw = rawIndexFromMessages([toolMessage("m-shared", []), toolMessage("m-new", [])])
+
+        assert.doesNotThrow(() =>
+            validateNoStagedCompressOverlap(state, ["m-new"], raw, topologyFor(raw, ["m-new"])),
+        )
+        assert.throws(
+            () => validateNoStagedCompressOverlap(state, ["m-shared"], raw, topologyFor(raw, ["m-shared"])),
+            /queued compress/i,
+        )
+    })
+
+    it("queued preserve stale remains exact refusal: a stale queued PRESERVE target still blocks a fully disjoint new stage, unlike the other three failure reasons", () => {
+        const state = createSessionState()
+        state.manageableIdMap.set("stale-ref", "call-stale")
+        const { operation } = stageCompress(state, { preserveCallIds: ["call-stale"] })
+
+        // Fully disjoint new op — under the OTHER three reasons this would now succeed (the
+        // two tests above), but a stale PRESERVE target remains an unconditional §3.7.2 block
+        // regardless of the new operation's shape, reusing the SAME canonical message
+        // `assertNoStaleQueuedCompressPreserve` produces when called directly.
+        const raw = rawIndexFromMessages([toolMessage("m-new", [])])
         const newTopology = topologyFor(raw, ["m-new"])
         assert.throws(
             () => validateNoStagedCompressOverlap(state, ["m-new"], raw, newTopology),
             (error: unknown) => {
                 assert.ok(error instanceof Error)
-                assert.match(error.message, /Cannot stage this compress/)
-                assert.match(error.message, /removal target message.*no longer resolves/)
-                assert.match(error.message, /queue-clear compress/)
+                assert.equal(
+                    error.message,
+                    `Queued compress operation #${operation.seq} has stale preserve target stale-ref. ` +
+                        "No new operation was staged. `icm-cmd queue-clear compress` clears every " +
+                        "queued compress operation; run it, then re-stage from current refs.",
+                )
                 return true
             },
         )
-    })
-
-    it("restoring mutation: the queued-candidate-invalid failure clears once the stale queued op is removed (all-compress queue-clear scope)", () => {
-        const state = createSessionState()
-        stageCompress(state, { manageableMessageIds: ["m-gone"] })
-        const raw = rawIndexFromMessages([toolMessage("m-new", [])])
-        const newTopology = topologyFor(raw, ["m-new"])
-
-        assert.throws(() => validateNoStagedCompressOverlap(state, ["m-new"], raw, newTopology), Error)
-
-        state.stagedOps = state.stagedOps.filter((op) => op.tool !== "compress")
-        assert.doesNotThrow(() => validateNoStagedCompressOverlap(state, ["m-new"], raw, newTopology))
     })
 })

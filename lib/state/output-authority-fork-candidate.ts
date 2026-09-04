@@ -291,6 +291,26 @@ export interface ForkedExactCandidateRecordCarried {
      *  `droppedInduced`/`droppedEvidence` counts — never a persisted field, never consulted by
      *  this function's own control flow. */
     readonly droppedCallIds: readonly string[]
+    /**
+     * Post-audit correction — a `preserveEvidence` entry can be excluded from
+     * `validationOnlyCandidate.preserveEvidence` below for either of two reasons the filter
+     * below collapses into one silent `false`: the preserved call itself was not copied by this
+     * fork (`copiedCallIDs`), or it WAS copied but its recorded parent did not map
+     * (`mapMessageId`). BOTH are ordinary, non-failing post-fork attrition — a preserved call's
+     * RETAINED PARENT can independently survive and map even when the preserve evidence naming
+     * it cannot (the parent is what the stored summary was authored around; retaining it is
+     * correct regardless — see `retainedMessageIds` above, filtered independently and never
+     * dependent on any particular evidence entry surviving). But dropping the evidence SILENTLY
+     * loses observability: nothing else in this result records that an authored-preserve
+     * commitment quietly stopped being provable across this fork. Collected in the SAME order
+     * as `record.preserveEvidence` (a plain push during that filter, matching `droppedCallIds`'s
+     * own convention above) — diagnostic-only, exactly like `droppedCallIds`: never persisted,
+     * never consulted by this function's own control flow, and it changes no record topology
+     * and invents no authority. A future caller that wants to surface or act on this (an
+     * operator diagnostic, or a decision to re-derive preserve evidence some other way) reads
+     * it; this function itself does not.
+     */
+    readonly droppedPreserveEvidenceCallIds: readonly string[]
 }
 
 export type ForkedExactCandidateRecordOutcome =
@@ -389,7 +409,10 @@ export type ForkedExactCandidateRecordOutcome =
  *    if it maps when filtering one list it maps identically when filtering the other.)
  *
  *  - `preserveEvidence` remaps the SAME way `projectExactRecord` already treats it: filtered by
- *    `copiedCallIDs` AND a resolvable mapped parent, never fail-whole.
+ *    `copiedCallIDs` AND a resolvable mapped parent, never fail-whole. Post-audit correction:
+ *    every entry dropped by that filter now also has its callId collected into the returned
+ *    `droppedPreserveEvidenceCallIds` (see that field's own doc comment) — diagnostic-only, so
+ *    this remains a description of the SAME filtering behavior, not a new rule.
  *
  * SHELL FIELDS — REMAPPED WHERE INERT, VALIDATION-ONLY WHERE THAT WOULD BROADEN THIS LANE:
  *
@@ -592,8 +615,17 @@ export function projectForkedExactCandidateRecord(
         revisions[effect.callId] = remappedStream.stream
     }
 
+    // Post-audit correction — the same filter as before, but a dropped entry's callId is now
+    // also collected (in the SAME order as `record.preserveEvidence`, matching `droppedCallIds`'s
+    // own convention above) rather than silently discarded. See `droppedPreserveEvidenceCallIds`'s
+    // own doc comment on `ForkedExactCandidateRecordCarried` for why this is diagnostic-only.
+    const droppedPreserveEvidenceCallIds: string[] = []
     const preserveEvidence = record.preserveEvidence
-        .filter((evidence) => copiedCallIDs.has(evidence.callId) && mapMessageId(evidence.parentMessageId) !== undefined)
+        .filter((evidence) => {
+            const survives = copiedCallIDs.has(evidence.callId) && mapMessageId(evidence.parentMessageId) !== undefined
+            if (!survives) droppedPreserveEvidenceCallIds.push(evidence.callId)
+            return survives
+        })
         .map((evidence) => ({ ...evidence, parentMessageId: mapMessageId(evidence.parentMessageId)! }))
 
     const topology: ExactCandidateTopology = {
@@ -647,5 +679,12 @@ export function projectForkedExactCandidateRecord(
         }
     }
 
-    return { status: "carried", validationOnlyCandidate, installable: false, revisions, droppedCallIds }
+    return {
+        status: "carried",
+        validationOnlyCandidate,
+        installable: false,
+        revisions,
+        droppedCallIds,
+        droppedPreserveEvidenceCallIds,
+    }
 }

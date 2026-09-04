@@ -262,15 +262,31 @@ export function formatQueuedCompressSubsumptionNotes(
  * `outputEffects` call IDs, pass both checks below — exactly the case the Addendum requires to
  * remain legal.
  *
- * QUEUED-CANDIDATE FAILURE (§9.3 item 2's last sentence). A queued compress is RE-DERIVED here
- * against CURRENT raw, never read from its own (possibly stale) staged fields. `raw` being
- * supplied at all means `assertNoStaleQueuedCompressPreserve` has ALREADY run against the same
- * raw and thrown its own, differently-worded §3.7.2 error for any queued preserve target that
- * fails to resolve (`compress.ts` calls it immediately before this function, against the same
- * raw index) — by that ordering, a queued op reaching this function's re-derivation can only be
- * invalid for one of the OTHER three typed reasons. Any of those still fails the new stage
- * closed, with actionable guidance reusing `deriveOutputAuthorityCandidate`'s own per-reason
- * message, rather than silently treating an unresolvable queued candidate as "no conflict".
+ * QUEUED-CANDIDATE FAILURE (§9.3 item 2's last sentence; POST-AUDIT CORRECTION to this
+ * function's own prior behavior). A queued compress is RE-DERIVED here against CURRENT raw,
+ * never read from its own (possibly stale) staged fields. Its typed failure has FOUR reasons,
+ * and Rev3 §3.7.2 authorizes an UNCONDITIONAL new-stage block for exactly ONE of them —
+ * `unresolved-preserve-targets` — never the other three. This function therefore calls the
+ * SAME shared `assertNoStaleQueuedCompressPreserve` `compress.ts` already calls immediately
+ * before it in production, but does so ITSELF, at the very top, before even the no-op early
+ * return: reusing that one helper keeps exactly ONE canonical §3.7.2 string (rather than a
+ * second, differently-worded refusal this function used to derive from
+ * `describeCandidateTopologyFailureReason`'s own `unresolved-preserve-targets` arm), makes the
+ * unconditional-block property independent of the new operation's shape, and — since this
+ * suite's own tests call this function directly, not only through `compress.ts`'s ordering —
+ * makes the function correct even when reached out of that production sequence.
+ *
+ * A queued op's OTHER three typed failures (`unresolved-removal-targets`,
+ * `unresolved-output-targets`, `impossible-surviving-parent`) no longer fail the new stage
+ * globally. Rather than treat an unresolvable queued candidate as blanket "no conflict" (the
+ * defect this correction closes) or blanket "conflict" (this function's own prior, overbroad
+ * behavior), each such op falls back to the INCUMBENT message-only overlap projection for
+ * itself alone — `op.manageableMessageIds` as both its selected and removable set, no output/
+ * surviving-parent sets — preserving any message-level conflict that projection can still
+ * prove, exactly as the no-`raw`-supplied branch below already computes for the legacy
+ * message-only call shape. A disjoint new compress is therefore no longer blocked merely
+ * because some UNRELATED queued op's candidate happens to be stale for a reason that does not
+ * bear on message-level overlap.
  *
  * An unresolved preserve target on the NEW operation's own side is not this function's concern:
  * `newTopology` is undefined only when no raw/topology was supplied at all (the legacy
@@ -299,6 +315,14 @@ export function validateNoStagedCompressOverlap(
     raw?: RawMessageIndex,
     newTopology?: ExactCandidateTopology,
 ): void {
+    // POST-AUDIT CORRECTION — checked FIRST, before even the no-op early return just below, so
+    // an unresolved queued PRESERVE target blocks a new stage UNCONDITIONALLY (§3.7.2), never
+    // merely a disjoint one. See this function's own "QUEUED-CANDIDATE FAILURE" doc comment
+    // above for why this reuses the shared assertion rather than re-deriving a second message.
+    if (raw) {
+        assertNoStaleQueuedCompressPreserve(state, raw)
+    }
+
     const currentSelected = newTopology
         ? new Set(newTopology.selectedSourceMessageIds)
         : new Set(manageableMessageIds)
@@ -339,20 +363,42 @@ export function validateNoStagedCompressOverlap(
         if (raw) {
             const opCandidate = deriveOutputAuthorityCandidate(raw, op)
             if (!opCandidate.valid) {
-                throw new Error(
-                    `Cannot stage this compress: ${opCandidate.error.message} ` +
-                        "`icm-cmd queue-clear compress` clears every queued compress operation; " +
-                        "run it, then re-stage from current refs.",
+                if (opCandidate.error.code === "unresolved-preserve-targets") {
+                    // Structurally unreachable: the shared assertion at the top of this
+                    // function already scans every staged compress op against this SAME raw
+                    // and throws first on the identical `resolvePreserveParents` check this
+                    // candidate's own derivation just failed. Guarded anyway rather than
+                    // assumed away, matching this codebase's own defense-in-depth convention
+                    // (`output-authority-fork-candidate.ts#remapMigrationBarrierRevision`) — a
+                    // defect in the assertion above, or a future reordering of these two calls,
+                    // must fail loudly here too, never silently degrade a stale preserve target
+                    // into the message-only fallback below, which could report no conflict.
+                    assertNoStaleQueuedCompressPreserve(state, raw)
+                    throw new Error(opCandidate.error.message)
+                }
+                // POST-AUDIT CORRECTION — the other three candidate failures
+                // (unresolved-removal-targets, unresolved-output-targets,
+                // impossible-surviving-parent) do NOT globally block a disjoint new compress.
+                // Fall back to the incumbent message-only overlap projection for THIS op alone
+                // — set the same four fields the "no raw supplied" branch below sets, then fall
+                // through to the SAME shared conflict checks every other branch uses (never a
+                // second, duplicated copy of them), preserving any message conflict this
+                // fallback can still prove. See this function's own "QUEUED-CANDIDATE FAILURE"
+                // doc comment for the full rationale.
+                opSelected = new Set(op.manageableMessageIds)
+                opOutputCallIds = new Set()
+                opRemovable = new Set(op.manageableMessageIds)
+                opSurvivingParents = new Set()
+            } else {
+                opSelected = new Set(opCandidate.topology.selectedSourceMessageIds)
+                opOutputCallIds = new Set(opCandidate.topology.outputEffects.map((effect) => effect.callId))
+                opRemovable = new Set(opCandidate.topology.removableMessageIds)
+                opSurvivingParents = new Set(
+                    opCandidate.topology.outputEffects
+                        .filter((effect) => effect.disposition === "surviving-revision")
+                        .map((effect) => effect.parentMessageId),
                 )
             }
-            opSelected = new Set(opCandidate.topology.selectedSourceMessageIds)
-            opOutputCallIds = new Set(opCandidate.topology.outputEffects.map((effect) => effect.callId))
-            opRemovable = new Set(opCandidate.topology.removableMessageIds)
-            opSurvivingParents = new Set(
-                opCandidate.topology.outputEffects
-                    .filter((effect) => effect.disposition === "surviving-revision")
-                    .map((effect) => effect.parentMessageId),
-            )
         } else {
             // No raw index supplied — the legacy message-only comparison, unchanged.
             opSelected = new Set(op.manageableMessageIds)

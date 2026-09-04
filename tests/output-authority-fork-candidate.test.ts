@@ -682,6 +682,99 @@ describe("projectForkedExactCandidateRecord — copied parent checks, effect dro
         assert.deepEqual([...result.droppedCallIds], ["call-uncopied"])
     })
 
+    // Post-audit correction — `droppedPreserveEvidenceCallIds` diagnostic (see that field's own
+    // doc comment on `ForkedExactCandidateRecordCarried`). Three tests: the two distinct drop
+    // causes the filter collapses into one silent `false` (call not copied; call copied but
+    // parent not mapped), plus a no-drop control proving the diagnostic stays empty when the
+    // evidence genuinely survives. All three use `outputEffects: []` to isolate the
+    // preserveEvidence path from the output-effect path already covered above.
+
+    it("preserve-evidence call NOT copied is dropped into droppedPreserveEvidenceCallIds, even though its retained parent independently maps", () => {
+        const scaffold = recordSurvivalScaffold(20)
+        const target = buildForkTargetIndex(scaffold.targetMessages)
+        const targetRaw = buildRawMessageIndex(scaffold.targetMessages)
+        const record = exactRecordFixture({
+            createdBlockId: 20,
+            selectedSourceMessageIds: ["P1"],
+            retainedMessageIds: ["P1"],
+            outputEffects: [],
+            preserveEvidence: [{ callId: "call-not-copied", parentMessageId: "P1", reason: "authored-preserve" }],
+        })
+        // P1 maps fine; "call-not-copied" itself is simply never in copiedCallIDs.
+        const input = forkInfo({ ...scaffold.messageIDMap, P1: "T-P1" }, [])
+        const result = projectForkedExactCandidateRecord(
+            record,
+            sourceRawFrom([["call-not-copied", "P1"]]),
+            new Map(),
+            input,
+            target,
+            targetRaw,
+        )
+        assert.equal(result.status, "carried")
+        if (result.status !== "carried") throw new Error("unreachable")
+        assert.deepEqual(result.validationOnlyCandidate.preserveEvidence, [])
+        // The retained parent itself is UNAFFECTED by the dropped evidence — filtered
+        // independently, exactly as the field's own doc comment states.
+        assert.deepEqual(result.validationOnlyCandidate.retainedMessageIds, ["T-P1"])
+        assert.deepEqual([...result.droppedPreserveEvidenceCallIds], ["call-not-copied"])
+    })
+
+    it("preserve-evidence call IS copied but its parent does not map — dropped into droppedPreserveEvidenceCallIds", () => {
+        const scaffold = recordSurvivalScaffold(21)
+        const target = buildForkTargetIndex(scaffold.targetMessages)
+        const targetRaw = buildRawMessageIndex(scaffold.targetMessages)
+        const record = exactRecordFixture({
+            createdBlockId: 21,
+            selectedSourceMessageIds: ["P1"],
+            retainedMessageIds: ["P1"],
+            outputEffects: [],
+            preserveEvidence: [{ callId: "call-copied", parentMessageId: "P1", reason: "authored-preserve" }],
+        })
+        // "call-copied" IS in copiedCallIDs, but P1 is deliberately absent from messageIDMap.
+        const input = forkInfo({ ...scaffold.messageIDMap }, ["call-copied"])
+        const result = projectForkedExactCandidateRecord(
+            record,
+            sourceRawFrom([["call-copied", "P1"]]),
+            new Map(),
+            input,
+            target,
+            targetRaw,
+        )
+        assert.equal(result.status, "carried")
+        if (result.status !== "carried") throw new Error("unreachable")
+        assert.deepEqual(result.validationOnlyCandidate.preserveEvidence, [])
+        assert.deepEqual([...result.droppedPreserveEvidenceCallIds], ["call-copied"])
+    })
+
+    it("NO-DROP CONTROL: a preserve-evidence call that is both copied and whose parent maps appears in preserveEvidence with droppedPreserveEvidenceCallIds empty", () => {
+        const scaffold = recordSurvivalScaffold(22)
+        const targetMessages = [...scaffold.targetMessages, targetMessage("T-P1", [toolPart("call-both-map")])]
+        const target = buildForkTargetIndex(targetMessages)
+        const targetRaw = buildRawMessageIndex(targetMessages)
+        const record = exactRecordFixture({
+            createdBlockId: 22,
+            selectedSourceMessageIds: ["P1"],
+            retainedMessageIds: ["P1"],
+            outputEffects: [],
+            preserveEvidence: [{ callId: "call-both-map", parentMessageId: "P1", reason: "authored-preserve" }],
+        })
+        const input = forkInfo({ ...scaffold.messageIDMap, P1: "T-P1" }, ["call-both-map"])
+        const result = projectForkedExactCandidateRecord(
+            record,
+            sourceRawFrom([["call-both-map", "P1"]]),
+            new Map(),
+            input,
+            target,
+            targetRaw,
+        )
+        assert.equal(result.status, "carried")
+        if (result.status !== "carried") throw new Error("unreachable")
+        assert.deepEqual(result.validationOnlyCandidate.preserveEvidence, [
+            { callId: "call-both-map", parentMessageId: "T-P1", reason: "authored-preserve" },
+        ])
+        assert.deepEqual([...result.droppedPreserveEvidenceCallIds], [])
+    })
+
     it("copied parent MISMATCH (mapped parent disagrees with target raw) fails WHOLE — not a partial result", () => {
         const scaffold = recordSurvivalScaffold(11)
         const targetMessages = [...scaffold.targetMessages, targetMessage("T-WRONG-PARENT", [toolPart("call-mismatch")])]
