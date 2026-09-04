@@ -309,6 +309,22 @@ export interface StagedCompressOperation extends StagedOperationBase {
     manageableToolIds: string[]
     manageableMessageIds: string[]
     preserveCallIds: string[]
+    /**
+     * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — REQUIRED
+     * transient evidence, the shared input every consumer of the candidate output-authority
+     * topology (stage-time overlap, compile-time candidate derivation) reads instead of
+     * re-deriving classification facts itself. Never persisted, never read by the live v6
+     * `compressDraftFor`/`ExactCompressCommitRecord` route.
+     *
+     * REQUIRED, not optional, and deliberately so: an optional field with an implicit "no
+     * evidence" default is exactly the silent-policy-default this correction exists to close
+     * (mirrors why `resolvePreserveParents` forbids an empty-parent sentinel — absence of a
+     * real answer must never read as a real, empty answer). Every hand-built
+     * `StagedCompressOperation` test fixture must now say explicitly `{messagePreserveIds: [],
+     * externalBases: []}` when it has none, rather than the type silently supplying that
+     * meaning for it.
+     */
+    outputAuthorityEvidence: StagedCompressOutputAuthorityEvidence
     newSummaryTokens: number
     liveRemoved: number | null
     /**
@@ -1341,6 +1357,40 @@ export type SurvivingParentBasis =
     | "message-preserve"
 
 /**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — the transient,
+ * never-persisted evidence a real compress stage records so the shared candidate-topology
+ * derivation (`deriveExactCandidateTopologyFromStagedOperation`) can be reused at stage,
+ * compile, and test time instead of re-deriving classification facts from scratch (or, worse,
+ * being fed hand-authored facts a real producer never validated).
+ *
+ * `externalBases` is keyed by PARENT MESSAGE, not tool call ID — deliberately, correcting the
+ * first Lane-3 pass's design: "protected-user" and "callback-hold" are inherently message-scale
+ * (a protected user message, or an async-callback message whose Task hold or step protection
+ * applies to the WHOLE message), and a callback's hold may have no synchronous call ID to key
+ * on at all. Message-keying is also simply correct for "configured-protection"/"file-hold"/
+ * "step-hold", which are naturally tool-scoped in `compress.ts`'s own classification but are
+ * resolved to their parent message before being recorded here, since that is the granularity
+ * `outputEffects`/`parentBases` actually needs.
+ *
+ * Never includes `"authored-retained"` (compound preserve is resolved separately, from
+ * `preserveCallIds`, at topology-derivation time — it is not "evidence" `compress.ts` observes
+ * so much as the operation's own authored intent) or `"message-preserve"` (carried separately
+ * via `messagePreserveIds`; DD-U1 Option A makes it a total output-effect SUPPRESSION signal,
+ * never a basis a surviving effect can carry).
+ */
+export interface StagedCompressOutputAuthorityEvidence {
+    /** Message-ref `preserve` targets — DD-U1 Option A total exclusion, not a basis. */
+    messagePreserveIds: string[]
+    /**
+     * Every parent message carrying at least one externally-held (non-compound-preserved)
+     * output, and every applicable basis for it, in Lane-2 canonical order
+     * (`CANONICAL_SURVIVING_PARENT_BASIS_ORDER`). Stable, raw-transcript-ordered, and
+     * duplicate-free by parent message.
+     */
+    externalBases: Array<{ parentMessageId: string; parentBases: SurvivingParentBasis[] }>
+}
+
+/**
  * Addendum §3.8 — total, parent-linked candidate replacement for
  * `ExactCompressCommitRecord.inducedOutputIds`. Every compress-owned output appears exactly
  * once: either subsumed with its directly removed parent, or a surviving-parent revision
@@ -1379,6 +1429,81 @@ export type ExactCompressCommitRecordCandidate = Omit<
     outputEffects: CompressOutputEffect[]
     preserveEvidence: Array<{ callId: string; parentMessageId: string; reason: "authored-preserve" }>
 }
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 (§3.2 A2 / §3.8 C1; integration review correction pass 3)
+ * — the complete, parent-linked exact-compress topology BEFORE bind allocates a block ID,
+ * anchor, stored summary, or commit boundary. A strict subset of
+ * `ExactCompressCommitRecordCandidate`'s own topology fields, computed by the ONE shared
+ * derivation (`deriveExactCandidateTopology` / `deriveExactCandidateTopologyFromStagedOperation`
+ * in `./exact-candidate-topology.ts`) and reused at three call sites: the real stage-time
+ * producer (`compress.ts`), stage-time overlap re-derivation of every already-queued compress
+ * (`queue-result.ts`), and `compileQueue`'s inert per-draft candidate (this file's
+ * `CompressOutputAuthorityCandidate`, attached to `BoundaryFreeCompressDraft` below).
+ *
+ * Declared HERE rather than in `exact-candidate-topology.ts` (where earlier Lane-3 passes
+ * defined it locally) so that `BoundaryFreeCompressDraft` can reference it without a type-only
+ * import cycle: `exact-candidate-topology.ts` already imports several types FROM this file, so
+ * this file importing a VALUE-BEARING type back from it would create the cycle `types.ts` →
+ * `exact-candidate-topology.ts` → `types.ts`. Single-homing every cross-module Addendum shape
+ * here — as `SurvivingParentBasis`, `CompressOutputEffect`, `StagedCompressOutputAuthorityEvidence`,
+ * and `ExactCompressCommitRecordCandidate` already are — avoids the question entirely.
+ */
+export interface ExactCandidateTopology {
+    selectedSourceMessageIds: string[]
+    removableMessageIds: string[]
+    retainedMessageIds: string[]
+    omittedMessageIds: string[]
+    outputEffects: CompressOutputEffect[]
+    preserveEvidence: Array<{ callId: string; parentMessageId: string; reason: "authored-preserve" }>
+}
+
+/**
+ * Exhaustive result of deriving one operation's `ExactCandidateTopology` against one raw
+ * snapshot. Each invalid reason names EXACTLY which totality obligation failed — "a preserve
+ * target doesn't resolve", "an ordinary output target doesn't resolve" (the old silent-`continue`
+ * defect this Addendum closes), "a removal message isn't in raw at all", and "a surviving
+ * classification with no basis" (the input is inconsistent with the raw snapshot it claims to
+ * describe) — rather than conflating them into one opaque `false`, so a caller can report or gate
+ * on the specific failure.
+ */
+export type ExactCandidateTopologyResult =
+    | { readonly valid: true; readonly topology: ExactCandidateTopology }
+    | {
+          readonly valid: false
+          readonly reason: "unresolved-preserve-targets"
+          readonly unresolvedCallIds: readonly string[]
+      }
+    | {
+          readonly valid: false
+          readonly reason: "unresolved-output-targets"
+          readonly unresolvedCallIds: readonly string[]
+      }
+    | {
+          readonly valid: false
+          readonly reason: "unresolved-removal-targets"
+          readonly unresolvedMessageIds: readonly string[]
+      }
+    | {
+          readonly valid: false
+          readonly reason: "impossible-surviving-parent"
+          readonly callId: string
+          readonly parentMessageId: string
+      }
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 (item 1) — the inert per-draft candidate `compileQueue`
+ * attaches for every counted real compress. See `BoundaryFreeCompressDraft.outputAuthorityCandidate`
+ * for the non-ingestion guarantee. A derivation failure is carried as a `PlanError` (reusing the
+ * exact shape `compileQueue` already uses for `missing-authored-key`/`compile-threw`, so a test
+ * can discriminate the reason without a second error vocabulary) — but, unlike a `PlanError`
+ * pushed into `compileQueue`'s own `errors` array, this one does NOT invalidate the surrounding
+ * plan: it answers a question about the future authority-cutover candidate, not about whether
+ * today's v6 compile may proceed. `PlanError.seq` is always this draft's own operation `seq`.
+ */
+export type CompressOutputAuthorityCandidate =
+    | { readonly valid: true; readonly topology: ExactCandidateTopology }
+    | { readonly valid: false; readonly error: PlanError }
 
 /**
  * Addendum §3.11 — a migration barrier's stored form: either an ordinary `ToolRepresentation`
@@ -1912,6 +2037,29 @@ export interface BoundaryFreeCompressDraft {
     omittedMessageIds: string[]
     retainedMessageIds: string[]
     preserveEvidence: PreserveEvidence[]
+    /**
+     * CP-ctx-054 Addendum 1 Rev3, Lane 3 (§9.3 item 1) — INERT. Populated by `compileQueue` via
+     * the shared `deriveOutputAuthorityCandidate`/`deriveExactCandidateTopologyFromStagedOperation`,
+     * for every counted real compress, so the future authority-cutover consumer and tests exercise
+     * the SAME derivation compile time sees today rather than a hand-authored stand-in.
+     *
+     * NEVER READ by `compressDraftFor` just above (which built every OTHER field on this draft
+     * from `op.manageableMessageIds`/`op.preserveCallIds`/`parentOf`, not from this field or from
+     * `op.outputAuthorityEvidence`); by `bind.ts`'s install/render path (`compressRecords.push`
+     * spreads an explicit `topology` object built from `draft.selectedSourceMessageIds` /
+     * `.removableMessageIds` / `.omittedMessageIds` / `.retainedMessageIds` / `.preserveEvidence`
+     * plus bind's own `inducedOutputIds` computation — never this field); or by
+     * `computeBoundFingerprint`'s `completeCompressionTopology` projection, which names ten
+     * existing record fields explicitly and does not spread the record or this draft. Verified
+     * against source at this Addendum's authorized base; `tests/compile-queue.test.ts`'s
+     * discriminating test additionally proves it at the `compileQueue` boundary: varying only
+     * this field's inputs changes nothing else in the returned plan.
+     *
+     * Always populated once `compileQueue` runs on a compress draft (`compileQueue` sets it
+     * unconditionally in that branch) — the optional marker exists only because
+     * `compressDraftFor` itself has no reason to know about this field and does not set it.
+     */
+    outputAuthorityCandidate?: CompressOutputAuthorityCandidate
 }
 
 /**

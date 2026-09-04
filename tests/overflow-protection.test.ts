@@ -1497,6 +1497,7 @@ describe("queue-first overflow preflight", () => {
             expandedSummary: "new summary with (b1)",
             consumedBlockIds: [1],
             manageableToolIds: ["call-new"],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             manageableMessageIds: ["a-new"],
             preserveCallIds: [],
             guardCurrentTurn: true,

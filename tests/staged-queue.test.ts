@@ -87,6 +87,7 @@ function compressDraft(
         manageableToolIds: ["tool-compress"],
         manageableMessageIds: ["m-compress"],
         preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         guardCurrentTurn: true,
         newSummaryTokens: 12,
         liveRemoved: 80,

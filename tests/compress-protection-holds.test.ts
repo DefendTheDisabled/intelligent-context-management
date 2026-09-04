@@ -606,3 +606,94 @@ describe("CP-ctx-054 L7b cause-complete empty compress result", () => {
         assert.deepEqual(op.manageableToolIds, ["call_free_sibling"])
     })
 })
+
+/**
+ * Integration verification item 2 — PRODUCER-ADJACENT coverage for the evidence-collection
+ * split. `output-authority-evidence.test.ts`-style pure tests (in
+ * `tests/exact-candidate-topology.test.ts`) already prove `buildOutputAuthorityEvidence` itself
+ * folds independently-supplied `stepHeldMessageIds`/`callbackHeldMessageIds` into canonical
+ * `['step-hold','callback-hold']`; these prove `compress.ts`'s REAL classification pass — not a
+ * hand-supplied fact set — actually produces that combination (and the previously-omitted
+ * `retryable` case) from a genuinely classified callback message.
+ */
+describe("integration verification item 2 — the evidence pass records step-hold and callback-hold as INDEPENDENT bases, and covers the retryable branch it previously omitted", () => {
+    it("PRODUCER-ADJACENT: a classified, unpromoted callback held by BOTH step age and Task-name protection records BOTH bases for its own parent message, not one collapsed basis", async () => {
+        const classified = taskEpisode(10)
+        const filler = assistant("msg_filler_combo", 15, [text("plain filler content")])
+        const messages = [
+            user("msg_open_combo", 1, "earlier instruction"),
+            classified.source,
+            classified.callback,
+            filler,
+            user("msg_current_combo", 40, "current instruction"),
+        ]
+        assert.equal(
+            classifyAsyncCallbacks(messages).get(classified.callback.info.id)?.kind,
+            "classified",
+            "fixture guard: this must classify as an ordinary finalized callback",
+        )
+        // Generously larger than this fixture's actual message-driven step distance: this test
+        // is not pinning the exact age boundary (already covered by
+        // `async-callback-promotion.test.ts`'s dedicated §6 boundary tests) — it only needs
+        // step-hold to be UNAMBIGUOUSLY true so it coexists with Task-hold.
+        const config = configFor({ steps: 50 })
+        config.tools.compress.protectedTools = ["task"]
+        const state = stateFor(messages)
+        const { op } = await compress(messages, state, config, 1, 3)
+
+        assert.equal(
+            op.manageableMessageIds.includes(classified.callback.info.id),
+            false,
+            "control: the callback must still anchor (held)",
+        )
+        assert.equal(op.manageableMessageIds.includes(filler.info.id), true, "control: filler folded")
+
+        const basis = op.outputAuthorityEvidence.externalBases.find(
+            (entry: any) => entry.parentMessageId === classified.callback.info.id,
+        )
+        assert.ok(basis, "the callback's parent must carry recorded external-basis evidence")
+        assert.deepEqual(
+            basis.parentBases,
+            ["step-hold", "callback-hold"],
+            "both independently-applicable bases must be recorded, in canonical order — not a single collapsed basis",
+        )
+    })
+
+    it("PRODUCER-ADJACENT: a not-yet-finalized (retryable) Task callback, held alongside an eligible sibling, records callback-hold for its own parent message — the branch the evidence pass previously omitted entirely", async () => {
+        const retryable = taskEpisode(30, "running")
+        const filler = assistant("msg_filler_retryable_ev", 35, [text("plain filler content")])
+        const messages = [
+            user("msg_open_retryable_ev", 21, "earlier instruction"),
+            retryable.source,
+            retryable.callback,
+            filler,
+            user("msg_current_retryable_ev", 40, "current instruction"),
+        ]
+        assert.equal(
+            classifyAsyncCallbacks(messages).get(retryable.callback.info.id)?.kind,
+            "retryable",
+            "fixture guard: this must classify as the fast-callback race, matching the branch under test",
+        )
+        const config = configFor()
+        config.tools.compress.protectedTools = ["task"]
+        const state = stateFor(messages)
+        const { op } = await compress(messages, state, config, 1, 3)
+
+        assert.equal(
+            op.manageableMessageIds.includes(retryable.callback.info.id),
+            false,
+            "control: the retryable callback must still anchor (held)",
+        )
+        assert.equal(op.manageableMessageIds.includes(filler.info.id), true, "control: filler folded")
+
+        const basis = op.outputAuthorityEvidence.externalBases.find(
+            (entry: any) => entry.parentMessageId === retryable.callback.info.id,
+        )
+        assert.ok(basis, "the retryable callback's parent must carry recorded external-basis evidence")
+        assert.deepEqual(
+            basis.parentBases,
+            ["callback-hold"],
+            "the retryable branch, previously omitted from the evidence pass entirely, must now be recorded",
+        )
+    })
+})

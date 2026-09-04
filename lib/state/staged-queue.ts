@@ -14,6 +14,7 @@ import type {
     PlanError,
     ProviderReadingIdentity,
     QueueCompileResult,
+    RawMessageIndex,
     SessionState,
     StagedBlockPruneOperation,
     StagedCompressOperation,
@@ -61,6 +62,16 @@ import { getInstructionBeingExecuted } from "../messages/utils"
 // from this module. Verified rather than assumed.
 import { asyncRegionTargetFor } from "../messages/async-task-return"
 import type { AsyncRegionRevision } from "../messages/async-task-return"
+// CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.2 A2 — same established direction as the imports
+// above (value import into `lib/state/*` from `lib/messages/*`; no cycle closes). Deliberately
+// NOT from `./bind`, which already imports (type-only) from this module — see
+// `preserve-parent-resolver.ts`'s file header for why that would close a cycle.
+import { buildRawMessageIndex } from "../messages/active-representation"
+import { resolvePreserveParents } from "./preserve-parent-resolver"
+// §9.3 Lane 3 item 1 — value import into `lib/state/*` from a sibling `lib/state/*` leaf
+// module. Safe direction: `exact-candidate-topology.ts`'s own file header states it imports
+// from neither `staged-queue.ts` nor `bind.ts`, so no cycle closes.
+import { deriveOutputAuthorityCandidate } from "./exact-candidate-topology"
 
 export interface SupersededTarget {
     callID: string
@@ -93,6 +104,44 @@ export class QueueApplicationInFlightError extends Error {
 /** True while one or more explicit queue applications hold this exact live state object. */
 export function isExplicitQueueApplicationInFlight(state: SessionState): boolean {
     return (explicitQueueApplications.get(state) ?? 0) > 0
+}
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.1 — byte-exact application-time failure when a
+ * counted compress's preserve target no longer resolves to its containing message.
+ *
+ * Thrown inside `prepareStagedQueue`'s existing settlement-protected `try`, before compute/
+ * apply or exact/CB-3 branching — nothing applies or persists, and the caller's `catch` calls
+ * `settleFailedManagementAttempt({stage:"prepare"})` before rethrowing, exactly as every other
+ * `prepareStagedQueue` failure does. This is a narrow exception for an affirmative retention
+ * commitment that cannot currently be honored, not a conversion of total compilation into
+ * universal fail-closed execution — an unrelated invalid compile, or a valid-preserve op with
+ * an unresolved exact/CB-3 commit boundary, still degrades through F-7/CB-3 as before.
+ */
+export class PreserveApplicationError extends Error {
+    constructor(refOrCallId: string) {
+        super(
+            `Cannot apply compress: preserve target ${refOrCallId} no longer resolves to its ` +
+                "containing message. Nothing applied; the queue is retained. " +
+                "`icm-cmd queue-clear compress` clears every queued compress operation; run it, " +
+                "then re-stage the compress work from current refs.",
+        )
+        this.name = "PreserveApplicationError"
+    }
+}
+
+/**
+ * §3.7.1 — "the agent-facing compound ref from the phase map when available, with the internal
+ * call ID only as a diagnostic fallback if that map entry is gone." `manageableIdMap` is
+ * ref-to-callID; this is the reverse lookup, matching the same pattern
+ * `lib/tools/queue-result.ts`'s private `refForCallID` already uses for the same purpose (not
+ * imported from there — `lib/state/*` does not depend on `lib/tools/*`).
+ */
+function refOrCallIdForApplicationFailure(state: SessionState, callId: string): string {
+    for (const [ref, mappedCallId] of state.manageableIdMap) {
+        if (mappedCallId === callId) return ref
+    }
+    return callId
 }
 
 /**
@@ -1396,6 +1445,28 @@ export function prepareStagedQueue(
         // the candidate below and the drafts bind compiles from `effectiveOps` cannot disagree
         // about which messages this application removes or what it may claim for them.
         const effectiveOps = deriveEffectiveOps(ops, messages, logger, measureMessageTokens)
+
+        // CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.2/§3.7.1 — the preserve-parent application
+        // precondition, ahead of compute/apply and ahead of exact/CB-3 branching (which happens
+        // later, at bind). A staged compress's `preserveCallIds` were last resolved against
+        // whatever raw existed at ITS stage time; an intervening operation may since have
+        // removed the target message, so this re-resolves against a FRESH raw index built from
+        // the CURRENT `messages` this very application is about to compute against. Only
+        // COUNTED compresses are checked — `effectiveOps`, not the raw `ops` list — so an
+        // operation this same application would exclude for an unrelated reason (e.g. CP-037's
+        // current-turn exclusion) is not spuriously failed for a target it was never going to
+        // apply preserve evidence for.
+        const raw = buildRawMessageIndex(messages)
+        for (const op of effectiveOps) {
+            if (op.tool !== "compress") continue
+            const resolution = resolvePreserveParents(raw, op.preserveCallIds)
+            if (!resolution.resolved) {
+                throw new PreserveApplicationError(
+                    refOrCallIdForApplicationFailure(state, resolution.unresolvedCallIds[0]),
+                )
+            }
+        }
+
         const candidate = computeQueueApplication(state, effectiveOps, messages, logger)
         return {
             ops,
@@ -1700,6 +1771,11 @@ export function compileQueue(
 
         let finalSignedDelta = 0
         let nonnegativeManagedCredit = 0
+        // §9.3 Lane 3 item 1 — built lazily, at most once per `compileQueue` call, matching
+        // `buildRawMessageIndex`'s own "one fresh index per reconcile/request" contract (never
+        // per-target). `undefined` until the first counted compress is reached; most calls to
+        // `compileQueue` stage no compress at all, so most calls never build it.
+        let rawIndexForCandidates: RawMessageIndex | undefined
 
         for (const op of ops) {
             const targets = targetsOf(op)
@@ -1813,7 +1889,36 @@ export function compileQueue(
                 // boundary; one that drops the work quietly is not.
                 regionRevisionDrafts.push(...regionRevisionDraftsFor(op, authoredKey))
             } else if (op.tool === "compress") {
-                compressBlockDrafts.push(compressDraftFor(op, authoredKey, parentOf))
+                const draft = compressDraftFor(op, authoredKey, parentOf)
+                // §9.3 Lane 3 item 1 — inert candidate topology, via the SAME shared derivation
+                // stage-time overlap (`queue-result.ts`) and the real producer (`compress.ts`)
+                // use. Attached to the draft for tests only; see the field's own doc comment in
+                // `./types` for the verified non-ingestion proof (`compressDraftFor` above and
+                // every bind.ts consumer read only the OTHER fields on this draft).
+                //
+                // WRAPPED IN ITS OWN try/catch, deliberately separate from `compileQueue`'s
+                // outer one: a staged op built before this Addendum landed (or any other
+                // construction that omits the now-required `outputAuthorityEvidence`, whether
+                // by an intentionally loose test cast or an unforeseen caller) would otherwise
+                // THROW inside the derivation, and the outer catch would convert that into a
+                // `compile-threw` PlanError for the WHOLE compile — silently failing every
+                // OTHER counted operation's real compilation over a field this lane promises
+                // is inert. A local boundary keeps the failure contained to this one draft's
+                // candidate, exactly as the field's non-gating contract requires.
+                rawIndexForCandidates ??= buildRawMessageIndex(rawMessages)
+                try {
+                    draft.outputAuthorityCandidate = deriveOutputAuthorityCandidate(rawIndexForCandidates, op)
+                } catch (candidateError: any) {
+                    draft.outputAuthorityCandidate = {
+                        valid: false,
+                        error: {
+                            seq: op.seq,
+                            code: "candidate-derivation-threw",
+                            message: `Inert candidate derivation failed: ${candidateError?.message ?? String(candidateError)}`,
+                        },
+                    }
+                }
+                compressBlockDrafts.push(draft)
             } else if (isBlockPrune(op)) {
                 // CP-033 §4.5 — a block prune drafts a REMOVAL, never an output revision.
                 //

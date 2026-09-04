@@ -1,5 +1,5 @@
 import type { PluginConfig } from "../config"
-import type { SessionState, StagedOperation, ToolParameterEntry } from "../state"
+import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry } from "../state"
 import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
 import {
     isBlockPrune,
@@ -11,6 +11,13 @@ import { formatTokenCount } from "../messages/inject"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
+// CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.3 A3 — `lib/tools/*` importing from `lib/state/*` is
+// the established direction (matching `compress.ts`'s own imports); no cycle risk.
+import { resolvePreserveParents } from "../state/preserve-parent-resolver"
+// §3.3 A3 (integration review correction) — same established direction; `exact-candidate-
+// topology.ts`'s own file header states it imports from neither `lib/tools/*` nor `bind.ts`.
+import { deriveOutputAuthorityCandidate } from "../state/exact-candidate-topology"
+import type { ExactCandidateTopology } from "../state/exact-candidate-topology"
 
 export interface QueueResultTarget {
     ref: string
@@ -209,20 +216,187 @@ export function formatQueuedCompressSubsumptionNotes(
     return notes
 }
 
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.3 A3 (integration review correction pass 3) — extends
+ * the message-only overlap check to the shared candidate-topology comparison: a shared SELECTED
+ * message (`selectedSourceMessageIds` — removal ∪ compound-preserve-retained parent, on BOTH
+ * sides) or a shared output-effect CALL ID (`outputEffects.map(e => e.callId)`).
+ *
+ * `raw` and `newTopology` are OPTIONAL and default to absent so the message-only call shape
+ * keeps compiling and keeps its ORIGINAL, byte-identical behavior when neither is supplied —
+ * proven by the "byte-identical for the message-only case" test below. The real production call
+ * in `compress.ts` always supplies both.
+ *
+ * `newTopology` is the CALLER's OWN derived topology (`deriveExactCandidateTopology`), never raw
+ * `manageableToolIds`/`preserveCallIds` — the caller has already run the SAME derivation this
+ * function runs internally for every QUEUED op, so both sides of every comparison are
+ * topology-derived, never a mix of raw and derived fields.
+ *
+ * WHY `outputEffects.callId`, NOT raw `manageableToolIds ∪ preserveCallIds` (correction from an
+ * earlier Lane-3 pass). `outputEffects` has two properties raw `manageableToolIds` lacks: (1) it
+ * NEVER contains a compound-preserved call — `deriveExactCandidateTopology` builds it
+ * exclusively from `removableToolIds`, so "do not include compound-preserved calls as output
+ * effects; selected-parent overlap covers them" is already the derivation's own invariant, not
+ * something this function must separately enforce; and (2) it EXCLUDES every call whose parent
+ * is message-ref-preserved (DD-U1 Option A total suppression). Raw `manageableToolIds` has
+ * neither property: `compress.ts`'s existing, UNCHANGED range-walk loop that builds it never
+ * consults `preserveMessageIds` at all, so a tool call sitting inside a message-ref-preserved
+ * parent — genuinely inert under Option A, since that parent is neither removed nor retained by
+ * this operation — still lands in `manageableToolIds`. Comparing raw `manageableToolIds` sets
+ * would treat that inert call as a live claim and could reject a disjoint, legitimate stage over
+ * a call this operation does not actually touch — the false conflict this Addendum's item 2
+ * names. Comparing `outputEffects.callId` cannot: the derivation excludes that call before
+ * either side of the comparison ever sees it.
+ *
+ * WHY "SELECTED" ALONE CATCHES THE REMOVAL-VS-RETAINED CASE (A-T8(a) / U-T10 / F-A8's
+ * stage-time mirror), without a third, separately-coded check: `removable ⊆ selected` and
+ * `retained ⊆ selected` hold for BOTH the new operation and every queued one, so if operation
+ * A's removal set intersects operation B's retained set, A's `selectedSourceMessageIds` and B's
+ * already intersect at that same message — a `selected`-vs-`selected` comparison subsumes it.
+ *
+ * WHY THIS NEVER PRODUCES A PARENT-ONLY FALSE CONFLICT: an EXTERNALLY-held parent (configured/
+ * file/step/user/callback) that is not independently removed or compound-retained by either
+ * operation never enters either operation's `selectedSourceMessageIds` at all — only removable
+ * and compound-retained messages do — so this check has no way to treat a merely-shared external
+ * hold as a conflict. Two operations whose only common object is such a parent, with disjoint
+ * `outputEffects` call IDs, pass both checks below — exactly the case the Addendum requires to
+ * remain legal.
+ *
+ * QUEUED-CANDIDATE FAILURE (§9.3 item 2's last sentence). A queued compress is RE-DERIVED here
+ * against CURRENT raw, never read from its own (possibly stale) staged fields. `raw` being
+ * supplied at all means `assertNoStaleQueuedCompressPreserve` has ALREADY run against the same
+ * raw and thrown its own, differently-worded §3.7.2 error for any queued preserve target that
+ * fails to resolve (`compress.ts` calls it immediately before this function, against the same
+ * raw index) — by that ordering, a queued op reaching this function's re-derivation can only be
+ * invalid for one of the OTHER three typed reasons. Any of those still fails the new stage
+ * closed, with actionable guidance reusing `deriveOutputAuthorityCandidate`'s own per-reason
+ * message, rather than silently treating an unresolvable queued candidate as "no conflict".
+ *
+ * An unresolved preserve target on the NEW operation's own side is not this function's concern:
+ * `newTopology` is undefined only when no raw/topology was supplied at all (the legacy
+ * message-only call shape); the real `compress.ts` call site fails closed BEFORE calling this
+ * function if ITS OWN derivation is invalid (`deriveOrRejectNewCandidateTopology`, integration
+ * verification item 4), so a partial/degraded topology is never passed here.
+ *
+ * INTEGRATION VERIFICATION ITEM 3 — selected-vs-selected is NOT sufficient by itself. It catches
+ * removal-vs-authored-retained (A-T8(a): one operation retains a compound-preserved parent,
+ * the other removes it — both operations' `selectedSourceMessageIds` include that parent) but
+ * cannot catch removal-vs-EXTERNALLY-held-surviving-effect: an external-only parent (configured/
+ * file/step/user/callback hold, no compound preserve) is INTENTIONALLY absent from
+ * `selectedSourceMessageIds` — that is what "external-only parents never enter selection" means
+ * — so if operation A removes message M outright while operation B has M as an external-only
+ * parent hosting a `surviving-revision` effect, NEITHER operation's `selectedSourceMessageIds`
+ * contains M, and the selected-vs-selected check above sees no overlap at all even though A's
+ * removal would erase the very message B's surviving effect depends on existing. The two
+ * additional checks below close this in BOTH directions: this operation's removable messages
+ * against the OTHER's surviving-effect parents, and vice versa. A parent that is external-only
+ * for BOTH sides with DISJOINT effects remains legal either way, since neither side's
+ * `removableMessageIds` names it — exactly the case A-T8(c) requires to stay legal.
+ */
 export function validateNoStagedCompressOverlap(
     state: SessionState,
     manageableMessageIds: string[],
+    raw?: RawMessageIndex,
+    newTopology?: ExactCandidateTopology,
 ): void {
-    const current = new Set(manageableMessageIds)
-    if (current.size === 0) {
+    const currentSelected = newTopology
+        ? new Set(newTopology.selectedSourceMessageIds)
+        : new Set(manageableMessageIds)
+    const currentOutputCallIds = newTopology
+        ? new Set(newTopology.outputEffects.map((effect) => effect.callId))
+        : new Set<string>()
+    // Item 3 — this operation's own removable messages, and the parents of its own surviving
+    // (never subsumed) output effects. `removableMessageIds` falls back to the plain message
+    // list in the no-topology case, matching `currentSelected`'s own fallback; there is no
+    // surviving-effect information at all without a derived topology.
+    const currentRemovable = newTopology ? new Set(newTopology.removableMessageIds) : new Set(manageableMessageIds)
+    const currentSurvivingParents = newTopology
+        ? new Set(
+              newTopology.outputEffects
+                  .filter((effect) => effect.disposition === "surviving-revision")
+                  .map((effect) => effect.parentMessageId),
+          )
+        : new Set<string>()
+
+    if (
+        currentSelected.size === 0 &&
+        currentOutputCallIds.size === 0 &&
+        currentRemovable.size === 0 &&
+        currentSurvivingParents.size === 0
+    ) {
         return
     }
+
     for (const op of state.stagedOps) {
         if (op.tool !== "compress") {
             continue
         }
-        if (op.manageableMessageIds.some((messageId) => current.has(messageId))) {
+
+        let opSelected: Set<string>
+        let opOutputCallIds: Set<string>
+        let opRemovable: Set<string>
+        let opSurvivingParents: Set<string>
+        if (raw) {
+            const opCandidate = deriveOutputAuthorityCandidate(raw, op)
+            if (!opCandidate.valid) {
+                throw new Error(
+                    `Cannot stage this compress: ${opCandidate.error.message} ` +
+                        "`icm-cmd queue-clear compress` clears every queued compress operation; " +
+                        "run it, then re-stage from current refs.",
+                )
+            }
+            opSelected = new Set(opCandidate.topology.selectedSourceMessageIds)
+            opOutputCallIds = new Set(opCandidate.topology.outputEffects.map((effect) => effect.callId))
+            opRemovable = new Set(opCandidate.topology.removableMessageIds)
+            opSurvivingParents = new Set(
+                opCandidate.topology.outputEffects
+                    .filter((effect) => effect.disposition === "surviving-revision")
+                    .map((effect) => effect.parentMessageId),
+            )
+        } else {
+            // No raw index supplied — the legacy message-only comparison, unchanged.
+            opSelected = new Set(op.manageableMessageIds)
+            opOutputCallIds = new Set()
+            opRemovable = new Set(op.manageableMessageIds)
+            opSurvivingParents = new Set()
+        }
+
+        if ([...currentSelected].some((id) => opSelected.has(id))) {
             throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+        }
+        if ([...currentOutputCallIds].some((id) => opOutputCallIds.has(id))) {
+            throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+        }
+        // Item 3 — both directions of removal-vs-external-surviving-effect, explicit because
+        // neither side's parent enters `selectedSourceMessageIds` when survival is solely
+        // external, so the selected-vs-selected check above cannot see this conflict.
+        if ([...currentRemovable].some((id) => opSurvivingParents.has(id))) {
+            throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+        }
+        if ([...opRemovable].some((id) => currentSurvivingParents.has(id))) {
+            throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+        }
+    }
+}
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.2 — refuses to stage a NEW compress when an ALREADY
+ * QUEUED compress has a preserve target that no longer resolves against current raw. Named
+ * "assert" rather than "validate" to distinguish its unconditional-failure-mode role (there is
+ * no legal path where a genuinely stale queued target should let staging proceed) from
+ * `validateNoStagedCompressOverlap`'s conflict-detection role.
+ */
+export function assertNoStaleQueuedCompressPreserve(state: SessionState, raw: RawMessageIndex): void {
+    for (const op of state.stagedOps) {
+        if (op.tool !== "compress") continue
+        const resolution = resolvePreserveParents(raw, op.preserveCallIds)
+        if (!resolution.resolved) {
+            const refOrCallId = refForCallID(state, resolution.unresolvedCallIds[0])
+            throw new Error(
+                `Queued compress operation #${op.seq} has stale preserve target ${refOrCallId}. ` +
+                    "No new operation was staged. `icm-cmd queue-clear compress` clears every " +
+                    "queued compress operation; run it, then re-stage from current refs.",
+            )
         }
     }
 }

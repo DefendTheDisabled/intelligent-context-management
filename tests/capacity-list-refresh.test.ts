@@ -202,6 +202,7 @@ function stageCompressMember(state: any, i: number, plannedDelta = 1000): void {
         expandedSummary: "summary",
         consumedBlockIds: [],
         manageableToolIds: [cidOf(i)],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         manageableMessageIds: [RAW],
         preserveCallIds: [],
         guardCurrentTurn: true,

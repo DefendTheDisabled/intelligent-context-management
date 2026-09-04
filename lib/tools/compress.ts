@@ -42,10 +42,22 @@ import {
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
 import {
+    assertNoStaleQueuedCompressPreserve,
     buildQueuedProjectionLines,
     formatCompressCompositionNotes,
     validateNoStagedCompressOverlap,
 } from "./queue-result"
+// CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.2/§3.3 — same acyclic direction as every other
+// `lib/state/*`/`lib/messages/*` import in this file.
+import { buildRawMessageIndex } from "../messages/active-representation"
+import { buildOutputAuthorityEvidence } from "../state/output-authority-evidence"
+// §3.3 A3 (integration review correction pass 3) / integration verification item 4 —
+// `deriveOrRejectNewCandidateTopology`, the raw-fields entry point (not the staged-operation-
+// shaped `...FromStagedOperation` wrapper): at this point in the tool body there is no
+// `StagedCompressOperation` yet (staging happens later, at `stageOperation` below). It FAILS
+// CLOSED before staging when this operation's own candidate cannot be derived, rather than
+// returning a result this call site would otherwise have to remember to check.
+import { deriveOrRejectNewCandidateTopology } from "../state/exact-candidate-topology"
 import {
     addCompressedBlockHeader,
     buildSearchContext,
@@ -261,6 +273,15 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // the containing message closed while step protection is active.
             const hardHeldToolIds = new Set<string>()
             const hardHeldMessageIds = new Set<string>()
+            // CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A/E) —
+            // ADDITIVE evidence only: `fileHeldToolIds`/`stepHeldToolIds` record the SAME two
+            // booleans this loop already computes, kept SEPARATE (rather than merged into
+            // `hardHeldToolIds` as before) so canonical parent evidence can name file-hold and
+            // step-hold as INDEPENDENT bases even though the existing `hardHeldToolIds` union
+            // below is untouched and still drives every real protection decision exactly as
+            // before.
+            const fileHeldToolIds = new Set<string>()
+            const stepHeldToolIds = new Set<string>()
             const stepProtectionActive = isStepProtected(state, ctx.config, state.currentStep)
             for (let index = startReference.rawIndex; index <= endReference.rawIndex; index++) {
                 const message = rawMessages[index]
@@ -282,6 +303,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                         stepProtectionActive &&
                         (chronologyUnknown ||
                             isStepProtected(state, ctx.config, deliveryStep))
+                    if (fileHeld && part.callID) fileHeldToolIds.add(part.callID)
+                    if (stepHeld && part.callID) stepHeldToolIds.add(part.callID)
                     if (!fileHeld && !stepHeld) continue
                     hardHeldMessageIds.add(message.info.id)
                     if (part.callID) hardHeldToolIds.add(part.callID)
@@ -317,6 +340,95 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     `Compress: preserved ${protectedToolIds.size} protected/preserved tool(s) within range`,
                 )
             }
+
+            // CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, items A/E) —
+            // ADDITIVE, INDEPENDENT evidence collection. Each basis below is checked on its own
+            // — not short-circuited behind the `if/else if` chains above/below — so a parent
+            // held for SEVERAL simultaneous reasons has ALL of them recorded, matching what the
+            // existing control flow's first-match short-circuit cannot express. Reads the SAME
+            // underlying facts (`protectedTools`, `state.allPromoted`/`promotedCallIds`,
+            // `ctx.config.protectedUserMessages`, `asyncClassifications`, `compressProtectsTask`,
+            // `stepProtectionActive`) the existing branches already consult; writes to none of
+            // their variables and changes no existing decision.
+            const configuredProtectedToolIds: string[] = []
+            for (const toolCallId of range.toolIds) {
+                const toolName = getToolNameFromMessages(
+                    rawMessages,
+                    startReference.rawIndex,
+                    endReference.rawIndex,
+                    toolCallId,
+                )
+                if (
+                    toolName &&
+                    protectedTools.includes(toolName) &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(toolCallId)
+                ) {
+                    configuredProtectedToolIds.push(toolCallId)
+                }
+            }
+            const protectedUserMessageIds: string[] = []
+            // Integration verification item 2 — SEPARATE message-scoped sets, not one collapsed
+            // `stepHeldCallback || taskHeld` list. Rev3 requires every independently applicable
+            // basis recorded: a callback held by BOTH step age and Task-name protection must
+            // yield canonical `['step-hold','callback-hold']`, not a single `callback-hold`.
+            // `callbackHeldMessageIds` is Task-hold-only (an unreleased async Task callback, or
+            // a not-yet-finalized `retryable` candidate — see the `else if` arm below, which the
+            // evidence pass previously omitted entirely because it lives outside the
+            // `isClassifiedAsyncCallback` branch this loop checks).
+            const stepHeldMessageIds: string[] = []
+            const callbackHeldMessageIds: string[] = []
+            for (const msgId of range.messageIds) {
+                const msg = rawMessages.find((m) => m.info.id === msgId)
+                if (!msg) continue
+                if (
+                    ctx.config.protectedUserMessages &&
+                    isUserAuthoredMessage(msg) &&
+                    !state.allPromoted &&
+                    !state.promotedCallIds.has(messageGrantKey(msg.info.id))
+                ) {
+                    protectedUserMessageIds.push(msgId)
+                }
+                const asyncOutcomeForEvidence = asyncClassifications.get(msgId)
+                if (isClassifiedAsyncCallback(asyncOutcomeForEvidence)) {
+                    const deliveryStep = absoluteChronology.stepAtMessage.get(msgId)
+                    const stepHeldCallback =
+                        stepProtectionActive &&
+                        !isMessageOutsideModelView(state, msg, compressionOmittedMessageIds) &&
+                        (deliveryStep === undefined ||
+                            absoluteChronology.ambiguousMessageIds.has(msgId) ||
+                            isStepProtected(state, ctx.config, deliveryStep))
+                    const taskHeld =
+                        compressProtectsTask &&
+                        !(
+                            state.allPromoted ||
+                            state.promotedCallIds.has(
+                                regionGrantKey(
+                                    msgId,
+                                    asyncOutcomeForEvidence.witness.partId,
+                                    asyncOutcomeForEvidence.value.regionTag,
+                                ),
+                            )
+                        )
+                    if (stepHeldCallback) stepHeldMessageIds.push(msgId)
+                    if (taskHeld) callbackHeldMessageIds.push(msgId)
+                } else if (asyncOutcomeForEvidence?.kind === "retryable" && compressProtectsTask) {
+                    // Mirrors the main filtering loop's own `retryable` arm below (§4.3's
+                    // fast-callback race, held with no promotion escape): a real, currently
+                    // effective hold on this message that the evidence pass must not omit
+                    // merely because it lives in a different classification branch.
+                    callbackHeldMessageIds.push(msgId)
+                }
+            }
+            const outputAuthorityEvidence = buildOutputAuthorityEvidence(buildRawMessageIndex(rawMessages), {
+                messagePreserveIds: [...preserveMessageIds],
+                configuredProtectedToolIds,
+                fileHeldToolIds: [...fileHeldToolIds],
+                stepHeldToolIds: [...stepHeldToolIds],
+                stepHeldMessageIds,
+                protectedUserMessageIds,
+                callbackHeldMessageIds,
+            })
 
             // Filter message IDs: only remove messages where ALL tool parts are
             // unprotected (or the message has no tool parts). Messages containing
@@ -652,7 +764,35 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 )
             }
 
-            validateNoStagedCompressOverlap(state, manageableMessageIds)
+            // CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.2/§3.3 — before staging this NEW compress,
+            // refuse if an ALREADY-QUEUED compress's preserve target has gone stale (an
+            // intervening operation removed it since IT staged), then extend the existing
+            // overlap check to the shared candidate-topology comparison (selected messages,
+            // incl. compound-preserve parents, and output-effect call IDs) now that a raw index
+            // is in hand. One fresh index serves both — built once from this same call's
+            // `rawMessages`.
+            const rawIndexForStageGuards = buildRawMessageIndex(rawMessages)
+            assertNoStaleQueuedCompressPreserve(state, rawIndexForStageGuards)
+            // §3.3 A3 / integration verification item 4 — derive THIS operation's own candidate
+            // topology once, from the SAME classification facts (`manageableMessageIds`/
+            // `manageableToolIds`/`preserveCallIds`/`outputAuthorityEvidence`) already computed
+            // above, and pass the DERIVED topology itself into the overlap check below — never
+            // raw fields (see that function's own doc comment for why: raw `manageableToolIds`
+            // can carry an inert, Option-A-suppressed call the derivation correctly excludes).
+            // Every input here comes from walking this SAME `rawMessages` moments ago, so
+            // derivation failure is not expected in ordinary operation; if it nonetheless
+            // occurs, `deriveOrRejectNewCandidateTopology` throws BEFORE staging rather than
+            // silently degrading to a coarser, message-only overlap comparison — an unresolved
+            // target or internal inconsistency against this operation's OWN just-built
+            // classification is not a condition the overlap check should absorb quietly.
+            const newTopology = deriveOrRejectNewCandidateTopology({
+                raw: rawIndexForStageGuards,
+                removableMessageIds: manageableMessageIds,
+                removableToolIds: manageableToolIds,
+                compoundPreserveCallIds: [...preserveCallIds],
+                evidence: outputAuthorityEvidence,
+            })
+            validateNoStagedCompressOverlap(state, manageableMessageIds, rawIndexForStageGuards, newTopology)
 
             // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
             // This block runs before staging. The staged summary stores expandedSummary only;
@@ -707,6 +847,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 manageableToolIds,
                 manageableMessageIds,
                 preserveCallIds: [...preserveCallIds],
+                outputAuthorityEvidence,
                 // §2.14 authored position, captured at stage time (Strain-1: optional here;
                 // `compileQueue` requires it at record production because every compress intent
                 // is counted). Resolved against the same raw fetch this call used.

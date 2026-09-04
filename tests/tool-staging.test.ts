@@ -12,6 +12,12 @@ import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import { countTokens } from "../lib/token-utils.js"
 import { blockGrantKey } from "../lib/messages/utils.js"
+// §9.3 Lane 3 item 3 — the shared derivation, run directly against a real staged operation's
+// fields and a fresh raw index built from the SAME messages the tool fetched, mirroring what
+// `compileQueue` would compute without depending on this harness's synthetic authored-key
+// resolution (a `createCompressTool`-external concern, not this Addendum's).
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 
 const noopLogger: any = {
     info() {},
@@ -302,6 +308,7 @@ describe("prune tool staging", () => {
             manageableToolIds: ["call-read"],
             manageableMessageIds: ["a1"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             guardCurrentTurn: true,
             newSummaryTokens: 10,
             liveRemoved: 100,
@@ -412,6 +419,7 @@ describe("extract-distill tool staging", () => {
             manageableToolIds: ["call-read"],
             manageableMessageIds: ["a1"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             guardCurrentTurn: true,
             newSummaryTokens: 10,
             liveRemoved: 100,
@@ -627,6 +635,7 @@ describe("compress tool staging", () => {
             manageableToolIds: [],
             manageableMessageIds: ["a1"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             guardCurrentTurn: true,
             newSummaryTokens: 10,
             liveRemoved: 100,
@@ -666,6 +675,105 @@ describe("compress tool staging", () => {
         )
         assert.equal(state.stagedOps.length, 0)
         assert.equal(badPlaceholderState.stagedOps.length, 0)
+    })
+
+    it("§9.3 Lane 3 item 3(a) PRODUCER SEAM — compound preserve real-stages preserveCallIds, and the shared derivation run against the REAL staged operation yields an inert, VALID candidate with the retained parent and preserveEvidence", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = compressMessages()
+
+        await runCompress(state, messages, config, undefined, ["msg0001-read01"])
+
+        const op = state.stagedOps[0] as any
+        assert.deepEqual(op.preserveCallIds, ["call-read"])
+        assert.deepEqual(op.manageableMessageIds, ["a2"])
+
+        const raw = buildRawMessageIndex(messages)
+        const candidate = deriveOutputAuthorityCandidate(raw, op)
+        assert.equal(candidate.valid, true)
+        if (candidate.valid) {
+            assert.deepEqual(candidate.topology.retainedMessageIds, ["a1"])
+            assert.deepEqual(candidate.topology.preserveEvidence, [
+                { callId: "call-read", parentMessageId: "a1", reason: "authored-preserve" },
+            ])
+            assert.deepEqual(
+                candidate.topology.outputEffects,
+                [],
+                "the preserved call itself carries no output effect",
+            )
+        }
+    })
+
+    it("§9.3 Lane 3 item 3(b) PRODUCER SEAM — mixed message-ref + compound preserve on the SAME parent: real-staged fields derive selected+retained via the compound ref, while the message ref still suppresses EVERY sibling output effect (DD-U1 Option A)", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = compressMessages([
+            toolPart("call-read", "read", "CALL X OUTPUT ".repeat(50)),
+            toolPart("call-y", "read", "CALL Y OUTPUT ".repeat(50)),
+        ] as any)
+
+        await runCompress(state, messages, config, undefined, ["msg0001", "msg0001-read01"])
+
+        const op = state.stagedOps[0] as any
+        assert.deepEqual(op.preserveCallIds, ["call-read"])
+        assert.deepEqual(op.outputAuthorityEvidence.messagePreserveIds, ["a1"])
+        assert.deepEqual(op.manageableMessageIds, ["a2"])
+        assert.deepEqual(
+            op.manageableToolIds,
+            ["call-y"],
+            "call-y is a would-be-eligible sibling under the raw, UNCHANGED classification loop — the exact Option-B leakage this Addendum's derivation must suppress",
+        )
+
+        const raw = buildRawMessageIndex(messages)
+        const candidate = deriveOutputAuthorityCandidate(raw, op)
+        assert.equal(candidate.valid, true)
+        if (candidate.valid) {
+            assert.deepEqual(candidate.topology.retainedMessageIds, ["a1"])
+            assert.deepEqual(candidate.topology.preserveEvidence, [
+                { callId: "call-read", parentMessageId: "a1", reason: "authored-preserve" },
+            ])
+            assert.deepEqual(
+                candidate.topology.outputEffects,
+                [],
+                "call-y's would-be surviving-revision is suppressed by Option A",
+            )
+        }
+    })
+
+    it("§9.3 Lane 3 item 3(c) PRODUCER SEAM — a configured-protected occurrence (task) plus an eligible sibling: real-staged fields derive an external-only parent basis straight from compress.ts's own classification", async () => {
+        const state = makeState()
+        const config = makeConfig()
+        const messages = compressMessages([
+            toolPart("call-task", "task", "TASK OUTPUT ".repeat(50)),
+            toolPart("call-read", "read", "READ OUTPUT ".repeat(50)),
+        ] as any)
+
+        await runCompress(state, messages, config)
+
+        const op = state.stagedOps[0] as any
+        assert.deepEqual(op.manageableMessageIds, ["a2"])
+        assert.deepEqual(op.manageableToolIds, ["call-read"])
+        assert.deepEqual(op.outputAuthorityEvidence.externalBases, [
+            { parentMessageId: "a1", parentBases: ["configured-protection"] },
+        ])
+
+        const raw = buildRawMessageIndex(messages)
+        const candidate = deriveOutputAuthorityCandidate(raw, op)
+        assert.equal(candidate.valid, true)
+        if (candidate.valid) {
+            assert.ok(
+                !candidate.topology.selectedSourceMessageIds.includes("a1"),
+                "a1 stays outside selection — survival is solely external, never a removal/retention claim",
+            )
+            assert.deepEqual(candidate.topology.outputEffects, [
+                {
+                    callId: "call-read",
+                    parentMessageId: "a1",
+                    disposition: "surviving-revision",
+                    parentBases: ["configured-protection"],
+                },
+            ])
+        }
     })
 })
 
@@ -707,6 +815,7 @@ describe("execute-management tool", () => {
             manageableToolIds: ["call-compress"],
             manageableMessageIds: ["a-range"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             guardCurrentTurn: true,
             newSummaryTokens: 10,
             liveRemoved: 100,
@@ -837,6 +946,37 @@ describe("execute-management tool", () => {
         assert.equal(state.contextAwareness.managementCycleCount, 2)
         assert.equal(state.capacityManagementOccurred, false)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
+    })
+
+    it("§9.3 Lane 3 item 3(d) — the persisted compress journal remains UNAFFECTED by the inert candidate under either record kind; it never reaches inducedOutputIds-based or degraded records (no Lane-6 render/death claim)", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+
+        await runExecute(state, messages, config)
+
+        assert.equal(state.stagedOps.length, 0, "the queue cleared on successful execute")
+        const journal = state.compressJournal as any[]
+        assert.ok(journal.length >= 1, "at least one compress record was written")
+        for (const record of journal) {
+            assert.ok(!("outputEffects" in record), "no record gains the candidate's outputEffects shape")
+            assert.ok(
+                !("outputAuthorityCandidate" in record),
+                "the inert candidate field never reaches any persisted record",
+            )
+        }
+        // This fixture's own commit boundary happens to degrade to CB-3 (`legacy-compress`)
+        // rather than achieve an exact commit — an existing, unchanged fact about this fixture,
+        // not something this Addendum's lane changes. Where an exact record DOES appear (either
+        // in this fixture under different conditions, or in general), it still carries the LIVE
+        // v6 `inducedOutputIds` shape, never the candidate's `outputEffects`.
+        const exactRecord = journal.find((record) => record.kind === "exact-compress")
+        if (exactRecord) {
+            assert.ok(Array.isArray(exactRecord.inducedOutputIds), "an exact record still uses inducedOutputIds")
+        }
+        assert.doesNotMatch(
+            JSON.stringify(journal),
+            /outputAuthorityCandidate/,
+            "the inert candidate field name appears nowhere in the persisted compress journal",
+        )
     })
 })
 
@@ -1731,6 +1871,7 @@ describe("CP-033 §4.2 — the eligibility gate at the compress tool", () => {
             manageableToolIds: [],
             manageableMessageIds: ["a-other"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             guardCurrentTurn: true,
             newSummaryTokens: 5,
             liveRemoved: 10,
@@ -1807,6 +1948,7 @@ describe("CP-033 §4.2 — staged block ownership is BIDIRECTIONAL and covers ca
             manageableToolIds: [],
             manageableMessageIds: ["a-other"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             guardCurrentTurn: true,
             newSummaryTokens: 5,
             liveRemoved: 10,

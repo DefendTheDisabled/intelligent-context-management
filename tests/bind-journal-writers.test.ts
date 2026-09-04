@@ -15,12 +15,31 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import type {
     AuthoredMutationKey,
     CommitBoundary,
+    ExactCompressCommitRecord,
     ProviderReadingIdentity,
     SessionState,
     StagedOperationDraft,
     UnboundComposedQueuePlan,
     WithParts,
 } from "../lib/state/types.js"
+
+/**
+ * Integration verification item 5 — static (compile-time) supplement to the runtime proof
+ * below: "a static source assertion may supplement but not replace an exact runtime record."
+ * If `ExactCompressCommitRecord` ever gained an `outputEffects` or `outputAuthorityCandidate`
+ * property, EITHER assignment below would fail to TYPECHECK (not merely fail at runtime),
+ * because `never` cannot be assigned `true`. This does not by itself prove a REAL commit
+ * produces the record — only that the TYPE never carries these Addendum-only names; the `it`
+ * block below is the unconditional runtime proof this static check supplements.
+ */
+type StaticNoOutputEffectsOnExactRecord =
+    "outputEffects" extends keyof ExactCompressCommitRecord ? never : true
+type StaticNoOutputAuthorityCandidateOnExactRecord =
+    "outputAuthorityCandidate" extends keyof ExactCompressCommitRecord ? never : true
+const staticNoOutputEffects: StaticNoOutputEffectsOnExactRecord = true
+const staticNoOutputAuthorityCandidate: StaticNoOutputAuthorityCandidateOnExactRecord = true
+void staticNoOutputEffects
+void staticNoOutputAuthorityCandidate
 
 /**
  * CP-038 §15 steps 5+6 — the journal writers, and the behaviour they exist to buy.
@@ -528,5 +547,52 @@ describe("F-1 — a degraded commit must not resurrect a consumed exact-journale
         )
 
         assert.deepEqual([...renderView(state).activeBlocks.keys()], [2])
+    })
+})
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 item 3(d), STRENGTHENED (integration verification item 5)
+ * — "use an existing exact-bind/execute fixture ... to prove a real exact
+ * ExactCompressCommitRecord still carries inducedOutputIds and never outputEffects/
+ * outputAuthorityCandidate. Do not leave this assertion conditional on whether an exact record
+ * happens to exist."
+ *
+ * This file's own `commit()` helper is exactly that fixture: it drives stage -> prepare ->
+ * compile -> bind -> install with an EXPLICIT, known `CommitBoundary` (`commitFor`), so it does
+ * not depend on toolCtx-driven authored-key resolution the way `tests/tool-staging.test.ts`'s
+ * `runCompress` harness does (that harness's toolCtx omits `messageID` entirely, which is why
+ * item 3(d)'s ORIGINAL test there could only assert "no leakage across EITHER record kind" —
+ * useful, real coverage of that specific fixture's own CB-3 degrade, but not an unconditional
+ * exact-record proof). A fresh state with no legacy floor and a plain two-message
+ * `manageableMessageIds` compress reliably produces a genuine `exact-compress` record here,
+ * which is why the assertion below is a precondition (`assert.equal(..., 1, ...)`), not a
+ * conditional `if`.
+ */
+describe("CP-ctx-054 Addendum 1 Rev3, Lane 3 item 3(d) strengthened (integration verification item 5) — a REAL exact record uses inducedOutputIds, never outputEffects/outputAuthorityCandidate", () => {
+    it("an exact commit through the real stage→prepare→compile→bind→install path writes a record shaped exactly as v6 always has — unconditionally proven, not conditional on whether an exact record happens to exist", () => {
+        const state = createSessionState()
+        commit(
+            state,
+            compressDraft("x", { outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] } }),
+            commitFor("x"),
+        )
+
+        const exactRecords = state.compressJournal.filter((r) => r.kind === "exact-compress")
+        assert.equal(
+            exactRecords.length,
+            1,
+            "precondition: the commit must produce exactly one exact-compress record — not conditional",
+        )
+        const record = exactRecords[0] as unknown as Record<string, unknown>
+
+        assert.ok(Array.isArray(record.inducedOutputIds), "the live v6 record uses inducedOutputIds")
+        assert.ok(
+            !("outputEffects" in record),
+            "the candidate's outputEffects shape must never reach the installed record",
+        )
+        assert.ok(
+            !("outputAuthorityCandidate" in record),
+            "the inert compile-time candidate field must never reach the installed record",
+        )
     })
 })
