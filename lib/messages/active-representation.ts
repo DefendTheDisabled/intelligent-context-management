@@ -15,6 +15,7 @@ import type {
     TargetAddress,
     TargetIdentityResolution,
     TerminalToolForm,
+    ToolRepresentation,
     ToolRevision,
     ToolRevisionJournal,
     WithParts,
@@ -322,6 +323,53 @@ export function materializeActiveOutput(input: {
         parentMessageId: target.parentMessageId,
         partId: target.partId,
     }
+
+    return renderActiveOutputForTarget(
+        target,
+        address,
+        () => selectSurvivingRevision(journal, snapshot.raw, fingerprintOrderedPartIds)?.representation ?? null,
+        snapshot,
+    )
+}
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 5 (§3.9 C2) — the ONE shared representation renderer, split
+ * out of `materializeActiveOutput` UNCHANGED IN BEHAVIOR (every branch below is the prior
+ * function body, moved rather than rewritten — see `materializeActiveOutput`'s own call site
+ * immediately above, which is now a two-line resolve-then-render). It owns everything AFTER a
+ * target's identity is resolved: the AM-5 bodyless/nonterminal precedence prefix — "compressed-
+ * parent → other external bodyless → nonterminal" (`absent` itself stays in the caller, since it
+ * needs no `target`/`address` at all) — and then either the raw-terminal fallback or the §2.11
+ * representation switch (`legacy-opaque` / `extract-distill` / `prune`).
+ *
+ * `resolveRepresentation` is LAZY — a thunk, not an already-computed value — and this is a
+ * correctness requirement, not a style preference (integration-review correction). The original,
+ * pre-extraction `materializeActiveOutput` called `selectSurvivingRevision` TEXTUALLY AFTER the
+ * bodyless/nonterminal checks, so a bodyless/nonterminal target never caused the journal to be
+ * walked at all. An eager `representation: ToolRepresentation | null` parameter silently
+ * inverted that: the caller had to compute it BEFORE calling this function, so the selection
+ * work — and, for the candidate stream path specifically, `selectCandidateActiveRevision`'s own
+ * `validateToolRevisionStreamShape` call, which can THROW on a malformed stream — ran even for an
+ * occurrence that would turn out to be compressed/withheld/nonterminal. A malformed stream on an
+ * occurrence that is ALSO currently bodyless for an unrelated reason would then throw instead of
+ * correctly resolving `external-bodyless`/`nonterminal`. Calling `resolveRepresentation()` only
+ * at the point immediately below — exactly where `selectSurvivingRevision` was called in the
+ * original body — restores that precedence exactly, for BOTH callers: the live array-journal path
+ * selects it via `selectSurvivingRevision` (now inside the thunk passed from
+ * `materializeActiveOutput` above); the candidate stream path
+ * (`../state/output-authority-candidate-render.ts#selectCandidateActiveRevision`) selects it by
+ * walking a `ToolRevisionStream` from its `renderFrom` floor, also inside a thunk. Because the
+ * bodyless/nonterminal checks run BEFORE the thunk is ever invoked, a migration barrier (or any
+ * other candidate-stream revision, or a malformed stream) can never grant body reach — or fail
+ * closed — over an occurrence AM-5 would otherwise keep bodyless: the precedence is structural,
+ * not a convention the candidate caller has to remember to honor.
+ */
+export function renderActiveOutputForTarget(
+    target: ResolvedTargetIdentity,
+    address: TargetAddress,
+    resolveRepresentation: () => ToolRepresentation | null,
+    snapshot: Pick<MaterializationSnapshot, "compressionView" | "withholdingView" | "nativeCompactionView">,
+): ActiveOutput {
     const { compressionView, withholdingView, nativeCompactionView } = snapshot
 
     if (
@@ -344,8 +392,9 @@ export function materializeActiveOutput(input: {
         return { kind: "nonterminal", address, status: target.status }
     }
 
-    const revision = selectSurvivingRevision(journal, snapshot.raw, fingerprintOrderedPartIds)
-    if (!revision) {
+    const representation = resolveRepresentation()
+
+    if (!representation) {
         return {
             kind: "raw-terminal",
             source: "raw",
@@ -355,7 +404,7 @@ export function materializeActiveOutput(input: {
         }
     }
 
-    const repr = revision.representation
+    const repr = representation
 
     if (repr.kind === "legacy-opaque") {
         // §16 creates a legacy-opaque baseline ONLY for a v3 replacement that was genuinely
