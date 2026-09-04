@@ -1252,13 +1252,22 @@ export function projectForkedCompression(
  * `messageOrdinal`/`partIndex` evidence from the target raw prefix". The maps translate
  * addresses; the target decides what those addresses now mean.
  */
-interface ForkTargetIndex {
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 4B (2026-09-04) — EXPORTED, behavior unchanged, so the inert
+ * output-authority fork-candidate engine (`./state/output-authority-fork-candidate.ts`) builds
+ * its remap context through the SAME target index this module already builds and validates,
+ * instead of a second hand-written index that could silently diverge from it (the
+ * `recomputeRecordIntegrity`/`classifyLegacyRepresentation` precedent: two formulas that have
+ * to agree are how they eventually disagree). No call site, signature, or behavior changes;
+ * only visibility does.
+ */
+export interface ForkTargetIndex {
     ordinalById: Map<string, number>
     createdById: Map<string, number | undefined>
     partsById: Map<string, readonly any[]>
 }
 
-function buildForkTargetIndex(targetMessages: WithParts[]): ForkTargetIndex {
+export function buildForkTargetIndex(targetMessages: WithParts[]): ForkTargetIndex {
     const ordinalById = new Map<string, number>()
     const createdById = new Map<string, number | undefined>()
     const partsById = new Map<string, readonly any[]>()
@@ -1522,7 +1531,17 @@ function remapRegionRevision(
     return { ...revision, commit, authoredKey }
 }
 
-function remapRevision(
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 4B (2026-09-04) — EXPORTED, behavior unchanged. §3.11.1's
+ * numeric-floor fork remap must remap each ORDINARY (non-barrier) `ToolRevision` in a candidate
+ * `ToolRevisionStream` exactly as this function already does for the live flat
+ * `ToolRevisionJournal` — same commit-survival rule, same "an unmappable authored key drops the
+ * revision, never strips it" rule (F-1's own reasoning above applies unchanged to the candidate
+ * domain: a post-cutover revision without an authored key would read as a migrated legacy
+ * baseline). Reusing this one function keeps that policy single-homed across both domains. No
+ * call site, signature, or behavior changes; only visibility does.
+ */
+export function remapRevision(
     revision: ToolRevision,
     input: SessionForkInfo,
     target: ForkTargetIndex,
@@ -1538,7 +1557,15 @@ function remapRevision(
     return { ...revision, commit, authoredKey }
 }
 
-function remapCommitBoundary(
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 4B (2026-09-04) — EXPORTED, behavior unchanged. A candidate
+ * `MigrationBarrierRevision`'s `commit` is restricted to exactly the `legacy-message` /
+ * `legacy-unanchored` kinds this function already switches on, and a candidate `ToolRevision`'s
+ * `commit` is the full union — both remap through this ONE switch rather than a second,
+ * candidate-only copy of its five cases. No call site, signature, or behavior changes; only
+ * visibility does.
+ */
+export function remapCommitBoundary(
     commit: CommitBoundary,
     input: SessionForkInfo,
     target: ForkTargetIndex,
@@ -1598,7 +1625,18 @@ function remapCommitBoundary(
     }
 }
 
-function remapAuthoredKey(
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 4B integration-review fix (2026-09-04) — EXPORTED, behavior
+ * unchanged. The candidate-domain exact-record fork projection
+ * (`./state/output-authority-fork-candidate.ts#projectForkedExactCandidateRecord`) must remap a
+ * candidate `ExactCompressCommitRecordCandidate.authoredKey` through the SAME formula the live
+ * `projectExactRecord` already uses for the live `ExactCompressCommitRecord`, including its
+ * "an unmappable authored key fails the record, never silently strips it" consequence — an
+ * exact record's `authoredKey` is REQUIRED (§2.3), so a caller must treat `null` here as "this
+ * record cannot be expressed in the target", not as license to omit the field. No call site,
+ * signature, or behavior changes; only visibility does.
+ */
+export function remapAuthoredKey(
     key: AuthoredMutationKey,
     input: SessionForkInfo,
     target: ForkTargetIndex,
