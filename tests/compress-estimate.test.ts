@@ -12,6 +12,7 @@ import { formatTokenCount, truncateMiddle } from "../lib/ui/utils.js"
 import { createSessionState } from "../lib/state/state.js"
 import { Logger } from "../lib/logger.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 // ================================================================
 // Fixtures (loose `any` — mirrors post-management-baseline.test.ts)
@@ -70,7 +71,7 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         ]
         // A PRIOR prune stubbed t1's OUTPUT (callID already in manage.toolIds), but the message
         // itself was never removed — so its text + tool INPUT are still live.
-        state.manage.toolIds.add("t1")
+        seedCurrentOutputRepresentation(state, { callId: "t1" })
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
         assert.ok(r)
         // The whole message is removed by compress → its still-live INPUT is recovered and MUST be
@@ -97,8 +98,7 @@ describe("computeLiveRemoved (§1.3.2)", () => {
             ]),
         ]
         // Prior extract-distill: replacement overlay + added to manage.toolIds.
-        state.extractDistillReplacements.set("t1", replacement)
-        state.manage.toolIds.add("t1")
+        seedCurrentOutputRepresentation(state, { callId: "t1", replacement })
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
         assert.ok(r)
         assert.ok(
@@ -509,7 +509,11 @@ describe("calculateTokensSaved per-tool-type parity (T11, §1.3.6)", () => {
                 toolPart("t1", "read", "completed", { filePath: "x" }, "OUTPUT ".repeat(60)),
             ]),
         ]
-        state.extractDistillReplacements.set("t1", "[extract-distill output] short")
+        seedCurrentOutputRepresentation(state, {
+            callId: "t1",
+            replacement: "[extract-distill output] short",
+            managed: false, // NOT added to manage.toolIds — exercises the extractDistillReplacements-only branch
+        })
         assert.equal(calculateTokensSaved(state, msgs as any, ["t1"], new Set<string>()), 0)
     })
 

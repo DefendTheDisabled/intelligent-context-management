@@ -1306,6 +1306,145 @@ export type BlockCreatingRecord = ExactCompressCommitRecord | LegacyCompressReco
 
 export type CompressJournal = CompressJournalRecord[]
 
+// ============================================================================
+// CP-ctx-054 Addendum 1 Rev3, Lane 2 (2026-09-04) — inert output-authority
+// candidate domain. INERT: nothing below is constructed, read, or persisted by
+// any live producer or consumer. `ExactCompressCommitRecord`, `ToolRevision`,
+// `ToolRevisionJournal`, `PreserveEvidence`, `Manage`, and `PERSISTED_VERSION`
+// (persistence.ts) remain the sole live authority, unchanged byte-for-byte by
+// this block.
+//
+// Naming note: the Addendum's own §3.8/§3.11 code blocks name two of these
+// types `ToolRevisionStream` and (its per-callID map) `ToolRevisionJournal` —
+// the latter collides with the LIVE `ToolRevisionJournal` alias above
+// (`Record<string, ToolRevision[]>`). Per the Addendum's own Lane-2 guidance
+// ("prefer a separate candidate type over making current persisted records
+// ambiguous"), the map is named `ToolRevisionStreamJournal` here instead;
+// every other type keeps the Addendum's own name. Pure validators for this
+// domain live in `./output-authority-candidate-validators.ts`, a leaf module
+// that imports only from this file — so no import cycle can form between this
+// inert domain and the live compression journal.
+// ============================================================================
+
+/**
+ * Addendum §3.8 — the admissible reasons a parent survives a compress that removes its
+ * selected siblings. Declaration order is the CANONICAL order `parentBases` must follow (see
+ * `CANONICAL_SURVIVING_PARENT_BASIS_ORDER` in the validators module).
+ */
+export type SurvivingParentBasis =
+    | "authored-retained"
+    | "configured-protection"
+    | "file-hold"
+    | "step-hold"
+    | "protected-user"
+    | "callback-hold"
+    | "message-preserve"
+
+/**
+ * Addendum §3.8 — total, parent-linked candidate replacement for
+ * `ExactCompressCommitRecord.inducedOutputIds`. Every compress-owned output appears exactly
+ * once: either subsumed with its directly removed parent, or a surviving-parent revision
+ * naming every currently applicable basis.
+ */
+export type CompressOutputEffect =
+    | {
+          callId: string
+          parentMessageId: string
+          disposition: "surviving-revision"
+          parentBases: SurvivingParentBasis[]
+      }
+    | {
+          callId: string
+          parentMessageId: string
+          disposition: "subsumed-by-parent-removal"
+      }
+
+/**
+ * Addendum §3.8 — candidate shape for `ExactCompressCommitRecord` with `outputEffects` (total,
+ * parent-linked) replacing `inducedOutputIds`, and `preserveEvidence.reason` narrowed to
+ * `"authored-preserve"` (DD-1B retires the unreachable `"configured-protection"` arm).
+ *
+ * DERIVED via `Omit`, not an independently hand-copied interface: the live v6 record, its
+ * fingerprint projection, and its persistence behavior are unchanged byte-for-byte by this
+ * lane, and every field this type does NOT explicitly override (including any future field
+ * added to `ExactCompressCommitRecord`, e.g. by a later CP) is inherited structurally rather
+ * than duplicated — so it cannot silently diverge from the live shape by omission. Only the
+ * two fields Rev3 actually changes are named here.
+ */
+export type ExactCompressCommitRecordCandidate = Omit<
+    ExactCompressCommitRecord,
+    "inducedOutputIds" | "preserveEvidence"
+> & {
+    /** Replaces the live record's `inducedOutputIds: string[]`. */
+    outputEffects: CompressOutputEffect[]
+    preserveEvidence: Array<{ callId: string; parentMessageId: string; reason: "authored-preserve" }>
+}
+
+/**
+ * Addendum §3.11 — a migration barrier's stored form: either an ordinary `ToolRepresentation`
+ * or the migration-only `raw-baseline` marker meaning "the model's visible form at cutover was
+ * the fresh raw target, not a stored body".
+ */
+export type MigrationBarrierRepresentation = ToolRepresentation | { kind: "raw-baseline" }
+
+/**
+ * Addendum §3.11 — the one-time migration boundary appended to a migrated stream. `commit` is
+ * deliberately restricted to the two migration-only `CommitBoundary` kinds; only the migration
+ * adapter may construct one.
+ */
+export interface MigrationBarrierRevision {
+    source: "migration-barrier"
+    representation: MigrationBarrierRepresentation
+    commit: Extract<CommitBoundary, { kind: "legacy-message" | "legacy-unanchored" }>
+}
+
+/**
+ * Addendum §3.11 — candidate per-call revision stream: an explicit `renderFrom` floor beside
+ * the ordered revisions, so a migrated stream's cutline is a validated property of the stream
+ * itself rather than an array position inferred elsewhere. For a non-migrated stream
+ * `renderFrom` is always `0` and no `MigrationBarrierRevision` appears; for a migrated stream
+ * exactly one appears, at `revisions[renderFrom]`. See `validateToolRevisionStreamShape` in
+ * the validators module.
+ */
+export interface ToolRevisionStream {
+    revisions: Array<ToolRevision | MigrationBarrierRevision>
+    renderFrom: number
+}
+
+/**
+ * Addendum §3.11 — candidate per-callID map of `ToolRevisionStream`. Named distinctly from the
+ * LIVE `ToolRevisionJournal` (`Record<string, ToolRevision[]>`, above) — see this block's
+ * opening note.
+ */
+export type ToolRevisionStreamJournal = Record<string, ToolRevisionStream>
+
+/**
+ * Addendum §3.11 — a syntactically valid but semantically unresolved legacy output baseline:
+ * preserved old-state bytes that migration could not attribute to a unique origin. Quarantined
+ * rather than activated — its only three intended consumers are strict load validation, an
+ * operator migration diagnostic, and retirement/filtering on full compaction, session
+ * deletion, or fork. It never feeds materialization, eligibility, accounting, or automatic
+ * activation.
+ */
+export interface UnresolvedLegacyOutputBaseline {
+    callId: string
+    marked: boolean
+    replacement?: string
+    origin?: ManageOrigin
+}
+
+/**
+ * Addendum §3.11 — candidate post-cutover replacement for the live flat trio (`manage.toolIds`,
+ * `manage.origins`, and top-level `extractDistillReplacements`) as output-visibility authority.
+ * `outputRepresentationAuthority: "journal"` is the future capability marker; this type's mere
+ * existence does not imply any live state carries it — nothing in Lane 2 constructs one.
+ */
+export interface OutputRepresentationState {
+    outputRepresentationAuthority: "journal"
+    revisions: ToolRevisionStreamJournal
+    unresolvedLegacyOutputBaselines: UnresolvedLegacyOutputBaseline[]
+}
+
 // --- §2.13 Total active-representation algebra ------------------------------
 
 export type TerminalToolForm =

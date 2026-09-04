@@ -14,6 +14,8 @@ import { tmpdir } from "os"
 const TEST_XDG = join(tmpdir(), `icm-v4mig-${process.pid}-${Date.now()}`)
 const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
 
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+
 let loadSessionState: any
 let restoreFromPersistence: any
 let createSessionState: any
@@ -389,9 +391,18 @@ describe("CP-038 §16 — form-aware output migration", () => {
     function migrateRows(parts: any[], opts: { marked?: string[]; replaced?: [string, string][] }) {
         const state = createSessionState()
         state.lastCompaction = 0
-        for (const callID of opts.marked ?? []) state.manage.toolIds.add(callID)
-        for (const [callID, text] of opts.replaced ?? [])
-            state.extractDistillReplacements.set(callID, text)
+        seedCurrentOutputRepresentation(
+            state,
+            (opts.marked ?? []).map((callId) => ({ callId })),
+        )
+        // `replaced` is independent of `marked` (a call can be replaced without being marked,
+        // or vice versa — the assertions below rely on that independence), so each replaced
+        // entry is seeded with `managed: false` rather than through the paired default, which
+        // would incorrectly add every replaced callID to `manage.toolIds` too.
+        seedCurrentOutputRepresentation(
+            state,
+            (opts.replaced ?? []).map(([callId, text]) => ({ callId, replacement: text, managed: false })),
+        )
         const messages = [{ info: { id: "m1", role: "assistant", time: { created: 1000 } }, parts }]
         return migrateOutputRevisions(state, messages)
     }
@@ -472,7 +483,7 @@ describe("CP-038 §16 — form-aware output migration", () => {
 
     it("fabricates no revision for a withheld output", () => {
         const state = createSessionState()
-        state.manage.toolIds.add("c1")
+        seedCurrentOutputRepresentation(state, { callId: "c1" })
         state.overflowWithheldCallIds.add("c1")
         const messages = [
             {

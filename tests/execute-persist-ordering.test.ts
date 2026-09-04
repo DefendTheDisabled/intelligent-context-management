@@ -5,6 +5,7 @@ import { tmpdir } from "os"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createSessionState } from "../lib/state/state.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import {
     installStagedQueue,
     isExplicitQueueApplicationInFlight,
@@ -571,7 +572,7 @@ describe("persist-before-install: the persisted projection equals what install p
 
         // Introduce exactly the kind of divergence the test above must catch: a persisted
         // field present in one and not the other.
-        projected.manage.toolIds.add("c-drifted")
+        seedCurrentOutputRepresentation(projected, { callId: "c-drifted" })
 
         assert.notEqual(
             persistedBytes(projected),

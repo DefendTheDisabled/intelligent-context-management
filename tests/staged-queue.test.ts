@@ -14,6 +14,7 @@ import {
     stagedTotals,
 } from "../lib/state/staged-queue.js"
 import type { ManageOrigin, StagedOperationDraft } from "../lib/state/types.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import {
     applyManagement,
     deriveCurrentCompressionSnapshot,
@@ -857,11 +858,15 @@ describe("applyStagedQueue", () => {
         applyStagedQueue(stagedState, stagedMessages as any, noopLogger)
         applyManagement(stagedState, noopLogger, noConfig, stagedMessages as any)
 
-        directState.manage.toolIds.add("tool-pre")
-        directState.manage.origins.set("tool-pre", origins(["tool-pre"]).get("tool-pre")!)
-        directState.extractDistillReplacements.set("tool-distill", replacement)
-        directState.manage.toolIds.add("tool-distill")
-        directState.manage.origins.set("tool-distill", origins(["tool-distill"], "extract-distill").get("tool-distill")!)
+        seedCurrentOutputRepresentation(directState, {
+            callId: "tool-pre",
+            origin: origins(["tool-pre"]).get("tool-pre")!,
+        })
+        seedCurrentOutputRepresentation(directState, {
+            callId: "tool-distill",
+            replacement,
+            origin: origins(["tool-distill"], "extract-distill").get("tool-distill")!,
+        })
         const blockId = allocateBlockId(directState.compressSummaries)
         directState.compressSummaries = upsertCompressedSummary(
             directState.compressSummaries,
@@ -870,7 +875,7 @@ describe("applyStagedQueue", () => {
             addCompressedBlockHeader(blockId, expandedSummary),
             [],
         )
-        directState.manage.toolIds.add("tool-compress")
+        seedCurrentOutputRepresentation(directState, { callId: "tool-compress" })
         directState.legacyCompressedMessageIds = ["m-compress", "m-end"]
         applyManagement(directState, noopLogger, noConfig, directMessages as any)
 

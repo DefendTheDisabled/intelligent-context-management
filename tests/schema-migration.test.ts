@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import * as fs from "fs/promises"
 import { join } from "path"
 import { tmpdir } from "os"
+import { makePreCutoverOutputSidecar } from "./output-authority-fixtures.js"
 
 // ================================================================
 // CP-ICM-schema-coherence — prune→manage back-compat shims (BEHAVIORAL proof).
@@ -73,7 +74,7 @@ async function writeRawSessionFile(sessionId: string, obj: any): Promise<void> {
 describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", () => {
     it("maps the legacy container key prune→manage and removes the old key", () => {
         const out = normalizeLegacyPersisted({
-            prune: { toolIds: ["t1", "t2"], messageIds: ["m1"] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["t1", "t2"], messageIds: ["m1"] }),
             stats: {},
         })
         assert.deepEqual(out.manage.toolIds, ["t1", "t2"], "manage receives the legacy prune container")
@@ -92,7 +93,7 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
 
     it("is presence-guarded: a current `manage`-schema object is untouched", () => {
         const out = normalizeLegacyPersisted({
-            manage: { toolIds: ["y"], messageIds: [] },
+            ...makePreCutoverOutputSidecar({ toolIds: ["y"], messageIds: [] }),
             stats: { manageTokenCounter: 1, totalManageTokens: 9 },
         })
         assert.equal(out.manage.toolIds[0], "y")
@@ -102,8 +103,8 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
 
     it("does not overwrite an existing `manage` when both keys are present (manage wins)", () => {
         const out = normalizeLegacyPersisted({
-            prune: { toolIds: ["p"], messageIds: [] },
-            manage: { toolIds: ["m"], messageIds: [] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["p"], messageIds: [] }),
+            ...makePreCutoverOutputSidecar({ toolIds: ["m"], messageIds: [] }),
         })
         assert.equal(out.manage.toolIds[0], "m", "existing manage retained, not clobbered by legacy prune")
     })
@@ -120,7 +121,7 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
 describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays suppressed", () => {
     it("restoreFromPersistence loads a legacy prune-keyed file (passes validation) and keeps removed ids suppressed", async () => {
         await writeRawSessionFile("legacy-prune-container", {
-            prune: { toolIds: ["t1", "t2"], messageIds: ["m1"] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["t1", "t2"], messageIds: ["m1"] }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 12 },
             contextAwareness: { activated: true, managementCycleCount: 1 },
@@ -151,7 +152,8 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
 
     it("preserves origin source VALUES prune/extract-distill/sweep through the rename (value KEEP, type renamed)", async () => {
         await writeRawSessionFile("legacy-origins", {
-            prune: {
+            ...makePreCutoverOutputSidecar({
+                containerKey: "prune",
                 toolIds: ["a", "b", "c"],
                 messageIds: [],
                 origins: {
@@ -159,7 +161,7 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
                     b: { source: "extract-distill", originMessageId: "msg0002" },
                     c: { source: "sweep", originMessageId: "msg0003" },
                 },
-            },
+            }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 0 },
             contextAwareness: { activated: true, managementCycleCount: 0 },
@@ -175,7 +177,7 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
     it("loadAllSessionStats counts a legacy prune-keyed file (delta-isolated; would be 0 without the shim)", async () => {
         const before = await loadAllSessionStats(noopLogger)
         await writeRawSessionFile("legacy-stats-agg", {
-            prune: { toolIds: ["x"], messageIds: ["m1", "m2"] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["x"], messageIds: ["m1", "m2"] }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 100 },
             contextAwareness: { activated: true, managementCycleCount: 0 },

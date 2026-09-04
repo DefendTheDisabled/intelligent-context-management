@@ -5,6 +5,7 @@ import { insertManagementContext } from "../lib/messages/inject.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 // ================================================================
 // CP-ICM-cache-aware-operations (CP-A2) F3 + post-excision regression.
@@ -317,7 +318,7 @@ describe("post-excision: applyManagement() unconditional; duplicates/errors rout
 
     it("applyManagement() re-applies an EXISTING management mark every step (unconditional, byte-stable)", async () => {
         const state = workPhaseState()
-        state.manage.toolIds.add("toolu_pruneme") // a prior manual prune decision (a stub to re-apply)
+        seedCurrentOutputRepresentation(state, { callId: "toolu_pruneme" }) // a prior manual prune decision (a stub to re-apply)
         const handler = driver(state, makeConfig())
         const msgs = [makeUserMessage("u0"), makeAssistantTool("a1", "toolu_pruneme", "bash")]
         await handler({}, { messages: msgs })

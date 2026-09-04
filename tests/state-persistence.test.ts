@@ -4,6 +4,10 @@ import * as fs from "fs/promises"
 import { existsSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
+import {
+    makePreCutoverOutputSidecar,
+    seedCurrentOutputRepresentation,
+} from "./output-authority-fixtures.js"
 
 // ================================================================
 // CP-ICM-state-persistence (ISSUE-6) — save-cadence + resume fidelity
@@ -584,7 +588,7 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         // actually ran — without it, a `resetOnCompaction` that did nothing at all would still
         // have to be told apart from one that retired the region stores correctly.
         s.manage.revisions["call-1"] = [{ representation: { kind: "prune" } }]
-        s.manage.toolIds.add("call-1")
+        seedCurrentOutputRepresentation(s, { callId: "call-1" })
 
         // PREMISE: the fixture really populated all three region fields.
         assert.equal(Object.keys(s.manage.regionEvidence).length, 1)
@@ -656,10 +660,10 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
         const s = createSessionState()
         s.sessionId = "ed-roundtrip"
         s.contextAwareness.activated = true
-        s.extractDistillReplacements.set("call-1", "DISTILLED ONE")
-        s.extractDistillReplacements.set("call-2", "DISTILLED TWO")
-        s.manage.toolIds.add("call-1")
-        s.manage.toolIds.add("call-2")
+        seedCurrentOutputRepresentation(s, [
+            { callId: "call-1", replacement: "DISTILLED ONE" },
+            { callId: "call-2", replacement: "DISTILLED TWO" },
+        ])
         assert.equal(await saveSessionState(s, noopLogger), true)
 
         const r = createSessionState()
@@ -687,8 +691,7 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
         // (restored via B1) has its distillation text.
         const r = createSessionState()
         r.sessionId = "ed-nodowngrade"
-        r.manage.toolIds.add("call-x")
-        r.extractDistillReplacements.set("call-x", "CURATED DISTILLATION")
+        seedCurrentOutputRepresentation(r, { callId: "call-x", replacement: "CURATED DISTILLATION" })
 
         const messages = toolMessages("call-x")
         // applyManagement() runs applyExtractDistillReplacements (sets the distillation) BEFORE
@@ -708,7 +711,7 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
         // replacements map (the §1.2 bug state) removeManagedToolOutputs overwrites with the stub.
         const r = createSessionState()
         r.sessionId = "ed-control"
-        r.manage.toolIds.add("call-y")
+        seedCurrentOutputRepresentation(r, { callId: "call-y" })
         // extractDistillReplacements intentionally EMPTY
 
         const messages = toolMessages("call-y")
@@ -1104,7 +1107,7 @@ describe("paired one-shot gates (DD-3/B2)", () => {
 describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
     it("loads a legacy v0 file with no crash/NaN, ignores unread legacy keys, defaults new fields", async () => {
         await writeRawSessionFile("v0-file", {
-            manage: { toolIds: ["t1"], messageIds: [] },
+            ...makePreCutoverOutputSidecar({ toolIds: ["t1"], messageIds: [] }),
             compressSummaries: [],
             stats: { manageTokenCounter: 0, totalManageTokens: 5 },
             contextAwareness: { activated: true, managementCycleCount: 2 },
@@ -1347,7 +1350,7 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
         s.sessionId = "pmb-atomic"
         s.contextAwareness.activated = true
         // A management op: the prune decision...
-        s.manage.toolIds.add("call-pruned")
+        seedCurrentOutputRepresentation(s, { callId: "call-pruned" })
         // ...and the baseline armed in the SAME state, before the next transform's coalesced flush.
         s.contextAwareness.postManagementBaseline = {
             active: true,

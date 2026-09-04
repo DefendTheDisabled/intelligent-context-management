@@ -5,6 +5,7 @@ import { activeOutputFor, buildManagementActiveView } from "../lib/messages/targ
 import { checkSession, createSessionState, ensureSessionInitialized } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import type { ActiveRepresentationTable, WithParts } from "../lib/state/types.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 /**
  * Direct exercise of the currency, active-view and session-lifecycle exports.
@@ -237,7 +238,7 @@ describe("checkSession", () => {
     function seededState() {
         const state = createSessionState()
         state.sessionId = "ses_test"
-        state.manage.toolIds.add("c-old")
+        seedCurrentOutputRepresentation(state, { callId: "c-old" })
         state.lastCompaction = 100
         return state
     }
@@ -311,7 +312,7 @@ describe("ensureSessionInitialized", () => {
         // by the refusal flag, must be a cheap no-op that preserves live state.
         const state = createSessionState()
         state.sessionId = "ses_same"
-        state.manage.toolIds.add("c-live")
+        seedCurrentOutputRepresentation(state, { callId: "c-live" })
 
         await ensureSessionInitialized(state, "ses_same", noopLogger)
 
@@ -331,7 +332,7 @@ describe("ensureSessionInitialized", () => {
         // stage, pinned by context-accounting-bootstrap.test.ts (see the sibling `checkSession`
         // test above for the exact pinned ordering).
         const state = createSessionState()
-        state.manage.toolIds.add("c-stale-from-another-session")
+        seedCurrentOutputRepresentation(state, { callId: "c-stale-from-another-session" })
 
         await ensureSessionInitialized(state, `ses_fresh_${Date.now()}`, noopLogger, [
             assistantMessage("a1", 100, [{ type: "step-start" }]),

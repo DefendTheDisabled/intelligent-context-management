@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url"
 // every passive close.
 // ================================================================
 
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+
 let qualifiesForResetCompletion: any
 let postApplyThresholdPct: any
 let capturePreApplyEvidence: any
@@ -370,9 +372,11 @@ describe("CP-036 §6.6 — the final applied-reset tuple", () => {
 
     it("preserves applied overlays — completion ends the elevation, it does not undo the work", () => {
         const state = dirtyResetState()
-        state.manage.toolIds.add("call-managed")
+        seedCurrentOutputRepresentation(state, [
+            { callId: "call-managed" },
+            { callId: "call-d", replacement: "distilled" },
+        ])
         state.legacyCompressedMessageIds = ["msg-managed"]
-        state.extractDistillReplacements.set("call-d", "distilled")
         completeAppliedReset(state, 1)
         assert.equal(state.manage.toolIds.has("call-managed"), true)
         assert.deepEqual(state.legacyCompressedMessageIds, ["msg-managed"])

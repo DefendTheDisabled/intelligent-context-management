@@ -2,6 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 
 import { createSessionState } from "../lib/state/state.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { handlePromote } from "../lib/commands/promote.js"
@@ -950,7 +951,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
         // promotable: dropping the callID from the managed set would restore the original body
         // as a side effect of granting authority.
         const state = promoteState()
-        state.manage.toolIds.add(PROMOTE_CALL)
+        seedCurrentOutputRepresentation(state, { callId: PROMOTE_CALL })
         reviseP(state, { kind: "prune" })
         const before = JSON.stringify(promoteMessages(promotePart()))
         const messages = promoteMessages(promotePart())

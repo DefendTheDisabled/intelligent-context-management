@@ -17,6 +17,7 @@ import { insertManagementContext } from "../lib/messages/inject.js"
 import { extractFragment } from "../lib/messages/utils.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 // --- Test Helpers ---
 
@@ -805,11 +806,10 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const callID = "toolu_distilled1"
         const ref = "msg0005-" + extractFragment(callID, 6)
         state.manageableIdMap.set(ref, callID) // still in frozen map (within-phase)
-        state.manage.toolIds.add(callID) // managed
-        state.extractDistillReplacements.set(
-            callID,
-            "[extract-distill output]\n\nDistilled:\nsummary",
-        )
+        seedCurrentOutputRepresentation(state, {
+            callId: callID,
+            replacement: "[extract-distill output]\n\nDistilled:\nsummary",
+        }) // managed
         state.toolParameters.set(callID, {
             tool: "read",
             parameters: { filePath: "/x" },
@@ -861,7 +861,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         const callID = "toolu_pruned1"
         const ref = "msg0006-" + extractFragment(callID, 6)
         state.manageableIdMap.set(ref, callID)
-        state.manage.toolIds.add(callID)
+        seedCurrentOutputRepresentation(state, { callId: callID })
         // NOT in extractDistillReplacements → purely pruned (the v3 flat-store shape)
         state.toolParameters.set(callID, { tool: "bash", parameters: {}, step: 0, tokenCount: 50 })
         const rawId6 = "raw_msg6"
@@ -1413,7 +1413,7 @@ describe("manageable-items base durable during management (B6)", () => {
         assert.match(collectInjectedText(m1), /msg0001-/, "entry item present in the base")
 
         // The agent manages (prunes) the only entry item → renderableCallID drops it next step.
-        state.manage.toolIds.add(callID)
+        seedCurrentOutputRepresentation(state, { callId: callID })
         const m2 = baseMessages(rawId, callID)
         insertManagementContext(state, makeConfig(), noopLogger, m2)
         assert.match(

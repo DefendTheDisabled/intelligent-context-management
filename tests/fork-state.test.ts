@@ -5,6 +5,7 @@ import { existsSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { createHash } from "node:crypto"
+import { makePreCutoverOutputSidecar, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 const TEST_XDG = join(tmpdir(), `icm-fork-${process.pid}-${Date.now()}`)
 const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
@@ -170,14 +171,18 @@ function sourceState(): any {
         sessionName: "source title",
         isSubAgent: true,
         agentName: "source-agent",
-        manage: {
+        ...makePreCutoverOutputSidecar({
             toolIds: ["call-copied", "call-dropped"],
             messageIds: ["msg-source-1", "msg-dropped"],
             origins: {
                 "call-copied": { source: "extract-distill", originMessageId: "msg-source-1" },
                 "call-dropped": { source: "prune", originMessageId: "msg-dropped" },
             },
-        },
+            extractDistillReplacements: {
+                "call-copied": "replacement mentioning msg-source-1 should not be regex rewritten",
+                "call-dropped": "drop me",
+            },
+        }),
         compressSummaries: [
             {
                 blockId: 1,
@@ -186,10 +191,6 @@ function sourceState(): any {
             },
             { blockId: 2, anchorMessageId: "msg-dropped", summary: "drop me" },
         ],
-        extractDistillReplacements: {
-            "call-copied": "replacement mentioning msg-source-1 should not be regex rewritten",
-            "call-dropped": "drop me",
-        },
         overflowWithheldCallIds: ["call-copied", "call-dropped"],
         overflowWithheldOutputs: {
             "call-copied": { tool: "read", tier: "rerun-safe", estimatedTokens: 10 },
@@ -512,12 +513,14 @@ describe("ICM fork state remapping", () => {
 
     it("prefers live source state over a stale disk sidecar", async () => {
         const disk = sourceState()
-        disk.manage.toolIds = ["disk-call"]
+        // Beyond the Addendum §6.5 census (a plain assignment, not an object-literal seed) but
+        // the same class of non-empty legacy byte-spelling — routed through the same helper.
+        disk.manage.toolIds = makePreCutoverOutputSidecar({ toolIds: ["disk-call"] }).manage!.toolIds
         await savePersistedSessionState("source-live", disk, noopLogger)
 
         const live = createSessionState()
         live.sessionId = "source-live"
-        live.manage.toolIds.add("live-call")
+        seedCurrentOutputRepresentation(live, { callId: "live-call" })
         live.legacyPersistedMigrationPending = true
         live.pendingLegacyManageMessageIds = ["msg-source-1"]
         live.legacyCompressedMessageIds = []
@@ -678,7 +681,10 @@ describe("ICM fork state remapping", () => {
     it("backs up an existing target sidecar before writing fork state", async () => {
         await savePersistedSessionState("source-backup", sourceState(), noopLogger)
         const existing = sourceState()
-        existing.manage.toolIds = ["preexisting"]
+        // Beyond the Addendum §6.5 census, same as sourceState's own `disk.manage.toolIds`
+        // assignment above — found by the U-T22 executable scanner, not the original manual
+        // census, which is exactly the gap that scanner exists to close.
+        existing.manage.toolIds = makePreCutoverOutputSidecar({ toolIds: ["preexisting"] }).manage!.toolIds
         await savePersistedSessionState("target-backup", existing, noopLogger)
         const client = { session: { messages: async () => ({ data: targetMessages }) } }
         const handler = createSessionForkedHandler(client, new Map(), noopLogger)
@@ -2739,7 +2745,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
     it("FT-14: an incomplete non-compression map is a HARD refusal that writes nothing", async () => {
         const source = wideSourceState({
             // A copied callID whose tool part is absent from the target: the remap is unsound.
-            manage: { toolIds: ["call-a"], messageIds: [], origins: {} },
+            ...makePreCutoverOutputSidecar({ toolIds: ["call-a"], messageIds: [], origins: {} }),
         })
         const target = wideTarget().map((msg) =>
             msg.info.id === "t2" ? { ...msg, parts: [] } : msg,

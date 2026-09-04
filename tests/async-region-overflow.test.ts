@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import {
     applyOverflowProtection,
     buildOverflowDirectiveText,
@@ -770,7 +771,7 @@ describe("CP-040 §4.7 — region withholding survives a prune of the Task-start
 
     /** One transform: classify, then let production's own mutator prune the stub in place. */
     const stepWithPrunedStub = (state: any, msgs: any[]) => {
-        state.manage.toolIds.add(stubCallId(msgs))
+        seedCurrentOutputRepresentation(state, { callId: stubCallId(msgs) })
         const verdict = classifyAsyncCallbacks(msgs)
         applyManagement(state, noopLogger, makeConfig(), msgs)
         const stub = msgs.flatMap((m: any) => m.parts ?? []).find((p: any) => p.tool === "task")

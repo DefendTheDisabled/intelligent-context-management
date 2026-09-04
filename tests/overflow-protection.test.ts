@@ -16,6 +16,7 @@ import {
     DEFAULT_ANTHROPIC_TOKEN_FACTOR,
     resolveOverflowTokenCounter,
 } from "../lib/token-utils.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const createSessionState = (): any => {
@@ -583,8 +584,10 @@ describe("applyOverflowProtection", () => {
 
     it("excludes attachment outputs and already-managed outputs", () => {
         const state = makeState(40_000, 50_000)
-        state.manage.toolIds.add("call-managed")
-        state.extractDistillReplacements.set("call-distilled", "distilled replacement")
+        seedCurrentOutputRepresentation(state, [
+            { callId: "call-managed" },
+            { callId: "call-distilled", replacement: "distilled replacement" },
+        ])
         const msgs = messages([
             toolPart("call-read", "read", bigOutput(8_000)),
             toolPart("call-media", "read", bigOutput(8_000), {
@@ -1342,7 +1345,7 @@ describe("applyOverflowProtection", () => {
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(msgs[1].parts[0].state.output, firstNotice)
 
-        state.manage.toolIds.add("call-read")
+        seedCurrentOutputRepresentation(state, { callId: "call-read" })
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
         assert.equal(state.overflowWithheldOutputs.has("call-read"), false)

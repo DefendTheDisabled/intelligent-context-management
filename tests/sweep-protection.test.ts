@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 const logger: any = {
     debug() {},
@@ -189,7 +190,7 @@ describe("CP-ctx-054 L5 sweep protection", () => {
 
     it("classifies each candidate once and renders every skip category in exact order", async () => {
         const state = makeState("categories")
-        state.manage.toolIds.add("call_managed")
+        seedCurrentOutputRepresentation(state, { callId: "call_managed" })
         const cache = new SelectiveDropMap<string, any>()
         cache.dropped.add("call_unknown")
         state.toolParameters = cache
