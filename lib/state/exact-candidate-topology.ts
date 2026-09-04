@@ -1,16 +1,14 @@
 /**
  * CP-ctx-054 Addendum 1 Rev3, Lane 3 (§3.2 A2, §3.8 C1, §3.13 C6; integration review correction
- * items A-C) — pure candidate topology derivation for an exact compress, shared by the real
- * stage producer, the stage-time overlap check, and compile-time candidate derivation, and the
- * pure/differential construction of an inert `ExactCompressCommitRecordCandidate` from it.
+ * items A-C) — pure candidate topology derivation for an exact compress, used by compile-time
+ * candidate capture and direct candidate tests, plus pure/differential construction of an inert
+ * `ExactCompressCommitRecordCandidate` from it.
  *
  * INERT BY CONSTRUCTION. Nothing here alters the live v6 `compressDraftFor`/
  * `ExactCompressCommitRecord`/`bind.ts` install/persist/render route (§9.3 Lane 3). What
- * changed in this correction pass: the function is now genuinely REUSED by the real producer
- * (`lib/tools/compress.ts`) and by compile-time candidate derivation
- * (`deriveExactCandidateTopologyFromStagedOperation`, called from `compileQueue`) — it is no
- * longer test-only/hand-authored-input-only. Its OWN computation still touches nothing
- * authoritative: it reads `StagedCompressOperation` fields and a `RawMessageIndex`, and
+ * Its real-operation input comes only through compile-time candidate derivation
+ * (`deriveExactCandidateTopologyFromStagedOperation`, called from `compileQueue`). Its own
+ * computation touches nothing authoritative: it reads staged fields and a raw index, and
  * produces a value nothing installs.
  *
  * A LEAF MODULE (types + the Lane-2 candidate validators + the sibling resolver only) — no
@@ -274,18 +272,31 @@ export function deriveOutputAuthorityCandidate(
  * `assertNoStaleQueuedCompressPreserve`'s role for queued operations, not a total function whose
  * caller is expected to branch on success/failure.
  */
-export function deriveOrRejectNewCandidateTopology(input: ExactCandidateTopologyInput): ExactCandidateTopology {
-    const result = deriveExactCandidateTopology(input)
-    if (!result.valid) {
-        throw new Error(
-            `Compress failed: this operation ${describeCandidateTopologyFailureReason(result)}. ` +
-                "No changes applied. This is an internal inconsistency between the computed " +
-                "range classification and the raw snapshot it was built from (CP-ctx-054 " +
-                "Addendum candidate derivation), not an ordinary validation failure — retry the " +
-                "compress from current refs.",
-        )
-    }
-    return result.topology
+export function candidateTopologiesOverlap(
+    left: ExactCandidateTopology,
+    right: ExactCandidateTopology,
+): boolean {
+    const leftSelected = new Set(left.selectedSourceMessageIds)
+    if (right.selectedSourceMessageIds.some((messageId) => leftSelected.has(messageId))) return true
+
+    const leftOutputIds = new Set(left.outputEffects.map((effect) => effect.callId))
+    if (right.outputEffects.some((effect) => leftOutputIds.has(effect.callId))) return true
+
+    const leftRemovable = new Set(left.removableMessageIds)
+    const rightSurvivingParents = new Set(
+        right.outputEffects
+            .filter((effect) => effect.disposition === "surviving-revision")
+            .map((effect) => effect.parentMessageId),
+    )
+    if ([...leftRemovable].some((messageId) => rightSurvivingParents.has(messageId))) return true
+
+    const rightRemovable = new Set(right.removableMessageIds)
+    const leftSurvivingParents = new Set(
+        left.outputEffects
+            .filter((effect) => effect.disposition === "surviving-revision")
+            .map((effect) => effect.parentMessageId),
+    )
+    return [...rightRemovable].some((messageId) => leftSurvivingParents.has(messageId))
 }
 
 /** The additional record-shell fields a real bind allocates — supplied directly by a test

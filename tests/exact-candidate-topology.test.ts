@@ -3,7 +3,6 @@ import assert from "node:assert/strict"
 import {
     buildValidatedExactCandidateRecord,
     deriveExactCandidateTopology,
-    deriveOrRejectNewCandidateTopology,
 } from "../lib/state/exact-candidate-topology.js"
 import type { ExactCandidateTopologyInput } from "../lib/state/exact-candidate-topology.js"
 import { buildOutputAuthorityEvidence } from "../lib/state/output-authority-evidence.js"
@@ -489,60 +488,6 @@ describe("Totality (item C) — canonicalize/dedupe", () => {
             deriveExactCandidateTopology(baseInput({ raw, removableMessageIds: ["m1"], removableToolIds: ["call-a", "call-a"] })),
         )
         assert.equal(topology.outputEffects.length, 1)
-    })
-})
-
-// ----------------------------------------------------------------
-// deriveOrRejectNewCandidateTopology — integration verification item 4: the NEW operation's
-// own candidate must FAIL CLOSED before staging, never silently degrade to `undefined` for the
-// overlap check to compare past. `compress.ts`'s pre-staging call site is the real caller; this
-// exercises the wrapper directly at the pure level, since it is a thin, total-input-independent
-// wrapper around `deriveExactCandidateTopology` (already exhaustively covered by every Totality
-// describe block above) — one representative invalid case exercises the whole throw path.
-// ----------------------------------------------------------------
-
-describe("deriveOrRejectNewCandidateTopology — integration verification item 4", () => {
-    it("PASSES: a valid input returns the topology directly, not a wrapped {valid,...} result", () => {
-        const raw = rawIndexFrom([["call-a", "m1"]])
-        const topology = deriveOrRejectNewCandidateTopology(
-            baseInput({ raw, removableMessageIds: ["m1"], removableToolIds: ["call-a"] }),
-        )
-        assert.deepEqual(topology.removableMessageIds, ["m1"])
-        assert.equal(topology.outputEffects.length, 1)
-    })
-
-    it("REJECTS: an invalid input (unresolved removal target) THROWS an actionable, CP-054-scoped error, rather than returning undefined for the caller to silently degrade past", () => {
-        const raw = rawIndexFrom([])
-        assert.throws(
-            () =>
-                deriveOrRejectNewCandidateTopology(
-                    baseInput({ raw, removableMessageIds: ["m-ghost"], removableToolIds: [] }),
-                ),
-            (error: unknown) => {
-                assert.ok(error instanceof Error)
-                assert.match(error.message, /Compress failed/)
-                assert.match(error.message, /removal target message.*no longer resolves/)
-                assert.match(error.message, /CP-ctx-054 Addendum/)
-                assert.match(error.message, /No changes applied/)
-                return true
-            },
-        )
-    })
-
-    it("restoring mutation: the SAME invalid input, once its removal target is corrected to a resolvable one, no longer throws", () => {
-        const raw = rawIndexFrom([["call-a", "m1"]])
-        assert.throws(
-            () =>
-                deriveOrRejectNewCandidateTopology(
-                    baseInput({ raw, removableMessageIds: ["m-ghost"], removableToolIds: [] }),
-                ),
-            Error,
-        )
-        assert.doesNotThrow(() =>
-            deriveOrRejectNewCandidateTopology(
-                baseInput({ raw, removableMessageIds: ["m1"], removableToolIds: ["call-a"] }),
-            ),
-        )
     })
 })
 

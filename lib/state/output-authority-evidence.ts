@@ -1,9 +1,8 @@
 /**
  * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, items A/E) — the pure
  * helper the real `compress.ts` producer uses to convert its own classification facts into
- * the canonical `StagedCompressOutputAuthorityEvidence` shape every consumer of the candidate
- * output-authority topology shares (stage-time overlap, compile-time candidate derivation,
- * tests).
+ * the canonical `StagedCompressOutputAuthorityEvidence` shape consumed by compile-time
+ * candidate capture and direct candidate tests.
  *
  * `compress.ts` computes each `facts` set via an ADDITIVE pass alongside its EXISTING
  * short-circuiting classification control flow (which this correction leaves byte-for-byte

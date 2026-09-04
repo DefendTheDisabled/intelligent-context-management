@@ -51,13 +51,6 @@ import {
 // `lib/state/*`/`lib/messages/*` import in this file.
 import { buildRawMessageIndex } from "../messages/active-representation"
 import { buildOutputAuthorityEvidence } from "../state/output-authority-evidence"
-// §3.3 A3 (integration review correction pass 3) / integration verification item 4 —
-// `deriveOrRejectNewCandidateTopology`, the raw-fields entry point (not the staged-operation-
-// shaped `...FromStagedOperation` wrapper): at this point in the tool body there is no
-// `StagedCompressOperation` yet (staging happens later, at `stageOperation` below). It FAILS
-// CLOSED before staging when this operation's own candidate cannot be derived, rather than
-// returning a result this call site would otherwise have to remember to check.
-import { deriveOrRejectNewCandidateTopology } from "../state/exact-candidate-topology"
 import {
     addCompressedBlockHeader,
     buildSearchContext,
@@ -764,35 +757,13 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 )
             }
 
-            // CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.2/§3.3 — before staging this NEW compress,
-            // refuse if an ALREADY-QUEUED compress's preserve target has gone stale (an
-            // intervening operation removed it since IT staged), then extend the existing
-            // overlap check to the shared candidate-topology comparison (selected messages,
-            // incl. compound-preserve parents, and output-effect call IDs) now that a raw index
-            // is in hand. One fresh index serves both — built once from this same call's
-            // `rawMessages`.
+            // CP-ctx-054 Addendum 1 Rev3 P1 — stale authored compound-preserve evidence remains
+            // a strict fresh-raw precondition. Ordinary overlap stays at incumbent v6's
+            // message-only authority until cutover; candidate topology is captured only by
+            // `compileQueue` and direct candidate tests.
             const rawIndexForStageGuards = buildRawMessageIndex(rawMessages)
             assertNoStaleQueuedCompressPreserve(state, rawIndexForStageGuards)
-            // §3.3 A3 / integration verification item 4 — derive THIS operation's own candidate
-            // topology once, from the SAME classification facts (`manageableMessageIds`/
-            // `manageableToolIds`/`preserveCallIds`/`outputAuthorityEvidence`) already computed
-            // above, and pass the DERIVED topology itself into the overlap check below — never
-            // raw fields (see that function's own doc comment for why: raw `manageableToolIds`
-            // can carry an inert, Option-A-suppressed call the derivation correctly excludes).
-            // Every input here comes from walking this SAME `rawMessages` moments ago, so
-            // derivation failure is not expected in ordinary operation; if it nonetheless
-            // occurs, `deriveOrRejectNewCandidateTopology` throws BEFORE staging rather than
-            // silently degrading to a coarser, message-only overlap comparison — an unresolved
-            // target or internal inconsistency against this operation's OWN just-built
-            // classification is not a condition the overlap check should absorb quietly.
-            const newTopology = deriveOrRejectNewCandidateTopology({
-                raw: rawIndexForStageGuards,
-                removableMessageIds: manageableMessageIds,
-                removableToolIds: manageableToolIds,
-                compoundPreserveCallIds: [...preserveCallIds],
-                evidence: outputAuthorityEvidence,
-            })
-            validateNoStagedCompressOverlap(state, manageableMessageIds, rawIndexForStageGuards, newTopology)
+            validateNoStagedCompressOverlap(state, manageableMessageIds)
 
             // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
             // This block runs before staging. The staged summary stores expandedSummary only;

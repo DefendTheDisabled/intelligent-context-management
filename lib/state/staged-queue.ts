@@ -1890,9 +1890,8 @@ export function compileQueue(
                 regionRevisionDrafts.push(...regionRevisionDraftsFor(op, authoredKey))
             } else if (op.tool === "compress") {
                 const draft = compressDraftFor(op, authoredKey, parentOf)
-                // §9.3 Lane 3 item 1 — inert candidate topology, via the SAME shared derivation
-                // stage-time overlap (`queue-result.ts`) and the real producer (`compress.ts`)
-                // use. Attached to the draft for tests only; see the field's own doc comment in
+                // §9.3 Lane 3 item 1 — inert candidate topology captured from the real staged
+                // operation. Attached to the draft for tests only; see the field's own comment in
                 // `./types` for the verified non-ingestion proof (`compressDraftFor` above and
                 // every bind.ts consumer read only the OTHER fields on this draft).
                 //

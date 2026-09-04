@@ -311,9 +311,8 @@ export interface StagedCompressOperation extends StagedOperationBase {
     preserveCallIds: string[]
     /**
      * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — REQUIRED
-     * transient evidence, the shared input every consumer of the candidate output-authority
-     * topology (stage-time overlap, compile-time candidate derivation) reads instead of
-     * re-deriving classification facts itself. Never persisted, never read by the live v6
+     * transient evidence consumed by compile-time candidate derivation instead of re-deriving
+     * classification facts. Never persisted, never read by the live v6
      * `compressDraftFor`/`ExactCompressCommitRecord` route.
      *
      * REQUIRED, not optional, and deliberately so: an optional field with an implicit "no
@@ -1359,9 +1358,8 @@ export type SurvivingParentBasis =
 /**
  * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — the transient,
  * never-persisted evidence a real compress stage records so the shared candidate-topology
- * derivation (`deriveExactCandidateTopologyFromStagedOperation`) can be reused at stage,
- * compile, and test time instead of re-deriving classification facts from scratch (or, worse,
- * being fed hand-authored facts a real producer never validated).
+ * derivation (`deriveExactCandidateTopologyFromStagedOperation`) can consume real staged facts
+ * at compile/test time instead of re-deriving classification from scratch.
  *
  * `externalBases` is keyed by PARENT MESSAGE, not tool call ID — deliberately, correcting the
  * first Lane-3 pass's design: "protected-user" and "callback-hold" are inherently message-scale
@@ -1436,10 +1434,8 @@ export type ExactCompressCommitRecordCandidate = Omit<
  * anchor, stored summary, or commit boundary. A strict subset of
  * `ExactCompressCommitRecordCandidate`'s own topology fields, computed by the ONE shared
  * derivation (`deriveExactCandidateTopology` / `deriveExactCandidateTopologyFromStagedOperation`
- * in `./exact-candidate-topology.ts`) and reused at three call sites: the real stage-time
- * producer (`compress.ts`), stage-time overlap re-derivation of every already-queued compress
- * (`queue-result.ts`), and `compileQueue`'s inert per-draft candidate (this file's
- * `CompressOutputAuthorityCandidate`, attached to `BoundaryFreeCompressDraft` below).
+ * in `./exact-candidate-topology.ts`) and used by `compileQueue`'s inert per-draft candidate and
+ * direct candidate tests. Live staging remains message-only until authority cutover.
  *
  * Declared HERE rather than in `exact-candidate-topology.ts` (where earlier Lane-3 passes
  * defined it locally) so that `BoundaryFreeCompressDraft` can reference it without a type-only
