@@ -1353,7 +1353,6 @@ export type SurvivingParentBasis =
     | "step-hold"
     | "protected-user"
     | "callback-hold"
-    | "message-preserve"
 
 /**
  * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — the transient,
@@ -1467,6 +1466,12 @@ export type ExactCandidateTopologyResult =
     | { readonly valid: true; readonly topology: ExactCandidateTopology }
     | {
           readonly valid: false
+          readonly reason: "ambiguous-raw-identities"
+          readonly duplicateCallIds: readonly string[]
+          readonly duplicateMessageIds: readonly string[]
+      }
+    | {
+          readonly valid: false
           readonly reason: "unresolved-preserve-targets"
           readonly unresolvedCallIds: readonly string[]
       }
@@ -1552,6 +1557,12 @@ export interface UnresolvedLegacyOutputBaseline {
     marked: boolean
     replacement?: string
     origin?: ManageOrigin
+    /**
+     * Complete, already-v6-validated pre-cutover revision bytes for this unresolved call.
+     * Quarantine is conservation, not activation: these rows are never selected, rendered,
+     * counted, or consulted as an authority grant.
+     */
+    revisions: ToolRevision[]
 }
 
 /**
@@ -1588,8 +1599,23 @@ export type DeepReadonly<T> = T extends (...args: any[]) => any
 
 export interface RawMessageIndex {
     orderedMessageIds: readonly string[]
+    orderedToolCallIds: readonly string[]
     messagesById: ReadonlyMap<string, DeepReadonly<WithParts>>
-    toolsByCallId: ReadonlyMap<string, { parentMessageId: string; partIndex: number; partId: string }>
+    messageIndexById: ReadonlyMap<string, number>
+    toolsByCallId: ReadonlyMap<
+        string,
+        {
+            parentMessageId: string
+            messageIndex: number
+            partIndex: number
+            partId: string
+            tool: string
+            status: unknown
+        }
+    >
+    /** Duplicate call IDs are fail-closed candidate evidence; lookup keeps the first occurrence. */
+    duplicateToolCallIds: ReadonlySet<string>
+    duplicateMessageIds: ReadonlySet<string>
 }
 
 export interface DerivedCompressionView {

@@ -16,12 +16,9 @@
  * `materializeActiveOutput`) remains the higher-priority layer that checks compression,
  * withholding, and native compaction BEFORE it ever reads the journal this migration writes
  * into — see that function's own AM-5 precedence doc comment, and this module's test suite,
- * which invokes it directly as ground-truth proof rather than asserting the claim alone. The
- * correction also removed `lastCompaction` entirely (native compaction is exclusively that
- * separate layer's concern now, not an input this decoder needs), removed the "unresolvable
- * call with dormant history" fail-closed throw (Addendum step 5's `UnresolvedLegacyOutputBaseline`
- * already has an intentional, narrower answer — quarantine the mark/replacement/origin bytes and
- * retire the unexpressible rows, count-only), and added own-property fail-closed field access
+ * which invokes it directly as ground-truth proof rather than asserting the claim alone.
+ * Unresolved calls retain all validated old history and flat bytes in inactive quarantine.
+ * The decoder uses own-property field access
  * throughout (a prototype-inherited `manage`/`toolIds`/`origins`/`revisions`/
  * `extractDistillReplacements`/`overflowWithheldCallIds`/`outputRepresentationAuthority` can
  * never masquerade as a genuine persisted or candidate field).
@@ -43,10 +40,8 @@
  * migration can never silently drift from the executable mutators in
  * `../messages/apply-management.ts`) and `validateRevisionJournalShape` (the existing
  * fail-closed decoder for one per-call `ToolRevision[]` array, reused for the SAME "old history"
- * input this migration must carry forward unmutated). No production import from `lib/messages/`
- * is needed: this migration walks raw `WithParts[]` messages directly, exactly as the existing
- * v3→v4 `migrateOutputRevisions` does, rather than through `RawMessageIndex` (which carries no
- * `tool`/`status` fields — see that interface in `./types`). The TEST suite alone imports
+ * input this migration must carry forward unmutated). Raw identity comes from the shared
+ * `buildRawMessageIndex`, including duplicate-call/message evidence. The TEST suite imports
  * `../messages/active-representation.ts`'s real materializer, read-only, to prove the
  * visibility-precedence claim above against ground truth.
  */
@@ -58,12 +53,14 @@ import type {
     OutputRepresentationState,
     ToolRepresentation,
     ToolRevisionJournal,
+    ToolRevision,
     ToolRevisionStream,
     ToolRevisionStreamJournal,
     UnresolvedLegacyOutputBaseline,
     WithParts,
 } from "./types"
 import { classifyLegacyRepresentation, validateRevisionJournalShape } from "./migration"
+import { buildRawMessageIndex } from "../messages/active-representation"
 import { OutputAuthorityCandidateError, validateToolRevisionStreamShape } from "./output-authority-candidate-validators"
 
 const KNOWN_MANAGE_ORIGIN_SOURCES = new Set<ManageOriginSource>(["prune", "extract-distill", "sweep"])
@@ -274,7 +271,7 @@ export function decodeLegacyOutputAuthorityInput(value: unknown): DecodedLegacyO
 
 interface RawToolLocation {
     readonly tool: string | undefined
-    readonly status: string | undefined
+    readonly status: unknown
 }
 
 interface RawToolLocationIndexResult {
@@ -285,9 +282,7 @@ interface RawToolLocationIndexResult {
 }
 
 /**
- * One pass over raw messages, indexed by callID — the SAME raw walk `migrateOutputRevisions`
- * performs, but retaining `tool`/`status` per call (which `RawMessageIndex.toolsByCallId` does
- * not carry) rather than message/part identity alone. Deliberately unconditional on compaction,
+ * Reuse the raw identity index, including tool/status and ambiguity evidence. Unconditional on compaction,
  * withholding, or compression state — this migration classifies whatever raw bytes are
  * locatable, per the "latent form before visibility" correction.
  *
@@ -302,25 +297,11 @@ interface RawToolLocationIndexResult {
  * result before using `index` for classification.
  */
 function buildRawToolLocationIndex(messages: readonly WithParts[]): RawToolLocationIndexResult {
-    const index = new Map<string, RawToolLocation>()
-    const duplicateCallIds = new Set<string>()
-    for (const msg of messages) {
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        for (const part of parts) {
-            if ((part as { type?: string }).type !== "tool") continue
-            const callID = (part as { callID?: string }).callID
-            if (!callID) continue
-            if (index.has(callID)) {
-                duplicateCallIds.add(callID)
-                continue
-            }
-            index.set(callID, {
-                tool: (part as { tool?: string }).tool,
-                status: (part as { state?: { status?: string } }).state?.status,
-            })
-        }
+    const raw = buildRawMessageIndex(messages)
+    if (raw.duplicateMessageIds.size) {
+        throw new OutputAuthorityMigrationBuildError("raw transcript contains ambiguous duplicate message IDs")
     }
-    return { index, duplicateCallIds }
+    return { index: new Map(raw.toolsByCallId), duplicateCallIds: raw.duplicateToolCallIds }
 }
 
 export interface OutputAuthorityMigrationSummary {
@@ -341,12 +322,8 @@ export interface OutputAuthorityMigrationSummary {
     /** Count only — never addresses (task instruction). Full per-call detail legitimately lives
      *  in the returned candidate's own `unresolvedLegacyOutputBaselines`, whose type carries it. */
     readonly quarantinedCount: number
-    /** Count only — never addresses. Sums the LENGTH of `manage.revisions[callId]` for every
-     *  call that is genuinely unresolvable (no locatable raw tool part) yet still carried
-     *  dormant history: per Addendum §3.11 step 5, `UnresolvedLegacyOutputBaseline` carries only
-     *  old mark/replacement/origin bytes, never a revisions field, so those rows cannot become
-     *  an active stream and are retired rather than escalated or expanded into a new shape. */
-    readonly retiredUnresolvedRevisionRowCount: number
+    /** Count-only conservation diagnostic; quarantined rows are never active managed outputs. */
+    readonly quarantinedRevisionRowCount: number
 }
 
 export interface OutputAuthorityMigrationResult {
@@ -402,13 +379,8 @@ export interface OutputAuthorityMigrationResult {
  * A CALL IS GENUINELY UNRESOLVABLE when no raw tool part names it at all (absent from `messages`
  * entirely — a state distinct from, and stronger than, current visibility, all of which still
  * locate a real part). Addendum step 5: quarantine it, carrying its old mark/replacement/origin
- * bytes, inactive — it never renders, counts as active, or mints a parent. When such a call ALSO
- * carries dormant `manage.revisions` history, those rows cannot be expressed by
- * `UnresolvedLegacyOutputBaseline`'s own shape (no revisions field) and are RETIRED — dropped
- * from any active stream, counted only in `retiredUnresolvedRevisionRowCount` — rather than
- * escalated or used to justify a new quarantine shape: the Addendum's own design for an
- * unresolvable call is deliberately narrow, matching a state the old system could not reliably
- * act on either.
+ * bytes and complete validated `manage.revisions` history, inactive. A later raw occurrence
+ * never activates this quarantine; only explicit lifecycle retirement/filtering may dispose it.
  *
  * TWO SELF-AUDIT CORRECTIONS (2026-09-04):
  *
@@ -459,25 +431,21 @@ export function buildOutputAuthorityMigrationCandidate(
     let skippedUntouchedNonterminalCount = 0
     let skippedPureRawCount = 0
     let overflowWithheldWithLatentBarrierCount = 0
-    let retiredUnresolvedRevisionRowCount = 0
+    let quarantinedRevisionRowCount = 0
 
     for (const callId of unionCallIds) {
         const located = rawIndex.get(callId)
         const oldHistory = input.revisions[callId] ?? []
 
         if (!located) {
-            // Addendum step 5: quarantine carries old mark/replacement/origin bytes ONLY.
-            // Dormant revision ROWS for an unresolvable call cannot be expressed by
-            // UnresolvedLegacyOutputBaseline's own shape and are retired (never active, never
-            // escalated, never a reason to expand the quarantine schema) — counted here.
-            if (oldHistory.length > 0) {
-                retiredUnresolvedRevisionRowCount += oldHistory.length
-            }
+            // Keep complete validated old history outside the active stream domain.
+            quarantinedRevisionRowCount += oldHistory.length
             unresolved.push({
                 callId,
                 marked: input.toolIds.has(callId),
                 replacement: input.extractDistillReplacements.get(callId),
-                origin: input.origins.get(callId),
+                origin: structuredClone(input.origins.get(callId)),
+                revisions: structuredClone(oldHistory),
             })
             continue
         }
@@ -511,10 +479,11 @@ export function buildOutputAuthorityMigrationCandidate(
         }
 
         const origin = input.origins.get(callId)
-        const commit: MigrationBarrierRevision["commit"] = origin
+        const provenOrigin = hasUniqueMatchingLegacyOrigin(located, marked, representation, origin, oldHistory)
+        const commit: MigrationBarrierRevision["commit"] = provenOrigin && origin
             ? { kind: "legacy-message", messageId: origin.originMessageId }
             : { kind: "legacy-unanchored" }
-        if (origin) legacyMessageCommitCount++
+        if (provenOrigin) legacyMessageCommitCount++
         else legacyUnanchoredCommitCount++
 
         const barrierRepresentation: MigrationBarrierRepresentation = representation ?? { kind: "raw-baseline" }
@@ -560,7 +529,7 @@ export function buildOutputAuthorityMigrationCandidate(
             skippedPureRawCount,
             overflowWithheldWithLatentBarrierCount,
             quarantinedCount: unresolved.length,
-            retiredUnresolvedRevisionRowCount,
+            quarantinedRevisionRowCount,
         },
     }
 }
@@ -733,5 +702,43 @@ export function validateOutputRepresentationCandidate(candidate: OutputRepresent
                 { callId },
             )
         }
+        const history = requireOwnProperty(entry, "revisions", { callId })
+        if (!Array.isArray(history)) {
+            throw new OutputAuthorityCandidateError("quarantine revisions must be an array", { callId })
+        }
+        // Empty means no old history. Nonempty histories use exactly the incumbent v6
+        // decoder, not the stricter current-stream validator or a weaker quarantine copy.
+        if (history.length) {
+            try {
+                validateRevisionJournalShape({ [callId]: history })
+            } catch (error) {
+                throw new OutputAuthorityCandidateError(`invalid quarantine revisions: ${String(error)}`, { callId })
+            }
+        }
     }
+}
+
+/** Only preserve an evidenced coarse cleanup boundary, never reconstruct exact causality.
+ * The old origin cleanup requires a mark. Special forms and raw barriers cannot prove that
+ * the entire latent disposition belongs to that origin. Multiple historical rows, or one
+ * disagreeing row, are competing evidence rather than permission to pick a convenient origin.
+ * syncToolOrigins retracts only the mark, never the replacement map. Even a source-matching
+ * replacement origin therefore cannot prove a retractable replacement baseline. Fresh staged
+ * CB-3 evidence is a different producer and does not pass through this rule.
+ */
+function hasUniqueMatchingLegacyOrigin(
+    located: RawToolLocation,
+    marked: boolean,
+    representation: ToolRepresentation | null,
+    origin: ManageOrigin | undefined,
+    history: readonly ToolRevision[],
+): boolean {
+    if (!marked || !origin || !representation || located.status !== "completed") return false
+    if (located.tool === "edit" || located.tool === "write" || located.tool === "question") return false
+    const matches = representation.kind === "prune" && (origin.source === "prune" || origin.source === "sweep")
+    if (!matches || history.length > 1) return false
+    return history.every((row) => {
+        if (row.source !== origin.source || row.representation.kind !== representation.kind) return false
+        return row.commit.kind === "legacy-message" && row.commit.messageId === origin.originMessageId
+    })
 }

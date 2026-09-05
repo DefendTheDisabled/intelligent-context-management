@@ -69,16 +69,31 @@ export class MalformedJournalError extends Error {
 /** One fresh raw index per reconcile/request (AM-7); never a per-target whole-session rescan. */
 export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessageIndex {
     const orderedMessageIds: string[] = []
+    const orderedToolCallIds: string[] = []
     const messagesById = new Map<string, DeepReadonly<WithParts>>()
+    const messageIndexById = new Map<string, number>()
     const toolsByCallId = new Map<
         string,
-        { parentMessageId: string; partIndex: number; partId: string }
+        {
+            parentMessageId: string
+            messageIndex: number
+            partIndex: number
+            partId: string
+            tool: string
+            status: unknown
+        }
     >()
+    const duplicateToolCallIds = new Set<string>()
+    const duplicateMessageIds = new Set<string>()
 
-    for (const msg of messages) {
+    for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+        const msg = messages[messageIndex]
         const id = msg.info.id
         orderedMessageIds.push(id)
+        if (messagesById.has(id)) duplicateMessageIds.add(id)
         messagesById.set(id, msg as DeepReadonly<WithParts>)
+        // Match the incumbent last-message-wins lookup; candidates reject ambiguity separately.
+        messageIndexById.set(id, messageIndex)
 
         const parts = Array.isArray(msg.parts) ? msg.parts : []
         for (let partIndex = 0; partIndex < parts.length; partIndex++) {
@@ -89,12 +104,30 @@ export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessage
             // First occurrence wins: a callID identifies one tool call, and a duplicate
             // would be host corruption rather than a second addressable occurrence.
             if (!toolsByCallId.has(callID)) {
-                toolsByCallId.set(callID, { parentMessageId: id, partIndex, partId: part.id })
+                orderedToolCallIds.push(callID)
+                toolsByCallId.set(callID, {
+                    parentMessageId: id,
+                    messageIndex,
+                    partIndex,
+                    partId: part.id,
+                    tool: part.tool,
+                    status: part.state?.status,
+                })
+            } else {
+                duplicateToolCallIds.add(callID)
             }
         }
     }
 
-    return { orderedMessageIds, messagesById, toolsByCallId }
+    return {
+        orderedMessageIds,
+        orderedToolCallIds,
+        messagesById,
+        messageIndexById,
+        toolsByCallId,
+        duplicateToolCallIds,
+        duplicateMessageIds,
+    }
 }
 
 // --- Identity resolution (AM-2) ---------------------------------------------

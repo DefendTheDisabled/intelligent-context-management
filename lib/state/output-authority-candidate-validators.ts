@@ -106,7 +106,6 @@ export const CANONICAL_SURVIVING_PARENT_BASIS_ORDER: readonly SurvivingParentBas
     "step-hold",
     "protected-user",
     "callback-hold",
-    "message-preserve",
 ]
 
 const BASIS_RANK = new Map<SurvivingParentBasis, number>(
@@ -423,6 +422,57 @@ export function validateExactCompressCommitRecordCandidateTopology(
     // Optional raw-index corroboration (opt-in, stricter than live replay's attrition
     // tolerance — see the function doc comment).
     if (raw) {
+        if (raw.duplicateToolCallIds.size || raw.duplicateMessageIds.size) {
+            throw new OutputAuthorityCandidateError("ambiguous raw call or message identity", ctx())
+        }
+        const rawMessageRank = new Map(raw.orderedMessageIds.map((messageId, index) => [messageId, index]))
+        const rawToolRank = new Map(raw.orderedToolCallIds.map((callId, index) => [callId, index]))
+        const assertRawMessageOrder = (fieldName: string, ids: readonly string[]): void => {
+            let previous = -1
+            for (const messageId of ids) {
+                const rank = rawMessageRank.get(messageId)
+                if (rank === undefined) {
+                    throw new OutputAuthorityCandidateError(
+                        `${fieldName} contains message ${messageId}, which is absent from the supplied raw index`,
+                        ctx(),
+                    )
+                }
+                if (rank <= previous) {
+                    throw new OutputAuthorityCandidateError(
+                        `${fieldName} is not in canonical raw-message order at ${messageId}`,
+                        ctx(),
+                    )
+                }
+                previous = rank
+            }
+        }
+        assertRawMessageOrder("selectedSourceMessageIds", record.selectedSourceMessageIds)
+        assertRawMessageOrder("removableMessageIds", record.removableMessageIds)
+        assertRawMessageOrder("retainedMessageIds", record.retainedMessageIds)
+
+        const assertRawToolOrder = (
+            fieldName: string,
+            entries: readonly { callId: string }[],
+        ): void => {
+            let previous = -1
+            for (const entry of entries) {
+                const rank = rawToolRank.get(entry.callId)
+                if (rank === undefined) {
+                    throw new OutputAuthorityCandidateError(
+                        `${fieldName} contains call ${entry.callId}, which is absent from the supplied raw index`,
+                        ctx(),
+                    )
+                }
+                if (rank <= previous) {
+                    throw new OutputAuthorityCandidateError(
+                        `${fieldName} is not in canonical raw-tool order at ${entry.callId}`,
+                        ctx(),
+                    )
+                }
+                previous = rank
+            }
+        }
+
         for (const effect of record.outputEffects as Array<{ callId: string; parentMessageId: string }>) {
             const located = raw.toolsByCallId.get(effect.callId)
             if (!located) {
@@ -456,6 +506,8 @@ export function validateExactCompressCommitRecordCandidateTopology(
                 )
             }
         }
+        assertRawToolOrder("outputEffects", record.outputEffects)
+        assertRawToolOrder("preserveEvidence", record.preserveEvidence)
     }
 }
 

@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { rawIndexFixture } from "./raw-index-fixtures.js"
 import {
     buildValidatedExactCandidateRecord,
     deriveExactCandidateTopology,
@@ -26,16 +27,7 @@ function rawIndexFrom(
     toolParents: ReadonlyArray<readonly [callId: string, parentMessageId: string]>,
     orderedMessageIds: readonly string[] = ["m1", "m2", "m3"],
 ): RawMessageIndex {
-    return {
-        orderedMessageIds,
-        messagesById: new Map(),
-        toolsByCallId: new Map(
-            toolParents.map(([callId, parentMessageId], index) => [
-                callId,
-                { parentMessageId, partIndex: index, partId: `p-${callId}` },
-            ]),
-        ),
-    }
+    return rawIndexFixture(toolParents, orderedMessageIds)
 }
 
 function evidence(overrides: Partial<StagedCompressOutputAuthorityEvidence> = {}): StagedCompressOutputAuthorityEvidence {

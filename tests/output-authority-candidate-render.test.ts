@@ -638,7 +638,7 @@ describe("materializeCandidateActiveTable — whole-state validation", () => {
         const state: OutputRepresentationState = {
             outputRepresentationAuthority: "journal",
             revisions: {},
-            unresolvedLegacyOutputBaselines: [{ callId: "q-live", marked: true, replacement: "SHOULD NEVER APPEAR" }],
+            unresolvedLegacyOutputBaselines: [{ callId: "q-live", marked: true, replacement: "SHOULD NEVER APPEAR", revisions: [] }],
         }
         const table = materializeCandidateActiveTable({ raw, targetCallIds: ["q-live"], state, ...emptyViews() }, fp)
         const active = table.get("q-live")!

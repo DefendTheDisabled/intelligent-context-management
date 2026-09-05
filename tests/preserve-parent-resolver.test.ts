@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { rawIndexFixture } from "./raw-index-fixtures.js"
 import { resolvePreserveParents } from "../lib/state/preserve-parent-resolver.js"
 import type { RawMessageIndex } from "../lib/state/types.js"
 
@@ -11,16 +12,7 @@ import type { RawMessageIndex } from "../lib/state/types.js"
 // ================================================================
 
 function rawIndexFrom(entries: ReadonlyArray<readonly [string, string]>): RawMessageIndex {
-    return {
-        orderedMessageIds: [],
-        messagesById: new Map(),
-        toolsByCallId: new Map(
-            entries.map(([callId, parentMessageId], index) => [
-                callId,
-                { parentMessageId, partIndex: index, partId: `p-${callId}` },
-            ]),
-        ),
-    }
+    return rawIndexFixture(entries)
 }
 
 describe("resolvePreserveParents", () => {

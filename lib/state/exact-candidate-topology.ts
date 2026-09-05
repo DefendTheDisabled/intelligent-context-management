@@ -29,7 +29,10 @@ import type {
     SurvivingParentBasis,
 } from "./types"
 import { resolvePreserveParents } from "./preserve-parent-resolver"
-import { validateExactCompressCommitRecordCandidateTopology } from "./output-authority-candidate-validators"
+import {
+    CANONICAL_SURVIVING_PARENT_BASIS_ORDER,
+    validateExactCompressCommitRecordCandidateTopology,
+} from "./output-authority-candidate-validators"
 
 /**
  * Every input an exact compress's producer decision actually distinguishes. `evidence` is the
@@ -76,6 +79,14 @@ function uniqueInRawOrder(raw: RawMessageIndex, ids: Iterable<string>): string[]
  */
 export function deriveExactCandidateTopology(input: ExactCandidateTopologyInput): ExactCandidateTopologyResult {
     const { raw, evidence } = input
+    if (raw.duplicateToolCallIds.size || raw.duplicateMessageIds.size) {
+        return {
+            valid: false,
+            reason: "ambiguous-raw-identities",
+            duplicateCallIds: [...raw.duplicateToolCallIds],
+            duplicateMessageIds: [...raw.duplicateMessageIds],
+        }
+    }
     const messagePreserveSet = new Set(evidence.messagePreserveIds)
 
     const compoundResolution = resolvePreserveParents(raw, input.compoundPreserveCallIds)
@@ -114,15 +125,29 @@ export function deriveExactCandidateTopology(input: ExactCandidateTopologyInput)
     const omittedMessageIds = [...removableMessageIds]
     const removableSet = new Set(removableMessageIds)
 
-    const externalBasisByParent = new Map<string, readonly SurvivingParentBasis[]>(
-        evidence.externalBases.map((entry) => [entry.parentMessageId, entry.parentBases]),
-    )
+    const externalBasisSetsByParent = new Map<string, Set<SurvivingParentBasis>>()
+    for (const entry of evidence.externalBases) {
+        let bases = externalBasisSetsByParent.get(entry.parentMessageId)
+        if (!bases) {
+            bases = new Set()
+            externalBasisSetsByParent.set(entry.parentMessageId, bases)
+        }
+        for (const basis of entry.parentBases) bases.add(basis)
+    }
+    const externalBasisByParent = new Map<string, readonly SurvivingParentBasis[]>()
+    for (const [parentMessageId, bases] of externalBasisSetsByParent) {
+        externalBasisByParent.set(
+            parentMessageId,
+            CANONICAL_SURVIVING_PARENT_BASIS_ORDER.filter((basis) => bases.has(basis)),
+        )
+    }
 
     const outputEffects: CompressOutputEffect[] = []
-    const seenOutputCallIds = new Set<string>()
-    for (const callId of input.removableToolIds) {
-        if (seenOutputCallIds.has(callId)) continue // canonicalize/dedupe (item C)
-        seenOutputCallIds.add(callId)
+    const removableToolIdSet = new Set(input.removableToolIds)
+    const compoundPreserveSet = new Set(input.compoundPreserveCallIds)
+    for (const callId of raw.orderedToolCallIds) {
+        if (!removableToolIdSet.has(callId)) continue
+        if (compoundPreserveSet.has(callId)) continue
 
         // Resolution already proven above; `!` is a totality guarantee, not an assumption.
         const parentMessageId = raw.toolsByCallId.get(callId)!.parentMessageId
@@ -149,11 +174,17 @@ export function deriveExactCandidateTopology(input: ExactCandidateTopologyInput)
         outputEffects.push({ callId, parentMessageId, disposition: "surviving-revision", parentBases })
     }
 
-    const preserveEvidence = compoundResolution.pairs.map((pair) => ({
-        callId: pair.callId,
-        parentMessageId: pair.parentMessageId,
-        reason: "authored-preserve" as const,
-    }))
+    const preservePairByCallId = new Map(compoundResolution.pairs.map((pair) => [pair.callId, pair]))
+    const preserveEvidence = raw.orderedToolCallIds
+        .filter((callId) => preservePairByCallId.has(callId))
+        .map((callId) => {
+            const pair = preservePairByCallId.get(callId)!
+            return {
+                callId: pair.callId,
+                parentMessageId: pair.parentMessageId,
+                reason: "authored-preserve" as const,
+            }
+        })
 
     return {
         valid: true,
@@ -169,8 +200,7 @@ export function deriveExactCandidateTopology(input: ExactCandidateTopologyInput)
 }
 
 /**
- * Integration review correction item B — the shared entry point `compress.ts` (before staging/
- * overlap) and `compileQueue` (for every counted real compress) both call, adapting a real
+ * Compile-time candidate capture adapts a real
  * `StagedCompressOperation`'s required fields into `deriveExactCandidateTopology`'s input.
  */
 export function deriveExactCandidateTopologyFromStagedOperation(
@@ -189,7 +219,7 @@ export function deriveExactCandidateTopologyFromStagedOperation(
 /**
  * §9.3 Lane 3 item 1 — the one conversion `compileQueue` calls for every counted real compress,
  * wrapping the shared derivation above so `compileQueue` itself never re-derives the
- * per-reason switch. Converts each of the four typed invalid reasons into a `PlanError` — the
+ * per-reason switch. Converts each typed invalid reason into a `PlanError` — the
  * SAME `{seq, code, message}` shape `compileQueue` already uses for `missing-authored-key` and
  * `compile-threw` — with `code` set to the reason string verbatim, so a test can discriminate on
  * `code` without a second error vocabulary.
@@ -205,15 +235,16 @@ export function deriveExactCandidateTopologyFromStagedOperation(
 /**
  * Integration verification item 4 — the ONE reason-to-prose mapping for an invalid
  * `ExactCandidateTopologyResult`, shared by every caller that needs to explain such a failure:
- * `deriveOutputAuthorityCandidate` below (which has a `seq` to prefix it with) and
- * `deriveOrRejectNewCandidateTopology` (which does not, since no operation is staged yet when
- * it runs). Returns the "has ..." clause only — never a full sentence — so each caller supplies
+ * `deriveOutputAuthorityCandidate` below prefixes the staged sequence. Returns the
+ * "has ..." clause only — never a full sentence — so each caller supplies
  * its own subject and punctuation without this function guessing which is appropriate.
  */
 export function describeCandidateTopologyFailureReason(
     result: Extract<ExactCandidateTopologyResult, { valid: false }>,
 ): string {
     switch (result.reason) {
+        case "ambiguous-raw-identities":
+            return "has ambiguous raw call or message identities"
         case "unresolved-preserve-targets":
             return (
                 "has a preserve target that no longer resolves against current context: " +

@@ -607,6 +607,7 @@ describe("buildOutputAuthorityMigrationCandidate — unresolved quarantine: inac
                 marked: true,
                 replacement: "ghost text",
                 origin: { source: "extract-distill", originMessageId: "m-ghost" },
+                revisions: [],
             },
         ])
         assert.equal(summary.quarantinedCount, 1, "diagnostics summary is COUNT ONLY")
@@ -625,7 +626,7 @@ describe("buildOutputAuthorityMigrationCandidate — unresolved quarantine: inac
         assert.deepEqual(ids, ["call-alpha", "call-mu", "call-zeta"])
     })
 
-    it("POSITIVE MUTATION CONTROL: an unresolvable call with dormant manage.revisions history quarantines gracefully — never throws, dormant rows never become active, retired count-only diagnostic increments, and it does not block migration of an unrelated resolvable call in the same build", () => {
+    it("unresolved history is conserved in quarantine without blocking unrelated migration", () => {
         const resolvableCallId = "call-resolvable-alongside"
         const ghostCallId = "call-ghost-with-history"
         const messages = [userMessage(), assistantMessage([toolPart(resolvableCallId, "bash", "completed")])]
@@ -647,13 +648,10 @@ describe("buildOutputAuthorityMigrationCandidate — unresolved quarantine: inac
 
         // Dormant rows never become an active stream for the unresolvable call.
         assert.equal(candidate.revisions[ghostCallId], undefined)
-        // Quarantined with ONLY old mark/replacement/origin bytes — no revisions field exists on
-        // UnresolvedLegacyOutputBaseline to carry the dormant rows even if it wanted to.
+        // Complete history remains outside the active stream domain.
         const quarantineEntry = candidate.unresolvedLegacyOutputBaselines.find((e) => e.callId === ghostCallId)
-        assert.deepEqual(quarantineEntry, { callId: ghostCallId, marked: false, replacement: undefined, origin: undefined })
-        assert.equal(Object.prototype.hasOwnProperty.call(quarantineEntry ?? {}, "revisions"), false)
-        // Retired count-only diagnostic reflects both dormant rows.
-        assert.equal(summary.retiredUnresolvedRevisionRowCount, 2)
+        assert.deepEqual(quarantineEntry, { callId: ghostCallId, marked: false, replacement: undefined, origin: undefined, revisions: oldRevisions })
+        assert.equal(summary.quarantinedRevisionRowCount, 2)
         // Migration was NOT blocked: the unrelated resolvable call in the same build still
         // migrated normally.
         assert.ok(candidate.revisions[resolvableCallId], "an unrelated resolvable call must still migrate in the same build")
@@ -1229,8 +1227,8 @@ describe("validateOutputRepresentationCandidate", () => {
             outputRepresentationAuthority: "journal",
             revisions: {},
             unresolvedLegacyOutputBaselines: [
-                { callId: "call-z", marked: true },
-                { callId: "call-a", marked: true },
+                { callId: "call-z", marked: true, revisions: [] },
+                { callId: "call-a", marked: true, revisions: [] },
             ],
         }
         assert.throws(
@@ -1244,8 +1242,8 @@ describe("validateOutputRepresentationCandidate", () => {
             outputRepresentationAuthority: "journal",
             revisions: {},
             unresolvedLegacyOutputBaselines: [
-                { callId: "call-a", marked: true },
-                { callId: "call-a", marked: false },
+                { callId: "call-a", marked: true, revisions: [] },
+                { callId: "call-a", marked: false, revisions: [] },
             ],
         }
         assert.throws(() => validateOutputRepresentationCandidate(candidate), OutputAuthorityCandidateError)
@@ -1257,7 +1255,7 @@ describe("validateOutputRepresentationCandidate", () => {
         assert.ok(callId, "fixture must have produced at least one migrated stream")
         const mutated: OutputRepresentationState = {
             ...candidate,
-            unresolvedLegacyOutputBaselines: [{ callId, marked: true }],
+            unresolvedLegacyOutputBaselines: [{ callId, marked: true, revisions: [] }],
         }
         assert.throws(
             () => validateOutputRepresentationCandidate(mutated),
@@ -1271,7 +1269,7 @@ describe("validateOutputRepresentationCandidate", () => {
             outputRepresentationAuthority: "journal",
             revisions: {},
             unresolvedLegacyOutputBaselines: [
-                { callId: "call-a", marked: true, origin: { source: "not-real" as any, originMessageId: "m1" } },
+                { callId: "call-a", marked: true, revisions: [], origin: { source: "not-real" as any, originMessageId: "m1" } },
             ],
         }
         assert.throws(() => validateOutputRepresentationCandidate(candidate), OutputAuthorityCandidateError)
@@ -1396,6 +1394,7 @@ describe("validateOutputRepresentationCandidate", () => {
                 marked: true,
                 replacement: "real text",
                 origin: { source: "prune", originMessageId: "m-real" },
+                revisions: [],
             }
             assert.doesNotThrow(() => validateOutputRepresentationCandidate(candidateWithOneQuarantineEntry(entry)))
         })

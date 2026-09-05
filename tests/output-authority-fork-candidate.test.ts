@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { rawIndexFixture } from "./raw-index-fixtures.js"
 import {
     buildForkTargetIndex,
     projectForkedExactCandidateRecord,
@@ -119,13 +120,7 @@ function recordSurvivalScaffold(id: number): { messageIDMap: Record<string, stri
  * own `rawIndexFrom` helper (Lane 3), reused rather than reinvented.
  */
 function sourceRawFrom(toolParents: ReadonlyArray<readonly [callId: string, parentMessageId: string]>): RawMessageIndex {
-    return {
-        orderedMessageIds: [],
-        messagesById: new Map(),
-        toolsByCallId: new Map(
-            toolParents.map(([callId, parentMessageId], index) => [callId, { parentMessageId, partIndex: index, partId: `p-${callId}` }]),
-        ),
-    }
+    return rawIndexFixture(toolParents)
 }
 
 const emptyTarget = buildForkTargetIndex([])
@@ -654,6 +649,7 @@ describe("projectForkedExactCandidateRecord — THE COUPLING FIX: exact-match, n
 describe("projectForkedExactCandidateRecord — copied parent checks, effect drop coupling, and clean carry", () => {
     it("un-copied CallID drops its effect AND matching stream projection together", () => {
         const scaffold = recordSurvivalScaffold(10)
+        scaffold.targetMessages.push(targetMessage("T-P1"))
         const target = buildForkTargetIndex(scaffold.targetMessages)
         const targetRaw = buildRawMessageIndex(scaffold.targetMessages)
         const record = exactRecordFixture({
@@ -691,6 +687,7 @@ describe("projectForkedExactCandidateRecord — copied parent checks, effect dro
 
     it("preserve-evidence call NOT copied is dropped into droppedPreserveEvidenceCallIds, even though its retained parent independently maps", () => {
         const scaffold = recordSurvivalScaffold(20)
+        scaffold.targetMessages.push(targetMessage("T-P1"))
         const target = buildForkTargetIndex(scaffold.targetMessages)
         const targetRaw = buildRawMessageIndex(scaffold.targetMessages)
         const record = exactRecordFixture({

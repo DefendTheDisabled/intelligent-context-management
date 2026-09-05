@@ -95,8 +95,9 @@ export function buildOutputAuthorityEvidence(
             }
         })
 
+    const messagePreserveIds = new Set(facts.messagePreserveIds)
     return {
-        messagePreserveIds: [...new Set(facts.messagePreserveIds)],
+        messagePreserveIds: raw.orderedMessageIds.filter((id) => messagePreserveIds.has(id)),
         externalBases,
     }
 }

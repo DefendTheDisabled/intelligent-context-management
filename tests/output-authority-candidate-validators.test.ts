@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { rawIndexFixture } from "./raw-index-fixtures.js"
 import {
     CANONICAL_SURVIVING_PARENT_BASIS_ORDER,
     OutputAuthorityCandidateError,
@@ -73,16 +74,7 @@ function clone<T>(value: T): T {
 
 /** Minimal `RawMessageIndex` naming only the callId→parent mappings a test needs. */
 function rawIndexFrom(entries: ReadonlyArray<readonly [string, string]>): RawMessageIndex {
-    return {
-        orderedMessageIds: [],
-        messagesById: new Map(),
-        toolsByCallId: new Map(
-            entries.map(([callId, parentMessageId], index) => [
-                callId,
-                { parentMessageId, partIndex: index, partId: `p-${callId}` },
-            ]),
-        ),
-    }
+    return rawIndexFixture(entries, ["m-removed", "m-retained"])
 }
 
 /** The exact raw index that corroborates `validRecord()`'s effects and preserve evidence. */
