@@ -9,6 +9,22 @@ import { createSessionState } from "../lib/state/state.js"
 import { compileQueue, prepareStagedQueue, installStagedQueue } from "../lib/state/staged-queue.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
 import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import {
+    getSessionFilePath,
+    loadSessionState,
+    saveSessionState,
+    savePersistedSessionState,
+    PERSISTED_VERSION,
+} from "../lib/state/persistence.js"
+import {
+    CandidateSidecarTransaction,
+    normalizeCandidateV6Bytes,
+    decodeCandidateV7,
+    serializeCandidateV7,
+    type CandidateSidecarStorage,
+} from "../lib/state/output-authority-transaction-candidate.js"
+import * as fs from "node:fs/promises"
+import { dirname } from "node:path"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { recomputeRecordIntegrity, migratePersistedStateToV4 } from "../lib/state/migration.js"
 import { computeCandidateRecordIntegrity } from "../lib/state/fingerprints.js"
@@ -428,6 +444,381 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
     })
 })
 
+let transactionId = 0
+function memoryStorage(original: Uint8Array, failure = "") {
+    let canonical = Buffer.from(original)
+    const files = new Map<string, Buffer>()
+    const events: string[] = []
+    const storage: CandidateSidecarStorage = {
+        async writeExclusive(kind, bytes) {
+            events.push(`${kind}-write`)
+            if (failure === `${kind}-write`) throw new Error("injected write failure")
+            const handle = `${kind}-${files.size}`
+            files.set(handle, Buffer.from(bytes))
+            return handle
+        },
+        async read(handle) {
+            const kind = handle.startsWith("backup") ? "backup" : "temp"
+            events.push(`${kind}-verify`)
+            if (failure === `${kind}-read`) throw new Error("injected read failure")
+            return failure === `${kind}-mismatch`
+                ? Buffer.from("bad")
+                : Buffer.from(files.get(handle)!)
+        },
+        async readCanonical() {
+            events.push("source-read")
+            if (
+                failure === "source-read" ||
+                (failure === "indeterminate" && events.includes("publish"))
+            )
+                throw new Error("injected source read failure")
+            if (failure === "changed") canonical = Buffer.from("external new bytes")
+            return Buffer.from(canonical)
+        },
+        async publish(temp) {
+            events.push("publish")
+            if (failure === "rename") throw new Error("injected rename failure")
+            canonical = Buffer.from(files.get(temp)!)
+            if (failure === "after-rename" || failure === "indeterminate")
+                throw new Error("adapter error after commit")
+        },
+    }
+    return { storage, events, files, disk: () => Buffer.from(canonical) }
+}
+
+describe("CP054 P4 candidate sidecar transaction", () => {
+    for (const shape of ["removed", "held", "message-preserved", "compound"] as const) {
+        it(`${shape}: actual v6 serializer through transaction/reload preserves immediate and latent view`, async () => {
+            const { state, messages } = await produced(shape)
+            const bytes = Buffer.from(JSON.stringify(snapshotPersistedSessionState(state), null, 2))
+            const tx = new CandidateSidecarTransaction(bytes, messages)
+            const io = memoryStorage(bytes)
+            const originalPublish = io.storage.publish
+            io.storage.publish = async (temp) => {
+                assert.equal(
+                    tx.snapshot().memory,
+                    undefined,
+                    "no install before durable publication",
+                )
+                await originalPublish(temp)
+                assert.equal(
+                    tx.snapshot().memory,
+                    undefined,
+                    "no user callback installs during publication",
+                )
+            }
+            const result = await tx.publish(`ses_p4_${++transactionId}`, io.storage)
+            assert.equal(result.status, "published")
+            assert.equal(result.installable, false)
+            assert.deepEqual(io.events, [
+                "backup-write",
+                "backup-verify",
+                "temp-write",
+                "temp-verify",
+                "source-read",
+                "publish",
+            ])
+            assert.deepEqual(io.files.get("backup-0"), bytes)
+            assert.equal(PERSISTED_VERSION, 6)
+            const loaded = decodeCandidateV7(io.disk(), messages)
+            assert.deepEqual(tx.snapshot().memory?.envelope, loaded)
+            assert.equal(tx.snapshot().memory?.persistencePending, false)
+            for (const current of [messages, messages.filter((m) => m.info.id !== "m2")]) {
+                const { replay, projection } = projectHistorical(loaded.graph, current)
+                const old = structuredClone(current)
+                applyManagement(state, logger, deepCloneConfig(defaultConfig), old)
+                assert.deepEqual(
+                    projection.messages,
+                    old.filter((m) => !replay.omittedMessageIds.has(m.info.id)),
+                )
+            }
+            const again = new CandidateSidecarTransaction(io.disk(), messages)
+            assert.equal(
+                again.snapshot().old,
+                undefined,
+                "v7 goes directly to graph validation, not migration",
+            )
+            assert.deepEqual(again.snapshot().candidate, loaded)
+        })
+    }
+    it("owns immutable source bytes, normalized tree, raw evidence and install data", async () => {
+        const { messages, serialized } = await produced("held")
+        const bytes = Buffer.from(JSON.stringify(serialized))
+        const expected = Buffer.from(bytes)
+        const raw = structuredClone(messages)
+        const tx = new CandidateSidecarTransaction(bytes, raw)
+        bytes.fill(0)
+        raw.length = 0
+        const snapshot = tx.snapshot()
+        snapshot.original.fill(0)
+        snapshot.old!.compressJournal!.length = 0
+        snapshot.candidate.graph.records.length = 0
+        snapshot.raw.length = 0
+        assert.deepEqual(tx.snapshot().original, expected)
+        assert.equal(tx.snapshot().old!.compressJournal!.length, 1)
+        assert.equal(tx.snapshot().candidate.graph.records.length, 1)
+        const io = memoryStorage(expected)
+        assert.equal(
+            (await tx.publish(`ses_p4_${++transactionId}`, io.storage)).status,
+            "published",
+        )
+        assert.equal(tx.snapshot().memory!.envelope.graph.records.length, 1)
+    })
+    for (const failure of [
+        "backup-write",
+        "backup-read",
+        "backup-mismatch",
+        "temp-write",
+        "temp-read",
+        "temp-mismatch",
+        "source-read",
+        "changed",
+        "rename",
+    ]) {
+        it(`${failure}: no install, no candidate canonical bytes, no retry laundering`, async () => {
+            const bytes = Buffer.from(
+                JSON.stringify(snapshotPersistedSessionState(createSessionState())),
+            )
+            const tx = new CandidateSidecarTransaction(bytes, [])
+            const io = memoryStorage(bytes, failure)
+            const result = await tx.publish(`ses_p4_${++transactionId}`, io.storage)
+            assert.equal(result.status, "refused")
+            assert.equal(tx.snapshot().memory, undefined)
+            assert.deepEqual(
+                io.disk(),
+                failure === "changed" ? Buffer.from("external new bytes") : bytes,
+            )
+            if (failure !== "rename") assert.ok(!io.events.includes("publish"))
+            if (failure.startsWith("backup")) assert.ok(!io.events.includes("temp-write"))
+            assert.equal(
+                (await tx.publish(`ses_p4_${++transactionId}`, io.storage)).status,
+                "refused",
+            )
+        })
+    }
+    for (const failure of ["after-rename", "indeterminate"]) {
+        it(`${failure}: disk commit is not falsely called rollback`, async () => {
+            const bytes = Buffer.from(
+                JSON.stringify(snapshotPersistedSessionState(createSessionState())),
+            )
+            const tx = new CandidateSidecarTransaction(bytes, [])
+            const io = memoryStorage(bytes, failure)
+            const result = await tx.publish(`ses_p4_${++transactionId}`, io.storage)
+            assert.equal(
+                result.status,
+                failure === "after-rename" ? "published-after-error" : "publication-indeterminate",
+            )
+            assert.equal(tx.snapshot().memory !== undefined, failure === "after-rename")
+            assert.deepEqual(io.files.get("backup-0"), bytes)
+            assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)
+        })
+    }
+    it("serial candidate races reject stale source; same-lane queued/current v6 writers cannot overwrite", async () => {
+        const state = createSessionState()
+        state.sessionId = `ses_p4_${++transactionId}`
+        const old = snapshotPersistedSessionState(state)
+        const bytes = Buffer.from(JSON.stringify(old))
+        const io = memoryStorage(bytes)
+        const a = new CandidateSidecarTransaction(bytes, [])
+        const b = new CandidateSidecarTransaction(bytes, [])
+        const results = await Promise.all([
+            a.publish(state.sessionId, io.storage),
+            b.publish(state.sessionId, io.storage),
+            saveSessionState(state, logger),
+            savePersistedSessionState(state.sessionId, old as any, logger, {
+                backupExisting: true,
+            }),
+        ])
+        assert.equal(results[0].status, "published")
+        assert.deepEqual(results[1], {
+            status: "refused",
+            stage: "source-check",
+            backup: "backup-2",
+            installable: false,
+        })
+        assert.deepEqual(results.slice(2), [false, false])
+        assert.equal(await saveSessionState(state, logger), false)
+        assert.equal(b.snapshot().memory, undefined)
+        assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)
+    })
+    it("sparse incumbent-loadable v6 defaults; present malformed fields never become defaults", () => {
+        const sparse: any = snapshotPersistedSessionState(createSessionState())
+        for (const key of [
+            "compressJournal",
+            "compressSummaries",
+            "nextCompressBlockId",
+            "legacyCompressedMessageIds",
+            "compressionOmissionAuthority",
+            "extractDistillReplacements",
+            "contextAwareness",
+        ])
+            delete sparse[key]
+        delete sparse.manage.revisions
+        delete sparse.manage.origins
+        const normalized = normalizeCandidateV6Bytes(Buffer.from(JSON.stringify(sparse)))
+        assert.deepEqual(normalized.compressJournal, [])
+        assert.deepEqual(normalized.legacyCompressedMessageIds, [])
+        assert.equal(normalized.nextCompressBlockId, 1)
+        assert.equal(
+            new CandidateSidecarTransaction(Buffer.from(JSON.stringify(sparse)), []).snapshot()
+                .candidate.graph.records.length,
+            0,
+        )
+        for (const [key, value] of [
+            ["compressJournal", null],
+            ["compressSummaries", {}],
+            ["nextCompressBlockId", 0],
+            ["legacyCompressedMessageIds", null],
+            ["contextAwareness", false],
+            ["resetCount", "0"],
+            ["extractDistillReplacements", []],
+            ["extractDistillReplacements", null],
+            ["stats", []],
+        ]) {
+            assert.throws(
+                () =>
+                    new CandidateSidecarTransaction(
+                        Buffer.from(JSON.stringify({ ...sparse, [key as string]: value })),
+                        [],
+                    ),
+                String(key),
+            )
+        }
+        for (const key of ["origins", "revisions", "regionRevisions", "regionEvidence"]) {
+            assert.throws(
+                () =>
+                    new CandidateSidecarTransaction(
+                        Buffer.from(
+                            JSON.stringify({
+                                ...sparse,
+                                manage: { ...sparse.manage, [key]: null },
+                            }),
+                        ),
+                        [],
+                    ),
+            )
+        }
+    })
+    it("candidate validation and mixed-authority rejection happen before publication or memory preparation", async () => {
+        const { messages, serialized } = await produced("held")
+        const bytes = Buffer.from(JSON.stringify(serialized))
+        const valid = new CandidateSidecarTransaction(bytes, messages).snapshot().candidate
+        const bad = structuredClone(valid)
+        Object.assign(bad.graph.records[0], { recordIntegrityFingerprint: "bad" }) // closed wrapper cannot accept new fields
+        assert.throws(() => new CandidateSidecarTransaction(bytes, messages, bad))
+        for (const mix of [
+            { ...valid, extractDistillReplacements: {} },
+            { ...valid, manage: {} },
+            {
+                ...valid,
+                session: {
+                    ...valid.session,
+                    manage: { ...(valid.session.manage as object), toolIds: [] },
+                },
+            },
+            { ...valid, session: { ...valid.session, compressJournal: [] } },
+            { ...serialized, outputRepresentationAuthority: "journal" },
+        ])
+            assert.throws(
+                () => new CandidateSidecarTransaction(Buffer.from(JSON.stringify(mix)), messages),
+            )
+    })
+    it("sync overflow is a prepared local swap plus pending, never first-v7 migration or disk I/O", () => {
+        const bytes = Buffer.from(
+            JSON.stringify(snapshotPersistedSessionState(createSessionState())),
+        )
+        const migrate = new CandidateSidecarTransaction(bytes, [])
+        assert.throws(() => migrate.installOverflowCandidate(), /already-published/)
+        assert.equal(migrate.snapshot().memory, undefined)
+        const v7 = serializeCandidateV7(migrate.snapshot().candidate, [])
+        const changed = decodeCandidateV7(v7, [])
+        const prepared = structuredClone(changed)
+        prepared.session.stats = { manageTokenCounter: 10, totalManageTokens: 20 }
+        const tx = new CandidateSidecarTransaction(v7, [], prepared)
+        assert.equal(tx.installOverflowCandidate(), undefined)
+        assert.equal(tx.snapshot().memory?.persistencePending, true)
+        assert.deepEqual(tx.snapshot().memory?.envelope, prepared)
+        assert.notDeepEqual(
+            tx.snapshot().memory?.envelope,
+            changed,
+            "the atomic swap actually changed the prepared state",
+        )
+        assert.throws(() => tx.installOverflowCandidate())
+    })
+    it("minimal isolated file transaction, actual old-reader refusal and paired byte rollback", async () => {
+        assert.equal(
+            process.env.ICM_TEST_XDG_ISOLATED,
+            "1",
+            "must run via isolated npm test lifecycle",
+        )
+        const { state, messages } = await produced("held")
+        const id = `ses_p4_roundtrip_${++transactionId}`
+        const path = getSessionFilePath(id)
+        const bytes = Buffer.from(JSON.stringify(snapshotPersistedSessionState(state)))
+        await fs.mkdir(dirname(path), { recursive: true })
+        await fs.writeFile(path, bytes, { flag: "wx" })
+        const old = await loadSessionState(id, logger)
+        assert.ok(old)
+        const tx = new CandidateSidecarTransaction(bytes, messages)
+        const storage: CandidateSidecarStorage = {
+            readCanonical: () => fs.readFile(path),
+            async writeExclusive(kind, contents) {
+                const handle = `${path}.${kind}`
+                await fs.writeFile(handle, contents, { flag: "wx" })
+                return handle
+            },
+            read: (handle) => fs.readFile(handle),
+            publish: (temp) => fs.rename(temp, path),
+        }
+        assert.equal((await tx.publish(id, storage)).status, "published")
+        await assert.rejects(loadSessionState(id, logger), /newer ICM/)
+        const backup = await fs.readFile(`${path}.backup`)
+        assert.deepEqual(backup, bytes)
+        // Rollback deliberately uses old code + exact backup, not a downgrade converter.
+        await fs.writeFile(`${path}.rollback`, backup, { flag: "wx" })
+        await fs.rename(`${path}.rollback`, path)
+        assert.deepEqual(await fs.readFile(path), bytes)
+        assert.deepEqual(await loadSessionState(id, logger), old)
+        // Actual sparse old-reader admission is a separate positive control.
+        const sparse: any = snapshotPersistedSessionState(createSessionState())
+        for (const key of [
+            "compressJournal",
+            "compressSummaries",
+            "nextCompressBlockId",
+            "compressionOmissionAuthority",
+            "legacyCompressedMessageIds",
+        ])
+            delete sparse[key]
+        await fs.writeFile(path, JSON.stringify(sparse))
+        assert.ok(await loadSessionState(id, logger))
+        assert.equal(
+            normalizeCandidateV6Bytes(Buffer.from(JSON.stringify(sparse))).nextCompressBlockId,
+            1,
+        )
+        // Nonempty sparse state exercises the actual incumbent summary bridge, not an empty
+        // fixture that would hide lost blocks. Absent IDs are assigned; malformed ones refuse.
+        sparse.compressSummaries = [{ anchorMessageId: "m0", summary: "legacy summary" }]
+        await fs.writeFile(path, JSON.stringify(sparse))
+        const sparseOld = await loadSessionState(id, logger)
+        assert.equal(sparseOld!.compressSummaries[0].blockId, 1)
+        const bridged = new CandidateSidecarTransaction(
+            Buffer.from(JSON.stringify(sparse)),
+            messages,
+        ).snapshot().candidate
+        assert.equal(bridged.graph.records[0].kind, "legacy-compress")
+        assert.equal(bridged.graph.nextCompressBlockId, 2)
+        assert.deepEqual(
+            [...projectHistorical(bridged.graph, messages).replay.activeBlocks.keys()],
+            [1],
+        )
+        sparse.compressSummaries[0].blockId = 0
+        assert.throws(
+            () => new CandidateSidecarTransaction(Buffer.from(JSON.stringify(sparse)), messages),
+            /Malformed summaries/,
+        )
+    })
+})
+
 function projectHistorical(graph: OutputAuthorityCandidateGraph, messages: WithParts[]) {
     const raw = buildRawMessageIndex(messages)
     const replay = validateOutputAuthorityCandidateGraph(graph, raw)
@@ -673,6 +1064,24 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
         next.recordIntegrityFingerprint = computeCandidateRecordIntegrity(next)
         graph.records.push(next)
         graph.nextCompressBlockId = 3
+        // P4 new complete producer + historical graph pass the SAME transaction serializer.
+        const originalBytes = Buffer.from(JSON.stringify(serialized))
+        const originalTx = new CandidateSidecarTransaction(originalBytes, raw)
+        const envelope = originalTx.snapshot().candidate
+        envelope.graph = graph
+        const tx = new CandidateSidecarTransaction(originalBytes, raw, envelope)
+        const io = memoryStorage(originalBytes)
+        assert.equal(
+            (await tx.publish(`ses_p4_${++transactionId}`, io.storage)).status,
+            "published",
+        )
+        assert.deepEqual(decodeCandidateV7(io.disk(), raw).graph, graph)
+        const malformedNew = structuredClone(envelope)
+        Object.assign(malformedNew, { manage: undefined })
+        assert.throws(
+            () => new CandidateSidecarTransaction(originalBytes, raw, malformedNew),
+            /Non-JSON/,
+        )
         const fullFork = forkFixture(raw)
         const forked = projectForkedOutputAuthorityCandidateGraph(
             graph,

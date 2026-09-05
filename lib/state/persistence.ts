@@ -249,8 +249,7 @@ export type LegacyPersistedSessionState = Omit<
 export type JournalAuthorityPersistedSessionState = PersistedSessionState
 
 export type DecodedPersistedSessionState =
-    | LegacyPersistedSessionState
-    | JournalAuthorityPersistedSessionState
+    LegacyPersistedSessionState | JournalAuthorityPersistedSessionState
 
 /** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
  *  in a way that needs migration logic beyond per-field presence guards.
@@ -336,7 +335,12 @@ export const RESET_SEMANTICS_VERSION = 5
  * restore to protect.
  */
 const storageBase = (): string =>
-    join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "storage", "plugin")
+    join(
+        process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
+        "opencode",
+        "storage",
+        "plugin",
+    )
 const storageDir = (): string => join(storageBase(), "icm")
 // Migration fallback: legacy DCP storage directory for existing sessions
 const legacyStorageDir = (): string => join(storageBase(), "dcp")
@@ -361,6 +365,37 @@ function getLegacySessionFilePath(sessionId: string): string {
 // stale-snapshot rollback that intermittently reproduces ISSUE-6). One resolved
 // Promise per session that has ever saved; bounded by session count.
 const saveQueues = new Map<string, Promise<void>>()
+
+/** Shared serial lane, including candidate publication. Register synchronously, before I/O.
+ * This is process-local exclusion, not a lock against external processes. */
+export function withSessionPersistenceQueue<T>(
+    sessionId: string,
+    work: () => Promise<T>,
+): Promise<T> {
+    const previous = saveQueues.get(sessionId) ?? Promise.resolve()
+    const result = previous.catch(() => undefined).then(work)
+    saveQueues.set(
+        sessionId,
+        result.then(
+            () => undefined,
+            () => undefined,
+        ),
+    )
+    return result
+}
+
+// Inert until a candidate transaction publishes. Old serialized saves queued during that
+// transaction must not overwrite it. Lane 6 replaces these writers, never removes the fence
+// to let old snapshots through. No production caller currently publishes a candidate.
+const candidatePublishedSessions = new Set<string>()
+export function fenceV6WritesAfterCandidatePublication(sessionId: string): void {
+    candidatePublishedSessions.add(sessionId)
+}
+function assertV6WriteAllowed(sessionId: string): void {
+    if (candidatePublishedSessions.has(sessionId)) {
+        throw new Error("Candidate v7 publication fences incumbent v6 writes; use the new writer")
+    }
+}
 
 // Process-local handoff from the decode boundary to live restore. Conversion is pure and the
 // returned object is fresh, so identity records exactly which restore owes the coalesced marker
@@ -401,6 +436,7 @@ async function writeStateFile(
     byteLength: number,
     extractDistillEntries: number,
 ): Promise<void> {
+    assertV6WriteAllowed(sessionId)
     await ensureStorageDir()
     const filePath = getSessionFilePath(sessionId)
     const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
@@ -563,33 +599,41 @@ export async function savePersistedSessionState(
     logger: Logger,
     options?: { backupExisting?: boolean },
 ): Promise<boolean> {
-    try {
-        await ensureStorageDir()
-        const filePath = getSessionFilePath(sessionId)
-        if (options?.backupExisting && existsSync(filePath)) {
-            const backupPath = `${filePath}.${new Date().toISOString().replace(/[:.]/g, "-")}.${randomUUID()}.bak`
-            await fs.rename(filePath, backupPath)
-            logger.warn("Backed up existing session state before fork migration write", {
+    // The entire backup/write operation joins the same lane, not merely its final rename.
+    return withSessionPersistenceQueue(sessionId, async () => {
+        try {
+            assertV6WriteAllowed(sessionId)
+            await ensureStorageDir()
+            const filePath = getSessionFilePath(sessionId)
+            if (options?.backupExisting && existsSync(filePath)) {
+                const backupPath = `${filePath}.${new Date().toISOString().replace(/[:.]/g, "-")}.${randomUUID()}.bak`
+                await fs.rename(filePath, backupPath)
+                logger.warn("Backed up existing session state before fork migration write", {
+                    sessionId,
+                    backupPath,
+                })
+            }
+            const content = JSON.stringify(
+                { ...state, lastUpdated: new Date().toISOString() },
+                null,
+                2,
+            )
+            await writeStateFile(
                 sessionId,
-                backupPath,
+                content,
+                logger,
+                Buffer.byteLength(content, "utf-8"),
+                Object.keys(state.extractDistillReplacements ?? {}).length,
+            )
+            return true
+        } catch (error: any) {
+            logger.error("Failed to save persisted session state", {
+                sessionId,
+                error: error?.message,
             })
+            return false
         }
-        const content = JSON.stringify({ ...state, lastUpdated: new Date().toISOString() }, null, 2)
-        await writeStateFile(
-            sessionId,
-            content,
-            logger,
-            Buffer.byteLength(content, "utf-8"),
-            Object.keys(state.extractDistillReplacements ?? {}).length,
-        )
-        return true
-    } catch (error: any) {
-        logger.error("Failed to save persisted session state", {
-            sessionId,
-            error: error?.message,
-        })
-        return false
-    }
+    })
 }
 
 /**
@@ -679,10 +723,9 @@ export async function saveSessionState(
  *
  * Extracted so a caller with an explicit CANDIDATE literal — §4.12's persist-before-live-swap
  * for `init-management` — writes through the SAME per-session queue as the ordinary snapshot
- * path. That sharing is the substantive part: `savePersistedSessionState` writes directly,
- * so a candidate written through it could be overwritten moments later by a concurrent hook
- * save carrying pre-command state, which is precisely the divergence persist-before-swap
- * exists to prevent.
+ * path. All saved-state writes, including `savePersistedSessionState`, now share that lane.
+ * Candidate v7 publication also fences subsequent incumbent v6 snapshots: serialization
+ * alone cannot prevent a pre-install snapshot queued later from overwriting new authority.
  *
  * Chains synchronously (no `await` before touching `saveQueues`), preserving the
  * snapshot-then-queue submission ordering the caller above documents.
@@ -696,13 +739,8 @@ function enqueueSerializedWrite(
 ): Promise<boolean> {
     // Tolerate a prior write's failure so the chain never deadlocks, but always run THIS
     // write after the previous one (submission order).
-    const prev = saveQueues.get(sessionId) ?? Promise.resolve()
-    const thisWrite = prev
-        .catch(() => undefined)
-        .then(() => writeStateFile(sessionId, content, logger, byteLength, extractDistillEntries))
-    saveQueues.set(
-        sessionId,
-        thisWrite.catch(() => undefined),
+    const thisWrite = withSessionPersistenceQueue(sessionId, () =>
+        writeStateFile(sessionId, content, logger, byteLength, extractDistillEntries),
     )
 
     return thisWrite.then(
