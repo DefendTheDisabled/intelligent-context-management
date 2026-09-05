@@ -39,15 +39,11 @@ import {
 import { checkSession, setContextCount } from "./state"
 import {
     buildOrdinaryCounterEpoch,
-    baselineAnchorMatchesOrdinaryIdentity,
-    classifyOrdinaryEpochRelation,
     hasStaleOrdinaryEpochOperation,
     logOrdinaryEpochObservation,
-    parseOrdinaryCounterEpoch,
     rekeyOrdinaryEpochState,
-    requestMatchesOrdinaryReading,
-    resolveReadingIdentity,
 } from "./state/ordinary-counter-epoch"
+import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/reading-provenance"
 import { recomposeStagedPlan } from "./state/bind"
 import { reconcileInitControlRecord } from "./state/init-control"
 import { renderSystemPrompt, renderResetPrompt } from "./prompts"
@@ -706,6 +702,8 @@ export function updateContextUsage(
             relation: state.ordinaryCounterEpoch === null ? "unestablished" : "same",
             requestMismatch: false,
             preserveLegacyBaseline: false,
+            // No usable reading is not loss of retained evidence; PA-3 creates no transition.
+            binding: state.acceptedReadingBinding,
         },
         journalReconciliation: (cutoff) =>
             computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff }),
@@ -808,7 +806,12 @@ export function applyContextUsageTransition(
         state.ordinaryCounterEpoch = ordinary.counterEpoch
     }
     state.ordinaryReadingIdentity = ordinary.readingIdentity
-    if (ordinary.epochRelation !== "same") {
+    const bindingChanged = !sameAcceptedReadingBinding(
+        state.acceptedReadingBinding,
+        ordinary.acceptedReadingBinding,
+    )
+    state.acceptedReadingBinding = ordinary.acceptedReadingBinding
+    if (ordinary.epochRelation !== "same" || bindingChanged) {
         markPersistPending(state, `ordinary-counter-epoch-${ordinary.epochRelation}`)
     }
 
@@ -1383,66 +1386,16 @@ export async function hydrateCurrentModelLimits(
     return "hydrated"
 }
 
-interface OrdinaryCurrencyObservation {
-    identity: OrdinaryReadingIdentity
-    epoch: string
-    relation: ReturnType<typeof classifyOrdinaryEpochRelation>
-    requestMismatch: boolean
-    preserveLegacyBaseline: boolean
-}
-
 function observeOrdinaryCurrency(
     state: SessionState,
     messages: WithParts[],
 ): {
     selected: ReturnType<typeof selectProviderReading>
-    currency: OrdinaryCurrencyObservation | null
+    currency: ReturnType<typeof observeReadingCurrency>
 } {
     const selected = selectProviderReading(messages)
     if (!selected) return { selected, currency: null }
-    const providerId =
-        selected.info.providerID || state.modelLimitsFor?.providerId || "unknown-provider"
-    const modelId = selected.info.modelID || state.modelLimitsFor?.modelId || "unknown-model"
-    let identity = resolveReadingIdentity(
-        providerId,
-        modelId,
-        state.modelLimitsFor,
-        state.ordinaryReadingIdentity,
-    )
-    if (!identity) return { selected, currency: null }
-
-    const baseline = state.contextAwareness.postManagementBaseline
-    const baselineTupleMatches = baselineAnchorMatchesOrdinaryIdentity(
-        baseline,
-        messages,
-        identity,
-    )
-
-    if (identity.apiModelId === null && baselineTupleMatches && state.ordinaryCounterEpoch) {
-        const persisted = parseOrdinaryCounterEpoch(state.ordinaryCounterEpoch)
-        if (
-            persisted?.providerId === providerId &&
-            persisted.modelIdentity.startsWith("api:")
-        ) {
-            identity = { ...identity, apiModelId: persisted.modelIdentity.slice(4) }
-        }
-    }
-
-    const epoch = buildOrdinaryCounterEpoch(identity)
-    if (!epoch) return { selected, currency: null }
-    const relation = classifyOrdinaryEpochRelation(state.ordinaryCounterEpoch, epoch, identity)
-    return {
-        selected,
-        currency: {
-            identity,
-            epoch,
-            relation,
-            requestMismatch:
-                state.modelLimitsFor !== null &&
-                !requestMatchesOrdinaryReading(state.modelLimitsFor, identity),
-            preserveLegacyBaseline: relation === "unestablished" && baselineTupleMatches,
-        },
-    }
+    return { selected, currency: observeReadingCurrency(state, messages, selected) }
 }
 
 function applyCurrencyMetadataOnly(
@@ -1461,6 +1414,11 @@ function applyCurrencyMetadataOnly(
         state.ordinaryCounterEpoch = currency.epoch
     }
     state.ordinaryReadingIdentity = currency.identity
+    const bindingChanged = !sameAcceptedReadingBinding(
+        state.acceptedReadingBinding,
+        currency.binding,
+    )
+    state.acceptedReadingBinding = currency.binding
     // Currency observation remains live when ordinary awareness is disabled because the
     // overflow-preflight queue still needs a truthful epoch. A non-equivalent accepted reading
     // cannot, however, leave durable A-denominated local state underneath a B epoch. Retire that
@@ -1474,13 +1432,18 @@ function applyCurrencyMetadataOnly(
         state.contextAwareness.overflowReasoningCarry =
             observation.selected?.info.tokens?.reasoning ?? 0
         state.postManagementBaselineNeedsValidation = false
+    }
+    if (currency.relation === "transition" || currency.relation === "unestablished") {
+        // A preserved legacy sticky baseline proves no accumulation anchor, even with awareness off.
         state.accumulationCounter = 0
         state.accumulationAnchor = undefined
         state.accumulationNeedsDerive = false
         state.accumulationAnchorNeedsReset = true
     }
-    if (currency.relation !== "same") {
+    if (currency.relation !== "same" || bindingChanged) {
         markPersistPending(state, `ordinary-counter-epoch-${currency.relation}`)
+    }
+    if (currency.relation !== "same") {
         recomposeStagedPlan(
             state,
             messages,

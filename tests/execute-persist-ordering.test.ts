@@ -4,7 +4,7 @@ import { readFile, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
+import { createTestSessionState as createSessionState, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 import {
     installStagedQueue,
     isExplicitQueueApplicationInFlight,
@@ -132,6 +132,8 @@ function messages(): any[] {
             info: {
                 id: "a1",
                 role: "assistant",
+                providerID: TEST_ORDINARY_READING.providerId,
+                modelID: TEST_ORDINARY_READING.modelId,
                 time: { created: 200 },
                 tokens: { input: 1000, output: 200, reasoning: 0, cache: { read: 0, write: 0 } },
             },
@@ -386,7 +388,7 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
             const ctx = manageToolContext(state, rawMessages)
             const executeTool = createExecuteTool(ctx) as any
             const distillTool = createDistillTool(ctx) as any
-            executePromise = executeTool.execute({}, { sessionID: sessionId, messageID: "" })
+            executePromise = executeTool.execute({}, { sessionID: sessionId, messageID: "a1" })
             await persistEntered.promise
 
             assert.equal(isExplicitQueueApplicationInFlight(state), true)
@@ -466,7 +468,7 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
         try {
             const executeTool = createExecuteTool(manageToolContext(state, rawMessages)) as any
             await assert.rejects(
-                executeTool.execute({}, { sessionID: sessionId, messageID: "" }),
+                executeTool.execute({}, { sessionID: sessionId, messageID: "a1" }),
                 /Failed to persist the management queue candidate/,
             )
             assert.equal(isExplicitQueueApplicationInFlight(state), false)

@@ -12,6 +12,7 @@ import { updateContextUsage } from "../lib/hooks.js"
 import {
     createTestSessionState as createRawSessionState,
     establishTestOrdinaryEpoch,
+    observeTestReadingRequest,
 } from "./ordinary-epoch-fixture.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
@@ -895,6 +896,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
             {
                 info: {
                     id: "u-b",
+                    sessionID: "ses_sweep_mismatch", // Actual prompt identity, not an ambient user-role fragment.
                     role: "user",
                     time: { created: 100 },
                     model: { providerID: "anthropic", modelID: "alias-b" },
@@ -964,6 +966,8 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
             apiModelId: "claude-opus-5",
         }
         const state = createSessionState()
+        state.sessionId = "ses_sweep_legacy"
+        await observeTestReadingRequest(state, "a-legacy", modelA)
         state.ordinaryCounterEpoch = null
         state.ordinaryReadingIdentity = null
         state.stats.counterEpoch = "legacy-unscoped"
@@ -1051,6 +1055,8 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
             apiModelId: "claude-sonnet-5",
         }
         const state = createSessionState()
+        state.sessionId = "ses_sweep_transition"
+        await observeTestReadingRequest(state, "b-done", modelB)
         establishTestOrdinaryEpoch(state, modelA)
         state.modelLimitsFor = modelB
         state.modelContextLimit = 1_000_000

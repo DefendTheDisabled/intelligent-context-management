@@ -186,6 +186,7 @@ export interface PersistedSessionState {
     stats: SessionStats
     /** CP-ctx-053 Phase A: ordinary accounting currency; absent in old-v6 sidecars. */
     ordinaryCounterEpoch?: string
+    acceptedReadingBinding?: import("./types").AcceptedReadingBinding
     contextAwareness?: PersistedContextAwareness
     // messageRefs is NOT persisted (DD-5/B6) — rebuilt by assignMessageRefs from the
     // current messages each transform; nothing persisted references the msgNNNN labels.
@@ -473,6 +474,9 @@ export function snapshotPersistedSessionState(
         stats: sessionState.stats,
         ...(sessionState.ordinaryCounterEpoch !== null
             ? { ordinaryCounterEpoch: sessionState.ordinaryCounterEpoch }
+            : {}),
+        ...(sessionState.acceptedReadingBinding !== null
+            ? { acceptedReadingBinding: structuredClone(sessionState.acceptedReadingBinding) }
             : {}),
         contextAwareness: {
             usableCapacity: sessionState.contextAwareness.usableCapacity,

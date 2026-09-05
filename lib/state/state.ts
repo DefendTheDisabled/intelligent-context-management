@@ -21,7 +21,12 @@ import {
 import { getLastUserMessage } from "../shared-utils"
 import { setContextCount } from "./context-count"
 import { restComposedPlan } from "./composed-plan"
-import { LEGACY_STATS_EPOCH } from "./ordinary-counter-epoch"
+import {
+    LEGACY_STATS_EPOCH,
+    buildOrdinaryCounterEpoch,
+    hasLegacyOrdinaryArithmetic,
+} from "./ordinary-counter-epoch"
+import { validateAcceptedReadingBinding } from "./reading-provenance"
 
 /**
  * Check session state for compaction events and update turn count.
@@ -108,6 +113,8 @@ export function createSessionState(): SessionState {
         modelInputLimit: undefined,
         modelLimitsFor: null,
         ordinaryReadingIdentity: null,
+        ordinaryRequestObservations: new Map(),
+        acceptedReadingBinding: null,
         ordinaryCounterEpoch: null,
         contextAwareness: {
             lastTokenCount: null,
@@ -244,6 +251,8 @@ export function resetSessionState(state: SessionState): void {
     state.modelInputLimit = undefined
     state.modelLimitsFor = null
     state.ordinaryReadingIdentity = null
+    state.ordinaryRequestObservations.clear()
+    state.acceptedReadingBinding = null
     state.ordinaryCounterEpoch = null
     state.contextAwareness = {
         lastTokenCount: null,
@@ -474,8 +483,25 @@ export async function restoreFromPersistence(
         totalManageTokens: persisted.stats?.totalManageTokens || 0,
         counterEpoch: persisted.stats?.counterEpoch ?? LEGACY_STATS_EPOCH,
     }
-    state.ordinaryCounterEpoch = persisted.ordinaryCounterEpoch ?? null
+    state.acceptedReadingBinding = validateAcceptedReadingBinding(
+        persisted.acceptedReadingBinding,
+        persisted.ordinaryCounterEpoch,
+        sessionId,
+    )
+    state.ordinaryCounterEpoch = state.acceptedReadingBinding ? persisted.ordinaryCounterEpoch! : null
     state.ordinaryReadingIdentity = null
+    state.ordinaryRequestObservations.clear()
+    // Bare pre-binding v6 may carry ONLY incumbent legacy arithmetic. A malformed evidence
+    // record or an old modern descriptor is not a legacy migration witness.
+    const boundCurrentArithmetic =
+        state.acceptedReadingBinding !== null &&
+        buildOrdinaryCounterEpoch(state.acceptedReadingBinding.identity) ===
+            persisted.ordinaryCounterEpoch
+    const mayRestoreBaseline =
+        boundCurrentArithmetic ||
+        (persisted.acceptedReadingBinding === undefined &&
+            (persisted.ordinaryCounterEpoch === undefined ||
+                hasLegacyOrdinaryArithmetic(persisted.ordinaryCounterEpoch)))
     if (persisted.contextAwareness?.usableCapacity != null) {
         state.contextAwareness.usableCapacity = persisted.contextAwareness.usableCapacity
     }
@@ -530,7 +556,7 @@ export async function restoreFromPersistence(
     // scan before the discriminator runs. managementPhaseActive is NOT restored from it (§2.6 —
     // accounting continuity, not phase license). Anchor presence is validated on the first
     // transform (MED-2 flag) since restore has no message array here.
-    if (persisted.contextAwareness?.postManagementBaseline?.active) {
+    if (mayRestoreBaseline && persisted.contextAwareness?.postManagementBaseline?.active) {
         const pb = persisted.contextAwareness.postManagementBaseline
         // CP-ICM-reasoning-token-overflow-accounting (§2.3 / C10): the baseline's
         // overflowReasoningCarry is the ONLY provenance for R_prev (the reasoning absent from the
@@ -617,7 +643,7 @@ export async function restoreFromPersistence(
     // max(0, count - accumulationAnchor). Anchor-absent (legacy/never-flushed file) → do
     // NOT derive (leaves the counter at its 0 default, anchor re-seeded at session-start) —
     // this is the guard that prevents max(0, count - undefined) → NaN.
-    if (state.ordinaryCounterEpoch !== null && persisted.accumulationAnchor != null) {
+    if (boundCurrentArithmetic && persisted.accumulationAnchor != null) {
         state.accumulationAnchor = persisted.accumulationAnchor
         state.accumulationNeedsDerive = true
     } else if (persisted.accumulationAnchor != null) {

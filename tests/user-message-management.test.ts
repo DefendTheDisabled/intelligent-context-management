@@ -38,7 +38,7 @@
  */
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
-import { TEST_ORDINARY_EPOCH } from "./ordinary-epoch-fixture.js"
+import { TEST_ORDINARY_EPOCH, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { handlePromote } from "../lib/commands/promote.js"
 import { createCompressTool, measureMessageTokensFor } from "../lib/tools/compress.js"
@@ -2329,7 +2329,8 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
                 ],
             },
             {
-                info: { id: "a2", sessionID: SES, role: "assistant", time: { created: 400 } },
+                info: { id: "a2", sessionID: SES, role: "assistant", time: { created: 400 },
+                    providerID: TEST_ORDINARY_READING.providerId, modelID: TEST_ORDINARY_READING.modelId },
                 parts: [
                     callerToolPart("c2"),
                     {

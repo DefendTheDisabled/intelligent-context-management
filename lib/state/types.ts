@@ -702,6 +702,10 @@ export interface SessionState {
     modelLimitsFor: RequestModelObservation | null
     /** Latest accepted provider reading/local-estimate identity. Process-local reconstruction. */
     ordinaryReadingIdentity: OrdinaryReadingIdentity | null
+    /** Forward chat.params evidence for explicit processor-owned message IDs. null = conflict. */
+    ordinaryRequestObservations: Map<string, RequestModelObservation | null>
+    /** The one accepted reading; persisted atomically with ordinaryCounterEpoch. */
+    acceptedReadingBinding: AcceptedReadingBinding | null
     /** Durable ordinary-accounting currency; null until a usable reading establishes it. */
     ordinaryCounterEpoch: string | null
     contextAwareness: ContextAwareness
@@ -1592,6 +1596,16 @@ export interface ProviderReadingIdentity {
     timeCreated: number
 }
 
+/** Message-level provenance does not fabricate the journal's required step-finish ID. */
+export interface AcceptedReadingBinding {
+    readonly sessionId: string
+    readonly reading: Readonly<
+        Omit<ProviderReadingIdentity, "stepFinishPartId"> & { stepFinishPartId?: string }
+    >
+    readonly identity: Readonly<OrdinaryReadingIdentity>
+    readonly conflicted?: true
+}
+
 /**
  * §9.1 C-4 — the resolved INPUT to `resolveOverflowTokenCounter`, carried so one transform
  * denominates every charge and the projection those charges adjust in a single currency.
@@ -1689,6 +1703,7 @@ export interface ContextUsageTransition {
         counterId: string
         counterEpoch: string
         readingIdentity: OrdinaryReadingIdentity
+        acceptedReadingBinding: AcceptedReadingBinding | null
         epochRelation: OrdinaryEpochRelation
         requestMismatch: boolean
         affectedViewDelta: number

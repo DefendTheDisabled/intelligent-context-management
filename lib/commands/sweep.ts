@@ -8,28 +8,31 @@
  */
 
 import type { Logger } from "../logger"
-import type { OrdinaryReadingIdentity, SessionState, WithParts, ToolParameterEntry } from "../state"
+import type { SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatManagedItemsList } from "../ui/utils"
 import { getCurrentParams, calculateTokensSaved } from "../token-utils"
 import { buildToolIdList, isIcmTurnBoundaryMessage } from "../messages/utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
-import { armPostManagementBaseline } from "../state/post-management-baseline"
+import {
+    armPostManagementBaseline,
+    findLastAssistantMessage,
+} from "../state/post-management-baseline"
 import { isMessageOutsideModelView, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { selectProviderReading } from "../messages/sync"
 import {
-    buildOrdinaryCounterEpoch,
-    baselineAnchorMatchesOrdinaryIdentity,
-    classifyOrdinaryEpochRelation,
     rekeyOrdinaryEpochState,
-    requestMatchesOrdinaryReading,
-    resolveReadingIdentity,
     prepareStatsForPositiveCredit,
     logOrdinaryEpochObservation,
 } from "../state/ordinary-counter-epoch"
+import {
+    observeReadingCurrency,
+    owningRequestMatchesReading,
+    sameAcceptedReadingBinding,
+} from "../state/reading-provenance"
 import { setContextCount } from "../state/context-count"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
@@ -246,22 +249,29 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     }
 
     const selected = selectProviderReading(messages)
-    const providerId =
-        selected?.info.providerID || state.modelLimitsFor?.providerId || "unknown-provider"
-    const modelId = selected?.info.modelID || state.modelLimitsFor?.modelId || "unknown-model"
-    const identity: OrdinaryReadingIdentity | null = selected
-        ? resolveReadingIdentity(
-              providerId,
-              modelId,
-              state.modelLimitsFor,
-              state.ordinaryReadingIdentity,
-          )
-        : null
+    const currency = selected ? observeReadingCurrency(state, messages, selected) : null
+    const identity = currency?.identity
+    const owner = findLastAssistantMessage(messages)
+    const latestUser = getLastUserMessage(messages)
+    const userAfterOwner =
+        latestUser &&
+        owner &&
+        (latestUser.info.time.created > owner.info.time.created ||
+            (latestUser.info.time.created === owner.info.time.created &&
+                latestUser.info.id > owner.info.id))
     if (
         !selected ||
+        !currency ||
         !identity ||
-        state.modelLimitsFor === null ||
-        !requestMatchesOrdinaryReading(state.modelLimitsFor, identity)
+        !owner ||
+        // A new request can be admitted before its processor/params exists. The older
+        // completed assistant is not the owner of that request, even if its observation survives.
+        userAfterOwner ||
+        // Sweep can precede params, unlike an invoking tool. Without forward evidence a
+        // newer unmeasured anchor could later become exact and invalidate this in-response apply.
+        (!state.ordinaryRequestObservations.has(owner.info.id) &&
+            owner.info.id !== selected.info.id) ||
+        !owningRequestMatchesReading(state, owner.info.id, owner, identity)
     ) {
         await sendIgnoredMessage(
             client,
@@ -274,26 +284,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         return
     }
 
-    const nextEpoch = buildOrdinaryCounterEpoch(identity)
-    if (!nextEpoch) {
-        await sendIgnoredMessage(
-            client,
-            sessionId,
-            "Nothing swept: the ordinary counter epoch could not be established.",
-            params,
-            logger,
-        )
-        return
-    }
-    const relation = classifyOrdinaryEpochRelation(
-        state.ordinaryCounterEpoch,
-        nextEpoch,
-        identity,
-    )
-    const legacyBaseline = state.contextAwareness.postManagementBaseline
-    const preserveLegacyBaseline =
-        relation === "unestablished" &&
-        baselineAnchorMatchesOrdinaryIdentity(legacyBaseline, messages, identity)
+    const { epoch: nextEpoch, relation, preserveLegacyBaseline } = currency
     const previousEpoch = state.ordinaryCounterEpoch
     if (relation === "refinement" && previousEpoch !== null) {
         rekeyOrdinaryEpochState(state, previousEpoch, nextEpoch)
@@ -301,6 +292,11 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         state.ordinaryCounterEpoch = nextEpoch
     }
     state.ordinaryReadingIdentity = identity
+    const bindingChanged = !sameAcceptedReadingBinding(
+        state.acceptedReadingBinding,
+        currency.binding,
+    )
+    state.acceptedReadingBinding = currency.binding
     if (relation === "transition" || (relation === "unestablished" && !preserveLegacyBaseline)) {
         const tokens = selected.info.tokens
         const rawCount =
@@ -331,8 +327,10 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         state.accumulationNeedsDerive = false
         state.accumulationAnchorNeedsReset = true
     }
-    if (relation !== "same") {
+    if (relation !== "same" || bindingChanged) {
         markPersistPending(state, `ordinary-counter-epoch-${relation}`)
+    }
+    if (relation !== "same") {
         recomposeStagedPlan(
             state,
             messages,

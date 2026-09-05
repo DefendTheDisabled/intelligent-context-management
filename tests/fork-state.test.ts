@@ -299,7 +299,7 @@ describe("ICM fork state remapping", () => {
         checkpointEpoch: 1,
     })
 
-    it("copies the durable epoch with its stats group but no transient request/reading identity", () => {
+    it("drops a bare unbound epoch while preserving its dormant stats group and omitting transient identity", () => {
         const epoch = buildOrdinaryCounterEpoch({
             providerId: "anthropic",
             modelId: "source-alias",
@@ -323,7 +323,8 @@ describe("ICM fork state remapping", () => {
 
         const remapped: any = remapForkedState(source, payload, targetMessages)
 
-        assert.equal(remapped.ordinaryCounterEpoch, epoch)
+        assert.equal(remapped.ordinaryCounterEpoch, undefined)
+        assert.equal(remapped.acceptedReadingBinding, undefined)
         assert.equal(remapped.stats.counterEpoch, epoch)
         assert.equal("modelLimitsFor" in remapped, false)
         assert.equal("ordinaryReadingIdentity" in remapped, false)

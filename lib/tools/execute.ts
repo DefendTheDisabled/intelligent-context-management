@@ -39,10 +39,11 @@ import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { formatGroupedExecutionLines } from "./queue-result"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { hasStaleOrdinaryEpochOperation } from "../state/ordinary-counter-epoch"
 import {
-    hasOrdinaryRequestMismatch,
-    hasStaleOrdinaryEpochOperation,
-} from "../state/ordinary-counter-epoch"
+    hasKnownOwningRequestMismatch,
+    owningRequestMatchesReading,
+} from "../state/reading-provenance"
 
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
 
@@ -79,7 +80,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     "Accepted ordinary reading identity is not validated in this process; queue retained.",
                 )
             }
-            if (hasOrdinaryRequestMismatch(state)) {
+            if (hasKnownOwningRequestMismatch(state, toolCtx.messageID)) {
                 throw new Error(
                     "Current request and accepted ordinary reading use different model identities; queue retained.",
                 )
@@ -126,6 +127,21 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     path: { id: sessionId },
                 })
                 const messages: WithParts[] = messagesResponse.data || messagesResponse
+                const owner =
+                    messages.find((message) => message.info.id === toolCtx.messageID) ?? null
+                const requireOwningCurrency = (): void => {
+                    if (!owningRequestMatchesReading(state, toolCtx.messageID, owner)) {
+                        throw new Error(
+                            "Current request and accepted ordinary reading use different model identities; queue retained.",
+                        )
+                    }
+                    if (hasStaleOrdinaryEpochOperation(state)) {
+                        throw new Error(
+                            "Queued management was staged under a different ordinary counter epoch; queue retained.",
+                        )
+                    }
+                }
+                requireOwningCurrency()
                 const beforeTokens = state.contextAwareness.lastTokenCount
                 const beforePct =
                     beforeTokens !== null && getDisplayCeiling(state) > 0
@@ -179,6 +195,9 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
 
                 const durableMutation = {
                     prepare: (): ExplicitQueueCandidate => {
+                        // The lane/fetch awaits may admit auxiliary hooks or a new reading. Recheck
+                        // the SAME invocation's evidence before allocating/preparing any candidate.
+                        requireOwningCurrency()
                         const now = Date.now()
                         const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
                             state,

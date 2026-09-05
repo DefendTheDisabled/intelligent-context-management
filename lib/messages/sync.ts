@@ -5,6 +5,7 @@ import type {
     ManagementMode,
     PostManagementBaseline,
     OrdinaryReadingIdentity,
+    AcceptedReadingBinding,
     OrdinaryEpochRelation,
     SessionState,
     WithParts,
@@ -24,6 +25,7 @@ import {
     resolvePostManagementUsage,
 } from "../state/post-management-baseline"
 import { evaluateExitCondition } from "../state/phase-transitions"
+import { selectLastStepFinishIdentity } from "./reading-identity"
 
 /**
  * Sync manage origins with current message state.
@@ -102,6 +104,7 @@ export interface ReconciliationInput {
         relation: OrdinaryEpochRelation
         requestMismatch: boolean
         preserveLegacyBaseline: boolean
+        binding: AcceptedReadingBinding | null
     }
     /**
      * PA-1's journal half, supplied by the caller as a bound producer rather than performed
@@ -208,20 +211,6 @@ export function selectProviderReading(messages: WithParts[]): ProviderReadingSel
         if (message.info.role !== "assistant") continue
         const info = message.info as AssistantReadingInfo
         if (hasTokenizedAssistantUsage(info.tokens)) return { message, info }
-    }
-    return null
-}
-
-/**
- * The step-finish part carries the provider's usage record, so its id is the part-level
- * identity of the reading (PA-2 `ProviderReadingIdentity`). Returns `null` — never a
- * fabricated id (F-46) — when the selected message carries no step-finish part.
- */
-function findStepFinishPartId(msg: WithParts): string | null {
-    const parts = Array.isArray(msg.parts) ? msg.parts : []
-    for (let i = parts.length - 1; i >= 0; i--) {
-        const part = parts[i] as { type?: string; id?: string }
-        if (part?.type === "step-finish" && typeof part.id === "string") return part.id
     }
     return null
 }
@@ -424,7 +413,9 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             : policy.accumulationInterval.cyclic
 
     const freezeOrdinaryDecisions = ordinaryCurrency.requestMismatch
-    if (freezeOrdinaryDecisions) {
+    // Freeze ordinary accumulation consumption, not mandatory currency sanitation.
+    // A newly accepted epoch must never inherit the preceding epoch's anchor/counter.
+    if (freezeOrdinaryDecisions && !resetsAccumulation) {
         nextCounter = state.accumulationCounter
         nextAnchor = state.accumulationAnchor
         nextNeedsDerive = state.accumulationNeedsDerive
@@ -629,13 +620,16 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     if (criticalRearmed) nextCriticalShown = false
 
     // --- assemble ----------------------------------------------------------
-    const stepFinishPartId = findStepFinishPartId(selected)
+    const stepFinish = selectLastStepFinishIdentity(selected)
+    const stepFinishPartId = stepFinish?.partId ?? null
     // PA-3 classifies a same-assistant `execute-management` commit that lands BEFORE the
     // physical step-finish as semantically post-reading. The cutoff is that step-finish;
-    // with none present the message's last part bounds it.
+    // with none present the message's last part bounds it. A malformed last step-finish
+    // withholds part identity instead of backfilling from an older event. The journal
+    // classifier uses message ordinal, so this does not weaken its same-message post-reading rule.
     const semanticRequestCutoff = {
         messageId: assistantInfo.id,
-        partId: stepFinishPartId ?? findLastPartId(selected) ?? "",
+        partId: stepFinish ? (stepFinishPartId ?? "") : (findLastPartId(selected) ?? ""),
     }
 
     // --- PA-1 journal half (§9.4 conservative growth charge) ----------------
@@ -720,7 +714,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         providerReading: {
             identity: {
                 messageId: assistantInfo.id,
-                // No step-finish part → no part-level identity is claimed. `""` is the
+                // No usable last step-finish ID → no part-level identity is claimed. `""` is the
                 // absence, never a fabricated id (F-46): PA-3's part-aware baseline
                 // conversion admits only "uniquely proven part identity" and otherwise
                 // clears, so the conservative branch is the one an absence selects.
@@ -749,6 +743,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             counterId: provenance === "measured" ? "provider-usage" : "icm-estimate",
             counterEpoch: ordinaryCurrency.epoch,
             readingIdentity: ordinaryCurrency.identity,
+            acceptedReadingBinding: ordinaryCurrency.binding,
             epochRelation: ordinaryCurrency.relation,
             requestMismatch: ordinaryCurrency.requestMismatch,
             affectedViewDelta: 0,

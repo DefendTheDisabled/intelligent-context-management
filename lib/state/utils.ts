@@ -101,6 +101,8 @@ export function isStepProtected(
 }
 
 export function resetOnCompaction(state: SessionState, logger?: Logger): void {
+    // Request attempts do not survive compaction; the accepted binding stays with the retained count.
+    state.ordinaryRequestObservations.clear()
     const discardedCount = state.stagedOps.length
     const discardedPlanned = state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0)
     if (discardedCount > 0) {

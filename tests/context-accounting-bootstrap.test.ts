@@ -16,7 +16,8 @@ import {
     buildOrdinaryCounterEpoch,
     parseOrdinaryCounterEpoch,
 } from "../lib/state/ordinary-counter-epoch.js"
-import { establishTestOrdinaryEpoch } from "./ordinary-epoch-fixture.js"
+import { establishTestOrdinaryEpoch, observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
+import { loadSessionState } from "../lib/state/persistence.js"
 
 // STORAGE ISOLATION — this suite reaches ICM persistence, and before this block it wrote
 // `ses_bootstrap.json` into the operator's live deployed corpus on every run. Rationale and the
@@ -117,6 +118,8 @@ function messages(
                 id: "a1",
                 sessionID: "ses_bootstrap",
                 role: "assistant",
+                providerID,
+                modelID,
                 time: { created: 2, completed: 3 },
                 finish: "stop",
                 tokens: {
@@ -259,6 +262,51 @@ function captureLogger(): any {
 }
 
 describe("CP-046 catalog model-limit prerequisite", () => {
+    it("retains accepted identity through an actual compaction/no-reading transform and then moves A1 to A2", async () => {
+        const current = state("optimize")
+        const cfg = config("optimize")
+        const logger = captureLogger()
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 1_000_000, output: 32_000 })),
+            new Map([[current.sessionId, current]]),
+            logger,
+            cfg,
+        )
+        const identity = { providerId: "provider-a", modelId: "model-a", apiModelId: "exact-a" }
+        await observeTestReadingRequest(current, "a1", identity)
+        await handler({}, { messages: messages("provider-a", "model-a", 80_000) })
+        const accepted = current.acceptedReadingBinding
+        const epoch = current.ordinaryCounterEpoch
+        assert.equal(accepted?.reading.messageId, "a1", "enrolled transform actually accepted A1")
+        assert.equal(accepted?.identity.apiModelId, identity.apiModelId)
+
+        const summary = assistantMessage("compacted", 4, undefined, [
+            { type: "text", id: "summary-part", text: "Compacted fixture." },
+        ])
+        summary.info.summary = true
+        const compacted = [summary, userMessage("provider-a", "model-a", "u2", 5)]
+        await handler({}, { messages: compacted })
+        assert.equal(current.lastCompaction, 4, "real checkSession/reset path ran")
+        assert.ok(logger.entries.some((entry: any) => entry.message === "Detected compaction - reset stale state"))
+        assert.equal(current.ordinaryRequestObservations.size, 0)
+        assert.deepEqual(current.acceptedReadingBinding, accepted)
+        assert.equal(current.ordinaryCounterEpoch, epoch)
+        assert.equal(current.contextAwareness.lastTokenCount, 80_000)
+        assert.equal(current.overflowBoundEffects?.fullProjectionRequired, true)
+        assert.equal(current.overflowBoundEffects?.reading, null)
+
+        await observeTestReadingRequest(current, "a2", identity)
+        const next = assistantMessage("a2", 6, 90_000, [
+            { type: "step-finish", id: "a2-finish" },
+        ])
+        Object.assign(next.info, { providerID: identity.providerId, modelID: identity.modelId })
+        await handler({}, { messages: [...compacted, next] })
+        assert.equal(current.acceptedReadingBinding?.reading.messageId, "a2")
+        assert.equal(current.acceptedReadingBinding?.reading.stepFinishPartId, "a2-finish")
+        assert.equal(current.ordinaryCounterEpoch, epoch)
+        assert.equal(current.contextAwareness.lastTokenCount, 90_000)
+    })
+
     it("hydrates the exact tuple from the fields envelope and resolves auto before accounting", async () => {
         const current = state("auto")
         const logger = captureLogger()
@@ -362,6 +410,76 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             )
             assert.doesNotMatch(JSON.stringify(logger.entries), /must-not-escape/)
         }
+    })
+
+    it("overflow-only mode accepts and persists forward-bound readings without ordinary phase decisions", { timeout: 5_000 }, async () => {
+        const current = state("optimize")
+        const cfg = config("optimize")
+        cfg.contextAwareness.enabled = false
+        const logger = captureLogger()
+        // The real transform flush is intentionally fire-and-forget. Observe both completed
+        // writes rather than adding a save that could conceal a missing same-epoch dirty mark.
+        let completeWrites!: () => void
+        const writesCompleted = new Promise<void>((resolve) => { completeWrites = resolve })
+        let writes = 0
+        const logInfo = logger.info
+        logger.info = (name: string, detail: unknown) => {
+            logInfo(name, detail)
+            if (name === "Saved session state to disk" && ++writes === 2) completeWrites()
+        }
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 1_000_000, output: 32_000 })),
+            new Map([[current.sessionId, current]]),
+            logger,
+            cfg,
+        )
+        const identity = { providerId: "provider-a", modelId: "model-a", apiModelId: "exact-model-a" }
+        await observeTestReadingRequest(current, "a1", identity)
+        current.accumulationCounter = 149_999
+        current.accumulationAnchor = 1
+        await handler({}, { messages: messages("provider-a", "model-a", 950_000) })
+        assert.equal(current.ordinaryReadingIdentity.apiModelId, identity.apiModelId)
+        assert.equal(current.accumulationCounter, 0)
+        assert.equal(current.accumulationAnchor, undefined)
+        assert.equal(current.contextAwareness.managementPhaseActive, false)
+        assert.equal(current.assessmentCheckpointActive, false)
+        assert.equal(current.checkpointEpoch, 0)
+        const epoch = current.ordinaryCounterEpoch
+
+        const next = messages("provider-a", "model-a", 960_000)
+        next[1].info.id = "a2"
+        next[1].info.time.created = 4
+        await observeTestReadingRequest(current, "a2", identity)
+        await handler({}, { messages: next })
+        assert.equal(current.ordinaryCounterEpoch, epoch)
+        await writesCompleted
+        assert.equal((await loadSessionState(current.sessionId, logger))?.acceptedReadingBinding?.reading.messageId, "a2")
+        assert.equal(current.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("overflow-only legacy baseline retention never restores its unverified accumulation", async () => {
+        const current = state("optimize")
+        const cfg = config("optimize")
+        cfg.contextAwareness.enabled = false
+        current.contextAwareness.postManagementBaseline = {
+            active: true, baselineCount: 40_000, baselineUsagePct: 4,
+            anchorMessageId: "a1", anchorCreatedAt: 2, overflowReasoningCarry: 17,
+        }
+        current.accumulationCounter = 149_999
+        current.accumulationAnchor = 1
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 1_000_000, output: 32_000 })),
+            new Map([[current.sessionId, current]]),
+            captureLogger(),
+            cfg,
+        )
+        await handler({}, { messages: messages("provider-a", "model-a", 80_000) })
+        assert.equal(current.ordinaryReadingIdentity.apiModelId, null, "old-host/catalog is not forward evidence")
+        assert.equal(current.contextAwareness.postManagementBaseline?.active, true)
+        assert.equal(current.accumulationCounter, 0)
+        assert.equal(current.accumulationAnchor, undefined)
+        assert.equal(current.accumulationAnchorNeedsReset, true)
+        assert.equal(current.contextAwareness.managementPhaseActive, false)
     })
 
     it("binds conservative overflow effects when ordinary identity exceeds epoch bounds", async () => {
@@ -641,6 +759,9 @@ describe("CP-046 catalog model-limit prerequisite", () => {
 
     it("runs existing accounting on the first ordinary resumed transform after hydration", async () => {
         const current = state("optimize")
+        await observeTestReadingRequest(current, "a1", {
+            providerId: "provider-a", modelId: "model-a", apiModelId: "model-a",
+        })
         establishTestOrdinaryEpoch(current, {
             providerId: "provider-a",
             modelId: "model-a",
@@ -856,7 +977,7 @@ describe("CP-046 accepted system observation preservation", () => {
         assert.equal(current.resolvedMode, "cyclic")
     })
 
-    it("updates request observation only; ordinary authority waits for the next transform", async () => {
+    it("updates request observation only; even a later transform cannot label an old reading from it", async () => {
         const current = state("optimize")
         const messagesForStep = messages("provider-a", "model-a", 50_000)
         const chat = createChatMessageTransformHandler(
@@ -910,6 +1031,8 @@ describe("CP-046 accepted system observation preservation", () => {
             },
             before,
         )
+        await chat({}, { messages: messagesForStep })
+        assert.equal(parseOrdinaryCounterEpoch(current.ordinaryCounterEpoch)?.modelIdentity, "alias:model-a")
     })
 
     it("preserves the internal-agent veto before all system-path writes", async () => {

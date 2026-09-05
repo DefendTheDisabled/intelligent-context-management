@@ -35,6 +35,7 @@ export function createSessionDeletedHandler(sessions: Map<string, SessionState>,
         const sessionID = input.event.properties?.info?.id
         if (typeof sessionID !== "string" || sessionID.length === 0) return
         // Forget any live state so deleted sessions don't accumulate in the in-memory Map.
+        sessions.get(sessionID)?.ordinaryRequestObservations?.clear()
         sessions.delete(sessionID)
         // Remove the on-disk sidecar(s). Best-effort; failure is logged inside deleteSessionState.
         await deleteSessionState(sessionID, logger.forSession(sessionID))

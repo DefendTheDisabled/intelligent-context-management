@@ -23,6 +23,7 @@ let restoreFromPersistence: any
 let createSessionState: any
 let createLegacySessionState: any
 let establishTestOrdinaryEpoch: any
+let observeTestReadingRequest: any
 let buildOrdinaryCounterEpoch: any
 let LEGACY_STATS_EPOCH: string
 let updateContextUsage: any
@@ -107,6 +108,7 @@ before(async () => {
     const epochFixture = await import("./ordinary-epoch-fixture.js")
     const epochModule = await import("../lib/state/ordinary-counter-epoch.js")
     establishTestOrdinaryEpoch = epochFixture.establishTestOrdinaryEpoch
+    observeTestReadingRequest = epochFixture.observeTestReadingRequest
     buildOrdinaryCounterEpoch = epochModule.buildOrdinaryCounterEpoch
     LEGACY_STATS_EPOCH = epochModule.LEGACY_STATS_EPOCH
     createLegacySessionState = () => {
@@ -246,6 +248,9 @@ describe("save/restore round-trip + S38 invariant", () => {
     it("restores cumulative-maturity fields but NOT the per-phase tuple or lastTokenCount", async () => {
         const s = createSessionState()
         s.sessionId = "s38"
+        // Numeric continuity now needs a saved accepted reading, not merely a bare epoch.
+        s.acceptedReadingBinding = { sessionId: s.sessionId,
+            reading: { messageId: "s38-reading", timeCreated: 100 }, identity: s.ordinaryReadingIdentity }
         s.contextAwareness.activated = true
         s.contextAwareness.managementCycleCount = 4
         s.checkpointEpoch = 7
@@ -1709,6 +1714,13 @@ describe("DD-6 durability — forced interleavings (F4)", () => {
 // F5 (audit SHOULD) — save-side cadence integration (drive the REAL set-sites + coalesced flush)
 // ================================================================
 describe("save-side cadence integration (F5)", () => {
+    function reusableReading(state: any, total: number): any[] {
+        const reading = msgs(total)
+        Object.assign(reading[0].info, { id: "cadence-reading", time: { created: 100 },
+            providerID: state.ordinaryReadingIdentity.providerId,
+            modelID: state.ordinaryReadingIdentity.modelId })
+        return reading
+    }
     it("checkpoint-fire arms the flush; the coalesced flush persists activated/epoch/anchor", async () => {
         const state = createSessionState()
         state.sessionId = "cp-integration"
@@ -1720,7 +1732,7 @@ describe("save-side cadence integration (F5)", () => {
         state.accumulationCounter = 150_000 // at the interval
         state.contextAwareness.lastTokenCount = 800_000 // previous → zero delta this step
 
-        updateContextUsage(state, cfg(0), noopLogger, msgs(800_000), new Set<string>(), false)
+        updateContextUsage(state, cfg(0), noopLogger, reusableReading(state, 800_000), new Set<string>(), false)
         assert.equal(state.contextAwareness.activated, true, "checkpoint activated ICM")
         assert.equal(state.checkpointEpoch, 1)
         assert.equal(state.accumulationAnchor, 800_000, "re-anchored at the zeroing count")
@@ -1748,7 +1760,7 @@ describe("save-side cadence integration (F5)", () => {
         state.contextAwareness.activated = false
         state.accumulationAnchor = 100_000
 
-        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), new Set<string>(), false) // thresholdPct 95 >= 90
+        updateContextUsage(state, cfg(90), noopLogger, reusableReading(state, 950_000), new Set<string>(), false) // thresholdPct 95 >= 90
         assert.equal(state.contextAwareness.activated, true, "capacity threshold activated ICM")
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.accumulationAnchor, 950_000)
@@ -1975,10 +1987,13 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         assert.equal(restored.accumulationAnchorNeedsReset, true)
     })
 
-    it("reconstructs a same persisted exact epoch from its baseline anchor without catalog", async () => {
+    it("restores a same-reading accepted binding without catalog (baseline is not identity evidence)", async () => {
         const source = createLegacySessionState()
         establishTestOrdinaryEpoch(source, modelA)
         source.sessionId = "cp053-same-exact"
+        readyForAccounting(source)
+        await observeTestReadingRequest(source, "a-exact", modelA)
+        updateContextUsage(source, cfg(0), noopLogger, reading(modelA, 900_000, "a-exact"), new Set(), false)
         source.accumulationAnchor = 12_000
         source.contextAwareness.postManagementBaseline = {
             active: true,
@@ -1993,6 +2008,7 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         const restored = createLegacySessionState()
         await restoreFromPersistence(restored, source.sessionId, noopLogger)
         readyForAccounting(restored)
+        restored.sessionId = source.sessionId
         assert.equal(restored.modelLimitsFor, null, "catalog/request observation is not persisted")
 
         updateContextUsage(
@@ -2029,6 +2045,8 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         await restoreFromPersistence(restored, source.sessionId, noopLogger)
         readyForAccounting(restored)
         restored.modelLimitsFor = modelB
+        restored.sessionId = source.sessionId
+        await observeTestReadingRequest(restored, "b-new", modelB)
         updateContextUsage(
             restored,
             cfg(0),

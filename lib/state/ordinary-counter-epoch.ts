@@ -130,10 +130,24 @@ export function isValidOrdinaryCounterEpoch(value: unknown): value is string {
     return parseOrdinaryCounterEpoch(value) !== null
 }
 
+/** Old bare epochs prove at most their arithmetic, never the model of any reading. */
+export function hasLegacyOrdinaryArithmetic(epoch: unknown): boolean {
+    const d = parseOrdinaryCounterEpoch(epoch)
+    return (
+        d !== null &&
+        d.bodyProfileId === LEGACY_BODY_PROFILE_ID &&
+        d.algorithmRevision === LEGACY_ALGORITHM_REVISION &&
+        d.assetId === LEGACY_ASSET_ID &&
+        d.structureRevision === LEGACY_STRUCTURE_REVISION &&
+        d.bridgeRevision === NO_BRIDGE_REVISION
+    )
+}
+
 export function classifyOrdinaryEpochRelation(
     currentEpoch: string | null,
     nextEpoch: string,
     identity: OrdinaryReadingIdentity,
+    sameReading = false,
 ): OrdinaryEpochRelation {
     if (currentEpoch === null) return "unestablished"
     if (currentEpoch === nextEpoch) return "same"
@@ -149,6 +163,7 @@ export function classifyOrdinaryEpochRelation(
         current.structureRevision === next.structureRevision &&
         current.bridgeRevision === next.bridgeRevision
     if (
+        sameReading &&
         sameDescriptor &&
         current.modelIdentity === `alias:${identity.modelId}` &&
         identity.apiModelId !== null &&
@@ -159,6 +174,7 @@ export function classifyOrdinaryEpochRelation(
     return "transition"
 }
 
+/** Best-available decision screening, NOT authority for an in-response apply; see reading-provenance. */
 export function requestMatchesOrdinaryReading(
     request: RequestModelObservation | null,
     reading: OrdinaryReadingIdentity | null,
@@ -168,14 +184,6 @@ export function requestMatchesOrdinaryReading(
         return request.apiModelId === reading.apiModelId
     }
     return request.modelId === reading.modelId
-}
-
-export function hasOrdinaryRequestMismatch(state: SessionState): boolean {
-    return (
-        state.modelLimitsFor !== null &&
-        state.ordinaryReadingIdentity !== null &&
-        !requestMatchesOrdinaryReading(state.modelLimitsFor, state.ordinaryReadingIdentity)
-    )
 }
 
 export function hasStaleOrdinaryEpochOperation(state: SessionState): boolean {
@@ -196,25 +204,6 @@ export function baselineAnchorMatchesOrdinaryIdentity(
     if (anchor?.info.role !== "assistant") return false
     const info = anchor.info as { providerID?: string; modelID?: string }
     return info.providerID === identity.providerId && info.modelID === identity.modelId
-}
-
-export function resolveReadingIdentity(
-    providerId: string,
-    modelId: string,
-    request: RequestModelObservation | null,
-    previous: OrdinaryReadingIdentity | null,
-): OrdinaryReadingIdentity | null {
-    if (!validMember(providerId) || !validMember(modelId)) return null
-    let apiModelId: string | null = null
-    const previousMatches = previous?.providerId === providerId && previous.modelId === modelId
-    if (request && request.providerId === providerId && request.modelId === modelId) {
-        // A missing later observation is loss of knowledge, not evidence that an accepted exact
-        // API-model mapping changed. A genuine alias re-point arrives as a different non-null ID.
-        apiModelId = request.apiModelId ?? (previousMatches ? previous.apiModelId : null)
-    } else if (previousMatches) {
-        apiModelId = previous.apiModelId
-    }
-    return { providerId, modelId, apiModelId }
 }
 
 export function rekeyOrdinaryEpochState(

@@ -1,4 +1,5 @@
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch"
+import { createReadingProvenanceHandler } from "../lib/state/reading-provenance"
 import type {
     OrdinaryReadingIdentity,
     ProviderReadingIdentity,
@@ -20,12 +21,22 @@ export const TEST_REQUEST_OBSERVATION: RequestModelObservation = {
 
 export const TEST_ORDINARY_EPOCH = buildOrdinaryCounterEpoch(TEST_ORDINARY_READING)!
 
+/** Use the real optional-ID hook contract, never modelLimitsFor as historical evidence. */
+export function observeTestReadingRequest(state: SessionState, messageId: string, identity: OrdinaryReadingIdentity): Promise<void> {
+    state.sessionId ??= "ses_epoch_fixture"
+    return createReadingProvenanceHandler(new Map([[state.sessionId, state]]))({
+        sessionID: state.sessionId, assistantMessageID: messageId,
+        model: { providerID: identity.providerId, id: identity.modelId, api: { id: identity.apiModelId } },
+    })
+}
+
 export const TEST_ORDINARY_CURRENCY = {
     identity: TEST_ORDINARY_READING,
     epoch: TEST_ORDINARY_EPOCH,
     relation: "same" as const,
     requestMismatch: false,
     preserveLegacyBaseline: true,
+    binding: null,
 }
 
 export function testQueueCurrency(reading: ProviderReadingIdentity): QueueCurrencyIdentity {

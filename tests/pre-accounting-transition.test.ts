@@ -2,7 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { computeReconciliation } from "../lib/messages/sync.js"
+import { computeReconciliation, type ReconciliationInput } from "../lib/messages/sync.js"
 import {
     applyContextUsageTransition,
     preflightOverflowAccounting,
@@ -17,10 +17,11 @@ import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import type { ContextUsageTransition } from "../lib/state/types.js"
 import {
     buildOrdinaryCounterEpoch,
-    hasOrdinaryRequestMismatch,
+    requestMatchesOrdinaryReading,
 } from "../lib/state/ordinary-counter-epoch.js"
 import {
     establishTestOrdinaryEpoch,
+    observeTestReadingRequest,
     TEST_ORDINARY_CURRENCY,
     TEST_ORDINARY_EPOCH,
     TEST_ORDINARY_READING,
@@ -133,6 +134,18 @@ function deepFreezePlain(value: any, seen = new Set<any>()): any {
 }
 
 describe("CP-038 PA-1 — computeReconciliation is pure", () => {
+    it("requires a deliberate nullable binding in every ordinary-currency input", () => {
+        const currency: ReconciliationInput["ordinaryCurrency"] = {
+            ...TEST_ORDINARY_CURRENCY,
+            binding: null,
+        }
+        const { binding, ...withoutBinding } = currency
+        // @ts-expect-error Absent evidence must be explicit null, never an omitted input field.
+        const incomplete: ReconciliationInput["ordinaryCurrency"] = withoutBinding
+        void incomplete
+        assert.equal(binding, null)
+    })
+
     it("writes nothing, on the clean path and the sticky-baseline path", () => {
         for (const withBaseline of [false, true]) {
             const state = makeState()
@@ -225,6 +238,7 @@ function changedFields(before: Record<string, string>, after: Record<string, str
 const APPLIER_OWNED = new Set([
     "ordinaryCounterEpoch",
     "ordinaryReadingIdentity",
+    "acceptedReadingBinding",
     "planGeneration",
     "contextAwareness.lastTokenCount",
     "contextAwareness.lastTokenCountProvenance",
@@ -398,6 +412,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             counterId: "provider-usage",
             counterEpoch: TEST_ORDINARY_EPOCH,
             readingIdentity: TEST_ORDINARY_READING,
+            acceptedReadingBinding: null,
             epochRelation: "same",
             requestMismatch: false,
             affectedViewDelta: 0,
@@ -556,6 +571,7 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
                 relation: "same",
                 requestMismatch: true,
                 preserveLegacyBaseline: false,
+                binding: null,
             },
         }) as any
 
@@ -608,6 +624,7 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
                 relation: "transition",
                 requestMismatch: false,
                 preserveLegacyBaseline: false,
+                binding: null,
             },
         }) as any
 
@@ -629,7 +646,7 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
         applyContextUsageTransition(state, outcome.transition)
         assert.equal(state.ordinaryCounterEpoch, epochB)
         assert.deepEqual(state.ordinaryReadingIdentity, modelB)
-        assert.equal(hasOrdinaryRequestMismatch(state), false)
+        assert.equal(requestMatchesOrdinaryReading(state.modelLimitsFor, state.ordinaryReadingIdentity), true)
     })
 
     it("keeps mismatch active after an aborted B request and ends it on a proved return to A", () => {
@@ -640,17 +657,21 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
 
         updateContextUsage(state, cfg(), noopLogger, userOnlyMsgs(), new Set<string>(), false)
 
-        assert.equal(hasOrdinaryRequestMismatch(state), true)
+        assert.equal(requestMatchesOrdinaryReading(state.modelLimitsFor, state.ordinaryReadingIdentity), false)
         assert.deepEqual(changedFields(before, snapshotFields(state)), ["overflowBoundEffects"])
         state.modelLimitsFor = { ...modelA, modelId: "different-alias-same-api" }
-        assert.equal(hasOrdinaryRequestMismatch(state), false)
+        assert.equal(requestMatchesOrdinaryReading(state.modelLimitsFor, state.ordinaryReadingIdentity), true)
     })
 
-    it("rekeys an equivalent unresolved-to-exact refinement without disturbing held numeric state", () => {
+    it("rekeys an equivalent unresolved-to-exact refinement without disturbing held numeric state", async () => {
         const unresolvedA = { providerId: "anthropic", modelId: "alias-a", apiModelId: null }
         const exactA = { ...unresolvedA, apiModelId: "claude-opus-5" }
         const state = makeState()
         establishTestOrdinaryEpoch(state, unresolvedA)
+        state.sessionId = "ses_refinement"
+        state.acceptedReadingBinding = { sessionId: state.sessionId,
+            reading: { messageId: "a1", timeCreated: 1 }, identity: unresolvedA }
+        await observeTestReadingRequest(state, "a1", exactA)
         state.modelLimitsFor = exactA
         state.stats.totalManageTokens = 77
         state.contextAwareness.lastTokenCount = 1_000
@@ -715,9 +736,10 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
         assert.equal(usage?.details.ordinaryApiModelId, "claude-opus-5")
     })
 
-    it("logs non-Anthropic establishment as structured debug data without a Claude warning", () => {
+    it("logs non-Anthropic establishment as structured debug data without a Claude warning", async () => {
         const identity = { providerId: "openai", modelId: "gpt-alias", apiModelId: "gpt-5.6" }
         const state = makeState()
+        await observeTestReadingRequest(state, "g1", identity)
         state.ordinaryCounterEpoch = null
         state.ordinaryReadingIdentity = null
         state.stats.counterEpoch = undefined
@@ -841,6 +863,7 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
                 counterId: "provider-usage",
                 counterEpoch: TEST_ORDINARY_EPOCH,
                 readingIdentity: TEST_ORDINARY_READING,
+                acceptedReadingBinding: null,
                 epochRelation: "same",
                 requestMismatch: false,
                 affectedViewDelta: 0,

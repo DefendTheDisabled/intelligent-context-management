@@ -24,6 +24,7 @@ import {
 import { createSessionForkedHandler } from "./lib/fork"
 import type { SessionForkInfo } from "./lib/fork"
 import { createSessionDeletedHandler } from "./lib/session-delete"
+import { createReadingProvenanceHandler } from "./lib/state/reading-provenance"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
 import { installArchiveReader, runMaintenanceSweep } from "./lib/log-maintenance"
@@ -149,6 +150,8 @@ const plugin: Plugin = (async (ctx) => {
         ),
 
         "experimental.text.complete": createTextCompleteHandler(),
+
+        "chat.params": createReadingProvenanceHandler(sessions),
 
         "experimental.session.forked": createSessionForkedHandler(ctx.client, sessions, logger),
 
