@@ -1602,6 +1602,12 @@ export interface RawMessageIndex {
     orderedToolCallIds: readonly string[]
     messagesById: ReadonlyMap<string, DeepReadonly<WithParts>>
     messageIndexById: ReadonlyMap<string, number>
+    toolRankByCallId: ReadonlyMap<string, number>
+    partsByMessageId: ReadonlyMap<string, {
+        orderedIds: readonly string[]
+        ids: ReadonlySet<string>
+        toolPairs: ReadonlySet<string>
+    }>
     toolsByCallId: ReadonlyMap<
         string,
         {

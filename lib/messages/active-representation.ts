@@ -72,6 +72,8 @@ export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessage
     const orderedToolCallIds: string[] = []
     const messagesById = new Map<string, DeepReadonly<WithParts>>()
     const messageIndexById = new Map<string, number>()
+    const toolRankByCallId = new Map<string, number>()
+    const partsByMessageId = new Map<string, { orderedIds: string[]; ids: Set<string>; toolPairs: Set<string> }>()
     const toolsByCallId = new Map<
         string,
         {
@@ -96,14 +98,22 @@ export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessage
         messageIndexById.set(id, messageIndex)
 
         const parts = Array.isArray(msg.parts) ? msg.parts : []
+        const indexedParts = { orderedIds: [] as string[], ids: new Set<string>(), toolPairs: new Set<string>() }
+        partsByMessageId.set(id, indexedParts)
         for (let partIndex = 0; partIndex < parts.length; partIndex++) {
             const part = parts[partIndex]
+            if (part) {
+                indexedParts.orderedIds.push(part.id)
+                indexedParts.ids.add(part.id)
+                if (part.type === "tool") indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]))
+            }
             if (part?.type !== "tool") continue
             const callID = (part as ToolPart).callID
             if (!callID) continue
             // First occurrence wins: a callID identifies one tool call, and a duplicate
             // would be host corruption rather than a second addressable occurrence.
             if (!toolsByCallId.has(callID)) {
+                toolRankByCallId.set(callID, orderedToolCallIds.length)
                 orderedToolCallIds.push(callID)
                 toolsByCallId.set(callID, {
                     parentMessageId: id,
@@ -124,6 +134,8 @@ export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessage
         orderedToolCallIds,
         messagesById,
         messageIndexById,
+        toolRankByCallId,
+        partsByMessageId,
         toolsByCallId,
         duplicateToolCallIds,
         duplicateMessageIds,
@@ -626,6 +638,7 @@ export function classifyOperation(active: ActiveOutput, op: MatrixOperation): Op
                 case "error-input-scrub":
                     return { kind: "reject", reason: "error-form" }
             }
+            // falls through (the closed representation union returns in every valid arm)
 
         case "journal-part-removed":
             return op === "prune"
@@ -727,6 +740,7 @@ export function describeActiveOutput(active: ActiveOutput): string {
                 case "native-compacted":
                     return "cleared by the host — no live body"
             }
+            // falls through (the closed bodyless-reason union returns in every valid arm)
         case "nonterminal":
             return `still ${active.status}`
         case "legacy-opaque-edit-write":

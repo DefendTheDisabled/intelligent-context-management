@@ -425,8 +425,8 @@ export function validateExactCompressCommitRecordCandidateTopology(
         if (raw.duplicateToolCallIds.size || raw.duplicateMessageIds.size) {
             throw new OutputAuthorityCandidateError("ambiguous raw call or message identity", ctx())
         }
-        const rawMessageRank = new Map(raw.orderedMessageIds.map((messageId, index) => [messageId, index]))
-        const rawToolRank = new Map(raw.orderedToolCallIds.map((callId, index) => [callId, index]))
+        const rawMessageRank = raw.messageIndexById
+        const rawToolRank = raw.toolRankByCallId
         const assertRawMessageOrder = (fieldName: string, ids: readonly string[]): void => {
             let previous = -1
             for (const messageId of ids) {

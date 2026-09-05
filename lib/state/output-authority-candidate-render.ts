@@ -23,8 +23,8 @@
  *  3. `materializeCandidateActiveTable` — builds an `ActiveRepresentationTable` (the SAME live
  *     type) for a set of target call IDs, from a validated `OutputRepresentationState` rather
  *     than the live flat `ToolRevisionJournal`.
- *  4. `projectCandidateModelView` — a pure, non-mutating model-view projection over cloned
- *     messages, driven only by an `ActiveRepresentationTable`, with an explicitly-named
+ *  4. `projectCandidateModelView` — a read-only copy-on-write projection, driven by one
+ *     `ActiveRepresentationTable`, with an explicitly-named
  *     `ModelPartDisposition` per occurrence so a future Lane 6 wiring cannot conflate "leave
  *     raw because a downstream layer (or upstream compression) owns this" with "body is
  *     reachable".
@@ -55,6 +55,8 @@
  */
 import type {
     ActiveOutput,
+    CommitBoundary,
+    DeepReadonly,
     ActiveRepresentationTable,
     CanonicalToolPart,
     DerivedCompressionView,
@@ -72,7 +74,6 @@ import type {
 } from "./types"
 import {
     buildRawMessageIndex,
-    commitSurvives,
     getCanonicalBody,
     renderActiveOutputForTarget,
     resolveTargetIdentity,
@@ -159,10 +160,52 @@ export function selectCandidateActiveRevision(
     }
 
     validateToolRevisionStreamShape(stream)
+    return selectValidatedCandidateRevision(stream, candidateCommitSurvival(raw, fingerprintOrderedPartIds))
+}
 
+/** Called only within one synchronous build over one immutable raw snapshot. Never cache
+ * across requests. Part membership is already indexed, so only prefix hashing needs a memo.
+ * Keys encode message/prefix, not object identity: persisted rows commonly contain independent
+ * objects for the same commit. Distinct expected fingerprints share the actual prefix hash
+ * but are compared independently. Cost: O(revisions + sum of distinct hashed prefix lengths),
+ * not revisions times the shared boundary's part count. Distinct prefix lengths are not free;
+ * the hash callback is opaque, so this does not claim an incremental-prefix hash algorithm.
+ */
+function candidateCommitSurvival(
+    raw: RawMessageIndex,
+    fingerprint: (partIds: readonly string[]) => string,
+): (commit: CommitBoundary) => boolean {
+    const prefixHashes = new Map<string, string>()
+    return (commit) => {
+        if (commit.kind === "legacy-unanchored") return true
+        if (commit.kind === "legacy-message") return raw.messagesById.has(commit.messageId)
+        const parts = raw.partsByMessageId.get(commit.messageId)
+        let survives = false
+        if (parts) {
+            if (commit.kind === "tool-call") {
+                survives = parts.toolPairs.has(JSON.stringify([commit.partId, commit.callId]))
+            } else if (commit.kind === "after-part") {
+                survives = parts.ids.has(commit.partId)
+            } else if (parts.orderedIds[commit.tailPartIndex] === commit.tailPartId) {
+                const prefixKey = JSON.stringify([commit.messageId, commit.tailPartIndex])
+                if (!prefixHashes.has(prefixKey)) {
+                    prefixHashes.set(prefixKey, fingerprint(parts.orderedIds.slice(0, commit.tailPartIndex + 1)))
+                }
+                survives = prefixHashes.get(prefixKey) === commit.orderedPartIdsFingerprint
+            }
+        }
+        return survives
+    }
+}
+
+function selectValidatedCandidateRevision(
+    stream: ToolRevisionStream | undefined,
+    survives: (commit: CommitBoundary) => boolean,
+): CandidateActiveRevisionSelection {
+    if (!stream) return { kind: "raw", reason: "no-stream" }
     for (let index = stream.revisions.length - 1; index >= stream.renderFrom; index--) {
         const revision = stream.revisions[index]
-        if (!commitSurvives(revision.commit, raw, fingerprintOrderedPartIds)) continue
+        if (!survives(revision.commit)) continue
 
         if (isMigrationBarrierRevision(revision)) {
             if (revision.representation.kind === "raw-baseline") {
@@ -226,13 +269,21 @@ export function selectCandidateActiveRevision(
  * laziness on the table-building path; this function's laziness is what governs when it is
  * called directly, without that gate ahead of it.
  */
-export function materializeActiveOutputFromCandidateStream(input: {
+interface CandidateOutputInput {
     identity: ReturnType<typeof resolveTargetIdentity>
     stream: ToolRevisionStream | undefined
     snapshot: Pick<MaterializationSnapshot, "raw" | "compressionView" | "withholdingView" | "nativeCompactionView">
     fingerprintOrderedPartIds: (partIds: readonly string[]) => string
-}): ActiveOutput {
-    const { identity, stream, snapshot, fingerprintOrderedPartIds } = input
+}
+
+export function materializeActiveOutputFromCandidateStream(input: CandidateOutputInput): ActiveOutput {
+    return materializeWithSelection(input, () => selectCandidateActiveRevision(
+        input.stream, input.snapshot.raw, input.fingerprintOrderedPartIds,
+    ))
+}
+
+function materializeWithSelection(input: CandidateOutputInput, select: () => CandidateActiveRevisionSelection): ActiveOutput {
+    const { identity, snapshot } = input
 
     if (identity.kind === "absent") {
         return { kind: "absent", callID: identity.callID, reason: identity.reason }
@@ -245,7 +296,7 @@ export function materializeActiveOutputFromCandidateStream(input: {
         target,
         address,
         () => {
-            const selection = selectCandidateActiveRevision(stream, snapshot.raw, fingerprintOrderedPartIds)
+            const selection = select()
             return selection.kind === "representation" ? selection.representation : null
         },
         snapshot,
@@ -270,6 +321,26 @@ export interface CandidateMaterializationSnapshot {
     nativeCompactionView: NativeCompactionView
 }
 
+/** One synchronous candidate request. Compression replay supplies its one view; this builds
+ * the raw index and active table once and shares them with projection and all adapters.
+ * Input state/views are borrowed immutably for this call, never cached across calls.
+ * This is the output layer, not a second compression renderer: it honors all omissions,
+ * including text-only parents, but summary insertion and request presentation remain external.
+ */
+export function projectCandidateRequest(
+    input: Omit<CandidateMaterializationSnapshot, "raw" | "targetCallIds"> & {
+        messages: readonly WithParts[]
+        targetCallIds?: readonly string[]
+    },
+    fingerprint: (partIds: readonly string[]) => string,
+) {
+    const raw = buildRawMessageIndex(input.messages)
+    const table = materializeCandidateActiveTable({
+        ...input, raw, targetCallIds: input.targetCallIds ?? raw.orderedToolCallIds,
+    }, fingerprint)
+    return { raw, table, messages: projectCandidateModelView(input.messages, table, input.compressionView.omittedMessageIds) }
+}
+
 /**
  * Builds an `ActiveRepresentationTable` (the SAME live type `../messages/active-representation.ts`
  * produces) for `snapshot.targetCallIds`, from a validated `OutputRepresentationState`.
@@ -290,17 +361,22 @@ export function materializeCandidateActiveTable(
     fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
 ): ActiveRepresentationTable {
     validateOutputRepresentationCandidate(snapshot.state)
+    if (snapshot.raw.duplicateToolCallIds.size || snapshot.raw.duplicateMessageIds.size) {
+        throw new Error("ambiguous raw identity in candidate materialization")
+    }
+    const survives = candidateCommitSurvival(snapshot.raw, fingerprintOrderedPartIds)
 
     const table = new Map<string, ActiveOutput>()
     for (const callID of snapshot.targetCallIds) {
+        if (table.has(callID)) continue
         table.set(
             callID,
-            materializeActiveOutputFromCandidateStream({
+            materializeWithSelection({
                 identity: resolveTargetIdentity(snapshot.raw, callID),
                 stream: snapshot.state.revisions[callID],
                 snapshot,
                 fingerprintOrderedPartIds,
-            }),
+            }, () => selectValidatedCandidateRevision(snapshot.state.revisions[callID], survives)),
         )
     }
     return table
@@ -315,29 +391,10 @@ export function materializeCandidateActiveTable(
  * Addendum's own instruction ("Name the model disposition explicitly so future Lane 6 wiring
  * cannot confuse 'leave raw for downstream presentation' with 'body is reachable'"):
  *
- *  - `"unchanged"`             — raw-terminal, nonterminal, or absent. The body genuinely IS
- *                                 reachable; nothing about this occurrence is currently managed.
- *                                 Integration-review correction: raw-terminal was originally
- *                                 grouped with `"replace"` below, pushing `ActiveOutput`'s
- *                                 `canonicalPart` — for raw-terminal ONLY, that field is
- *                                 `target.rawPart` itself (`../messages/active-representation.ts`),
- *                                 an UNCLONED reference into the caller's own raw
- *                                 `RawMessageIndex` (`buildRawMessageIndex` stores messages by
- *                                 reference, never clones). Splicing that reference into this
- *                                 function's own freshly-`structuredClone`d output array would
- *                                 create a cross-tree alias: mutating the returned projection
- *                                 could reach back and mutate the caller's original input,
- *                                 defeating this module's own no-input-mutation guarantee.
- *                                 `"unchanged"` instead pushes `part` — the part as it already
- *                                 exists on `cloned`, independent of `target.rawPart` from the
- *                                 moment `cloned` was made — closing the alias. The other four
- *                                 `"replace"` cases below carry no equivalent risk:
- *                                 journal-body/journal-prune/either legacy-opaque form all
- *                                 construct `canonicalPart` via
- *                                 `withOutput`/`withScrubbedQuestions`/`withScrubbedErrorInputs`,
- *                                 which internally `cloneToolPart` (a fresh `structuredClone`)
- *                                 before returning — genuinely independent objects, safe to
- *                                 splice.
+ *  - `"unchanged"`             — no canonical byte change for this occurrence. This is not a
+ *                                 body-reach grant (absent/nonterminal still reject). Projection
+ *                                 detaches addressed parts rather than exposing raw aliases;
+ *                                 untouched, unaddressed subtrees remain borrowed read-only.
  *  - `"leave-for-presentation"` — `external-bodyless` with reason `overflow-withheld`,
  *                                 `storage-only`, or `native-compacted`. The bytes are untouched
  *                                 at THIS layer on purpose, but the body is NOT reachable: an
@@ -507,26 +564,19 @@ function verifyIdentityOrThrow(
 }
 
 /**
- * A pure, non-mutating model-view projection over `messages`, driven ONLY by `table`. Clones
- * `messages` internally via `structuredClone` before any write, so the caller's own array/objects
- * are never touched regardless of how the caller subsequently uses `table` — this is deliberately
- * stronger than the live `apply-management.ts` mutators, which mutate an ALREADY-throwaway
- * per-request clone the caller owns; this function has no such caller convention to rely on, so
- * it establishes its own. Integration-review correction closed two latent aliases here:
- * `"unchanged"` (which includes raw-terminal) pushes `part` — already independent, since it comes
- * from THIS function's own `cloned` — never `active.canonicalPart`, which for a raw-terminal
- * occurrence is an uncloned reference into the caller's raw index; and `"replace"` now
- * `structuredClone`s `disposition.canonicalPart` before pushing it, since that value is otherwise
- * the SAME object the table's own `ActiveOutput` holds — without cloning, mutating one projection's
- * output could mutate the table and silently affect a LATER, independent projection built from the
- * same table (see `ModelPartDisposition`'s doc comment and this module's alias-control tests).
+ * Read-only copy-on-write projection: traverse messages/parts once; detach addressed raw and
+ * replacement parts; allocate a message shell only when its parts change. Untouched subtrees
+ * (including metadata) are borrowed read-only. Downstream mutation uses
+ * copyCandidateMessageForWrite on precisely the message it will change. No whole-transcript
+ * clone, proxy, freezing of caller input, or cross-request cache is involved. Cost is
+ * O(messages + parts + bytes of detached addressed parts). Sibling projections own their
+ * detached parts independently of the raw snapshot, journal and active table.
  *
  * Walks every message/part in ORIGINAL ORDER (no reordering); a part with no `table` entry (an
  * occurrence this materialization pass was not asked about) is left byte-identical, exactly as a
  * flat-authority mutator would leave a callID absent from `manage.toolIds`. `"leave-for-presentation"`
- * and `"unchanged"` are mechanically identical here (the part is copied through untouched) — the
- * TYPE distinguishes them for a future consumer that needs to tell "body reachable" from "owned
- * elsewhere" apart; this projection itself does not need to.
+ * keeps borrowed read-only content for the downstream presentation owner; addressed
+ * `"unchanged"` parts are detached without changing their bytes.
  *
  * Every MUTATING disposition (`replace`/`remove-part`/`remove-parent-message`) passes through
  * `verifyIdentityOrThrow` first (integration-hardening addition) — see that function's own doc
@@ -550,17 +600,20 @@ function verifyIdentityOrThrow(
  * `.filter` made removal O(messages²) worst-case) so the whole pass stays O(messages+parts).
  */
 export function projectCandidateModelView(
-    messages: readonly WithParts[],
+    messages: readonly DeepReadonly<WithParts>[],
     table: ActiveRepresentationTable,
-): WithParts[] {
-    const cloned = structuredClone(messages) as WithParts[]
+    omittedMessageIds?: ReadonlySet<string>,
+): readonly DeepReadonly<WithParts>[] {
+    const projected: DeepReadonly<WithParts>[] = []
     const messagesToRemove = new Set<string>()
 
-    for (const msg of cloned) {
-        const parts: any[] = Array.isArray(msg.parts) ? msg.parts : []
+    for (const msg of messages) {
+        if (omittedMessageIds?.has(msg.info.id)) continue
+        const parts: readonly DeepReadonly<WithParts["parts"][number]>[] = msg.parts ?? []
+        let ownedParts = false
         let removedAnyPart = false
         let parentCompressed = false
-        const nextParts: any[] = []
+        const nextParts: DeepReadonly<WithParts["parts"][number]>[] = []
 
         for (const part of parts) {
             if (part?.type !== "tool" || !part.callID) {
@@ -575,12 +628,18 @@ export function projectCandidateModelView(
             const disposition = modelPartDispositionFor(active)
             switch (disposition.kind) {
                 case "unchanged":
+                    // Addressed raw/nonterminal occurrences are detached, just like replacements.
+                    // Unaddressed content and message metadata are borrowed read-only.
+                    nextParts.push(structuredClone(part))
+                    ownedParts = true
+                    break
                 case "leave-for-presentation":
                     nextParts.push(part)
                     break
                 case "replace":
                     verifyIdentityOrThrow(part.callID, addressOf(active), msg.info.id, part.id)
                     nextParts.push(structuredClone(disposition.canonicalPart))
+                    ownedParts = true
                     break
                 case "remove-part":
                     verifyIdentityOrThrow(part.callID, addressOf(active), msg.info.id, part.id)
@@ -608,11 +667,20 @@ export function projectCandidateModelView(
             messagesToRemove.add(msg.info.id)
             continue
         }
-        msg.parts = nextParts
-        if (removedAnyPart && msg.parts.length === 0) messagesToRemove.add(msg.info.id)
+        if (removedAnyPart && nextParts.length === 0) messagesToRemove.add(msg.info.id)
+        projected.push(ownedParts || removedAnyPart ? { ...msg, parts: nextParts } : msg)
     }
 
-    return messagesToRemove.size === 0 ? cloned : cloned.filter((msg) => !messagesToRemove.has(msg.info.id))
+    return messagesToRemove.size === 0 ? projected : projected.filter((msg) => !messagesToRemove.has(msg.info.id))
+}
+
+/** Ownership boundary for a downstream mutator. The model view is deeply read-only and
+ * may share untouched subtrees with raw. Copy precisely the message that will be written;
+ * never cast the borrowed view back to mutable. The caller installs this detached copy into
+ * its own presentation array. No input, table, journal, or sibling projection is modified.
+ */
+export function copyCandidateMessageForWrite(message: DeepReadonly<WithParts>): WithParts {
+    return structuredClone(message) as WithParts
 }
 
 // ============================================================================
@@ -634,9 +702,8 @@ export function projectCandidateModelView(
  * "List"/"context"/"stats" — the active managed call set: occurrences whose current active form
  * is a genuine managed transformation (journal-body, journal-prune, journal-part-removed, or
  * either legacy-opaque form), excluding raw-terminal (unmanaged), nonterminal, absent, and
- * external-bodyless (managed status is a DIFFERENT axis from bodylessness — see
- * `hasCandidateOutputHistory` below for the durable-membership sibling fact overflow needs
- * instead). This is a REPLAY/MATERIALIZATION-DERIVED active count (Addendum §3.12 C5: "active
+ * external-bodyless. Overflow likewise consumes active form, never historical membership.
+ * This is a REPLAY/MATERIALIZATION-DERIVED active count (Addendum §3.12 C5: "active
  * output/message/block counts derive from replay/materialization, not journal-row or flat-set
  * cardinality") — the analogue of today's `state.manage.toolIds.size`, but survival-filtered
  * rather than merely monotone.
@@ -660,21 +727,13 @@ export function activeManagedCallIds(table: ActiveRepresentationTable): Readonly
 }
 
 /**
- * "Overflow" — durable membership, DISTINCT from `activeManagedCallIds`'s current-survival fact.
- *
- * `overflow-protection.ts`'s existing mutual-exclusivity check (management and withholding are
- * mutually exclusive, management wins) is keyed on the journal's DURABLE membership — "exactly as
- * `manage.toolIds` is durable membership" (that module's own doc comment) — deliberately NOT on
- * whether the latest revision currently survives `commitSurvives`. The conservative direction is
- * the safe one: a region/output whose revisions no longer survive is merely NOT withheld (never
- * incorrectly treated as still-raw-and-withholdable), whereas withholding an occurrence the agent
- * has already refined would replace the agent's own body with a notice and price the saving
- * against bytes the model was never shown. This function answers exactly that "was this callID
- * EVER the target of a management decision" question — `callID in state.revisions`, regardless of
- * current survival — never consulting `activeManagedCallIds`'s survival-filtered notion.
+ * Overflow's representation gate. Record death can restore raw; that body is recoverable again.
+ * A live managed/bodyless form is not. No separate history diagnostic has a caller or purpose.
  */
-export function hasCandidateOutputHistory(state: OutputRepresentationState, callId: string): boolean {
-    return Object.prototype.hasOwnProperty.call(state.revisions, callId)
+export function candidateOverflowRecoverable(active: ActiveOutput): boolean {
+    // This answers representation only. The caller retains excluded-tool, terminal output,
+    // native-compaction, minimum-yield, reach and reproducibility-tier checks.
+    return active.kind === "raw-terminal"
 }
 
 /**

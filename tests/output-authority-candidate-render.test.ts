@@ -7,7 +7,7 @@ import {
     activeManagedCallIds,
     buildRawMessageIndex,
     candidateValuationText,
-    hasCandidateOutputHistory,
+    candidateOverflowRecoverable,
     materializeActiveOutputFromCandidateStream,
     materializeCandidateActiveTable,
     modelPartDispositionFor,
@@ -139,13 +139,13 @@ function renderClone(state: any, messages: WithParts[]): WithParts[] {
     return copy
 }
 
-function findPart(rendered: WithParts[], messageId: string, callID: string): any {
+function findPart(rendered: readonly import("../lib/state/types.js").DeepReadonly<WithParts>[], messageId: string, callID: string): any {
     const msg = rendered.find((m) => m.info.id === messageId)
     if (!msg) return undefined
     return (msg.parts ?? []).find((p: any) => p.callID === callID)
 }
 
-function findMessage(rendered: WithParts[], messageId: string): WithParts | undefined {
+function findMessage(rendered: readonly import("../lib/state/types.js").DeepReadonly<WithParts>[], messageId: string): import("../lib/state/types.js").DeepReadonly<WithParts> | undefined {
     return rendered.find((m) => m.info.id === messageId)
 }
 
@@ -220,7 +220,7 @@ function runDifferentialScenario(input: {
     seedToolIds: boolean
     replacement?: string
     expectFullPartRemoval?: boolean
-}): { liveRendered: WithParts[]; candidateRendered: WithParts[]; candidateActive: ActiveOutput } {
+}): { liveRendered: WithParts[]; candidateRendered: readonly import("../lib/state/types.js").DeepReadonly<WithParts>[]; candidateActive: ActiveOutput } {
     const messageId = `msg-${input.callId}`
     const messages: WithParts[] = [
         userMessage(),
@@ -1231,8 +1231,8 @@ describe("activeManagedCallIds", () => {
     })
 })
 
-describe("hasCandidateOutputHistory", () => {
-    it("true for durable membership regardless of current survival, false when no entry exists", () => {
+describe("candidateOverflowRecoverable", () => {
+    it("dead history returns raw and recoverable; absent targets remain excluded", () => {
         const state: OutputRepresentationState = {
             outputRepresentationAuthority: "journal",
             revisions: {
@@ -1240,23 +1240,16 @@ describe("hasCandidateOutputHistory", () => {
             },
             unresolvedLegacyOutputBaselines: [],
         }
-        assert.equal(hasCandidateOutputHistory(state, "everManaged"), true)
-        assert.equal(hasCandidateOutputHistory(state, "neverManaged"), false)
-
-        // Prove the DURABLE-vs-CURRENT-SURVIVAL distinction directly: the stream above's only
-        // revision has a dead commit (message "GONE" does not exist), so its CURRENT active form
-        // is raw — yet durable membership must still read true.
-        const raw = buildRawMessageIndex([])
+        const raw = buildRawMessageIndex([assistantMessage([toolPart("everManaged", "bash", "completed")])])
         const active = materializeActiveOutputFromCandidateStream({
             identity: resolveTargetIdentity(raw, "everManaged"),
             stream: state.revisions.everManaged,
             snapshot: { raw, ...emptyViews() },
             fingerprintOrderedPartIds: fp,
         })
-        // absent because there's no raw tool part at all in this fixture; the point is durable
-        // membership is independent of this outcome either way.
-        assert.equal(active.kind, "absent")
-        assert.equal(hasCandidateOutputHistory(state, "everManaged"), true)
+        assert.equal(active.kind, "raw-terminal")
+        assert.equal(candidateOverflowRecoverable(active), true)
+        assert.equal(candidateOverflowRecoverable({ kind: "absent", callID: "missing", reason: "missing-target" }), false)
     })
 })
 
