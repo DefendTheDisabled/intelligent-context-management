@@ -2,13 +2,16 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { buildRawMessageIndex, getCanonicalBody } from "../lib/messages/active-representation.js"
 import { deriveExactCandidateTopology, buildValidatedExactCandidateRecord } from "../lib/state/exact-candidate-topology.js"
-import { candidateIntegrity, validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
+import { candidateIntegrity, validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph as MixedGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { projectForkedOutputAuthorityCandidateGraph } from "../lib/state/output-authority-graph-fork.js"
 import { buildOutputAuthorityMigrationCandidate } from "../lib/state/output-authority-migration-candidate.js"
 import { projectCandidateRequest, activeManagedCallIds } from "../lib/state/output-authority-candidate-render.js"
 import { computeOrderedPartIdsFingerprint, computeStoredSummaryFingerprint } from "../lib/state/fingerprints.js"
 import type { SessionForkInfo } from "../lib/fork.js"
 import type { AuthoredMutationKey, CommitBoundary, ExactCompressCommitRecordCandidate, ToolRevision, WithParts } from "../lib/state/types.js"
+
+// These producer/fork fixtures are complete-new only. Historical support has separate tests.
+type OutputAuthorityCandidateGraph = Omit<MixedGraph, "records"> & { records: Exclude<MixedGraph["records"][number], { kind: "recorded-v6-exact-compress" }>[] }
 
 function message(id: string, calls: string[] = []): WithParts {
     return { info: { id, role: "assistant", time: { created: 1 } }, parts: calls.length ? calls.map((callID) => ({

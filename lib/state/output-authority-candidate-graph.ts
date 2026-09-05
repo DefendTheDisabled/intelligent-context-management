@@ -20,8 +20,13 @@ import {
     validateNoSiblingOutputEffectCollision, validateToolRevisionStreamShape,
 } from "./output-authority-candidate-validators"
 import { candidateCommitSurvival } from "./output-authority-candidate-render"
+import {
+    decodeRecordedV6ExactWrapper, computeHistoricalV6RecordIntegrity,
+    validateHistoricalV6InducedRevision, type RecordedV6ExactCompress,
+    type V6ExactCompressCommitRecord,
+} from "./output-authority-historical-v6"
 
-export type CandidateCompressionRecord = ExactCompressCommitRecordCandidate | LegacyCompressRecord | BlockRemovalRecord
+export type CandidateCompressionRecord = ExactCompressCommitRecordCandidate | LegacyCompressRecord | BlockRemovalRecord | RecordedV6ExactCompress
 
 /** Transient bundle, not a saved-state version or a second live authority. */
 export interface OutputAuthorityCandidateGraph {
@@ -29,10 +34,14 @@ export interface OutputAuthorityCandidateGraph {
     outputs: OutputRepresentationState
     legacyCompressedMessageIds: string[]
     nextCompressBlockId: number
+    /** Migration-only source-schema grade. Covers dormant prefixes/quarantine, never new rows.
+     * The rows themselves remain the sole evidence; no duplicate proof/renderer structure. */
+    historicalOutputPrefix?: "recorded-v6"
 }
 
 export function candidateCompressionProjection(records: readonly CandidateCompressionRecord[]): CompressJournal {
     return records.map((record) => {
+        if (record.kind === "recorded-v6-exact-compress") return decodeRecordedV6ExactWrapper(record).historical.record
         if (record.kind !== "exact-compress") return record
         const { outputEffects, ...messageTopology } = record
         void outputEffects
@@ -42,6 +51,7 @@ export function candidateCompressionProjection(records: readonly CandidateCompre
 }
 
 export function candidateIntegrity(record: CandidateCompressionRecord): string {
+    if (record.kind === "recorded-v6-exact-compress") return computeHistoricalV6RecordIntegrity(record.record)
     return record.kind === "exact-compress"
         ? computeCandidateRecordIntegrity(record)
         : recomputeRecordIntegrity(record)
@@ -100,13 +110,23 @@ export function validateOutputAuthorityCandidateGraph(
     if (!Array.isArray(graph.legacyCompressedMessageIds) || graph.legacyCompressedMessageIds.some((id) => !nonempty(id)) ||
         new Set(graph.legacyCompressedMessageIds).size !== graph.legacyCompressedMessageIds.length) fail("invalid legacy omission floor")
     if (raw.duplicateToolCallIds.size || raw.duplicateMessageIds.size) fail("ambiguous raw identity")
-    validateOutputRepresentationCandidate(graph.outputs)
+    try {
+        validateOutputRepresentationCandidate(graph.outputs)
+    } catch (error) {
+        if (graph.historicalOutputPrefix === "recorded-v6") fail("historical output revisions/quarantine validation failed")
+        throw error
+    }
 
     const groups = new Map<string, ExactCompressCommitRecordCandidate[]>()
-    const owners = new Map<string, { record: ExactCompressCommitRecordCandidate; disposition: string; matched: number }>()
+    const owners = new Map<string, { record: ExactCompressCommitRecordCandidate | V6ExactCompressCommitRecord; historical: boolean; disposition: string; matched: number }>()
+    const newRecordAuthors = new Set<string>()
     const recordKeys = new Set<string>()
     const keyFor = (callId: string, commit: CommitBoundary): string => JSON.stringify([callId, commitIdentityKey(commit)])
-    for (const [index, record] of graph.records.entries()) {
+    if (graph.historicalOutputPrefix !== undefined && (!Object.hasOwn(graph, "historicalOutputPrefix") || graph.historicalOutputPrefix !== "recorded-v6")) fail("invalid historical source-schema grade")
+    for (const [index, outer] of graph.records.entries()) {
+        const historical = outer.kind === "recorded-v6-exact-compress"
+        const record = outer.kind === "recorded-v6-exact-compress"
+            ? decodeRecordedV6ExactWrapper(outer).historical.record : outer
         validateJournalRecordShape(record, index)
         validateBoundary(record.commit)
         if (record.kind !== "legacy-compress") {
@@ -132,30 +152,47 @@ export function validateOutputAuthorityCandidateGraph(
                 (edge.producerKind !== "exact-compress" && edge.producerKind !== "legacy-compress")) fail("invalid or duplicate consumed edge")
             edgeIds.add(edge.blockId)
         }
-        if (record.recordIntegrityFingerprint !== candidateIntegrity(record)) fail(`candidate b${record.createdBlockId} fingerprint mismatch`)
+        if (record.recordIntegrityFingerprint !== candidateIntegrity(outer)) fail(`candidate b${record.createdBlockId} fingerprint mismatch`)
         if (record.kind !== "exact-compress") continue
         if (record.commit.kind !== "tool-call" && record.commit.kind !== "request-tail") fail("exact candidate has non-exact boundary")
-        validateExactCompressCommitRecordCandidateTopology(record, raw, options.rawMode ?? "historical")
+        if (outer.kind === "recorded-v6-exact-compress") {
+            for (const callId of outer.record.inducedOutputIds) {
+                const parent = raw.toolsByCallId.get(callId)?.parentMessageId
+                if (parent && !outer.record.retainedMessageIds.includes(parent)) fail("historical record induced parent is not retained")
+                const key = keyFor(callId, record.commit)
+                if (owners.has(key)) fail("duplicate same-commit output ownership")
+                owners.set(key, { record: outer.record, historical: true, disposition: "surviving-revision", matched: 0 })
+            }
+            continue
+        }
+        if (outer.kind !== "exact-compress") fail("invalid exact arm")
+        const complete = outer as ExactCompressCommitRecordCandidate
+        validateExactCompressCommitRecordCandidateTopology(complete, raw, options.rawMode ?? "historical")
         const commitKey = commitIdentityKey(record.commit)!
+        newRecordAuthors.add(authoredIdentity(complete.authoredKey))
         const siblings = groups.get(commitKey) ?? []
-        siblings.push(record)
+        siblings.push(complete)
         groups.set(commitKey, siblings)
-        for (const effect of record.outputEffects) {
+        for (const effect of complete.outputEffects) {
             const key = keyFor(effect.callId, record.commit)
             if (owners.has(key)) fail("duplicate same-commit output ownership")
-            owners.set(key, { record, disposition: effect.disposition, matched: 0 })
+            owners.set(key, { record: complete, historical, disposition: effect.disposition, matched: 0 })
         }
     }
     for (const siblings of groups.values()) validateNoSiblingOutputEffectCollision(siblings)
 
     // Structural ownership spans history; renderFrom gates rendering, not evidence validity.
-    // Historical-v6 extension: strict load validation may corroborate an ALREADY recorded
-    // exact owner using its conserved quarantine row. Quarantine never creates ownership,
-    // a parent/address/grant, a count or rendering eligibility. This complete-new gate does
-    // not yet admit historical wrappers; their codec alone is not mixed-graph admission.
+    // Strict historical validation may corroborate ALREADY recorded owners in quarantine;
+    // it grants no parent/address/count/rendering eligibility. Missing owners below a genuine
+    // migration floor may be old reduced-fork history, not new live orphan revisions.
     // Only an already exact compress-induced row can attest dormant ownership. Other old
     // rows keep their validated compatibility shape, without new producer-grade assertions.
-    for (const [callId, stream] of Object.entries(graph.outputs.revisions)) {
+    const evidence = [
+        ...Object.entries(graph.outputs.revisions).map(([callId, stream]) => ({ callId, stream, quarantined: false })),
+        ...graph.outputs.unresolvedLegacyOutputBaselines.map((entry) => ({ callId: entry.callId,
+            stream: { revisions: entry.revisions, renderFrom: entry.revisions.length }, quarantined: true })),
+    ]
+    for (const { callId, stream, quarantined } of evidence) {
         const identities = new Set<string>()
         for (let i = 0; i < stream.revisions.length; i++) {
             const row = stream.revisions[i]
@@ -179,8 +216,22 @@ export function validateOutputAuthorityCandidateGraph(
                 continue
             }
             const owner = owners.get(keyFor(callId, row.commit))
-            if (!owner || owner.disposition !== "surviving-revision") fail("orphan or subsumed compress-induced revision")
-            if (row.representation.kind !== "prune" || stableCanonicalJson(revision.authoredKey) !== stableCanonicalJson(owner.record.authoredKey)) {
+            if (!owner) {
+                // Only the closed old row grammar in an inactive legacy location is admitted.
+                // A complete-new record's authored operation cannot use this compatibility arm.
+                // Sharing only a commit with another operation does not make it that owner.
+                if (graph.historicalOutputPrefix !== "recorded-v6" || i >= stream.renderFrom ||
+                    newRecordAuthors.has(authoredIdentity(revision.authoredKey!))) fail("orphan or subsumed compress-induced revision")
+                validateHistoricalV6InducedRevision(row)
+                continue
+            }
+            if (owner.disposition !== "surviving-revision" || (quarantined && !owner.historical)) fail("orphan or subsumed compress-induced revision")
+            if (owner.historical) {
+                if (graph.historicalOutputPrefix !== "recorded-v6" || i >= stream.renderFrom) fail("historical owned revision is not in a conserved inactive prefix")
+                validateHistoricalV6InducedRevision(row)
+            }
+            if (row.representation.kind !== "prune" || stableCanonicalJson(revision.authoredKey) !== stableCanonicalJson(owner.record.authoredKey) ||
+                stableCanonicalJson(row.commit) !== stableCanonicalJson(owner.record.commit)) {
                 fail("compress-induced revision has wrong representation or authored owner")
             }
             owner.matched++
@@ -191,8 +242,27 @@ export function validateOutputAuthorityCandidateGraph(
     }
 
     const journal = candidateCompressionProjection(graph.records)
+    // Mixed groups use only recorded knowledge: historical retained parents and complete-new
+    // surviving effect parents. Unknown old output domains stay unknown, never inferred.
+    const parentGroups = new Map<string, { removed: Set<string>; held: Set<string> }>()
+    for (const [index, record] of journal.entries()) {
+        if (record.kind !== "exact-compress") continue
+        const key = commitIdentityKey(record.commit)!
+        const parents = parentGroups.get(key) ?? { removed: new Set<string>(), held: new Set<string>() }
+        for (const id of record.removableMessageIds) parents.removed.add(id)
+        for (const id of record.retainedMessageIds) parents.held.add(id)
+        const outer = graph.records[index]
+        if (outer.kind === "exact-compress") for (const effect of outer.outputEffects) {
+            if (effect.disposition === "surviving-revision") parents.held.add(effect.parentMessageId)
+        }
+        parentGroups.set(key, parents)
+    }
+    for (const parents of parentGroups.values()) for (const id of parents.removed) {
+        if (parents.held.has(id)) fail("same-commit removal contradicts known surviving parent")
+    }
     const survives = candidateCommitSurvival(raw, computeOrderedPartIdsFingerprint)
     validateCompressionGraph(journal, {
+        raw,
         nextCompressBlockId: graph.nextCompressBlockId,
         commitSurvives: survives,
         bindingCommit: options.bindingCommit,

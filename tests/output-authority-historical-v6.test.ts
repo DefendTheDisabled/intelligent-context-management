@@ -13,6 +13,26 @@ import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { recomputeRecordIntegrity, migratePersistedStateToV4 } from "../lib/state/migration.js"
 import { computeCandidateRecordIntegrity } from "../lib/state/fingerprints.js"
 import {
+    computeOrderedPartIdsFingerprint,
+    computeStoredSummaryFingerprint,
+} from "../lib/state/fingerprints.js"
+import {
+    deriveExactCandidateTopology,
+    buildValidatedExactCandidateRecord,
+} from "../lib/state/exact-candidate-topology.js"
+import { buildHistoricalV6AuthorityMigrationCandidate } from "../lib/state/output-authority-historical-migration-candidate.js"
+import {
+    validateOutputAuthorityCandidateGraph,
+    type OutputAuthorityCandidateGraph,
+} from "../lib/state/output-authority-candidate-graph.js"
+import { projectCandidateRequest } from "../lib/state/output-authority-candidate-render.js"
+import { replayCompressionJournal } from "../lib/state/compress-journal.js"
+import { candidateCommitSurvival } from "../lib/state/output-authority-candidate-render.js"
+import { applyManagement } from "../lib/messages/apply-management.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
+import { projectForkedOutputAuthorityCandidateGraph } from "../lib/state/output-authority-graph-fork.js"
+import { makePreCutoverOutputSidecar } from "./output-authority-fixtures.js"
+import {
     computeHistoricalV6RecordIntegrity,
     decodeHistoricalV6ExactRecord,
     decodeRecordedV6ExactWrapper,
@@ -92,7 +112,10 @@ function remappedVector(): V6ExactCompressCommitRecord {
 const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
 logger.forSession = () => logger
 
-async function produced(shape: "removed" | "held" | "message-preserved") {
+async function produced(
+    shape: "removed" | "held" | "message-preserved" | "compound",
+    consistentBindTopology = true,
+) {
     const part = (callID: string, tool = "read") => ({
         id: `p-${callID}`,
         type: "tool",
@@ -108,6 +131,7 @@ async function produced(shape: "removed" | "held" | "message-preserved") {
         msg("m0", 100, [
             part("ordinary"),
             ...(shape === "held" ? [part("protected", "task")] : []),
+            ...(shape === "compound" ? [part("keep00")] : []),
         ]),
         msg("m1", 200, [part("second")]),
         msg("m2", 300, [
@@ -118,6 +142,7 @@ async function produced(shape: "removed" | "held" | "message-preserved") {
     const state = createSessionState()
     state.sessionId = "ses_historical_test"
     state.contextAwareness.managementPhaseActive = true
+    if (shape === "compound") state.manageableIdMap.set("msg0000-keep00", "keep00")
     const config = deepCloneConfig(defaultConfig)
     config.manageNotification = "off"
     config.protectedUserMessages = false
@@ -140,6 +165,7 @@ async function produced(shape: "removed" | "held" | "message-preserved") {
             topic: "historic",
             content: { startId: "msg0000", endId: "msg0001", summary: "summary" },
             ...(shape === "message-preserved" ? { preserve: ["msg0000"] } : {}),
+            ...(shape === "compound" ? { preserve: ["msg0000-keep00"] } : {}),
         },
         {
             sessionID: state.sessionId,
@@ -149,16 +175,33 @@ async function produced(shape: "removed" | "held" | "message-preserved") {
         },
     )
     assert.equal(state.stagedOps.length, 1)
+    // Bind-contract witness ONLY: Finding A removes this parent before the public producer
+    // reaches bind. Supply the consistent selected topology that bind's v6 contract accepts.
+    // This does NOT demonstrate a successful current public compound-preserve operation.
+    if (shape === "compound" && consistentBindTopology) {
+        const staged = state.stagedOps[0]
+        if (staged.tool !== "compress") throw new Error("expected staged compress")
+        staged.manageableMessageIds.unshift("m0")
+    }
     const prepared = prepareStagedQueue(state, messages, logger)
     const reading = { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 }
-    const compiled = compileQueue(messages, new Map(), prepared.ops, {
-        ordinaryCounterId: "provider-usage",
-        reading,
-        overflowCounterId: "overflow-o200k",
-        provider: "openai",
-        model: "gpt-5.5",
-        tokenizer: "o200k",
-    })
+    const compiled = compileQueue(
+        messages,
+        buildManagementActiveView(
+            state,
+            messages,
+            buildRawMessageIndex(messages).orderedToolCallIds,
+        ),
+        prepared.ops,
+        {
+            ordinaryCounterId: "provider-usage",
+            reading,
+            overflowCounterId: "overflow-o200k",
+            provider: "openai",
+            model: "gpt-5.5",
+            tokenizer: "o200k",
+        },
+    )
     assert.equal(compiled.valid, true, "actual staged producer must compile exactly")
     if (!compiled.valid || compiled.empty)
         throw new Error("fixture did not compile a nonempty plan")
@@ -332,7 +375,7 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
             HistoricalV6RecordError,
         )
     })
-    it("the codec has no lib importer and no dependency on evolving fingerprint functions", () => {
+    it("the codec has only closed inert importers and no evolving digest dependency", () => {
         const root = new URL("../lib/", import.meta.url)
         const walk = (dir: string): string[] =>
             readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -356,6 +399,11 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
         )
         assert.doesNotMatch('import { x } from "./output-authority-candidate-graph.js"', importer)
         for (const path of files.filter((path) => !path.endsWith(own))) {
+            if (
+                path.endsWith("output-authority-candidate-graph.ts") ||
+                path.endsWith("output-authority-historical-migration-candidate.ts")
+            )
+                continue
             assert.doesNotMatch(readFileSync(path, "utf8"), importer)
         }
         const codec = readFileSync(
@@ -363,5 +411,440 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
             "utf8",
         )
         assert.doesNotMatch(codec, /from\s+["'][^"']*(?:fingerprints|migration|types)(?:\.js)?["']/)
+    })
+})
+
+function projectHistorical(graph: OutputAuthorityCandidateGraph, messages: WithParts[]) {
+    const raw = buildRawMessageIndex(messages)
+    const replay = validateOutputAuthorityCandidateGraph(graph, raw)
+    return {
+        replay,
+        projection: projectCandidateRequest(
+            {
+                messages,
+                state: graph.outputs,
+                compressionView: {
+                    omittedMessageIds: replay.omittedMessageIds,
+                    activeBlocks: replay.activeBlocks,
+                    compressedParentCallIds: new Set(
+                        raw.orderedToolCallIds.filter((id) =>
+                            replay.omittedMessageIds.has(
+                                raw.toolsByCallId.get(id)!.parentMessageId,
+                            ),
+                        ),
+                    ),
+                },
+                withholdingView: { withheldCallIds: new Set(), storageOnlyCallIds: new Set() },
+                nativeCompactionView: { compactedCallIds: new Set() },
+            },
+            computeOrderedPartIdsFingerprint,
+        ),
+    }
+}
+
+describe("CP054 H2 actual v6 migration and mixed graph", () => {
+    it("Finding A: current public compound-preserve producer is rejected, not an operational witness", async () => {
+        await assert.rejects(produced("compound", false), /preserve evidence.*not retained/)
+    })
+    for (const shape of ["removed", "held", "message-preserved", "compound"] as const) {
+        it(`${shape === "compound" ? "compound BIND-CONTRACT" : `${shape} public producer`}: serializer/migration/graph preserves immediate and record-death latent view`, async () => {
+            const { state, messages, serialized, record } = await produced(shape)
+            const before = structuredClone(serialized)
+            const result = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+            assert.equal(result.installable, false)
+            assert.deepEqual(serialized, before)
+            assert.equal(result.graph.records[0].kind, "recorded-v6-exact-compress")
+            if (shape === "compound") assert.deepEqual(record.inducedOutputIds, ["ordinary"])
+            else assert.deepEqual(record.inducedOutputIds, [])
+            for (const current of [messages, messages.filter((m) => m.info.id !== "m2")]) {
+                const { replay, projection } = projectHistorical(result.graph, current)
+                const oldReplay = replayCompressionJournal({
+                    journal: state.compressJournal,
+                    legacyCompressedMessageIds: state.legacyCompressedMessageIds,
+                    commitSurvives: candidateCommitSurvival(
+                        buildRawMessageIndex(current),
+                        computeOrderedPartIdsFingerprint,
+                    ),
+                })
+                assert.deepEqual(
+                    replay,
+                    oldReplay,
+                    "same exact message/block algebra, including record death",
+                )
+                const oldRendered = structuredClone(current)
+                applyManagement(state, logger, deepCloneConfig(defaultConfig), oldRendered)
+                assert.deepEqual(
+                    projection.messages,
+                    oldRendered.filter((m) => !oldReplay.omittedMessageIds.has(m.info.id)),
+                    "actual v6 flat output bytes/structure, summary insertion separately covered by exact replay",
+                )
+            }
+            validateOutputAuthorityCandidateGraph(
+                JSON.parse(JSON.stringify(result.graph)),
+                buildRawMessageIndex(messages),
+            )
+        })
+    }
+    for (const missingRaw of [false, true]) {
+        it(`known induced pair corroboration ${missingRaw ? "in inactive quarantine" : "below barrier"}`, async () => {
+            const { serialized, messages } = await produced("compound")
+            const raw = missingRaw
+                ? messages.map((m) => ({
+                      ...m,
+                      parts: m.parts.filter((p) => p.type !== "tool" || p.callID !== "ordinary"),
+                  }))
+                : messages
+            const result = buildHistoricalV6AuthorityMigrationCandidate(serialized, raw)
+            if (missingRaw) {
+                assert.equal(result.graph.outputs.revisions.ordinary, undefined)
+                assert.equal(
+                    result.graph.outputs.unresolvedLegacyOutputBaselines[0].callId,
+                    "ordinary",
+                )
+                const reappeared = projectHistorical(result.graph, messages).projection.table.get(
+                    "ordinary",
+                )
+                assert.equal(
+                    reappeared?.kind,
+                    "raw-terminal",
+                    "quarantine never activates when raw returns",
+                )
+            } else assert.equal(result.graph.outputs.revisions.ordinary.renderFrom, 1)
+            const broken = structuredClone(serialized)
+            delete broken.manage.revisions.ordinary
+            assert.throws(
+                () => buildHistoricalV6AuthorityMigrationCandidate(broken, raw),
+                (error: Error) =>
+                    !error.message.includes("ordinary") && /bijection/.test(error.message),
+            )
+        })
+    }
+    it("resolvable wrong parent cannot use historical cleanup tolerance", async () => {
+        const { serialized, messages } = await produced("compound")
+        const ordinary = messages[0].parts.shift()!
+        messages[1].parts.push(ordinary)
+        assert.throws(
+            () => buildHistoricalV6AuthorityMigrationCandidate(serialized, messages),
+            /induced|retained/,
+        )
+    })
+    it("reduced-fork orphan requires explicit frozen inactive evidence, never just a floor", async () => {
+        const { serialized, messages } = await produced("compound")
+        serialized.compressJournal = []
+        const result = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+        validateOutputAuthorityCandidateGraph(result.graph, buildRawMessageIndex(messages))
+        delete result.graph.historicalOutputPrefix
+        assert.throws(
+            () =>
+                validateOutputAuthorityCandidateGraph(result.graph, buildRawMessageIndex(messages)),
+            /orphan/,
+        )
+    })
+    it("new live mutation dies to the barrier, not the pre-floor exact prune", async () => {
+        const { serialized, messages } = await produced("compound")
+        serialized.manage = {
+            ...serialized.manage,
+            ...makePreCutoverOutputSidecar({
+                toolIds: serialized.manage.toolIds.filter((id: string) => id !== "ordinary"),
+            }).manage,
+        }
+        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+        const baseline = projectHistorical(graph, messages).projection.messages
+        graph.outputs.revisions.ordinary.revisions.push({
+            source: "extract-distill",
+            representation: { kind: "extract-distill", text: "new body" },
+            commit: { kind: "legacy-message", messageId: "later" },
+        })
+        const later = {
+            info: { id: "later", role: "assistant", time: { created: 400 } },
+            parts: [{ id: "later-text", type: "text", text: "later" }],
+        } as unknown as WithParts
+        assert.notDeepEqual(
+            projectHistorical(graph, [...messages, later]).projection.messages.slice(0, -1),
+            baseline,
+        )
+        assert.deepEqual(projectHistorical(graph, messages).projection.messages, baseline)
+    })
+    it("historical grade cannot exempt new live orphans or malformed conserved row grammar", async () => {
+        const { serialized, messages } = await produced("compound")
+        serialized.compressJournal = []
+        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+        const bad = structuredClone(graph)
+        ;(bad.outputs.revisions.ordinary.revisions[0] as any).newField = true
+        assert.throws(
+            () => validateOutputAuthorityCandidateGraph(bad, buildRawMessageIndex(messages)),
+            /unexpected field/,
+        )
+        const live = structuredClone(graph)
+        const row = live.outputs.revisions.ordinary.revisions.shift()!
+        live.outputs.revisions.ordinary.renderFrom = 0
+        live.outputs.revisions.ordinary.revisions.push(row)
+        assert.throws(
+            () => validateOutputAuthorityCandidateGraph(live, buildRawMessageIndex(messages)),
+            /orphan/,
+        )
+    })
+    it("old→new block consumption and independent death use the single exact replay", async () => {
+        const { serialized, messages } = await produced("compound")
+        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+        const old = serialized.compressJournal[0]
+        const source = {
+            info: { id: "new-source", role: "assistant", time: { created: 400 } },
+            parts: [{ id: "new-text", type: "text", text: "source" }],
+        } as unknown as WithParts
+        const author = {
+            info: { id: "new-author", role: "assistant", time: { created: 500 } },
+            parts: [
+                {
+                    id: "new-part",
+                    type: "tool",
+                    tool: "compress",
+                    callID: "new-call",
+                    state: { status: "completed", input: {}, output: "ok" },
+                },
+            ],
+        } as unknown as WithParts
+        const raw = [...messages, source, author]
+        const topology = deriveExactCandidateTopology({
+            raw: buildRawMessageIndex(raw),
+            removableMessageIds: ["new-source"],
+            removableToolIds: [],
+            compoundPreserveCallIds: [],
+            evidence: { messagePreserveIds: [], externalBases: [] },
+        })
+        assert.ok(topology.valid)
+        if (!topology.valid) throw Error("complete producer failed")
+        topology.topology.omittedMessageIds.push(...old.omittedMessageIds)
+        const next = buildValidatedExactCandidateRecord(
+            topology.topology,
+            {
+                authoredKey: {
+                    messageOrdinal: 4,
+                    messageCreatedAt: 500,
+                    messageId: "new-author",
+                    partIndex: 0,
+                    partId: "new-part",
+                    callId: "new-call",
+                },
+                createdBlockId: 2,
+                anchorMessageId: "new-source",
+                storedSummary: "new summary",
+                consumedBlocks: [
+                    {
+                        blockId: 1,
+                        producerKind: "exact-compress",
+                        anchorMessageId: old.anchorMessageId,
+                        storedSummaryFingerprint: computeStoredSummaryFingerprint(
+                            old.storedSummary,
+                        ),
+                    },
+                ],
+                commit: {
+                    kind: "tool-call",
+                    messageId: "new-author",
+                    partId: "new-part",
+                    callId: "new-call",
+                },
+                integrity: {
+                    originProof: {
+                        kind: "bound-candidate",
+                        originBoundFingerprint: "new-contract",
+                    },
+                    forkLineage: [],
+                    recordIntegrityFingerprint: "pending",
+                },
+            },
+            buildRawMessageIndex(raw),
+        )
+        next.recordIntegrityFingerprint = computeCandidateRecordIntegrity(next)
+        graph.records.push(next)
+        graph.nextCompressBlockId = 3
+        assert.deepEqual([...projectHistorical(graph, raw).replay.activeBlocks.keys()], [2])
+        assert.deepEqual(
+            [
+                ...projectHistorical(
+                    graph,
+                    raw.filter((m) => m.info.id !== "new-author"),
+                ).replay.activeBlocks.keys(),
+            ],
+            [1],
+        )
+        assert.deepEqual(
+            [
+                ...projectHistorical(
+                    graph,
+                    raw.filter((m) => m.info.id !== "m2"),
+                ).replay.activeBlocks.keys(),
+            ],
+            [2],
+        )
+        // Synthetic stored-combination controls: same commit does not license conflicting
+        // known ownership, even when the two arms could not be emitted together today.
+        const collision = structuredClone(next)
+        collision.consumedBlocks = []
+        collision.omittedMessageIds = ["new-source"]
+        collision.marginallyNewlyOmittedMessageIds = ["new-source"]
+        collision.commit = old.commit
+        collision.outputEffects = [
+            {
+                callId: "ordinary",
+                parentMessageId: "m0",
+                disposition: "surviving-revision",
+                parentBases: ["configured-protection"],
+            },
+        ]
+        collision.recordIntegrityFingerprint = computeCandidateRecordIntegrity(collision)
+        const historical = graph.records[0]
+        for (const records of [
+            [historical, collision],
+            [collision, historical],
+        ]) {
+            assert.throws(
+                () =>
+                    validateOutputAuthorityCandidateGraph(
+                        { ...graph, records },
+                        buildRawMessageIndex(raw),
+                    ),
+                /same-commit output ownership/,
+            )
+        }
+        const removal = structuredClone(collision)
+        removal.outputEffects = []
+        removal.selectedSourceMessageIds.unshift("m0")
+        removal.removableMessageIds.unshift("m0")
+        removal.omittedMessageIds.unshift("m0")
+        removal.marginallyNewlyOmittedMessageIds.unshift("m0")
+        removal.recordIntegrityFingerprint = computeCandidateRecordIntegrity(removal)
+        for (const records of [
+            [historical, removal],
+            [removal, historical],
+        ]) {
+            assert.throws(
+                () =>
+                    validateOutputAuthorityCandidateGraph(
+                        { ...graph, records },
+                        buildRawMessageIndex(raw),
+                    ),
+                /surviving parent/,
+            )
+        }
+        const orphan = structuredClone(collision)
+        orphan.authoredKey = old.authoredKey
+        orphan.outputEffects = []
+        orphan.recordIntegrityFingerprint = computeCandidateRecordIntegrity(orphan)
+        assert.throws(
+            () =>
+                validateOutputAuthorityCandidateGraph(
+                    { ...graph, records: [orphan] },
+                    buildRawMessageIndex(raw),
+                ),
+            /orphan/,
+        )
+    })
+    for (const defect of [
+        "fingerprint",
+        "new-field",
+        "new-version",
+        "missing-pair",
+        "wrong-owner",
+        "wrong-form",
+        "high-water",
+    ] as const) {
+        it(`whole candidate refuses ${defect} without changing source`, async () => {
+            const { serialized, messages } = await produced("compound")
+            const r = serialized.compressJournal[0]
+            if (defect === "fingerprint") r.storedSummary += "bad"
+            if (defect === "new-field") {
+                r.outputEffects = []
+                r.recordIntegrityFingerprint = recomputeRecordIntegrity(r)
+            }
+            if (defect === "new-version") serialized.persistedVersion = 7
+            if (defect === "missing-pair") delete serialized.manage.revisions.ordinary
+            if (defect === "wrong-owner")
+                serialized.manage.revisions.ordinary[0].authoredKey.callId = "wrong"
+            if (defect === "wrong-form")
+                serialized.manage.revisions.ordinary[0].representation = {
+                    kind: "extract-distill",
+                    text: "wrong",
+                }
+            if (defect === "high-water") serialized.nextCompressBlockId = 1
+            const before = structuredClone(serialized)
+            assert.throws(() => buildHistoricalV6AuthorityMigrationCandidate(serialized, messages))
+            assert.deepEqual(serialized, before)
+        })
+    }
+    it("H3 fork refuses explicitly even with empty copied prefix; source is unchanged", async () => {
+        const { serialized, messages } = await produced("removed")
+        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+        const before = structuredClone(graph)
+        assert.throws(
+            () =>
+                projectForkedOutputAuthorityCandidateGraph(
+                    graph,
+                    messages,
+                    {
+                        sourceSessionID: "source",
+                        targetSessionID: "child",
+                        messageIDMap: {},
+                        partIDMap: {},
+                        copiedCallIDs: [],
+                    },
+                    [],
+                ),
+            /historical graph fork is unsupported/,
+        )
+        assert.deepEqual(graph, before)
+    })
+    it("shared graph dispatch revalidates wrapped old grammar/digest, never trusts a historical tag", async () => {
+        const { serialized, messages } = await produced("removed")
+        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+        for (const defect of ["digest", "new-field", "grade", "inherited-grade"] as const) {
+            const bad = structuredClone(graph)
+            const wrapped = bad.records[0] as RecordedV6ExactCompress
+            if (defect === "digest") wrapped.record.storedSummary += "changed"
+            if (defect === "new-field") {
+                ;(wrapped.record as any).outputEffects = []
+                wrapped.record.recordIntegrityFingerprint = recomputeRecordIntegrity(wrapped.record)
+            }
+            if (defect === "grade") (bad as any).historicalOutputPrefix = "trust-me"
+            if (defect === "inherited-grade") {
+                delete bad.historicalOutputPrefix
+                Object.setPrototypeOf(bad, { historicalOutputPrefix: "recorded-v6" })
+            }
+            assert.throws(() =>
+                validateOutputAuthorityCandidateGraph(bad, buildRawMessageIndex(messages)),
+            )
+        }
+    })
+    it("bind-contract exact ownership coexists with degraded history and absent-call flat quarantine", async () => {
+        const { serialized, messages } = await produced("compound")
+        const degraded = {
+            source: "compress-induced",
+            representation: { kind: "prune" },
+            commit: { kind: "legacy-unanchored" },
+        }
+        serialized.manage.revisions.second = [degraded]
+        serialized.manage = {
+            ...serialized.manage,
+            ...makePreCutoverOutputSidecar({
+                toolIds: [...serialized.manage.toolIds, "absent-call"],
+                origins: { "absent-call": { source: "prune", originMessageId: "absent-origin" } },
+            }).manage,
+        }
+        const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
+        assert.deepEqual(graph.outputs.revisions.second.revisions[0], degraded)
+        assert.equal(graph.outputs.revisions.second.renderFrom, 1)
+        assert.equal(graph.outputs.unresolvedLegacyOutputBaselines[0].callId, "absent-call")
+        assert.equal(graph.outputs.revisions["absent-call"], undefined)
+        assert.deepEqual((graph.records[0] as RecordedV6ExactCompress).record.inducedOutputIds, [
+            "ordinary",
+        ])
+        const corrupt = structuredClone(graph)
+        ;(corrupt.outputs.unresolvedLegacyOutputBaselines[0] as any).revisions = "bad"
+        assert.throws(
+            () => validateOutputAuthorityCandidateGraph(corrupt, buildRawMessageIndex(messages)),
+            (error: Error) =>
+                /quarantine/.test(error.message) && !error.message.includes("absent-call"),
+        )
     })
 })

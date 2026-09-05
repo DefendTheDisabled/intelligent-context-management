@@ -1,5 +1,5 @@
 /** CP-ctx-054 H1: frozen v6 exact RECORD codec, not graph admission or installation.
- * No live importer. H2 must validate the complete graph and recorded revision partners.
+ * No live importer. The inert H2 graph gate validates the graph and recorded partners.
  * The schema and digest below are version-owned: do not alias evolving current types or
  * computeCandidateRecordIntegrity/recomputeRecordIntegrity. Fork lineage names the inner
  * historical digest. Wrapping changes neither that digest nor the immutable origin proof.
@@ -113,6 +113,65 @@ function integer(value: unknown, minimum = 0): void {
 
 function finite(value: unknown): void {
     if (typeof value !== "number" || !Number.isFinite(value)) fail("invalid number")
+}
+
+/** Frozen old exact-induced row grammar. This proves a recorded shape, not ownership or
+ * historical origin; the graph additionally requires a migration prefix/quarantine location. */
+export function validateHistoricalV6InducedRevision(value: unknown): void {
+    const row = object(value, ["representation", "commit", "authoredKey", "source"])
+    if (row.source !== "compress-induced") fail("not a recorded induced revision")
+    const representation = object(row.representation, ["kind"])
+    if (representation.kind !== "prune") fail("recorded induced revision is not prune")
+    validateFrozenAuthoredKey(row.authoredKey)
+    validateFrozenExactBoundary(row.commit)
+}
+
+function validateFrozenAuthoredKey(value: unknown): void {
+    const key = object(value, [
+        "messageOrdinal",
+        "messageCreatedAt",
+        "messageId",
+        "partIndex",
+        "partId",
+        "callId",
+    ])
+    integer(key.messageOrdinal)
+    finite(key.messageCreatedAt)
+    integer(key.partIndex)
+    for (const field of ["messageId", "partId", "callId"]) text(key[field])
+}
+
+function validateFrozenExactBoundary(value: unknown): void {
+    const boundary = object(
+        value,
+        ["kind"],
+        [
+            "messageId",
+            "partId",
+            "callId",
+            "messageCreatedAt",
+            "tailPartId",
+            "tailPartIndex",
+            "orderedPartIdsFingerprint",
+        ],
+    )
+    if (boundary.kind === "tool-call") {
+        object(boundary, ["kind", "messageId", "partId", "callId"])
+        for (const field of ["messageId", "partId", "callId"]) text(boundary[field])
+    } else if (boundary.kind === "request-tail") {
+        object(boundary, [
+            "kind",
+            "messageId",
+            "messageCreatedAt",
+            "tailPartId",
+            "tailPartIndex",
+            "orderedPartIdsFingerprint",
+        ])
+        for (const field of ["messageId", "tailPartId", "orderedPartIdsFingerprint"])
+            text(boundary[field])
+        finite(boundary.messageCreatedAt)
+        integer(boundary.tailPartIndex)
+    } else fail("exact record has non-exact boundary")
 }
 
 function array(value: unknown, visit: (entry: unknown) => void): void {

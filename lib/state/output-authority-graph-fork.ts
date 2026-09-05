@@ -18,18 +18,24 @@ import {
 } from "./output-authority-fork-candidate"
 import { OutputAuthorityCandidateError } from "./output-authority-candidate-validators"
 
+type SupportedRecord = Exclude<CandidateCompressionRecord, { kind: "recorded-v6-exact-compress" }>
+type SupportedGraph = Omit<OutputAuthorityCandidateGraph, "records"> & { records: SupportedRecord[] }
+
 export function projectForkedOutputAuthorityCandidateGraph(
     source: OutputAuthorityCandidateGraph,
     sourceMessages: readonly WithParts[],
     input: SessionForkInfo,
     targetMessages: WithParts[],
 ): {
-    graph: OutputAuthorityCandidateGraph
+    graph: SupportedGraph
     replay: ReturnType<typeof validateOutputAuthorityCandidateGraph>
     installable: false
 } {
     const sourceRaw = buildRawMessageIndex(sourceMessages)
     validateOutputAuthorityCandidateGraph(source, sourceRaw)
+    if (source.records.some((record) => record.kind === "recorded-v6-exact-compress") || source.historicalOutputPrefix !== undefined) {
+        throw new OutputAuthorityCandidateError("historical graph fork is unsupported at H2; preserve the complete source authority")
+    }
     const targetRaw = buildRawMessageIndex(targetMessages)
     const target = buildForkTargetIndex(targetMessages)
     const sourceSurvives = candidateCommitSurvival(sourceRaw, computeOrderedPartIdsFingerprint)
@@ -116,8 +122,11 @@ export function projectForkedOutputAuthorityCandidateGraph(
         partIDMap: input.partIDMap, copiedCallIDs: copied,
     }) : undefined
     const mapIds = (ids: readonly string[]): string[] => ids.flatMap((id) => input.messageIDMap[id] ? [input.messageIDMap[id]] : [])
-    const records: CandidateCompressionRecord[] = []
+    const records: SupportedRecord[] = []
     for (const record of source.records) {
+        if (record.kind === "recorded-v6-exact-compress") {
+            throw new OutputAuthorityCandidateError("historical graph fork is unsupported at H2; preserve the complete source authority")
+        }
         if (!boundary || !mappingFingerprint) continue // empty copied prefix mints no lineage
         if (!sourceSurvives(record.commit)) continue
         const priorHop = record.forkLineage.at(-1)
@@ -155,7 +164,7 @@ export function projectForkedOutputAuthorityCandidateGraph(
     for (const record of records) if (record.kind !== "exact-compress") record.recordIntegrityFingerprint = candidateIntegrity(record)
     // Quarantine remains evidence in source coordinates, never remapped into active streams.
     // A fork retains it only for a copied call; if that call now appears, it STILL stays inactive.
-    const graph: OutputAuthorityCandidateGraph = structuredClone({
+    const graph: SupportedGraph = structuredClone({
         records,
         outputs: { outputRepresentationAuthority: "journal", revisions,
             unresolvedLegacyOutputBaselines: source.outputs.unresolvedLegacyOutputBaselines.filter((entry) => copied.has(entry.callId)) },
