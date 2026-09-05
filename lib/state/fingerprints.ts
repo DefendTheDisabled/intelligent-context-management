@@ -7,6 +7,7 @@ import type {
     BlockRemovalRecord,
     ConsumedBlockEvidence,
     ExactCompressCommitRecord,
+    ExactCompressCommitRecordCandidate,
     ForkLineageHop,
     LegacyCompressRecord,
     ToolRevision,
@@ -351,6 +352,15 @@ export function computeRecordIntegrityFingerprint(input: {
     forkLineage: readonly ForkLineageHop[]
 }): string {
     return tagged(RECORD_V1, input)
+}
+
+/** CP-ctx-054 P3: inert effect-bearing record domain; never changes the v6 digest. */
+export function computeCandidateRecordIntegrity(record: ExactCompressCommitRecordCandidate): string {
+    const { recordIntegrityFingerprint, originProof, forkLineage, commit, ...currentTopology } = record
+    void recordIntegrityFingerprint
+    return tagged("icm-cp054-output-record-candidate-v1", {
+        originProof, currentTopology, currentCommit: commit, forkLineage,
+    })
 }
 
 /**

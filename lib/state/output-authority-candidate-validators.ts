@@ -188,10 +188,14 @@ export function validateParentBasesCanonicalOrder(
  *   ordinary attrition" tolerance (CJ-7's asymmetry) — appropriate here because a candidate
  *   record paired with a specific raw snapshot (e.g. in a test fixture) is making a claim
  *   about THAT snapshot, not surviving arbitrary later cleanup.
+ * @param rawMode Historical bind/load/fork graph validation tolerates absent raw occurrences
+ *   after cleanup (CJ-7); any resolvable mismatch or noncanonical surviving order still fails.
+ *   Construction remains strict by default. Neither mode reconstructs historical hold policy.
  */
 export function validateExactCompressCommitRecordCandidateTopology(
     record: ExactCompressCommitRecordCandidate,
     raw?: RawMessageIndex,
+    rawMode: "construction" | "historical" = "construction",
 ): void {
     const id = record.createdBlockId
     const ctx = (extra?: Record<string, unknown>): Record<string, unknown> => ({
@@ -431,6 +435,7 @@ export function validateExactCompressCommitRecordCandidateTopology(
             let previous = -1
             for (const messageId of ids) {
                 const rank = rawMessageRank.get(messageId)
+                if (rank === undefined && rawMode === "historical") continue
                 if (rank === undefined) {
                     throw new OutputAuthorityCandidateError(
                         `${fieldName} contains message ${messageId}, which is absent from the supplied raw index`,
@@ -457,6 +462,7 @@ export function validateExactCompressCommitRecordCandidateTopology(
             let previous = -1
             for (const entry of entries) {
                 const rank = rawToolRank.get(entry.callId)
+                if (rank === undefined && rawMode === "historical") continue
                 if (rank === undefined) {
                     throw new OutputAuthorityCandidateError(
                         `${fieldName} contains call ${entry.callId}, which is absent from the supplied raw index`,
@@ -475,6 +481,7 @@ export function validateExactCompressCommitRecordCandidateTopology(
 
         for (const effect of record.outputEffects as Array<{ callId: string; parentMessageId: string }>) {
             const located = raw.toolsByCallId.get(effect.callId)
+            if (!located && rawMode === "historical") continue
             if (!located) {
                 throw new OutputAuthorityCandidateError(
                     `output ${effect.callId} does not resolve against the supplied raw index`,
@@ -491,6 +498,7 @@ export function validateExactCompressCommitRecordCandidateTopology(
         }
         for (const evidence of record.preserveEvidence as Array<{ callId: string; parentMessageId: string }>) {
             const located = raw.toolsByCallId.get(evidence.callId)
+            if (!located && rawMode === "historical") continue
             if (!located) {
                 throw new OutputAuthorityCandidateError(
                     `preserved call ${evidence.callId} does not resolve against the supplied raw index`,

@@ -171,7 +171,8 @@ export function selectCandidateActiveRevision(
  * not revisions times the shared boundary's part count. Distinct prefix lengths are not free;
  * the hash callback is opaque, so this does not claim an incremental-prefix hash algorithm.
  */
-function candidateCommitSurvival(
+/** Candidate graph validation also uses this request-local closure; never retain it in state. */
+export function candidateCommitSurvival(
     raw: RawMessageIndex,
     fingerprint: (partIds: readonly string[]) => string,
 ): (commit: CommitBoundary) => boolean {

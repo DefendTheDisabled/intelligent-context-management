@@ -1282,7 +1282,8 @@ describe("candidateValuationText", () => {
 
 const testsDir = path.dirname(fileURLToPath(import.meta.url))
 const libDir = path.resolve(testsDir, "..", "lib")
-const candidateRenderModulePath = path.resolve(libDir, "state", "output-authority-candidate-render.ts")
+const candidateOnlyModules = new Set(["output-authority-candidate-render.ts", "output-authority-candidate-graph.ts", "output-authority-graph-fork.ts"]
+    .map((name) => path.resolve(libDir, "state", name)))
 
 function walkTsFiles(dir: string): string[] {
     const out: string[] = []
@@ -1309,13 +1310,16 @@ const CANDIDATE_RENDER_IMPORT_PATTERN =
     /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["'][^"']*output-authority-candidate-render(?:\.js)?["']/
 
 describe("static gate — Lane 5 inertness", () => {
-    it("no lib/ file other than this module itself imports output-authority-candidate-render", () => {
+    it("candidate renderer and P3 graph/fork closure have no live importer, even indirectly", () => {
         const offenders: string[] = []
+        const closedIsland = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["'][^"']*output-authority-(?:candidate-render|candidate-graph|graph-fork)(?:\.js)?["']/
         for (const file of walkTsFiles(libDir)) {
-            if (path.resolve(file) === candidateRenderModulePath) continue
+            if (candidateOnlyModules.has(path.resolve(file))) continue
             const text = fs.readFileSync(file, "utf8")
-            if (CANDIDATE_RENDER_IMPORT_PATTERN.test(text)) offenders.push(file)
+            if (closedIsland.test(text)) offenders.push(file)
         }
+        assert.ok(closedIsland.test('import { x } from "./output-authority-graph-fork"'))
+        assert.ok(!closedIsland.test('a prose output-authority-graph-fork.ts reference'))
         assert.deepEqual(offenders, [], `Lane 5 module must not be imported by any live lib/ file yet: ${offenders.join(", ")}`)
     })
 

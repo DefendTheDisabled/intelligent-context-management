@@ -179,7 +179,8 @@ export function recomputeRecordIntegrity(record: CompressJournalRecord): string 
     })
 }
 
-function validateJournalRecordShape(record: unknown, index: number): CompressJournalRecord {
+/** Also reused by the inert CP-054 graph gate for unchanged record-shell fields. */
+export function validateJournalRecordShape(record: unknown, index: number): CompressJournalRecord {
     const fail = (why: string): never => {
         throw new Error(`compression record ${index}: ${why}`)
     }

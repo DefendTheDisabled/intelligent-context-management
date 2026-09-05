@@ -2,6 +2,9 @@
  * CP-ctx-054 Addendum 1 Rev3, Lane 4B (2026-09-04; integration-review coupling fix 2026-09-04) —
  * pure numeric-floor fork remap by source-survivor rank (Addendum §3.11.1), plus the coupled
  * exact-record fork projection (Addendum §3.12 C5's fork bullet).
+ * P3: `output-authority-graph-fork.ts` now closes consumed edges, lineage, resealing and
+ * shared graph/replay validation. The standalone record primitive remains validation-only;
+ * its prepared argument is supplied by that whole-graph path, not a persistence permission.
  *
  * INERT: nothing here is called by `fork.ts`'s live `createSessionForkedHandler` /
  * `remapForkedState` / `verifyRemappedState` pipeline, and nothing here mutates any live
@@ -57,6 +60,7 @@ import type {
     CompressOutputEffect,
     ExactCandidateTopology,
     ExactCompressCommitRecordCandidate,
+    ForkLineageHop,
     MigrationBarrierRevision,
     RawMessageIndex,
     ToolRevision,
@@ -73,6 +77,7 @@ import {
 import { buildValidatedExactCandidateRecord } from "./exact-candidate-topology"
 import type { ExactCandidateRecordShell } from "./exact-candidate-topology"
 import { commitIdentityKey } from "./compress-journal"
+import { computeCandidateRecordIntegrity } from "./fingerprints"
 
 // Re-exported so a caller of this module never has to import `../fork` directly merely to build
 // the `target` argument every function below requires — the SAME reasoning
@@ -185,6 +190,7 @@ export function remapToolRevisionStreamCandidate(
     source: ToolRevisionStream,
     input: SessionForkInfo,
     target: ForkTargetIndex,
+    sourceCommitSurvives?: (commit: import("./types").CommitBoundary) => boolean,
 ): ForkedToolRevisionStreamResult {
     validateToolRevisionStreamShape(source)
 
@@ -198,7 +204,8 @@ export function remapToolRevisionStreamCandidate(
         const survivors: ToolRevision[] = []
         const survivingSourceIndices: number[] = []
         source.revisions.forEach((revision, sourceIndex) => {
-            const remapped = remapRevision(revision as ToolRevision, input, target)
+            const remapped = sourceCommitSurvives && !sourceCommitSurvives(revision.commit)
+                ? null : remapRevision(revision as ToolRevision, input, target)
             if (remapped) {
                 survivors.push(remapped)
                 survivingSourceIndices.push(sourceIndex)
@@ -211,7 +218,8 @@ export function remapToolRevisionStreamCandidate(
     }
 
     const barrier = source.revisions[barrierIndex] as MigrationBarrierRevision
-    const remappedBarrier = remapMigrationBarrierRevision(barrier, input, target)
+    const remappedBarrier = sourceCommitSurvives && !sourceCommitSurvives(barrier.commit)
+        ? null : remapMigrationBarrierRevision(barrier, input, target)
 
     if (remappedBarrier) {
         const survivors: Array<ToolRevision | MigrationBarrierRevision> = []
@@ -222,7 +230,8 @@ export function remapToolRevisionStreamCandidate(
                 survivingSourceIndices.push(sourceIndex)
                 return
             }
-            const remapped = remapRevision(revision as ToolRevision, input, target)
+            const remapped = sourceCommitSurvives && !sourceCommitSurvives(revision.commit)
+                ? null : remapRevision(revision as ToolRevision, input, target)
             if (remapped) {
                 survivors.push(remapped)
                 survivingSourceIndices.push(sourceIndex)
@@ -239,7 +248,9 @@ export function remapToolRevisionStreamCandidate(
     const survivors: ToolRevision[] = []
     const survivingSourceIndices: number[] = []
     for (let sourceIndex = barrierIndex + 1; sourceIndex < source.revisions.length; sourceIndex++) {
-        const remapped = remapRevision(source.revisions[sourceIndex] as ToolRevision, input, target)
+        const row = source.revisions[sourceIndex] as ToolRevision
+        const remapped = sourceCommitSurvives && !sourceCommitSurvives(row.commit)
+            ? null : remapRevision(row, input, target)
         if (remapped) {
             survivors.push(remapped)
             survivingSourceIndices.push(sourceIndex)
@@ -459,12 +470,18 @@ export function projectForkedExactCandidateRecord(
     input: SessionForkInfo,
     target: ForkTargetIndex,
     targetRaw: RawMessageIndex,
+    prepared?: {
+        hop: ForkLineageHop
+        streams: ReadonlyMap<string, ForkedToolRevisionStreamResult>
+        matches: ReadonlyMap<string, readonly number[]>
+        targetIndices: ReadonlyMap<string, ReadonlyMap<number, number>>
+    },
 ): ForkedExactCandidateRecordOutcome {
     // Round-2 correction: validate the SOURCE record against its own raw snapshot before
     // reading or mapping a single effect — see this function's own doc comment ("VALIDATES THE
     // SOURCE RECORD FIRST"). Throws OutputAuthorityCandidateError directly; never caught here,
     // never downgraded to a fork-specific status result.
-    validateExactCompressCommitRecordCandidateTopology(record, sourceRaw)
+    validateExactCompressCommitRecordCandidateTopology(record, sourceRaw, prepared ? "historical" : "construction")
 
     const sourceRecordCommitIdentity = commitIdentityKey(record.commit)
     if (sourceRecordCommitIdentity === null) {
@@ -537,8 +554,8 @@ export function projectForkedExactCandidateRecord(
         // Exact-match the compress-induced row(s) this record itself owns in the source stream
         // — by IDENTITY (commitIdentityKey), never merely "a row exists". This is the coupling
         // fix's core: locate what THIS record actually owns before trusting anything survived.
-        const matchingSourceIndices: number[] = []
-        if (sourceStream) {
+        const matchingSourceIndices: number[] = [...(prepared?.matches.get(JSON.stringify([effect.callId, sourceRecordCommitIdentity])) ?? [])]
+        if (!prepared && sourceStream) {
             sourceStream.revisions.forEach((row, index) => {
                 const isCompressInduced =
                     Object.prototype.hasOwnProperty.call(row, "source") &&
@@ -566,7 +583,7 @@ export function projectForkedExactCandidateRecord(
             // and carry whatever the stream holds for the global journal. Ordinary attrition if
             // it does not carry; never a failure for this record, which owns none of it.
             if (sourceStream) {
-                const remappedStream = remapToolRevisionStreamCandidate(sourceStream, input, target)
+                const remappedStream = prepared?.streams.get(effect.callId) ?? remapToolRevisionStreamCandidate(sourceStream, input, target)
                 if (remappedStream.status === "carried") revisions[effect.callId] = remappedStream.stream
             }
             continue
@@ -584,8 +601,11 @@ export function projectForkedExactCandidateRecord(
             )
         }
         const [matchedSourceIndex] = matchingSourceIndices
-        const remappedStream = remapToolRevisionStreamCandidate(sourceStream!, input, target)
-        if (remappedStream.status !== "carried" || !remappedStream.survivingSourceIndices.includes(matchedSourceIndex)) {
+        const remappedStream = prepared?.streams.get(effect.callId) ?? remapToolRevisionStreamCandidate(sourceStream!, input, target)
+        const targetIndexOfMatch = prepared
+            ? prepared.targetIndices.get(effect.callId)?.get(matchedSourceIndex) ?? -1
+            : remappedStream.status === "carried" ? remappedStream.survivingSourceIndices.indexOf(matchedSourceIndex) : -1
+        if (remappedStream.status !== "carried" || targetIndexOfMatch < 0) {
             return {
                 status: "failed",
                 reason:
@@ -593,7 +613,6 @@ export function projectForkedExactCandidateRecord(
                     `${matchedSourceIndex}) did not survive this fork's stream remap`,
             }
         }
-        const targetIndexOfMatch = remappedStream.survivingSourceIndices.indexOf(matchedSourceIndex)
         const matchedRemappedRow = remappedStream.stream.revisions[targetIndexOfMatch]
         if (commitIdentityKey(matchedRemappedRow.commit) !== commitIdentityKey(remappedRecordCommit)) {
             // Defensive only — see this function's own doc comment for why this should never
@@ -654,16 +673,22 @@ export function projectForkedExactCandidateRecord(
         }
     }
 
+    const consumedBlocks = prepared ? record.consumedBlocks.map((edge) => ({
+        ...edge, anchorMessageId: mapMessageId(edge.anchorMessageId) ?? "",
+    })) : record.consumedBlocks
+    if (prepared && consumedBlocks.some((edge) => !edge.anchorMessageId)) {
+        return { status: "failed", reason: "consumed edge anchor cannot be mapped" }
+    }
     const shell: ExactCandidateRecordShell = {
         authoredKey: remappedAuthoredKeyValue,
         createdBlockId: record.createdBlockId,
         anchorMessageId: remappedAnchor,
         storedSummary: record.storedSummary,
-        consumedBlocks: record.consumedBlocks, // validation-only — see this function's doc comment
+        consumedBlocks,
         commit: remappedRecordCommit,
         integrity: {
             originProof: record.originProof, // immutable across forks — genuinely correct as-is
-            forkLineage: record.forkLineage, // validation-only — see this function's doc comment
+            forkLineage: prepared ? [...record.forkLineage, prepared.hop] : record.forkLineage,
             recordIntegrityFingerprint: record.recordIntegrityFingerprint, // validation-only
         },
         marginallyNewlyOmittedMessageIds: mapMessageIds(record.marginallyNewlyOmittedMessageIds),
@@ -672,6 +697,9 @@ export function projectForkedExactCandidateRecord(
     let validationOnlyCandidate: ExactCompressCommitRecordCandidate
     try {
         validationOnlyCandidate = buildValidatedExactCandidateRecord(topology, shell, targetRaw)
+        if (prepared) {
+            validationOnlyCandidate.recordIntegrityFingerprint = computeCandidateRecordIntegrity(validationOnlyCandidate)
+        }
     } catch (error) {
         return {
             status: "failed",
