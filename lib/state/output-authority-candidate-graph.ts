@@ -148,18 +148,20 @@ export function validateOutputAuthorityCandidateGraph(
     }
     for (const siblings of groups.values()) validateNoSiblingOutputEffectCollision(siblings)
 
-    // Dormant pre-floor rows are conserved old evidence, NOT retrospectively exact-owned.
-    // Unanchored degraded compress rows likewise have no exact record identity to invent.
+    // Structural ownership spans history; renderFrom gates rendering, not evidence validity.
+    // Only an already exact compress-induced row can attest dormant ownership. Other old
+    // rows keep their validated compatibility shape, without new producer-grade assertions.
     for (const [callId, stream] of Object.entries(graph.outputs.revisions)) {
         const identities = new Set<string>()
-        for (let i = stream.renderFrom; i < stream.revisions.length; i++) {
+        for (let i = 0; i < stream.revisions.length; i++) {
             const row = stream.revisions[i]
             validateBoundary(row.commit)
             if (row.source === "migration-barrier") continue
             const revision = row as ToolRevision
+            const exact = row.commit.kind === "tool-call" || row.commit.kind === "request-tail"
+            if (i < stream.renderFrom && !(exact && revision.source === "compress-induced")) continue
             if (revision.source !== undefined && !["prune", "extract-distill", "compress-induced", "sweep"].includes(revision.source)) fail("unknown revision source")
             if (revision.authoredKey) validateAuthoredKey(revision.authoredKey)
-            const exact = row.commit.kind === "tool-call" || row.commit.kind === "request-tail"
             if (exact) {
                 validateAuthoredKey(revision.authoredKey)
                 if (!revision.source) fail("exact revision has no source")

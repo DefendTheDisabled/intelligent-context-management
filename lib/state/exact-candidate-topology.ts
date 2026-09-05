@@ -286,22 +286,11 @@ export function deriveOutputAuthorityCandidate(
 }
 
 /**
- * Integration verification item 4 — derives the NEW operation's own candidate topology and
- * FAILS CLOSED before staging if it cannot be derived, rather than letting the caller degrade
- * to a coarser comparison. Every input to `deriveExactCandidateTopology` here comes from the
- * SAME raw snapshot and classification pass the caller (`compress.ts`) just walked to build
- * `manageableMessageIds`/`manageableToolIds`/`preserveCallIds`/`outputAuthorityEvidence` — so an
- * invalid result is not an ordinary, expected validation outcome (unlike a QUEUED operation,
- * which can genuinely go stale between its own stage time and now). It means either a real
- * target became unresolvable in the moment between building those fields and calling this
- * function, or an internal inconsistency in that same classification pass — both are conditions
- * the agent must be told about explicitly, never silently absorbed into a less precise
- * message-only overlap comparison that would proceed as if this operation had no topology at
- * all.
- *
- * Throws rather than returning a result: this is a precondition check for staging, exactly like
- * `assertNoStaleQueuedCompressPreserve`'s role for queued operations, not a total function whose
- * caller is expected to branch on success/failure.
+ * Pure boolean overlap over two derived candidate topologies: shared selected messages,
+ * shared output-effect CallIDs, left removal versus right surviving-effect parent, or the
+ * reverse removal/surviving-parent intersection. Disjoint effects sharing only an external
+ * parent do not overlap. This neither derives nor validates topology and is not a live v6
+ * admission gate; callers supply valid candidates from the same pre-commit view.
  */
 export function candidateTopologiesOverlap(
     left: ExactCandidateTopology,

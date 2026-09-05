@@ -89,7 +89,9 @@ export function projectForkedOutputAuthorityCandidateGraph(
     const revisions: ToolRevisionStreamJournal = {}
     const sourceStreams = new Map(Object.entries(source.outputs.revisions))
     for (const [callId, stream] of Object.entries(source.outputs.revisions)) {
-        for (let index = stream.renderFrom; index < stream.revisions.length; index++) {
+        // Historical exact ownership survives a render floor; the source graph gate has
+        // already proved the exact pair. This table grants no rendering eligibility.
+        for (let index = 0; index < stream.revisions.length; index++) {
             const row = stream.revisions[index]
             if (row.source !== "compress-induced") continue
             const identity = commitIdentityKey(row.commit)

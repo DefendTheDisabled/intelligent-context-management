@@ -4,6 +4,7 @@ import { buildRawMessageIndex, getCanonicalBody } from "../lib/messages/active-r
 import { deriveExactCandidateTopology, buildValidatedExactCandidateRecord } from "../lib/state/exact-candidate-topology.js"
 import { candidateIntegrity, validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { projectForkedOutputAuthorityCandidateGraph } from "../lib/state/output-authority-graph-fork.js"
+import { buildOutputAuthorityMigrationCandidate } from "../lib/state/output-authority-migration-candidate.js"
 import { projectCandidateRequest, activeManagedCallIds } from "../lib/state/output-authority-candidate-render.js"
 import { computeOrderedPartIdsFingerprint, computeStoredSummaryFingerprint } from "../lib/state/fingerprints.js"
 import type { SessionForkInfo } from "../lib/fork.js"
@@ -77,6 +78,77 @@ function project(value: OutputAuthorityCandidateGraph, raw: WithParts[]) {
 }
 
 describe("CP054 P3 shared candidate graph and complete fork", () => {
+    function migrated(raw = messages()) {
+        const value = graph([produce(raw, 1)])
+        const oldRow = structuredClone(value.outputs.revisions.b.revisions[0]) as ToolRevision
+        value.outputs = buildOutputAuthorityMigrationCandidate({
+            revisions: { b: [oldRow] }, toolIds: new Set(), origins: new Map(),
+            extractDistillReplacements: new Map(), overflowWithheldCallIds: new Set(),
+        }, raw).candidate
+        return value
+    }
+    it("actual migration preserves exact historical ownership below a raw barrier without activating it", () => {
+        const raw = messages(), value = migrated(raw)
+        assert.equal(value.outputs.revisions.b.renderFrom, 1)
+        assert.equal(value.outputs.revisions.b.revisions[1].source, "migration-barrier")
+        validate(value, raw)
+        assert.equal(getCanonicalBody(project(value, raw).table.get("b")!), "raw-b", "historical prune stays invisible")
+        const { input, target } = copied(raw)
+        const child = projectForkedOutputAuthorityCandidateGraph(value, raw, input, target)
+        assert.equal(child.installable, false)
+        assert.equal(child.graph.outputs.revisions.b.renderFrom, 1)
+        assert.equal(getCanonicalBody(project(child.graph, target).table.get("b")!), "raw-b")
+        validate(JSON.parse(JSON.stringify(child.graph)), target)
+        const dead = target.filter((msg) => msg.info.id !== "child-E")
+        assert.equal(getCanonicalBody(project(child.graph, dead).table.get("b")!), "raw-b")
+        assert.equal(validate(child.graph, dead).activeBlocks.size, 0)
+        const afterDeath = copied(raw.filter((msg) => msg.info.id !== "E"))
+        const refork = projectForkedOutputAuthorityCandidateGraph(value, raw.filter((msg) => msg.info.id !== "E"), afterDeath.input, afterDeath.target)
+        assert.equal(refork.graph.records.length, 0)
+        assert.equal(refork.graph.outputs.revisions.b.renderFrom, 0)
+    })
+    it("post-floor death returns to migration baseline, never the structurally owned old prune", () => {
+        const raw = [...messages(), message("LATER")], value = migrated(raw)
+        value.outputs.revisions.b.revisions.push({ source: "extract-distill", representation: { kind: "extract-distill", text: "new body" }, commit: { kind: "legacy-message", messageId: "LATER" } })
+        assert.equal(getCanonicalBody(project(value, raw).table.get("b")!), "new body")
+        const { input, target } = copied(raw), child = projectForkedOutputAuthorityCandidateGraph(value, raw, input, target)
+        assert.equal(getCanonicalBody(project(child.graph, target.filter((msg) => msg.info.id !== "child-LATER")).table.get("b")!), "raw-b")
+    })
+    for (const defect of ["orphan", "wrong-owner", "subsumed", "duplicate", "mixed-not-proof", "quarantine-not-proof"] as const) {
+        it(`actual migration does not hide dormant ${defect} ownership defects`, () => {
+            const value = migrated(), record = value.records[0] as ExactCompressCommitRecordCandidate
+            const row = value.outputs.revisions.b.revisions[0] as ToolRevision
+            if (defect === "orphan") value.records = []
+            if (defect === "wrong-owner") row.authoredKey = key(messages(), 2)
+            if (defect === "mixed-not-proof") row.commit = { kind: "legacy-unanchored" }
+            if (defect === "duplicate") { value.outputs.revisions.b.revisions.unshift(structuredClone(row)); value.outputs.revisions.b.renderFrom++ }
+            if (defect === "quarantine-not-proof") {
+                value.outputs.unresolvedLegacyOutputBaselines = [{ callId: "b", marked: false, revisions: [row] }]
+                delete value.outputs.revisions.b
+            }
+            if (defect === "subsumed") {
+                record.selectedSourceMessageIds.unshift("P"); record.removableMessageIds.unshift("P")
+                record.omittedMessageIds.unshift("P"); record.marginallyNewlyOmittedMessageIds.unshift("P")
+                record.outputEffects = [{ callId: "b", parentMessageId: "P", disposition: "subsumed-by-parent-removal" }]
+                reseal(value)
+            }
+            assert.throws(() => validate(value))
+        })
+    }
+    it("mixed/degraded pre-floor evidence can remain dormant but cannot claim an exact owner", () => {
+        const raw = messages(), value = migrated(raw)
+        value.records = []
+        ;(value.outputs.revisions.b.revisions[0] as ToolRevision).commit = { kind: "legacy-message", messageId: "E" }
+        validate(value, raw)
+        const { input, target } = copied(raw)
+        assert.equal(getCanonicalBody(project(projectForkedOutputAuthorityCandidateGraph(value, raw, input, target).graph, target).table.get("b")!), "raw-b")
+    })
+    it("a dropped barrier cannot silently discard a copied surviving record's historical ownership", () => {
+        const raw = [...messages(), message("BAR")], value = migrated(raw)
+        value.outputs.revisions.b.revisions[1].commit = { kind: "legacy-message", messageId: "BAR" }
+        const { input, target } = copied(raw, new Set(["BAR"]))
+        assert.throws(() => projectForkedOutputAuthorityCandidateGraph(value, raw, input, target), /own compress-induced revision/)
+    })
     it("authored and commit parts need not be in the copied managed-output set", () => {
         const raw = messages(), value = graph([produce(raw, 1)]), { input, target } = copied(raw)
         input.copiedCallIDs = ["b"]
