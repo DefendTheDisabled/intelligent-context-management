@@ -3,7 +3,7 @@
  */
 import type { ForkLineageHop, ToolRevisionStreamJournal, WithParts } from "./types"
 import type { SessionForkInfo } from "../fork"
-import { remapAuthoredKey, remapCommitBoundary } from "../fork"
+import { remapAuthoredKey, remapCommitBoundary, remapRevision } from "../fork"
 import { buildRawMessageIndex } from "../messages/active-representation"
 import { commitIdentityKey } from "./compress-journal"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./fingerprints"
@@ -17,25 +17,31 @@ import {
     type ForkedToolRevisionStreamResult,
 } from "./output-authority-fork-candidate"
 import { OutputAuthorityCandidateError } from "./output-authority-candidate-validators"
+import { computeHistoricalV6RecordIntegrity, decodeHistoricalV6ExactRecord } from "./output-authority-historical-v6"
 
 type SupportedRecord = Exclude<CandidateCompressionRecord, { kind: "recorded-v6-exact-compress" }>
 type SupportedGraph = Omit<OutputAuthorityCandidateGraph, "records"> & { records: SupportedRecord[] }
 
+export function projectForkedOutputAuthorityCandidateGraph(
+    source: SupportedGraph, sourceMessages: readonly WithParts[], input: SessionForkInfo, targetMessages: WithParts[],
+): { graph: SupportedGraph; replay: ReturnType<typeof validateOutputAuthorityCandidateGraph>; installable: false }
+// eslint-disable-next-line no-redeclare -- TypeScript overload, not a second runtime declaration.
+export function projectForkedOutputAuthorityCandidateGraph(
+    source: OutputAuthorityCandidateGraph, sourceMessages: readonly WithParts[], input: SessionForkInfo, targetMessages: WithParts[],
+): { graph: OutputAuthorityCandidateGraph; replay: ReturnType<typeof validateOutputAuthorityCandidateGraph>; installable: false }
+// eslint-disable-next-line no-redeclare -- Single implementation of the two typed overloads.
 export function projectForkedOutputAuthorityCandidateGraph(
     source: OutputAuthorityCandidateGraph,
     sourceMessages: readonly WithParts[],
     input: SessionForkInfo,
     targetMessages: WithParts[],
 ): {
-    graph: SupportedGraph
+    graph: OutputAuthorityCandidateGraph
     replay: ReturnType<typeof validateOutputAuthorityCandidateGraph>
     installable: false
 } {
     const sourceRaw = buildRawMessageIndex(sourceMessages)
     validateOutputAuthorityCandidateGraph(source, sourceRaw)
-    if (source.records.some((record) => record.kind === "recorded-v6-exact-compress") || source.historicalOutputPrefix !== undefined) {
-        throw new OutputAuthorityCandidateError("historical graph fork is unsupported at H2; preserve the complete source authority")
-    }
     const targetRaw = buildRawMessageIndex(targetMessages)
     const target = buildForkTargetIndex(targetMessages)
     const sourceSurvives = candidateCommitSurvival(sourceRaw, computeOrderedPartIdsFingerprint)
@@ -122,11 +128,9 @@ export function projectForkedOutputAuthorityCandidateGraph(
         partIDMap: input.partIDMap, copiedCallIDs: copied,
     }) : undefined
     const mapIds = (ids: readonly string[]): string[] => ids.flatMap((id) => input.messageIDMap[id] ? [input.messageIDMap[id]] : [])
-    const records: SupportedRecord[] = []
-    for (const record of source.records) {
-        if (record.kind === "recorded-v6-exact-compress") {
-            throw new OutputAuthorityCandidateError("historical graph fork is unsupported at H2; preserve the complete source authority")
-        }
+    const records: CandidateCompressionRecord[] = []
+    for (const outer of source.records) {
+        const record = outer.kind === "recorded-v6-exact-compress" ? outer.record : outer
         if (!boundary || !mappingFingerprint) continue // empty copied prefix mints no lineage
         if (!sourceSurvives(record.commit)) continue
         const priorHop = record.forkLineage.at(-1)
@@ -136,14 +140,45 @@ export function projectForkedOutputAuthorityCandidateGraph(
             sourceRecordIntegrityFingerprint: record.recordIntegrityFingerprint,
             sourceForkBoundary: { ...boundary, mappingFingerprint },
         }
-        if (record.kind === "exact-compress") {
-            const result = projectForkedExactCandidateRecord(record, sourceRaw,
+        if (outer.kind === "recorded-v6-exact-compress") {
+            const old = outer.record
+            const commit = remapCommitBoundary(old.commit, input, target)
+            if (!commit) continue
+            if (commit.kind !== "tool-call" && commit.kind !== "request-tail") fail("historical exact boundary changed grade")
+            const authoredKey = remapAuthoredKey(old.authoredKey, input, target)
+            const anchorMessageId = input.messageIDMap[old.anchorMessageId]
+            if (!authoredKey || !anchorMessageId) fail("historical record has no mapped author or anchor")
+            const inducedOutputIds = old.inducedOutputIds.filter((callId) => copied.has(callId))
+            const preserveEvidence = old.preserveEvidence.filter((item) => copied.has(item.callId)).map((item) => {
+                const parentMessageId = input.messageIDMap[item.parentMessageId]
+                if (!parentMessageId || targetRaw.toolsByCallId.get(item.callId)?.parentMessageId !== parentMessageId) fail("historical preserve parent cannot be mapped")
+                return { ...item, parentMessageId }
+            })
+            const consumedBlocks = old.consumedBlocks.map((edge) => {
+                const anchorMessageId = input.messageIDMap[edge.anchorMessageId]
+                if (!anchorMessageId) fail("historical consumed anchor cannot be mapped")
+                return { ...edge, anchorMessageId }
+            })
+            // No effect-domain reconstruction: the frozen record carries only its original
+            // induced membership. Child shared validation requires every retained pair.
+            const mapped = { ...old, commit: commit as typeof old.commit, authoredKey: authoredKey!, anchorMessageId,
+                selectedSourceMessageIds: mapIds(old.selectedSourceMessageIds), removableMessageIds: mapIds(old.removableMessageIds),
+                retainedMessageIds: mapIds(old.retainedMessageIds), omittedMessageIds: mapIds(old.omittedMessageIds),
+                marginallyNewlyOmittedMessageIds: mapIds(old.marginallyNewlyOmittedMessageIds),
+                inducedOutputIds, preserveEvidence, consumedBlocks, forkLineage: [...old.forkLineage, hop] }
+            mapped.recordIntegrityFingerprint = computeHistoricalV6RecordIntegrity(mapped)
+            records.push(decodeHistoricalV6ExactRecord(mapped).historical)
+            continue
+        }
+        if (outer.kind === "exact-compress") {
+            const result = projectForkedExactCandidateRecord(outer, sourceRaw,
                 sourceStreams, input, target, targetRaw,
                 { hop, streams: remappedStreams, matches, targetIndices })
             if (result.status === "failed") fail(result.reason)
             if (result.status === "carried") records.push(result.validationOnlyCandidate)
             continue
         }
+        if (record.kind === "exact-compress") throw new OutputAuthorityCandidateError("unhandled exact fork arm")
         const commit = remapCommitBoundary(record.commit, input, target)
         if (!commit) continue
         if (record.kind === "legacy-compress" && !input.messageIDMap[record.anchorMessageId]) continue
@@ -161,15 +196,22 @@ export function projectForkedOutputAuthorityCandidateGraph(
             records.push({ ...record, commit, authoredKey: authoredKey!, consumedBlocks, forkLineage: [...record.forkLineage, hop] })
         }
     }
-    for (const record of records) if (record.kind !== "exact-compress") record.recordIntegrityFingerprint = candidateIntegrity(record)
-    // Quarantine remains evidence in source coordinates, never remapped into active streams.
-    // A fork retains it only for a copied call; if that call now appears, it STILL stays inactive.
-    const graph: SupportedGraph = structuredClone({
+    for (const record of records) if (record.kind !== "exact-compress" && record.kind !== "recorded-v6-exact-compress") record.recordIntegrityFingerprint = candidateIntegrity(record)
+    const historicalOwners = new Set(source.records.flatMap((record) => record.kind === "recorded-v6-exact-compress" && sourceSurvives(record.record.commit)
+        ? record.record.inducedOutputIds.map((callId) => JSON.stringify([callId, commitIdentityKey(record.record.commit)])) : []))
+    // Flat quarantine facts stay in source coordinates. Only an already-recorded exact pair
+    // is remapped to its carried owner's coordinates; no row is moved into an active stream.
+    const quarantine = source.outputs.unresolvedLegacyOutputBaselines.filter((entry) => copied.has(entry.callId)).map((entry) => ({
+        ...entry, revisions: entry.revisions.map((row) => historicalOwners.has(JSON.stringify([entry.callId, commitIdentityKey(row.commit)]))
+            ? remapRevision(row, input, target) ?? row : row),
+    }))
+    const graph: OutputAuthorityCandidateGraph = structuredClone({
         records,
         outputs: { outputRepresentationAuthority: "journal", revisions,
-            unresolvedLegacyOutputBaselines: source.outputs.unresolvedLegacyOutputBaselines.filter((entry) => copied.has(entry.callId)) },
+            unresolvedLegacyOutputBaselines: quarantine },
         legacyCompressedMessageIds: mapIds(source.legacyCompressedMessageIds),
         nextCompressBlockId: source.nextCompressBlockId,
+        ...(source.historicalOutputPrefix ? { historicalOutputPrefix: source.historicalOutputPrefix } : {}),
     })
     const replay = validateOutputAuthorityCandidateGraph(graph, targetRaw)
     return { graph, replay, installable: false }
