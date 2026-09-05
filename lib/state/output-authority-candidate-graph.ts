@@ -149,6 +149,10 @@ export function validateOutputAuthorityCandidateGraph(
     for (const siblings of groups.values()) validateNoSiblingOutputEffectCollision(siblings)
 
     // Structural ownership spans history; renderFrom gates rendering, not evidence validity.
+    // Historical-v6 extension: strict load validation may corroborate an ALREADY recorded
+    // exact owner using its conserved quarantine row. Quarantine never creates ownership,
+    // a parent/address/grant, a count or rendering eligibility. This complete-new gate does
+    // not yet admit historical wrappers; their codec alone is not mixed-graph admission.
     // Only an already exact compress-induced row can attest dormant ownership. Other old
     // rows keep their validated compatibility shape, without new producer-grade assertions.
     for (const [callId, stream] of Object.entries(graph.outputs.revisions)) {
