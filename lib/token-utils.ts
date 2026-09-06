@@ -241,7 +241,7 @@ const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "ut
  * entries yields the identical counter. Routing still prefers stable `modelId` patterns over
  * `providerId` (which varies with the user's provider config), but layers an Anthropic provider
  * alias as a secondary signal for model-family alias drift:
- *   - GPT-5.6 / codex / o-series  → o200k, used DIRECTLY (exactness is the goal — we deliberately
+ *   - GPT-5+ / codex / o-series   → o200k, used DIRECTLY (exactness is the goal — we deliberately
  *                                   drop the accidental Claude-2 over-count cushion for GPT).
  *   - Anthropic family brand (`claude|opus|sonnet|haiku|fable`) or provider alias
  *                                 → ceil(claude2 × factor). No accurate local Claude-3/4/5 tokenizer
@@ -282,9 +282,18 @@ export function resolveOverflowTokenCounter(params: {
     if (model === "") {
         return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
     }
-    // GPT-5.6 / codex / o-series. `o[0-9]` anchored to a non-letter boundary so it matches "o1"/
+    // GPT-5+ / codex / o-series. `o[0-9]` anchored to a non-letter boundary so it matches "o1"/
     // "o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id collides).
-    if (/gpt-5|codex|(?:^|[^a-z])o[0-9]/.test(model)) {
+    //
+    // The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for two-digit successors),
+    // never a single-generation literal. The former `gpt-5` literal silently demoted the next model
+    // in an already-routed family to the bytelen fallback: `gpt-6-astra` matched nothing here and so
+    // over-projected every overflow check by ~4x (measured, o200k vs Buffer.byteLength over real
+    // session text), tripping overflow protection far below the true input ceiling — 38 withholding
+    // events and 8 autonomous queue applications in one session. Failing SAFE is not failing WELL:
+    // the fallback is for genuinely unknown families, not for the successor of a family we route.
+    // `gpt-3.5` / `gpt-4` stay excluded deliberately — cl100k-era, not o200k.
+    if (/gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/.test(model)) {
         return {
             count: countO200k,
             countBatch: (texts) => (texts.length === 0 ? 0 : countO200k(texts.join(" "))),

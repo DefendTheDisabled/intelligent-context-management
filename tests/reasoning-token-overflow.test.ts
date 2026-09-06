@@ -304,6 +304,28 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
         }
     })
 
+    it("a GPT generation successor routes to o200k, never the bytelen fallback", () => {
+        // Regression: the GPT arm was the literal `gpt-5`, so `gpt-6-astra` matched nothing and fell
+        // through to bytelen. That over-projects ~4x, which fired overflow protection far below the
+        // real input ceiling (38 withholding events / 8 autonomous queue applications in one live
+        // session). The arm must match the generation CLASS, not one generation.
+        const txt = tabular(30)
+        for (const modelId of ["gpt-6-astra", "gpt-6", "gpt-7-preview", "gpt-10-x", "gpt-5.6-sol"]) {
+            const c = resolveOverflowTokenCounter({ modelId })
+            assert.equal(c.kind, "o200k", `${modelId} → o200k`)
+            assert.equal(c.count(txt), o200kEncode(txt).length, `${modelId} counts with o200k`)
+        }
+        // Negative controls: cl100k-era GPT ids and genuinely unknown families must NOT be captured
+        // by the widened class — otherwise the assertion above would pass for the wrong reason.
+        for (const modelId of ["gpt-3.5-turbo", "gpt-4", "kimi-k2.5", "mystery-x"]) {
+            assert.equal(
+                resolveOverflowTokenCounter({ modelId }).kind,
+                "bytelen",
+                `${modelId} stays on the fallback`,
+            )
+        }
+    })
+
     it("T4: an ABSENT model (undefined / empty) → shared Claude-2, pre-§8 parity", () => {
         for (const modelId of [undefined, "", "   "]) {
             const c = resolveOverflowTokenCounter({ modelId })
