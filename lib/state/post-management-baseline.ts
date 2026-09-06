@@ -250,7 +250,7 @@ export interface ResolvePostManagementResult {
  * process-local and the prompt API accepts caller-supplied ids, so id order alone is not a
  * safe recency proxy). A null scan (no genuine reading) counts as stale → HOLD.
  */
-function isAtOrBeforeAnchor(
+export function isAtOrBeforeAnchor(
     scanMsgId: string | null,
     scanMsgCreatedAt: number | null,
     anchorMessageId: string,

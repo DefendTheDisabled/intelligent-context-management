@@ -4,11 +4,11 @@ import { mkdtempSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
-import { bindingMatchesMessage, createReadingProvenanceHandler, MAX_ORDINARY_REQUEST_OBSERVATIONS, observeReadingCurrency, validateAcceptedReadingBinding } from "../lib/state/reading-provenance.js"
-import { createSystemPromptHandler, updateContextUsage } from "../lib/hooks.js"
+import { bindingMatchesMessage, createReadingProvenanceHandler, MAX_ORDINARY_REQUEST_OBSERVATIONS, observeReadingCurrency, owningRequestMatchesReading, validateAcceptedReadingBinding } from "../lib/state/reading-provenance.js"
+import { createChatMessageTransformHandler, createSystemPromptHandler, updateContextUsage } from "../lib/hooks.js"
 import { computeReconciliation, selectProviderReading } from "../lib/messages/sync.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { saveSessionState, snapshotPersistedSessionState, savePersistedSessionState } from "../lib/state/persistence.js"
+import { loadSessionState, saveSessionState, snapshotPersistedSessionState, savePersistedSessionState } from "../lib/state/persistence.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { createSessionDeletedHandler } from "../lib/session-delete.js"
 import { remapForkedState } from "../lib/fork.js"
@@ -18,6 +18,7 @@ import { createExecuteTool } from "../lib/tools/execute.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { runExclusive } from "../lib/state/mutation-lane.js"
+import { armPostManagementBaseline, estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 
 // Fresh test-owned storage, retained for inspection; no cleanup or production config reads.
 const ROOT = mkdtempSync(join(tmpdir(), "cp053-reading-provenance-"))
@@ -438,6 +439,370 @@ describe("CP053 forward hook-to-reading evidence", () => {
         const m = message(e.state, A, "m0")
         e.accept([m])
         assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
+    })
+})
+
+async function restartBaselineProbe(options: {
+    resume?: boolean
+    enabled?: boolean
+    changeSnapshot?: (snapshot: any) => void
+} = {}) {
+    const e = setup()
+    const cfg = {
+        ...config,
+        snapshots: "off",
+        contextAwareness: {
+            ...config.contextAwareness,
+            enabled: options.enabled ?? true,
+            promotion: { enabled: true },
+            overflowProtection: {
+                enabled: true, safetyMargin: 2_000, operationalRoom: 4_000,
+                maxWithheldOutputs: 16, reRunSafeTools: ["read"], excludedTools: [],
+            },
+        },
+    }
+    const entries: { message: string; details?: any }[] = []
+    const capture = (message: string, details?: any) => { entries.push({ message, details }) }
+    const log = { ...logger, debug: capture, info: capture, warn: capture, error: capture }
+    const client: any = { config: { providers: async () => ({ data: {
+        providers: [{ id: A.providerId, models: { [A.modelId]: {
+            id: A.modelId, providerID: A.providerId, api: { id: A.apiModelId },
+            limit: { context: 2_000_000, output: 32_000 },
+        } } }], default: { [A.providerId]: A.modelId },
+    } }) } }
+    const handler = createChatMessageTransformHandler(client, e.sessions, log, cfg)
+    const old = message(e.state)
+    old.info.tokens.input = 899_900
+    old.parts.unshift({ id: "retained-part", type: "tool", callID: "retained-control", tool: "read",
+        state: { status: "completed", input: {}, output: "fixture body", time: { start: 1, end: 2 } } })
+    const user: any = { info: { id: "u0", sessionID: e.state.sessionId, role: "user",
+        time: { created: 1 }, agent: "test-agent", model: { providerID: A.providerId, modelID: A.modelId } },
+        parts: [{ id: "u0-part", type: "text", text: "continue" }] }
+    const transcript = [user, old]
+    const run = async () => {
+        await handler({}, { messages: structuredClone(transcript) })
+        assert.equal(e.state.modelContextLimit, 2_000_000, "actual transform hydrated the mock catalog limits")
+    }
+    await e.request("a1")
+    await run()
+    assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "a1", "real enrolled transform accepted A")
+    assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, A.apiModelId)
+    assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
+    const epoch = e.state.ordinaryCounterEpoch
+    const owner = message(e.state, A, "b1", 200, null)
+    delete owner.info.tokens
+    transcript.push(owner)
+    await e.request("b1")
+    assert.equal(owningRequestMatchesReading(e.state, "b1", owner), true)
+    // Exercise the actual armer with a controlled post-management estimate. B has no usage yet;
+    // the accepted source remains A, independently of the baseline's B anchor.
+    armPostManagementBaseline(e.state, transcript, 400_000, 20)
+    e.state.manage.toolIds.add("retained-control")
+    e.state.stats = { counterEpoch: epoch!, manageTokenCounter: 44, totalManageTokens: 88 }
+    e.state.accumulationAnchor = 100_000
+    e.state.accumulationCounter = 149_999
+    // This ordered save drains the first transform's queued write before any snapshot variant.
+    assert.equal(await saveSessionState(e.state, log), true)
+    const persisted = await loadSessionState(e.state.sessionId!, log)
+    assert.ok(persisted)
+    assert.ok(persisted.compressionOmissionAuthority === "journal")
+    assert.equal(persisted.acceptedReadingBinding?.reading.messageId, "a1")
+    assert.equal(persisted.contextAwareness?.postManagementBaseline?.anchorMessageId, "b1")
+    if (options.changeSnapshot) {
+        options.changeSnapshot(persisted)
+        assert.equal(await savePersistedSessionState(e.state.sessionId!, persisted, log), true)
+    }
+    if (options.resume !== false) {
+        const sid = e.state.sessionId!
+        Object.assign(e.state, createSessionState())
+        e.state.sessionId = sid
+        await restoreFromPersistence(e.state, sid, log)
+        assert.equal(e.state.agentName, "test-agent", "restore retained actual enrollment metadata")
+        assert.equal(e.state.ordinaryReadingIdentity, null, "actual restart precondition, not a warm-state substitute")
+        assert.equal(e.state.ordinaryRequestObservations.size, 0)
+    }
+    const finish = () => {
+        owner.info.tokens = { input: 899_900, output: 100, reasoning: 23, cache: { read: 0, write: 0 } }
+        owner.parts.push({ type: "step-finish", id: "b1-finish" })
+    }
+    return { ...e, cfg, entries, log, transcript, old, owner, epoch, persisted, run, finish }
+}
+
+describe("CP053 legacy baseline admission across actual restart", () => {
+    it("in-process B usage holds the A-valued baseline anchored on B", async () => {
+        const e = await restartBaselineProbe({ resume: false })
+        e.finish()
+        await e.run()
+        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "b1")
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, A.apiModelId)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+        assert.equal(e.state.contextAwareness.lastTokenCountProvenance, "derived")
+        assert.ok(e.entries.some((entry) => entry.message === "Post-management baseline" && entry.details.held))
+    })
+
+    it("snapshot A plus baseline B still HOLDs when B becomes the selected unbound reading", async () => {
+        const e = await restartBaselineProbe()
+        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "a1")
+        assert.equal(e.state.contextAwareness.postManagementBaseline?.baselineCount, 400_000)
+        e.finish()
+        await e.run()
+        assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+        assert.equal(e.state.contextAwareness.lastTokenCountProvenance, "derived")
+        assert.equal(e.state.contextAwareness.postManagementBaseline?.anchorMessageId, "b1")
+        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "b1")
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null, "HOLD admission never labels B with A's API")
+        assert.notEqual(e.state.ordinaryCounterEpoch, e.epoch)
+        assert.equal(e.state.accumulationCounter, 0)
+        assert.equal(e.state.accumulationAnchor, undefined)
+        assert.equal(e.state.accumulationAnchorNeedsReset, true)
+        assert.equal(e.state.assessmentCheckpointActive, false)
+        assert.equal(e.state.contextAwareness.managementPhaseActive, false)
+        assert.deepEqual(e.state.stats, { counterEpoch: e.epoch, manageTokenCounter: 44, totalManageTokens: 88 })
+        assert.ok(e.state.manage.toolIds.has("retained-control"))
+    })
+
+    it("a still-untokenized B keeps the corroborated A reading and HOLD after restart", async () => {
+        const e = await restartBaselineProbe()
+        await e.run()
+        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "a1")
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, A.apiModelId)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+        assert.equal(e.state.contextAwareness.postManagementBaseline?.anchorMessageId, "b1")
+    })
+
+    it("a different current request freezes decisions without relabelling B or undoing held-baseline sanitation", async () => {
+        const e = await restartBaselineProbe()
+        e.finish()
+        await createSystemPromptHandler(e.sessions, e.log, e.cfg)({
+            sessionID: e.state.sessionId!,
+            model: { providerID: B.providerId, id: B.modelId, api: { id: B.apiModelId },
+                limit: { context: 2_000_000, output: 32_000 } },
+        }, { system: ["You are a test agent."] })
+        e.transcript.push({ info: { id: "u-next", sessionID: e.state.sessionId, role: "user",
+            time: { created: 250 }, agent: "test-agent", model: { providerID: B.providerId, modelID: B.modelId } },
+            parts: [{ id: "u-next-part", type: "text", text: "continue" }] })
+        const growth = estimatePostAnchorGrowth(e.state, e.transcript,
+            e.state.contextAwareness.postManagementBaseline!, new Set())
+        e.state.accumulationCounter = 149_999
+        await e.run()
+        assert.equal(e.state.modelLimitsFor?.apiModelId, B.apiModelId, "the different request was actually observed")
+        assert.equal(e.state.ordinaryReadingIdentity?.modelId, A.modelId)
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 400_000 + growth)
+        assert.equal(e.state.accumulationCounter, 0)
+        assert.equal(e.state.accumulationAnchor, undefined)
+        assert.equal(e.state.accumulationAnchorNeedsReset, true)
+        assert.equal(e.state.assessmentCheckpointActive, false)
+        assert.deepEqual(e.state.stats, { counterEpoch: e.epoch, manageTokenCounter: 44, totalManageTokens: 88 })
+        assert.ok(e.entries.some((entry) => entry.message === "Ordinary counter epoch observed" && entry.details.requestMismatch))
+    })
+
+    for (const [id, created, expected] of [
+        ["z-earlier", 150, 400_000],
+        ["a-same-millisecond", 200, 400_000],
+        ["z-same-millisecond", 200, 900_000],
+        ["a-later", 201, 900_000],
+    ] as const) {
+        it(`restart admission follows the shared freshness classifier for ${id}`, async () => {
+            const e = await restartBaselineProbe()
+            const selected = message(e.state, A, id, created)
+            selected.info.tokens.input = 899_900
+            e.transcript.splice(2, 0, selected) // B remains untokenized; select this actual reading.
+            await e.run()
+            assert.equal(e.state.acceptedReadingBinding?.reading.messageId, id)
+            assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
+            assert.equal(e.state.contextAwareness.lastTokenCount, expected)
+            assert.equal(e.state.contextAwareness.postManagementBaseline !== null, expected === 400_000)
+        })
+    }
+
+    for (const count of [250_000, 650_000]) {
+        it(`a genuine C reading releases the resumed HOLD to ${count} without a directional bound`, async () => {
+            const e = await restartBaselineProbe()
+            e.finish()
+            await e.run()
+            assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+            const afterHold = e.entries.length
+            const next = message(e.state, A, "c1", 300)
+            next.info.tokens.input = count - 100
+            e.transcript.push(next)
+            await e.run()
+            assert.equal(e.state.contextAwareness.lastTokenCount, count)
+            assert.equal(e.state.contextAwareness.lastTokenCountProvenance, "measured")
+            assert.equal(e.state.contextAwareness.postManagementBaseline, null)
+            assert.equal(e.state.accumulationAnchor, count)
+            assert.equal(e.state.accumulationAnchorNeedsReset, false)
+            assert.ok(e.entries.slice(afterHold).some((entry) => entry.message === "Post-management baseline" && entry.details.released))
+        })
+    }
+
+    for (const change of ["api", "provider", "alias", "session", "conflict"] as const) {
+        it(`${change} contradiction cannot reuse the restored legacy baseline`, async () => {
+            const e = await restartBaselineProbe()
+            e.finish()
+            if (change === "api") await e.request("b1", { ...A, apiModelId: B.apiModelId })
+            if (change === "provider") {
+                e.owner.info.providerID = "another-provider"
+                await e.request("b1", { ...A, providerId: "another-provider" })
+            }
+            if (change === "alias") e.owner.info.modelID = "another-alias"
+            if (change === "session") e.owner.info.sessionID = "another-session"
+            if (change === "conflict") {
+                await e.request("b1")
+                await e.request("b1", { ...A, apiModelId: B.apiModelId })
+            }
+            await e.run()
+            assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
+            assert.equal(e.state.contextAwareness.lastTokenCountProvenance, "measured")
+            assert.equal(e.state.contextAwareness.postManagementBaseline, null)
+            assert.equal(e.state.accumulationCounter, 0)
+            assert.equal(e.state.accumulationAnchor, 900_000)
+            assert.equal(e.state.stats.totalManageTokens, 88)
+        })
+    }
+
+    it("new exact B evidence cannot turn a saved unresolved A into equivalent currency", async () => {
+        const e = await restartBaselineProbe({ changeSnapshot(raw) {
+            raw.acceptedReadingBinding.identity.apiModelId = null
+            raw.ordinaryCounterEpoch = buildOrdinaryCounterEpoch({ ...A, apiModelId: null })
+        } })
+        assert.ok(e.state.contextAwareness.postManagementBaseline)
+        e.finish()
+        await e.request("b1")
+        await e.run()
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, A.apiModelId)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
+        assert.equal(e.state.contextAwareness.postManagementBaseline, null)
+    })
+
+    it("available exact B evidence equal to A admits HOLD even across two aliases", async () => {
+        const e = await restartBaselineProbe()
+        e.finish()
+        const alias = { ...A, modelId: "second-alias" }
+        e.owner.info.modelID = alias.modelId
+        await e.request("b1", alias)
+        await e.run()
+        assert.equal(e.state.ordinaryCounterEpoch, e.epoch)
+        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "b1")
+        assert.equal(e.state.ordinaryReadingIdentity?.modelId, alias.modelId)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+    })
+
+    it("a saved unresolved source remains only alias-scoped, including recorded loss of exactness", async () => {
+        const e = await restartBaselineProbe({ changeSnapshot(raw) {
+            raw.acceptedReadingBinding.identity.apiModelId = null
+            raw.acceptedReadingBinding.conflicted = true
+            raw.ordinaryCounterEpoch = buildOrdinaryCounterEpoch({ ...A, apiModelId: null })
+        } })
+        e.finish()
+        await e.run()
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
+        assert.equal(e.state.ordinaryCounterEpoch, e.persisted.ordinaryCounterEpoch)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+        assert.equal(e.state.accumulationAnchor, undefined)
+    })
+
+    for (const change of ["malformed-binding", "body", "algorithm", "asset", "structure", "bridge"] as const) {
+        it(`${change} evidence cannot seed the restored baseline`, async () => {
+            const e = await restartBaselineProbe({ changeSnapshot(raw) {
+                if (change === "malformed-binding") raw.acceptedReadingBinding.reading.timeCreated = -1
+                else {
+                    const parts = JSON.parse(raw.ordinaryCounterEpoch.slice("ordinary-delta:v1:".length))
+                    const index = { body: 2, algorithm: 3, asset: 4, structure: 5, bridge: 6 }[change]
+                    parts[index] = "other-arithmetic"
+                    raw.ordinaryCounterEpoch = "ordinary-delta:v1:" + JSON.stringify(parts)
+                }
+            } })
+            assert.equal(e.state.contextAwareness.postManagementBaseline, null)
+            assert.equal(e.state.contextAwareness.lastTokenCount, null)
+            e.finish()
+            await e.run()
+            assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
+            assert.equal(e.state.contextAwareness.postManagementBaseline, null)
+            assert.equal(e.state.stats.totalManageTokens, 88)
+            assert.ok(e.state.manage.toolIds.has("retained-control"))
+        })
+    }
+
+    for (const change of ["absent-anchor", "absent-source", "changed-source-part"] as const) {
+        it(`${change} cannot corroborate the restored HOLD`, async () => {
+            const e = await restartBaselineProbe()
+            e.finish()
+            if (change === "absent-anchor") e.transcript.pop()
+            if (change === "absent-source") e.transcript.splice(1, 1)
+            if (change === "changed-source-part") e.old.parts.push({ type: "step-finish", id: "different-a-finish" })
+            await e.run()
+            assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
+            assert.equal(e.state.contextAwareness.postManagementBaseline, null)
+        })
+    }
+
+    for (const bareEpoch of [false, true]) {
+        it(`pre-binding legacy ${bareEpoch ? "bare-epoch" : "no-epoch"} migration remains usable`, async () => {
+            const e = await restartBaselineProbe({ changeSnapshot(raw) {
+                delete raw.acceptedReadingBinding
+                if (!bareEpoch) delete raw.ordinaryCounterEpoch
+            } })
+            assert.equal(e.state.acceptedReadingBinding, null)
+            assert.ok(e.state.contextAwareness.postManagementBaseline)
+            e.finish()
+            await e.run()
+            assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+            assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
+            assert.equal(e.state.accumulationAnchor, undefined)
+            assert.equal(e.state.accumulationAnchorNeedsReset, true)
+        })
+    }
+
+    it("an unresolved B binding persists with HOLD but grants no exact owning-request application", async () => {
+        const e = await restartBaselineProbe()
+        e.finish()
+        await e.run()
+        assert.equal(await saveSessionState(e.state, e.log), true)
+        const saved = await loadSessionState(e.state.sessionId!, e.log)
+        assert.equal(saved?.acceptedReadingBinding?.reading.messageId, "b1")
+        assert.equal(saved?.acceptedReadingBinding?.identity.apiModelId, null)
+        assert.equal(saved?.ordinaryCounterEpoch, e.state.ordinaryCounterEpoch)
+        assert.equal(saved?.contextAwareness?.postManagementBaseline?.baselineCount, 400_000)
+        await e.request("c1")
+        const nextOwner = message(e.state, A, "c1", 300, null)
+        delete nextOwner.info.tokens
+        assert.equal(owningRequestMatchesReading(e.state, "c1", nextOwner), false)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 400_000)
+        assert.equal(e.state.stats.totalManageTokens, 88)
+    })
+
+    it("awareness-disabled restart preserves eligible baseline metadata and sanitation, not ordinary HOLD accounting", async () => {
+        const e = await restartBaselineProbe({ enabled: false })
+        e.finish()
+        await e.run()
+        assert.equal(e.state.acceptedReadingBinding?.reading.messageId, "b1")
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, null)
+        assert.equal(e.state.contextAwareness.postManagementBaseline?.baselineCount, 400_000)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 900_000, "incumbent overflow-only path uses the raw reading")
+        assert.equal(e.state.contextAwareness.lastTokenCountProvenance, "measured")
+        assert.equal(e.state.contextAwareness.overflowReasoningCarry, 23)
+        assert.equal(e.state.accumulationCounter, 0)
+        assert.equal(e.state.accumulationAnchor, undefined)
+        assert.equal(e.state.accumulationAnchorNeedsReset, true)
+        assert.equal(e.state.contextAwareness.managementPhaseActive, false)
+        assert.equal(e.state.assessmentCheckpointActive, false)
+        assert.equal(e.state.stats.totalManageTokens, 88)
+    })
+
+    it("awareness-disabled restart still retires a known different API baseline", async () => {
+        const e = await restartBaselineProbe({ enabled: false })
+        e.finish()
+        await e.request("b1", { ...A, apiModelId: B.apiModelId })
+        await e.run()
+        assert.equal(e.state.ordinaryReadingIdentity?.apiModelId, B.apiModelId)
+        assert.equal(e.state.contextAwareness.postManagementBaseline, null)
+        assert.equal(e.state.contextAwareness.lastTokenCount, 900_000)
+        assert.equal(e.state.accumulationCounter, 0)
+        assert.equal(e.state.accumulationAnchor, undefined)
+        assert.equal(e.state.accumulationAnchorNeedsReset, true)
+        assert.equal(e.state.contextAwareness.managementPhaseActive, false)
+        assert.equal(e.state.assessmentCheckpointActive, false)
     })
 })
 

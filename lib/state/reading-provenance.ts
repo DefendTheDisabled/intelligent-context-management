@@ -13,9 +13,11 @@ import {
     baselineAnchorMatchesOrdinaryIdentity,
     buildOrdinaryCounterEpoch,
     classifyOrdinaryEpochRelation,
+    hasLegacyOrdinaryArithmetic,
     parseOrdinaryCounterEpoch,
     requestMatchesOrdinaryReading,
 } from "./ordinary-counter-epoch"
+import { isAtOrBeforeAnchor } from "./post-management-baseline"
 
 export const MAX_ORDINARY_REQUEST_OBSERVATIONS = 32
 
@@ -180,6 +182,60 @@ export function createReadingProvenanceHandler(sessions: Map<string, SessionStat
     }
 }
 
+/** Baseline admission is not evidence of the selected reading's exact API identity. */
+function canPreserveLegacyBaseline(
+    state: SessionState,
+    messages: WithParts[],
+    selected: ProviderReadingSelection,
+    identity: OrdinaryReadingIdentity,
+    epoch: string,
+    saved: AcceptedReadingBinding | null,
+): boolean {
+    const baseline = state.contextAwareness.postManagementBaseline
+    if (
+        !baseline?.active ||
+        !hasLegacyOrdinaryArithmetic(epoch) ||
+        !baselineAnchorMatchesOrdinaryIdentity(baseline, messages, identity)
+    ) {
+        return false
+    }
+    if (state.acceptedReadingBinding === null) {
+        // The existing pre-binding migration knows only incumbent arithmetic and its own anchor.
+        return (
+            state.ordinaryCounterEpoch === null ||
+            hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch)
+        )
+    }
+    if (!saved || !hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch)) {
+        return false
+    }
+    const source = messages.find((message) => message.info.id === saved.reading.messageId)
+    const anchor = messages.find((message) => message.info.id === baseline.anchorMessageId)
+    if (
+        !source ||
+        !bindingMatchesMessage(saved, source) ||
+        (anchor?.info.sessionID !== undefined && anchor.info.sessionID !== state.sessionId) ||
+        saved.identity.providerId !== identity.providerId
+    ) {
+        return false
+    }
+    // A newly known API must equal the saved source's known API; legacy arithmetic alone is
+    // not equivalence. An unbound stale reading can retain only provider/alias-scoped HOLD.
+    if (
+        identity.apiModelId !== null
+            ? saved.identity.apiModelId !== identity.apiModelId
+            : saved.identity.modelId !== identity.modelId
+    ) {
+        return false
+    }
+    return isAtOrBeforeAnchor(
+        selected.info.id,
+        selected.info.time?.created ?? 0,
+        baseline.anchorMessageId,
+        baseline.anchorCreatedAt,
+    )
+}
+
 /** Pure reading-specific resolution. Current request identity is used ONLY for the mismatch result. */
 export function observeReadingCurrency(
     state: SessionState,
@@ -225,8 +281,8 @@ export function observeReadingCurrency(
     const epoch = buildOrdinaryCounterEpoch(identity)
     if (!epoch) return null
     const binding = bindSelectedReading(state.sessionId, selected, identity, epoch, conflicted)
-    // On resume the saved binding must be corroborated before its numeric continuity is used.
-    // In-process state was already accepted; a different reading can legitimately share its epoch.
+    // A different reading on resume still re-establishes currency and sanitizes accumulation.
+    // The separate legacy HOLD admission below grants no exact identity or epoch equivalence.
     const currentEpoch =
         state.ordinaryReadingIdentity !== null || sameReading ? state.ordinaryCounterEpoch : null
     const relation = classifyOrdinaryEpochRelation(
@@ -245,13 +301,9 @@ export function observeReadingCurrency(
             !requestMatchesOrdinaryReading(state.modelLimitsFor, identity),
         preserveLegacyBaseline:
             relation === "unestablished" &&
-            // An uncorroborated saved binding is not the old pre-binding legacy migration.
-            state.acceptedReadingBinding === null &&
-            baselineAnchorMatchesOrdinaryIdentity(
-                state.contextAwareness.postManagementBaseline,
-                messages,
-                identity,
-            ),
+            messageBelongs &&
+            !conflicted &&
+            canPreserveLegacyBaseline(state, messages, selected, identity, epoch, saved),
     }
 }
 
