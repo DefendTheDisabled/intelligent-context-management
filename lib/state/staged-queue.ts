@@ -2094,18 +2094,41 @@ function compressDraftFor(
     authoredKey: AuthoredMutationKey,
     parentOf: (callID: string) => string | undefined,
 ): BoundaryFreeCompressDraft {
-    const selected = [...new Set(op.manageableMessageIds)]
-    // A preserved output keeps its PARENT alive, so that parent is retained rather than
-    // removable. CJ-4.1 requires the selected set to partition disjointly into the two.
-    const retained = [
-        ...new Set(
-            op.preserveCallIds
-                .map((callID) => parentOf(callID))
-                .filter((id): id is string => typeof id === "string" && selected.includes(id)),
-        ),
-    ]
+    // A preserved output keeps its PARENT alive, so that parent is RETAINED rather than
+    // removable — and it enters the selected domain HERE, from the preserve, not from the
+    // staged operation. `op.manageableMessageIds` is the REMOVAL set: `compress.ts` excludes a
+    // message holding a preserved (or protected) part from it at `hasProtectedPart`, because
+    // the preserve keeps the whole containing message. So a preserved output's parent is, by
+    // construction, never in that array. The former `selected.includes(parent)` filter could
+    // therefore admit nothing, `retained` was always empty, and CJ-4.3 — every preserve
+    // evidence must name a retained parent — rejected EVERY commit carrying a compound-ref
+    // preserve (`preserve evidence names <parent>, which is not retained`; 14 production
+    // failures across 6 sessions, 2026-08-31..09-06, two of them overflow auto-applies). The
+    // fixture that kept this green placed the parent inside `manageableMessageIds`, a shape the
+    // tool never produces; `tests/compress-preserve-commit.test.ts` now drives the real tool.
+    //
+    // CJ-4.1's partition — selected = removable ⊎ retained — is satisfied by composing the
+    // domain from both halves. The `!retainedSet.has` filter on removable is defensive only:
+    // the two are disjoint on the production shape, and a caller that did stage a preserved
+    // parent for removal must still see it retained, never removed.
+    //
+    // An unresolvable preserve target (`parentOf` → undefined; §2.13 AM-1) contributes no
+    // parent and leaves evidence CJ-4.3 will reject. Deliberate: a preserve the raw can no
+    // longer honor fails closed at commit rather than silently dropping the agent's instruction.
+    const retained: string[] = []
+    const preserveEvidence: BoundaryFreeCompressDraft["preserveEvidence"] = []
+    for (const callId of op.preserveCallIds) {
+        const parent = parentOf(callId)
+        preserveEvidence.push({
+            callId,
+            parentMessageId: parent ?? "",
+            reason: "authored-preserve" as const,
+        })
+        if (parent !== undefined && !retained.includes(parent)) retained.push(parent)
+    }
     const retainedSet = new Set(retained)
-    const removable = selected.filter((id) => !retainedSet.has(id))
+    const removable = [...new Set(op.manageableMessageIds)].filter((id) => !retainedSet.has(id))
+    const selected = [...removable, ...retained]
 
     return {
         authoredKey,
@@ -2118,11 +2141,7 @@ function compressDraftFor(
         // bind, where the journal those blocks live in is in scope (CJ-4.2).
         omittedMessageIds: removable,
         retainedMessageIds: retained,
-        preserveEvidence: op.preserveCallIds.map((callId) => ({
-            callId,
-            parentMessageId: parentOf(callId) ?? "",
-            reason: "authored-preserve" as const,
-        })),
+        preserveEvidence,
     }
 }
 

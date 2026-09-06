@@ -242,8 +242,16 @@ describe("§6.2 composition dispositions", () => {
     })
 
     it("a preserved output's parent is RETAINED, partitioning the selected set (CJ-4.1)", () => {
+        // PRODUCTION SHAPE, and the shape is the point. `compress.ts` builds
+        // `manageableMessageIds` as the REMOVAL set and excludes a preserved output's parent
+        // from it (`hasProtectedPart`), so `m1` is NOT staged — the compiler must admit it to
+        // the selected domain from the preserve itself. The earlier form of this fixture staged
+        // `["m1", "m2"]`, a shape the tool never produces, and that is how the retained set
+        // stayed empty in production while this test stayed green (14 failed executes across
+        // 6 sessions, 2026-08-31..09-06). `tests/compress-preserve-commit.test.ts` drives the
+        // real tool through commit; this pins the compiler's half.
         const result = compile(
-            [compress(1, { manageableMessageIds: ["m1", "m2"], preserveCallIds: ["c1"] })],
+            [compress(1, { manageableMessageIds: ["m2"], preserveCallIds: ["c1"] })],
             view([["c1", "m1"]]),
         )
         const draft = (result as any).plan.commitDraft.compressBlockDrafts[0]
@@ -260,6 +268,36 @@ describe("§6.2 composition dispositions", () => {
             false,
             "a retained parent may not also be omitted (CJ-4.2)",
         )
+        // CJ-4.3: the evidence names exactly the retained parent.
+        assert.deepEqual(draft.preserveEvidence, [
+            { callId: "c1", parentMessageId: "m1", reason: "authored-preserve" },
+        ])
+    })
+
+    it("a preserved parent that a caller DID stage for removal is still retained, never removed", () => {
+        // Defensive shape — not what the tool stages, but the partition must hold for it too:
+        // a preserve outranks a removal of the same message.
+        const result = compile(
+            [compress(1, { manageableMessageIds: ["m1", "m2"], preserveCallIds: ["c1"] })],
+            view([["c1", "m1"]]),
+        )
+        const draft = (result as any).plan.commitDraft.compressBlockDrafts[0]
+        assert.deepEqual(draft.retainedMessageIds, ["m1"])
+        assert.deepEqual(draft.removableMessageIds, ["m2"])
+        assert.deepEqual([...draft.selectedSourceMessageIds].sort(), ["m1", "m2"])
+    })
+
+    it("an UNRESOLVABLE preserve target contributes no retained parent and leaves evidence CJ-4.3 rejects", () => {
+        // §2.13 AM-1 — fail closed at commit rather than fabricate a parent.
+        const result = compile(
+            [compress(1, { manageableMessageIds: ["m2"], preserveCallIds: ["c_absent"] })],
+            view([]),
+        )
+        const draft = (result as any).plan.commitDraft.compressBlockDrafts[0]
+        assert.deepEqual(draft.retainedMessageIds, [])
+        assert.deepEqual(draft.preserveEvidence, [
+            { callId: "c_absent", parentMessageId: "", reason: "authored-preserve" },
+        ])
     })
 })
 
