@@ -41,6 +41,7 @@ import {
     buildOrdinaryCounterEpoch,
     hasStaleOrdinaryEpochOperation,
     logOrdinaryEpochObservation,
+    parseOrdinaryCounterEpoch,
     rekeyOrdinaryEpochState,
 } from "./state/ordinary-counter-epoch"
 import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/reading-provenance"
@@ -84,7 +85,12 @@ import {
     resolveRequestTailBoundary,
 } from "./state/bind"
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
-import { measureMessageTokensFor } from "./tools/compress"
+import { measureMessageTokenPairFor } from "./tools/compress"
+import {
+    activeOrdinaryCounter,
+    countBody,
+    currentLegacyPathCount,
+} from "./state/ordinary-accounting"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
@@ -379,9 +385,9 @@ export function applyQueueOnOverflowPreflight(
     // branch; `candidateState` and persist-before-install remain the explicit path's alone.
     // RULING 2 — this whole region runs inside the message-transform hook, which has NO
     // top-level try/catch (`createChatMessageTransformHandler`). An escaping throw is
-    // therefore not a failed operation but a failed PROVIDER REQUEST, and because overflow
-    // re-triggers on every step it fails again identically: a hard session lock rather than
-    // a recoverable error, on a state the agent has no way to act on.
+    // therefore not a failed operation but a failed PROVIDER REQUEST. OpenCode prevents that
+    // request's dispatch and returns the session to idle; a future request may retry after the
+    // exceptional state is repaired. Avoiding a repeated request failure remains worthwhile.
     //
     // Overflow already owns a correct answer to "the queue cannot be applied" — withhold
     // instead, which is its native, always transport-safe recovery and exactly what the
@@ -404,6 +410,11 @@ export function applyQueueOnOverflowPreflight(
         evidencePolicy?.thresholds.managementPhase ?? 0,
         "overflow",
     )
+    // Capture both pre-apply values before installation changes the representation. Keep the
+    // same-lineage legacy lookup outside the queue-failure fallback: an invalid modern pair
+    // must propagate as a transform failure, not become a retained-queue retry case.
+    const baseTokensBeforeApply = state.contextAwareness.lastTokenCount
+    const legacyBaseBeforeApply = currentLegacyPathCount(state)
 
     let applied: ApplyStagedQueueResult
     try {
@@ -416,7 +427,7 @@ export function applyQueueOnOverflowPreflight(
             state,
             messages,
             logger,
-            measureMessageTokensFor(state, compressionOmittedMessageIds),
+            measureMessageTokenPairFor(state, compressionOmittedMessageIds),
         )
         const bound = bindPreparedQueue({
             state,
@@ -424,7 +435,10 @@ export function applyQueueOnOverflowPreflight(
             prepared,
             currency: resolveQueueCurrencyIdentity(state, config, messages),
             commitBoundary,
-            countSummaryTokens: countTokens,
+            countSummaryTokens: (summary) =>
+                countBody(activeOrdinaryCounter(state), summary),
+            countLegacySummaryTokens: (summary) =>
+                countBody(state.ordinaryCounters.legacy, summary),
             path: "overflow-preflight",
             logger,
         })
@@ -446,13 +460,17 @@ export function applyQueueOnOverflowPreflight(
     // below and the completion test. `opCount > 0` is what makes it an APPLY rather than an
     // attempt.
     const isResetApply = evidenceCapture.wasResetActive && applied.opCount > 0
-    const baseTokens = state.contextAwareness.lastTokenCount
+    const baseTokens = baseTokensBeforeApply
     // §6.4's "post-apply projection". `preAnchorDelta`, not `totalDelta`: this path already
     // corrects its own count by the pre-anchor half, and the completion test must measure the
     // figure this path actually reports rather than the explicit path's arithmetic.
     let postApplyTokens: number | null = null
     if (baseTokens !== null) {
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
+        const legacyAdjusted = Math.max(
+            0,
+            (legacyBaseBeforeApply ?? baseTokens) - applied.legacyPreAnchorDelta,
+        )
         postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
         const adjustedPct = displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
@@ -469,10 +487,17 @@ export function applyQueueOnOverflowPreflight(
             // recaptures the LIVE `overflowReasoningCarry` into it, so the carry is carried
             // through untouched. Zeroing it — which every baseline-NULLING path correctly does
             // — would destroy the only provenance for R_prev, and this path is where that
-            // does its damage: the overflow projection base is
-            // `lastTokenCount + overflowReasoningCarry`, so a lost carry UNDER-projects the
+            // does its damage: the legacy-path count and reasoning carry are separate summed
+            // contributions to the overflow projection, so a lost carry UNDER-projects the
             // next request, the one error direction the transport floor cannot absorb.
-            armPostManagementBaseline(state, messages, adjusted, adjustedPct)
+            armPostManagementBaseline(
+                state,
+                messages,
+                adjusted,
+                adjustedPct,
+                legacyAdjusted,
+                "preflight-v2",
+            )
             // §6.3's second half — the held baseline's validation flag goes with it. A fresh
             // baseline is not a restored one, so a pending "validate the restored baseline"
             // check has nothing left to mean.
@@ -482,6 +507,12 @@ export function applyQueueOnOverflowPreflight(
                 count: adjusted,
                 usagePct: adjustedPct,
                 provenance: "derived",
+                counterpart: {
+                    kind: "paired",
+                    legacyCount: legacyAdjusted,
+                    source: "preflight-v2",
+                    baseline: { kind: "retain" },
+                },
             })
         }
     }
@@ -1000,6 +1031,11 @@ function logContextUsage(
         ordinaryProviderId: transition.ordinary.readingIdentity.providerId,
         ordinaryModelId: transition.ordinary.readingIdentity.modelId,
         ordinaryApiModelId: transition.ordinary.readingIdentity.apiModelId,
+        ordinaryBodyProfileId: parseOrdinaryCounterEpoch(transition.ordinary.counterEpoch)
+            ?.bodyProfileId,
+        legacyPathCurrentSource: state.ordinaryCounterpart.current?.source,
+        legacyPathCurrentCount: state.ordinaryCounterpart.current?.legacyCount,
+        legacyPathBaselineCount: state.ordinaryCounterpart.baseline?.legacyCount,
     })
 }
 
@@ -1059,6 +1095,9 @@ export function preflightOverflowAccounting(
             usagePct:
                 displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
             provenance: "measured",
+            // Overflow-only mode has no ordinary HOLD path; do not retain an unusable baseline
+            // witness merely because its display metadata remains available for diagnostics.
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         state.contextAwareness.overflowReasoningCarry = reasoning
         if (state.contextAwareness.usableCapacity == null) {
@@ -1463,6 +1502,7 @@ export function createSystemPromptHandler(
     sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
+    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
 ) {
     return async (
         input: {
@@ -1497,7 +1537,7 @@ export function createSystemPromptHandler(
         // but that handler returns when the Map entry is absent; this system hook remains the
         // second-chance recovery path rather than the only hook that fires.
         if (!state) {
-            const recovered = createSessionState()
+            const recovered = createSessionState(ordinaryCounters)
             recovered.sessionId = input.sessionID
             const persisted = await restoreFromPersistence(recovered, input.sessionID, slog)
             if (persisted) {
@@ -2186,6 +2226,7 @@ export function createCommandExecuteHandler(
     logger: Logger,
     config: PluginConfig,
     workingDirectory: string,
+    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
 ) {
     return async (
         input: { command: string; sessionID: string; arguments: string },
@@ -2212,7 +2253,7 @@ export function createCommandExecuteHandler(
             const realState = sessions.get(input.sessionID)
             let state = realState
             if (!state) {
-                state = createSessionState()
+                state = createSessionState(ordinaryCounters)
                 state.sessionId = input.sessionID
                 // Don't add to sessions Map — this is a temporary state for commands only
                 await restoreFromPersistence(state, input.sessionID, slog)

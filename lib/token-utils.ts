@@ -1,7 +1,8 @@
 import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
-import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
+import { countLegacyBody } from "./accounting/legacy-body-counter"
+import { pairedBodyCounter, type BodyCountPair } from "./state/ordinary-accounting"
 // CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
@@ -185,12 +186,7 @@ export function getCurrentParams(
 }
 
 export function countTokens(text: string): number {
-    if (!text) return 0
-    try {
-        return anthropicCountTokens(text)
-    } catch {
-        return Math.round(text.length / 4)
-    }
+    return countLegacyBody(text)
 }
 
 export function estimateTokensBatch(texts: string[]): number {
@@ -241,7 +237,7 @@ const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "ut
  * entries yields the identical counter. Routing still prefers stable `modelId` patterns over
  * `providerId` (which varies with the user's provider config), but layers an Anthropic provider
  * alias as a secondary signal for model-family alias drift:
- *   - GPT-5.6 / codex / o-series  → o200k, used DIRECTLY (exactness is the goal — we deliberately
+ *   - GPT-5+ / codex / o-series   → o200k, used DIRECTLY (exactness is the goal — we deliberately
  *                                   drop the accidental Claude-2 over-count cushion for GPT).
  *   - Anthropic family brand (`claude|opus|sonnet|haiku|fable`) or provider alias
  *                                 → ceil(claude2 × factor). No accurate local Claude-3/4/5 tokenizer
@@ -282,9 +278,13 @@ export function resolveOverflowTokenCounter(params: {
     if (model === "") {
         return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
     }
-    // GPT-5.6 / codex / o-series. `o[0-9]` anchored to a non-letter boundary so it matches "o1"/
+    // GPT-5+ / codex / o-series. `o[0-9]` anchored to a non-letter boundary so it matches "o1"/
     // "o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id collides).
-    if (/gpt-5|codex|(?:^|[^a-z])o[0-9]/.test(model)) {
+    // CP-055 26308a6: route the generation class, including two-digit successors. The former
+    // `gpt-5` literal sent GPT-6 to bytelen, measured at ~4x o200k over incremental-tail text —
+    // not over the whole provider-anchored projection. This routing retains the available o200k
+    // basis; it does not establish GPT-6's exact server encoding. GPT-3.5 / GPT-4 stay excluded.
+    if (/gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/.test(model)) {
         return {
             count: countO200k,
             countBatch: (texts) => (texts.length === 0 ? 0 : countO200k(texts.join(" "))),
@@ -378,21 +378,19 @@ export function countToolTokens(part: any): number {
  *   - errored tool          → string inputs replaced (removeManagedToolErrors): input delta; error survives
  *   - already extract-distilled → management keeps the replacement (skipped): 0 (delta credited to distill)
  */
-export const calculateTokensSaved = (
+export const calculateToolTokenReductions = (
     state: SessionState,
     messages: WithParts[],
     managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
-): number => {
+): Readonly<Record<string, BodyCountPair>> => {
+    type Term = { before: string | readonly string[]; after?: string; structure?: number }
+    const terms = new Map<string, Term[]>()
     try {
         const idSet = new Set(managedToolIds)
-        const stubTokens = countTokens(REMOVED_TOOL_OUTPUT_REPLACEMENT)
-        const questionStubTokens = countTokens(REMOVED_QUESTION_INPUT_REPLACEMENT)
-        const errorStubTokens = countTokens(REMOVED_TOOL_ERROR_INPUT_REPLACEMENT)
         // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and
         // content block markers not in text content. Only recovered when the whole part is removed.
         const TOOL_OVERHEAD = 65
-        let saved = 0
         for (const msg of messages) {
             if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
                 continue
@@ -410,16 +408,18 @@ export const calculateTokensSaved = (
                     continue
                 }
                 const status = p.state?.status
+                const target = terms.get(p.callID) ?? []
+                terms.set(p.callID, target)
                 if (p.tool === "edit" || p.tool === "write") {
                     // removeManagedFullTools removes the entire part regardless of status.
-                    saved += estimateTokensBatch(extractToolContent(p)) + TOOL_OVERHEAD
+                    target.push({ before: extractToolContent(p), structure: TOOL_OVERHEAD })
                 } else if (status === "error") {
                     // removeManagedToolErrors replaces every string input; output/error survives.
                     const input = p.state?.input
                     if (input && typeof input === "object") {
                         for (const key of Object.keys(input)) {
                             if (typeof input[key] === "string") {
-                                saved += Math.max(0, countTokens(input[key]) - errorStubTokens)
+                                target.push({ before: input[key], after: REMOVED_TOOL_ERROR_INPUT_REPLACEMENT })
                             }
                         }
                     }
@@ -429,21 +429,41 @@ export const calculateTokensSaved = (
                     if (questions !== undefined) {
                         const originalQ =
                             typeof questions === "string" ? questions : JSON.stringify(questions)
-                        saved += Math.max(0, countTokens(originalQ) - questionStubTokens)
+                        target.push({ before: originalQ, after: REMOVED_QUESTION_INPUT_REPLACEMENT })
                     }
                 } else if (status === "completed") {
                     // Normal completed tool: removeManagedToolOutputs stubs the output; input survives.
                     const output = p.state?.output
                     if (output !== undefined && output !== null) {
                         const outStr = typeof output === "string" ? output : JSON.stringify(output)
-                        saved += Math.max(0, countTokens(outStr) - stubTokens)
+                        target.push({ before: outStr, after: REMOVED_TOOL_OUTPUT_REPLACEMENT })
                     }
                 }
                 // else (pending / running): applyManagement() removes nothing → 0
             }
         }
-        return saved
     } catch {
-        return 0
+        // Retain the incumbent representation-failure disposition. Counting is OUTSIDE this
+        // catch: a counter failure must not masquerade as a zero-valued successful operation.
+        return Object.freeze({})
     }
+    const counters = pairedBodyCounter(state)
+    const result: Record<string, BodyCountPair> = Object.create(null)
+    for (const id of new Set(managedToolIds)) {
+        let ordinary = 0, legacy = 0
+        for (const term of terms.get(id) ?? []) {
+            const before = counters.count(term.before)
+            const after = term.after === undefined ? { ordinary: 0, legacy: 0 } : counters.count(term.after)
+            ordinary += Math.max(0, before.ordinary - after.ordinary) + (term.structure ?? 0)
+            legacy += Math.max(0, before.legacy - after.legacy) + (term.structure ?? 0)
+        }
+        result[id] = Object.freeze({ ordinary, legacy })
+    }
+    return Object.freeze(result)
 }
+
+export const calculateTokensSaved = (
+    state: SessionState, messages: WithParts[], managedToolIds: string[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): number => Object.values(calculateToolTokenReductions(state, messages, managedToolIds, compressionOmittedMessageIds))
+    .reduce((sum, value) => sum + value.ordinary, 0)

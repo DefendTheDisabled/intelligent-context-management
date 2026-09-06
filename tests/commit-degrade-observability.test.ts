@@ -382,6 +382,7 @@ describe("F-6: the transform drains pending degrades into the operator channel",
 describe("F-25: the degraded total excludes subsumed intents, as the bound total does", () => {
     const CURRENCY: any = {
         ordinaryCounterId: "c",
+        legacyCounterId: "legacy-test",
         ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
         reading: { messageId: "a1", stepPartId: "sf1", createdAt: 200 },
         overflowCounterId: "o",

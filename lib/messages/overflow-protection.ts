@@ -16,6 +16,7 @@ import type {
     WithParts,
 } from "../state"
 import { setContextCount } from "../state"
+import { bodyCounterId, currentLegacyPathCount } from "../state/ordinary-accounting"
 import { applyRequestPresentation } from "./request-presentation"
 import {
     asyncRegionKey,
@@ -182,7 +183,7 @@ const getOverflowConfig = (config: PluginConfig) =>
     config.contextAwareness.overflowProtection ?? DEFAULT_OVERFLOW_PROTECTION_CONFIG
 
 /**
- * CP-038 §9.4 — the projection base is the reconciled count plus any conservative growth
+ * CP-038 §9.4 — the projection base is the reconciled legacy-path count plus any conservative growth
  * charge the pre-accounting transition bound for this step (`state.overflowBoundEffects`,
  * set from `ContextUsageTransition.overflow`).
  *
@@ -196,11 +197,17 @@ const getOverflowConfig = (config: PluginConfig) =>
  * growth, or a compression record whose commit no longer survives, since a compression undo
  * GROWS context. It is produced by `computeJournalReconciliation` and denominated in this
  * module's own overflow counter (C-4), so it is summable with the projection it adjusts.
- * With neither journal carrying a change the term is zero and the base is exactly
- * `lastTokenCount`.
+ * A modern-derived `lastTokenCount` is ordinary M: select its validated same-view L counterpart.
+ * Provider readings and dedicated-overflow O rebases are common origins; legacy arithmetic keeps
+ * its own count. With neither journal carrying a change, both additional charges are zero.
  */
 function getProjectionBase(state: SessionState): number | null {
-    const base = state.contextAwareness.lastTokenCount
+    // Throws on the one unsupported state: modern derived M without its same-lineage L.
+    // The host propagates this transform failure before provider dispatch.
+    const base =
+        state.contextAwareness.lastTokenCountProvenance === "derived"
+            ? currentLegacyPathCount(state)
+            : state.contextAwareness.lastTokenCount
     if (base === null) return null
     // TWO charges, clamped independently, because they are produced by different passes that
     // see different things. `growthCharge` is the survival pass's compression-undo term;
@@ -317,6 +324,7 @@ export function resolveQueueCurrencyIdentity(
                 ? "provider-usage"
                 : "icm-estimate",
         ordinaryCounterEpoch: state.ordinaryCounterEpoch,
+        legacyCounterId: bodyCounterId(state.ordinaryCounters.legacy),
         reading:
             state.overflowBoundEffects?.reading ?? {
                 messageId: "",
@@ -728,6 +736,11 @@ export function applyOverflowProtection(
             count: projectedBefore,
             usagePct: Math.round((projectedBefore / getDisplayCeiling(state)) * 100),
             provenance: "derived",
+            counterpart: {
+                kind: "common",
+                source: "overflow",
+                baseline: { kind: "retain" },
+            },
         })
         // CP-ICM-reasoning-token-overflow-accounting (§2.4): the written count already contains
         // reasoning (projected = D + reasoningCarry + ...), so zero the carry to stop a re-projection
@@ -848,6 +861,11 @@ export function applyOverflowProtection(
         count: projectedAfter,
         usagePct: Math.round((projectedAfter / getDisplayCeiling(state)) * 100),
         provenance: "derived",
+        counterpart: {
+            kind: "common",
+            source: "overflow",
+            baseline: { kind: "retain" },
+        },
     })
     // CP-ICM-reasoning-token-overflow-accounting (§2.4): projectedAfter already contains reasoning
     // (it derives from the inclusive projectedBefore), so zero the carry — a re-projection this step

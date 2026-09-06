@@ -12,6 +12,7 @@ import type {
     BlockCreatingRecord,
     BlockRemovalRecord,
     LegacyCompressRecord,
+    LegacyPathEffects,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
     ProviderReadingIdentity,
@@ -35,6 +36,7 @@ import {
     isRegionPrune,
     regionTargetsOf,
 } from "./staged-queue"
+import { hasLegacyOrdinaryArithmetic } from "./ordinary-counter-epoch"
 import { restComposedPlan, storeComposedPlan } from "./composed-plan"
 import {
     buildRawMessageIndex,
@@ -498,6 +500,8 @@ export interface BindInput {
     reading: ProviderReadingIdentity | null
     /** Values exact bound summary bytes (§6.1 step 9, "recomputed from exact bound bytes"). */
     countSummaryTokens: (storedSummary: string) => number
+    /** Required for a modern plan; optional only for legacy-only compatibility callers. */
+    countLegacySummaryTokens?: (storedSummary: string) => number
     /**
      * CP-040 §3.5.1 — re-derive one region's durable evidence from the SAME fresh raw this bind
      * runs against, or `null` if the target no longer resolves there.
@@ -555,6 +559,13 @@ export class UnboundDraftError extends Error {
 
 export function bindCommitCandidate(input: BindInput): BoundCommit {
     const { state, raw, prepared, plan, commitBoundary, reading, countSummaryTokens } = input
+    if (
+        plan.commitDraft.compressBlockDrafts.length > 0 &&
+        !hasLegacyOrdinaryArithmetic(plan.ordinaryEffects.counterEpoch) &&
+        !input.countLegacySummaryTokens
+    ) {
+        throw new UnboundDraftError("Modern bind requires an independent legacy counter over exact bound bytes")
+    }
 
     // --- (6) sort drafts by authored key ---------------------------------
     // Output and compress drafts interleave in ONE authored order: §6.1 step 6 sorts
@@ -677,8 +688,11 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     const inducedRevisions: Array<{ callID: string; authoredKey: AuthoredMutationKey }> = []
     let boundSummaryTokenTotal = 0
     let placeholderSummaryTokenTotal = 0
+    let legacyBoundSummaryTokenTotal = 0
+    let legacyPlaceholderSummaryTokenTotal = 0
     /** seq → the compress summary's token count as COMMITTED (real ID), for the per-intent rebuild. */
     const boundSummaryTokensBySeq = new Map<number, number>()
+    const legacyBoundSummaryTokensBySeq = new Map<number, number>()
 
     for (const draft of compressDrafts) {
         const seq = seqByKey.get(authoredKeyId(draft.authoredKey))
@@ -748,10 +762,15 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // grand total sitting over placeholder-valued lines would be internally inconsistent
         // in exactly the surface the agent reads.
         const boundSummaryTokens = countSummaryTokens(storedSummary)
+        const legacyBoundSummaryTokens = input.countLegacySummaryTokens?.(storedSummary) ?? boundSummaryTokens
         boundSummaryTokensBySeq.set(seq, boundSummaryTokens)
+        legacyBoundSummaryTokensBySeq.set(seq, legacyBoundSummaryTokens)
         boundSummaryTokenTotal += boundSummaryTokens
+        legacyBoundSummaryTokenTotal += legacyBoundSummaryTokens
         placeholderSummaryTokenTotal +=
             op?.tool === "compress" ? (op.newSummaryTokens ?? 0) : 0
+        legacyPlaceholderSummaryTokenTotal +=
+            op?.tool === "compress" ? (op.legacyTokens?.summary ?? op.newSummaryTokens ?? 0) : 0
 
         const topology = {
             selectedSourceMessageIds: draft.selectedSourceMessageIds,
@@ -956,6 +975,29 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         perIntent: ordinaryPerIntent,
     }
 
+    const legacySummaryCorrection =
+        legacyBoundSummaryTokenTotal - legacyPlaceholderSummaryTokenTotal
+    const legacyPerIntent: LegacyPathEffects["perIntent"] = {}
+    let legacyCredit = 0
+    for (const [seqKey, entry] of Object.entries(plan.legacyPathEffects.perIntent)) {
+        const boundAfter = legacyBoundSummaryTokensBySeq.get(Number(seqKey))
+        if (boundAfter === undefined) {
+            legacyPerIntent[seqKey] = entry
+            legacyCredit += entry.credit
+            continue
+        }
+        const credit = Math.max(0, entry.before - boundAfter)
+        legacyPerIntent[seqKey] = { before: entry.before, after: boundAfter, credit }
+        legacyCredit += credit
+    }
+    const legacyPathEffects: LegacyPathEffects = {
+        ...plan.legacyPathEffects,
+        representation: "bound-real",
+        finalSignedDelta: plan.legacyPathEffects.finalSignedDelta - legacySummaryCorrection,
+        nonnegativeManagedCredit: legacyCredit,
+        perIntent: legacyPerIntent,
+    }
+
     // Pre/post-reading attribution is a BIND-time property (§6.1): it depends on the exact
     // provider reading this candidate anchors to, which an unbound plan has no commit for.
     // A target at or before the reading's message was already counted in that reading, so
@@ -1089,6 +1131,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         exactSummaryBytes: compressRecords.map((record) => record.storedSummary),
         ordinaryEffects,
         overflowEffects,
+        legacyPathEffects,
     })
 
     // CP-033 §4.5 — removals seal here too. A record reaching `state.compressJournal` with the
@@ -1131,6 +1174,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         regionEvidence,
         ordinaryEffects,
         overflowEffects,
+        legacyPathEffects,
         boundFingerprint,
         materializedLegacyRecords,
     }
@@ -1166,6 +1210,7 @@ export function bindPreparedQueue(input: {
     currency: QueueCurrencyIdentity
     commitBoundary: CommitBoundary
     countSummaryTokens: (storedSummary: string) => number
+    countLegacySummaryTokens?: (storedSummary: string) => number
     /** Which commit path is binding — travels in the degrade signature's `path` field. */
     path: "execute-management" | "overflow-preflight"
     logger?: Logger
@@ -1234,6 +1279,7 @@ export function bindPreparedQueue(input: {
         // provider reading anchors this commit.
         reading: state.overflowBoundEffects?.reading ?? null,
         countSummaryTokens,
+        countLegacySummaryTokens: input.countLegacySummaryTokens,
         resolveRegionEvidence: regionEvidenceResolver(messages, raw),
     })
 }

@@ -71,6 +71,7 @@ function view(entries: Array<[string, string]>): ActiveRepresentationTable {
  */
 const currency = {
     ordinaryCounterId: "provider-usage",
+    legacyCounterId: "legacy-test",
     ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { kind: "provider-reading" } as any,
     overflowCounterId: "overflow-o200k",

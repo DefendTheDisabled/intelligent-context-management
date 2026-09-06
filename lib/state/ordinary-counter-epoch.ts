@@ -5,34 +5,25 @@ import type {
     SessionState,
     WithParts,
 } from "./types"
+import type { OrdinaryBodyCounterDescriptor } from "../accounting/ordinary-body-counter"
+import {
+    LEGACY_BODY_COUNTER,
+    LEGACY_BODY_PROFILE_ID,
+    LEGACY_ALGORITHM_REVISION,
+    LEGACY_ASSET_ID,
+} from "../accounting/legacy-body-counter"
+import { CLAUDE_MODEL_REGISTRATIONS } from "../accounting/model-registrations"
+export { CLAUDE_MODEL_REGISTRATIONS } from "../accounting/model-registrations"
+export type { ClaudeProfileState, ClaudeModelRegistration } from "../accounting/model-registrations"
+export { LEGACY_BODY_PROFILE_ID, LEGACY_ALGORITHM_REVISION, LEGACY_ASSET_ID } from "../accounting/legacy-body-counter"
 
 export const ORDINARY_EPOCH_PREFIX = "ordinary-delta:v1:"
 export const LEGACY_STATS_EPOCH = "legacy-unscoped"
 export const ORDINARY_EPOCH_MEMBER_MAX_BYTES = 512
 export const ORDINARY_EPOCH_TOTAL_MAX_BYTES = 2048
 
-export const LEGACY_BODY_PROFILE_ID = "legacy-claude2"
-export const LEGACY_ALGORITHM_REVISION = "0.0.4"
-export const LEGACY_ASSET_ID =
-    "lock-closure-sha256:f1c647718889aebfa9d138e34ac055f746702565b1c366e98115cacfbae87cc0"
 export const LEGACY_STRUCTURE_REVISION = "structure-v1"
 export const NO_BRIDGE_REVISION = "none"
-
-export type ClaudeProfileState = "validated" | "provisional"
-
-export interface ClaudeModelRegistration {
-    readonly apiModelId: string
-    readonly state: ClaudeProfileState
-    readonly bodyProfileId?: string
-    readonly evidenceRef?: string
-}
-
-export const CLAUDE_MODEL_REGISTRATIONS: ReadonlyMap<string, ClaudeModelRegistration> = new Map(
-    ["claude-opus-5", "claude-sonnet-5", "claude-fable-5-1"].map((apiModelId) => [
-        apiModelId,
-        { apiModelId, state: "provisional" },
-    ]),
-)
 
 export interface OrdinaryCounterDescriptor {
     providerId: string
@@ -56,7 +47,10 @@ function validMember(value: unknown): value is string {
     )
 }
 
-export function buildOrdinaryCounterEpoch(identity: OrdinaryReadingIdentity): string | null {
+export function buildOrdinaryCounterEpoch(
+    identity: OrdinaryReadingIdentity,
+    body: OrdinaryBodyCounterDescriptor = LEGACY_BODY_COUNTER,
+): string | null {
     if (!validMember(identity.providerId) || !validMember(identity.modelId)) return null
     if (identity.apiModelId !== null && !validMember(identity.apiModelId)) return null
 
@@ -66,9 +60,9 @@ export function buildOrdinaryCounterEpoch(identity: OrdinaryReadingIdentity): st
             identity.apiModelId === null
                 ? `alias:${identity.modelId}`
                 : `api:${identity.apiModelId}`,
-        bodyProfileId: LEGACY_BODY_PROFILE_ID,
-        algorithmRevision: LEGACY_ALGORITHM_REVISION,
-        assetId: LEGACY_ASSET_ID,
+        bodyProfileId: body.profileId,
+        algorithmRevision: body.algorithmRevision,
+        assetId: body.assetId,
         structureRevision: LEGACY_STRUCTURE_REVISION,
         bridgeRevision: NO_BRIDGE_REVISION,
     }
@@ -143,6 +137,29 @@ export function hasLegacyOrdinaryArithmetic(epoch: unknown): boolean {
     )
 }
 
+export function assertValidOrdinaryEpochTotals(
+    value: unknown,
+): asserts value is Record<string, { manageTokenCounter: number; totalManageTokens: number }> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new Error("stats.epochTotals is not an object")
+    }
+    for (const [epoch, totals] of Object.entries(value)) {
+        if (!isValidOrdinaryCounterEpoch(epoch) || hasLegacyOrdinaryArithmetic(epoch)) {
+            throw new Error("stats.epochTotals key is not a canonical modern epoch")
+        }
+        if (
+            !totals ||
+            typeof totals !== "object" ||
+            !Number.isSafeInteger((totals as any).manageTokenCounter) ||
+            (totals as any).manageTokenCounter < 0 ||
+            !Number.isSafeInteger((totals as any).totalManageTokens) ||
+            (totals as any).totalManageTokens < 0
+        ) {
+            throw new Error("stats.epochTotals value is not a nonnegative integer pair")
+        }
+    }
+}
+
 export function classifyOrdinaryEpochRelation(
     currentEpoch: string | null,
     nextEpoch: string,
@@ -212,6 +229,11 @@ export function rekeyOrdinaryEpochState(
     toEpoch: string,
 ): void {
     if (state.stats.counterEpoch === fromEpoch) state.stats.counterEpoch = toEpoch
+    if (state.stats.epochTotals?.[fromEpoch]) {
+        const totals = state.stats.epochTotals[fromEpoch]
+        state.stats.epochTotals = { ...state.stats.epochTotals, [toEpoch]: totals }
+        delete state.stats.epochTotals[fromEpoch]
+    }
     for (const op of state.stagedOps) {
         if (op.counterEpoch === fromEpoch) op.counterEpoch = toEpoch
     }
@@ -224,8 +246,22 @@ export function prepareStatsForPositiveCredit(state: SessionState, credit: numbe
     const epoch = state.ordinaryCounterEpoch
     if (epoch === null) throw new Error("Ordinary counter epoch is not established")
     if (state.stats.counterEpoch === epoch) return false
-    state.stats.manageTokenCounter = 0
-    state.stats.totalManageTokens = 0
+    if (
+        state.stats.counterEpoch &&
+        isValidOrdinaryCounterEpoch(state.stats.counterEpoch) &&
+        !hasLegacyOrdinaryArithmetic(state.stats.counterEpoch)
+    ) {
+        state.stats.epochTotals = {
+            ...state.stats.epochTotals,
+            [state.stats.counterEpoch]: {
+                manageTokenCounter: state.stats.manageTokenCounter,
+                totalManageTokens: state.stats.totalManageTokens,
+            },
+        }
+    }
+    const resumed = state.stats.epochTotals?.[epoch]
+    state.stats.manageTokenCounter = resumed?.manageTokenCounter ?? 0
+    state.stats.totalManageTokens = resumed?.totalManageTokens ?? 0
     state.stats.counterEpoch = epoch
     return true
 }

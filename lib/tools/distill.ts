@@ -5,7 +5,7 @@ import { ensureSessionInitialized } from "../state"
 import { syncToolCache } from "../state/tool-cache"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { markPersistPending, saveSessionState } from "../state/persistence"
-import { countTokens, getCurrentParams } from "../token-utils"
+import { getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { formatTokenCount as formatTokens } from "../ui/utils"
 import { getLastUserMessage } from "../shared-utils"
@@ -39,6 +39,7 @@ import {
 } from "./manage-rejects"
 import type { StagedRegionTarget } from "../state/types"
 import { getManageableBody } from "../messages/active-representation"
+import { pairedBodyCounter } from "../state/ordinary-accounting"
 import {
     authorityReject,
     identityReject,
@@ -179,6 +180,7 @@ export function buildReplacementText(
 // reads the ACTIVE body rather than the raw underneath it (defect 3).
 
 interface TargetSuccess {
+    legacyTokens: { readonly before: number; readonly after: number }
     ref: string
     callID: string
     description: string
@@ -288,6 +290,9 @@ function resolveRegionDistillTarget(
     }
 
     const replacementText = buildReplacementText(extractedRanges, distillation)
+    const counters = pairedBodyCounter(state)
+    const before = counters.count(active.canonicalPartText)
+    const after = counters.count(resolution.prefix + replacementText + resolution.suffix)
 
     const description =
         extractedRanges && distillation
@@ -311,10 +316,9 @@ function resolveRegionDistillTarget(
                 partId: target.partId,
                 region: target.region,
                 ref,
-                beforeTokens: countTokens(active.canonicalPartText),
-                afterTokens: countTokens(
-                    resolution.prefix + replacementText + resolution.suffix,
-                ),
+                beforeTokens: before.ordinary,
+                afterTokens: after.ordinary,
+                legacyTokens: Object.freeze({ before: before.legacy, after: after.legacy }),
             },
         },
     }
@@ -415,6 +419,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             )
 
             const successes: TargetSuccess[] = []
+            const counters = pairedBodyCounter(state)
             const failures: TargetFailure[] = []
             // CP-040 §3.5.2 — the sibling collection. Separate from `successes` because a region
             // success carries no callID and stages a different record shape; merging them would
@@ -655,8 +660,10 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 )
 
                 // Estimate token savings
-                const originalTokens = countTokens(originalContent)
-                const replacementTokens = countTokens(replacementText)
+                const before = counters.count(originalContent)
+                const after = counters.count(replacementText)
+                const originalTokens = before.ordinary
+                const replacementTokens = after.ordinary
                 const saved = originalTokens - replacementTokens
                 totalTokensSaved += saved
                 refsByCallID.set(callID, ref)
@@ -679,6 +686,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     tokensSaved: saved,
                     originalTokens,
                     replacementTokens,
+                    legacyTokens: Object.freeze({ before: before.legacy, after: after.legacy }),
                 })
 
                 logger.info("Extract-distill target processed", {
@@ -716,6 +724,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     const staged = stageOperation(state, {
                         tool: "extract-distill",
                         region: s.target,
+                        legacyBasis: counters.legacyBasis,
                         replacementText: s.replacementText,
                         plannedDelta: s.target.beforeTokens - s.target.afterTokens,
                         origins: new Map(),
@@ -745,6 +754,8 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         replacementText: s.replacementText,
                         originalTokens: s.originalTokens,
                         replacementTokens: s.replacementTokens,
+                        legacyTokens: s.legacyTokens,
+                        legacyBasis: counters.legacyBasis,
                         plannedDelta: s.tokensSaved,
                         origins,
                         authoredKey,

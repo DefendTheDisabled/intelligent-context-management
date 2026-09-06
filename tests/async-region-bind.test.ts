@@ -233,6 +233,7 @@ const planWith = (drafts: BoundaryFreeRegionRevisionDraft[]): UnboundComposedQue
         intents: [],
         ordinaryEffects: {
             counterId: "c",
+            counterEpoch: "legacy-region-fixture",
             reading: { messageId: "m", createdAt: 1, input: 1, output: 1 },
             finalSignedDelta: 340,
             baselineDelta: 340,
@@ -249,6 +250,13 @@ const planWith = (drafts: BoundaryFreeRegionRevisionDraft[]): UnboundComposedQue
             postReadingDelta: 340,
             conservativeGrowthCharge: 0,
             provenRemovalCredit: 340,
+            perIntent: {},
+        },
+        legacyPathEffects: {
+            counterId: "legacy-test",
+            representation: "staged-placeholder",
+            finalSignedDelta: 340,
+            nonnegativeManagedCredit: 340,
             perIntent: {},
         },
         displaySummaries: [],

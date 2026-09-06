@@ -1822,6 +1822,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
     }
     const currency: any = {
         ordinaryCounterId: "provider-usage",
+        legacyCounterId: "legacy-test",
         ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
         reading: { messageId: "a1", stepFinishPartId: "sf1", timeCreated: 200 },
         overflowCounterId: "overflow-o200k",

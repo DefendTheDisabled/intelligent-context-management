@@ -2,8 +2,10 @@ import type { SessionState, WithParts, PostManagementBaseline } from "./types"
 import { markPersistPending } from "./persistence"
 import { isMessageOutsideModelView } from "../shared-utils"
 import { isVisibleHostUserMessage, findMessageIndex } from "../messages/utils"
-import { collectMessageContents, estimateTokensBatch } from "../token-utils"
+import { collectMessageContents } from "../token-utils"
 import { setContextCount } from "./context-count"
+import { activeOrdinaryCounter, countBody } from "./ordinary-accounting"
+import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 
 /**
  * Sticky post-management baseline accounting (CP-ICM-sticky-baseline-accounting).
@@ -87,6 +89,7 @@ export function validateRestoredBaseline(state: SessionState, messages: WithPart
     let cleared = false
     if (pmb && pmb.active && findMessageIndex(messages, pmb.anchorMessageId) === -1) {
         state.contextAwareness.postManagementBaseline = null
+        state.ordinaryCounterpart.baseline = null
         // CP-ICM-reasoning-token-overflow-accounting (M3): clear the paired carry so it does not
         // orphan against the nulled baseline, and mark persist-pending so the flush writes the
         // nulled baseline + zeroed carry to disk — else a subsequent resume re-rehydrates the stale
@@ -117,15 +120,35 @@ export function armPostManagementBaseline(
     messages: WithParts[],
     approxNewTokens: number,
     approxNewPct: number,
+    legacyNewTokens?: number,
+    source: "explicit-v3" | "preflight-v2" | "sweep" = "explicit-v3",
 ): void {
+    const anchor = findLastAssistantMessage(messages)
+    const active = activeOrdinaryCounter(state)
+    if (active !== state.ordinaryCounters.legacy && legacyNewTokens === undefined) {
+        throw new Error("Modern management baseline requires an independent legacy-path count")
+    }
+    const pairedLegacy = legacyNewTokens ?? approxNewTokens
     // Preserve the immediate post-op estimate (turn-lag compensation) regardless of anchor.
     setContextCount(state, {
         count: approxNewTokens,
         usagePct: approxNewPct,
         provenance: "derived",
+        counterpart: {
+            kind: "paired",
+            legacyCount: pairedLegacy,
+            source,
+            baseline:
+                anchor === null
+                    ? { kind: "clear" }
+                    : {
+                          kind: "set",
+                          anchorMessageId: anchor.info.id,
+                          anchorCreatedAt: anchor.info.time.created,
+                      },
+        },
     })
 
-    const anchor = findLastAssistantMessage(messages)
     if (anchor === null) {
         // Rung 4: no anchor to discriminate against — do not create a new baseline. But clear any
         // PRE-EXISTING one: its anchor/count predate this management op, so leaving it active would
@@ -167,6 +190,7 @@ export function estimatePostAnchorGrowth(
     messages: WithParts[],
     baseline: PostManagementBaseline,
     compressionOmittedMessageIds: ReadonlySet<string>,
+    counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
 ): number {
     const contents: string[] = []
     let messageCount = 0
@@ -201,7 +225,7 @@ export function estimatePostAnchorGrowth(
         const visible = parts.filter((part: any) => !part.ignored)
         contents.push(...collectMessageContents({ ...msg, parts: visible } as WithParts))
     }
-    return estimateTokensBatch(contents) + messageCount * PER_MESSAGE_OVERHEAD
+    return countBody(counter, contents) + messageCount * PER_MESSAGE_OVERHEAD
 }
 
 /** Input to the pure post-management decision (§2.2–§2.4). All scalars — no message

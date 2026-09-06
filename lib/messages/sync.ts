@@ -24,6 +24,8 @@ import {
     maxRealMessageCreatedAt,
     resolvePostManagementUsage,
 } from "../state/post-management-baseline"
+import { resolveEpochBodyCounter } from "../state/ordinary-accounting"
+import { hasLegacyOrdinaryArithmetic } from "../state/ordinary-counter-epoch"
 import { evaluateExitCondition } from "../state/phase-transitions"
 import { selectLastStepFinishIdentity } from "./reading-identity"
 
@@ -273,6 +275,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // subtracted (PR #21047), so D matches the TUI and the thresholds. Reasoning is
     // captured separately below and added back ONLY in the overflow projection.
     let count = inputTokens + cacheRead + cacheWrite + outputTokens
+    let legacyCount = count
 
     const previousTokenCount = state.contextAwareness.lastTokenCount
     const contextLimit = state.modelContextLimit as number
@@ -297,11 +300,33 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let diagBaseline: ReconciliationDiagnostics["baseline"] = null
 
     if (baseline && baseline.active) {
+        const ordinaryCounter = resolveEpochBodyCounter(state, ordinaryCurrency.epoch)
+        if (!ordinaryCounter) {
+            throw new Error("Accepted ordinary epoch has no initialized body counter")
+        }
+        const baselinePair = state.ordinaryCounterpart.baseline
+        const matchingPair =
+            baselinePair?.anchorMessageId === baseline.anchorMessageId &&
+            baselinePair.anchorCreatedAt === baseline.anchorCreatedAt &&
+            baselinePair.epoch === state.ordinaryCounterEpoch
+                ? baselinePair
+                : null
+        if (!matchingPair && !hasLegacyOrdinaryArithmetic(ordinaryCurrency.epoch)) {
+            throw new Error("Modern sticky baseline has no same-lineage legacy counterpart")
+        }
         const growth = estimatePostAnchorGrowth(
             state,
             messages,
             baseline,
             compressionOmittedMessageIds,
+            ordinaryCounter,
+        )
+        const legacyGrowth = estimatePostAnchorGrowth(
+            state,
+            messages,
+            baseline,
+            compressionOmittedMessageIds,
+            state.ordinaryCounters.legacy,
         )
         const resolved = resolvePostManagementUsage({
             baseline,
@@ -313,6 +338,23 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             maxRealMessageCreatedAt: maxRealMessageCreatedAt(messages),
         })
         count = resolved.effectiveCount
+        const legacyResolved = resolvePostManagementUsage({
+            baseline: { ...baseline, baselineCount: matchingPair?.legacyCount ?? baseline.baselineCount },
+            scanMsgId: assistantInfo.id,
+            scanMsgCreatedAt: selectedCreatedAt,
+            rawReading: inputTokens + cacheRead + cacheWrite + outputTokens,
+            growth: legacyGrowth,
+            isNewTurn,
+            maxRealMessageCreatedAt: maxRealMessageCreatedAt(messages),
+        })
+        if (
+            legacyResolved.held !== resolved.held ||
+            legacyResolved.released !== resolved.released ||
+            legacyResolved.reconciled !== resolved.reconciled
+        ) {
+            throw new Error("Ordinary and legacy sticky-baseline freshness dispositions diverged")
+        }
+        legacyCount = legacyResolved.effectiveCount
         // Recompute both pcts from the effective count using the SAME denominators as the
         // clean-step path, so a held/reconciled step can never flip denominators.
         displayPct = Math.round((count / getDisplayCeiling(state)) * 100)
@@ -777,7 +819,24 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         resultingContextAwareness: {
             // One discriminated datum, not three loose fields (CP-046): the applier hands
             // this straight to `setContextCount`, the sole post-construction writer.
-            count: { count, usagePct: displayPct, provenance },
+            count: {
+                count,
+                usagePct: displayPct,
+                provenance,
+                counterpart:
+                    nextBaseline?.active
+                        ? {
+                              kind: "paired",
+                              legacyCount,
+                              source: "hold",
+                              baseline: {
+                                  kind: "set",
+                                  anchorMessageId: nextBaseline.anchorMessageId,
+                                  anchorCreatedAt: nextBaseline.anchorCreatedAt,
+                              },
+                          }
+                        : { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            },
             overflowReasoningCarry: nextCarry,
             activated: nextActivated,
             criticalActive: nextCriticalActive,

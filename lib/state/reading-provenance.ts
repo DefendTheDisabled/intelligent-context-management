@@ -18,6 +18,8 @@ import {
     requestMatchesOrdinaryReading,
 } from "./ordinary-counter-epoch"
 import { isAtOrBeforeAnchor } from "./post-management-baseline"
+import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
+import { resolveEpochBodyCounter } from "./ordinary-accounting"
 
 export const MAX_ORDINARY_REQUEST_OBSERVATIONS = 32
 
@@ -158,7 +160,7 @@ export function createReadingProvenanceHandler(sessions: Map<string, SessionStat
             modelId: model.id,
             apiModelId: model.api.id,
         })
-        if (!buildOrdinaryCounterEpoch(observation)) return
+        // This records preparation, not arithmetic. Epoch validation happens at acceptance.
         const id = input.assistantMessageID
         const observations = state.ordinaryRequestObservations
         const previous = observations.get(id)
@@ -278,13 +280,29 @@ export function observeReadingCurrency(
                 ? saved.identity.apiModelId
                 : null,
     }
-    const epoch = buildOrdinaryCounterEpoch(identity)
+    const counters = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
+    let counter = counters.resolvePreferred(identity)
+    const active = resolveEpochBodyCounter(state, state.ordinaryCounterEpoch)
+    const baseline = state.contextAwareness.postManagementBaseline
+    const currentEpoch =
+        state.ordinaryReadingIdentity !== null || sameReading ? state.ordinaryCounterEpoch : null
+    const legacyEpoch = buildOrdinaryCounterEpoch(identity, counters.legacy)
+    const legacyAdmission = legacyEpoch !== null && messageBelongs && !conflicted &&
+        canPreserveLegacyBaseline(state, messages, selected, identity, legacyEpoch, saved)
+    if (baseline?.active && isAtOrBeforeAnchor(selected.info.id, selected.info.time?.created ?? 0,
+        baseline.anchorMessageId, baseline.anchorCreatedAt)) {
+        const inActiveArithmetic = active && buildOrdinaryCounterEpoch(identity, active)
+        const modelRelation = inActiveArithmetic && classifyOrdinaryEpochRelation(
+            currentEpoch, inActiveArithmetic, identity, sameReading && !conflicted,
+        )
+        if (active && (modelRelation === "same" || modelRelation === "refinement")) counter = active
+        else if (currentEpoch === null && legacyAdmission) counter = counters.legacy
+    }
+    const epoch = buildOrdinaryCounterEpoch(identity, counter)
     if (!epoch) return null
     const binding = bindSelectedReading(state.sessionId, selected, identity, epoch, conflicted)
     // A different reading on resume still re-establishes currency and sanitizes accumulation.
     // The separate legacy HOLD admission below grants no exact identity or epoch equivalence.
-    const currentEpoch =
-        state.ordinaryReadingIdentity !== null || sameReading ? state.ordinaryCounterEpoch : null
     const relation = classifyOrdinaryEpochRelation(
         currentEpoch,
         epoch,
@@ -303,7 +321,7 @@ export function observeReadingCurrency(
             relation === "unestablished" &&
             messageBelongs &&
             !conflicted &&
-            canPreserveLegacyBaseline(state, messages, selected, identity, epoch, saved),
+            hasLegacyOrdinaryArithmetic(epoch) && legacyAdmission,
     }
 }
 

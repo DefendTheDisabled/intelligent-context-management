@@ -12,7 +12,7 @@ import type { SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatManagedItemsList } from "../ui/utils"
-import { getCurrentParams, calculateTokensSaved } from "../token-utils"
+import { getCurrentParams, calculateToolTokenReductions } from "../token-utils"
 import { buildToolIdList, isIcmTurnBoundaryMessage } from "../messages/utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import {
@@ -36,6 +36,7 @@ import {
 import { setContextCount } from "../state/context-count"
 import { recomposeStagedPlan } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
+import { currentLegacyPathCount } from "../state/ordinary-accounting"
 
 export interface SweepCommandContext {
     client: any
@@ -309,6 +310,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
             count: rawCount,
             usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
             provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         state.contextAwareness.postManagementBaseline = null
         state.postManagementBaselineNeedsValidation = false
@@ -345,6 +347,17 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         counterEpoch: nextEpoch,
     })
 
+    // Count every target in both BODY currencies before any representation/stat mutation.
+    const reductions = calculateToolTokenReductions(
+        state,
+        messages,
+        newToolIds,
+        compressionOmittedMessageIds,
+    )
+    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value.ordinary, 0)
+    const legacyTokensSaved = Object.values(reductions).reduce((sum, value) => sum + value.legacy, 0)
+    const legacyBase = currentLegacyPathCount(state)
+
     // Add to manage list and record origins
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
     for (const id of newToolIds) {
@@ -354,13 +367,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         }
     }
 
-    // Calculate tokens managed
-    const tokensSaved = calculateTokensSaved(
-        state,
-        messages,
-        newToolIds,
-        compressionOmittedMessageIds,
-    )
+    // Credit the selected ordinary path only; the sibling count is a process witness.
     prepareStatsForPositiveCredit(state, tokensSaved)
     state.stats.manageTokenCounter += tokensSaved
     state.stats.totalManageTokens += state.stats.manageTokenCounter
@@ -386,7 +393,15 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     if (lastTokens !== null && ctxLimit && ctxLimit > 0) {
         const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
         const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
-        armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
+        if (legacyBase === null) throw new Error("Sweep has no legacy-path base")
+        armPostManagementBaseline(
+            state,
+            messages,
+            approxNewTokens,
+            approxNewPct,
+            Math.max(0, legacyBase - legacyTokensSaved),
+            "sweep",
+        )
     }
 
     // Persist state. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): sweep is a

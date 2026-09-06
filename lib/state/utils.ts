@@ -186,6 +186,8 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // CP-ICM-sticky-baseline-accounting: compaction renumbers messages → the anchor id/createdAt
     // are invalid. Clear the baseline + its (now-moot) deferred-validation flag.
     state.contextAwareness.postManagementBaseline = null
+    // The retained count keeps its CURRENT V1/L witness; only the invalidated anchor branch dies.
+    state.ordinaryCounterpart.baseline = null
     state.postManagementBaselineNeedsValidation = false
     // CP-ICM-reasoning-token-overflow-accounting (M3): every baseline-null path clears the paired
     // carry, else a live carry orphans against the nulled baseline and leaks into the next

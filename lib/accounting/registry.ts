@@ -12,8 +12,7 @@ import {
     SELECTED_CTOK_V5_OPUS_DESCRIPTOR,
 } from "./selected-ctok-v5-opus.js"
 
-const SELECTED_PROVIDER_ID = "anthropic"
-const SELECTED_API_MODEL_ID = "claude-opus-5"
+import { CLAUDE_MODEL_REGISTRATIONS, type ClaudeModelRegistration } from "./model-registrations.js"
 
 export interface OrdinaryCounterRegistryLogger {
     warn(message: string, details: unknown): void
@@ -23,6 +22,7 @@ export interface OrdinaryCounterRegistryOptions {
     readonly legacyCounter: OrdinaryBodyCounter
     readonly logger: OrdinaryCounterRegistryLogger
     readonly selectedCounterLoader?: () => Promise<OrdinaryBodyCounter>
+    readonly registrations?: ReadonlyMap<string, ClaudeModelRegistration>
 }
 
 function assertImmutableCounter(counter: OrdinaryBodyCounter, label: string): void {
@@ -56,6 +56,10 @@ export async function createOrdinaryCounterRegistry(
     const logger = options.logger
     const selectedCounterLoader =
         options.selectedCounterLoader ?? loadSelectedCtokV5OpusCounter
+    // Snapshot qualification before await as well as runtime dependencies. A rollback can
+    // prohibit NEW selection while resolveDescriptor still serves an already-active HOLD.
+    const qualified = new Map(Array.from(options.registrations ?? CLAUDE_MODEL_REGISTRATIONS,
+        ([key, registration]) => [key, Object.freeze({ ...registration })] as const))
 
     assertImmutableCounter(legacy, "Legacy")
     if (ordinaryBodyCounterDescriptorsEqual(legacy, SELECTED_CTOK_V5_OPUS_DESCRIPTOR)) {
@@ -99,9 +103,13 @@ export async function createOrdinaryCounterRegistry(
     return Object.freeze({
         legacy,
         resolvePreferred(identity: OrdinaryCounterLookupIdentity) {
+            const registration = identity.apiModelId === null ? undefined : qualified.get(identity.apiModelId)
             return selectedAtInitialization !== null &&
-                identity.providerId === SELECTED_PROVIDER_ID &&
-                identity.apiModelId === SELECTED_API_MODEL_ID
+                identity.providerId === "anthropic" &&
+                registration?.apiModelId === identity.apiModelId &&
+                registration?.state === "validated" &&
+                registration.bodyProfileId === selectedAtInitialization.profileId &&
+                typeof registration.evidenceRef === "string" && registration.evidenceRef.length > 0
                 ? selectedAtInitialization
                 : legacy
         },

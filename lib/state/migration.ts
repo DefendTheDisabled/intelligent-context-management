@@ -28,6 +28,7 @@ import type { AsyncRegionTargetEvidence } from "../messages/async-task-return"
 import { isNativelyCompacted } from "../shared-utils"
 import {
     LEGACY_STATS_EPOCH,
+    assertValidOrdinaryEpochTotals,
     isValidOrdinaryCounterEpoch,
 } from "./ordinary-counter-epoch"
 
@@ -579,6 +580,10 @@ export function validatePersistedV4(
             !isValidOrdinaryCounterEpoch(statsEpoch)
         ) {
             throw new Error("stats.counterEpoch is not canonical")
+        }
+        const epochTotals = state.stats?.epochTotals
+        if (epochTotals !== undefined) {
+            assertValidOrdinaryEpochTotals(epochTotals)
         }
 
         // CP-ctx-051 §7.5 — the capability marker, not the numeric schema version, selects the

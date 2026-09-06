@@ -236,6 +236,7 @@ function changedFields(before: Record<string, string>, after: Record<string, str
  *  `updateContextUsage` carries. Anything outside this set escaping the transition is the
  *  regression §14 names. */
 const APPLIER_OWNED = new Set([
+    "ordinaryCounterpart",
     "ordinaryCounterEpoch",
     "ordinaryReadingIdentity",
     "acceptedReadingBinding",
@@ -374,7 +375,12 @@ describe("CP-038 §14 — full resulting-state equality", () => {
 
         // count = (500_000 - 100) + 100 = 500_000; ceiling and usable are both 1M.
         assert.deepEqual(t.resultingContextAwareness, {
-            count: { count: 500_000, usagePct: 50, provenance: "measured" },
+            count: {
+                count: 500_000,
+                usagePct: 50,
+                provenance: "measured",
+                counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            },
             overflowReasoningCarry: 0,
             activated: true,
             criticalActive: false,
@@ -632,6 +638,7 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
             count: 80_000,
             usagePct: 8,
             provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         assert.equal(outcome.transition.resultingContextAwareness.postManagementBaseline, null)
         assert.equal(outcome.transition.resultingContextAwareness.overflowReasoningCarry, 17)
@@ -727,9 +734,7 @@ describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
         assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "a1")
         assert.equal(state.accumulationCounter, 12)
         assert.equal(state.accumulationAnchor, 988)
-        assert.equal(warnings.length, 1)
-        assert.equal(warnings[0].message, "Ordinary accounting is using the provisional legacy Claude counter")
-        assert.equal(warnings[0].details.counterEpoch, exactEpoch)
+        assert.equal(warnings.length, 0, "validated exact Opus no longer emits a provisional warning")
         const usage = debugs.find((entry) => entry.message === "Context usage updated")
         assert.equal(usage?.details.ordinaryEpochRelation, "refinement")
         assert.equal(usage?.details.ordinaryProviderId, "anthropic")

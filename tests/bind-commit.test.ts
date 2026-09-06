@@ -103,6 +103,7 @@ function activeView(entries: Array<[string, string]>): ActiveRepresentationTable
 
 const currency = {
     ordinaryCounterId: "provider-usage",
+    legacyCounterId: "legacy-test",
     ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 } as ProviderReadingIdentity,
     overflowCounterId: "overflow-o200k",

@@ -8,6 +8,7 @@ import type {
     BoundaryFreeRegionRevisionDraft,
     IntentDisposition,
     LegacyCompressRecord,
+    LegacyPathEffects,
     ManageOrigin,
     OrdinaryCurrencyEffects,
     OverflowCurrencyEffects,
@@ -38,7 +39,9 @@ import type { BoundCommit } from "./bind"
 import { markPersistPending } from "./persistence"
 import { restComposedPlan } from "./composed-plan"
 import { stayOpenManagementPhase } from "./phase-lifecycle"
-import { prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
+import { hasLegacyOrdinaryArithmetic, prepareStatsForPositiveCredit } from "./ordinary-counter-epoch"
+import { bodyCounterId, type BodyCountPair } from "./ordinary-accounting"
+import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
 // `allocateBlockId` is deliberately NOT imported: CJ-2 replaced its `max(active)+1`
 // allocation with the session high-water. It remains exported for the v3 compatibility
 // surface, but the queue must never call it again.
@@ -48,7 +51,6 @@ import {
     CompressionGraphError,
     composeCompressionJournal,
     degradedCompressRecords,
-    legacyOmitFloor,
     sealLegacyRecord,
     validateCompressionGraph,
 } from "./compress-journal"
@@ -136,6 +138,9 @@ export interface ApplyStagedQueueResult {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
+    legacyTotalDelta: number
+    legacyPreAnchorDelta: number
+    legacyPostAnchorDelta: number
     perOpSummaries: AppliedStagedOperationSummary[]
 }
 
@@ -382,28 +387,42 @@ export function stageOperation(
         throw new Error("Ordinary counter epoch is not established")
     }
     const normalized = normalizeDraft(draft)
+    const epoch = state.ordinaryCounterEpoch
+    const expectedLegacyCounter = bodyCounterId(
+        (state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY).legacy,
+    )
+    if (
+        normalized.legacyBasis &&
+        (normalized.legacyBasis.bodyCounterId !== expectedLegacyCounter ||
+            normalized.legacyBasis.representation !== "staged-placeholder")
+    ) {
+        throw new Error("Staged legacy valuation basis does not match the initialized registry")
+    }
+    // Validate and restate before supersession: a failed counter packet mutates no queue.
+    const valued = stagedDeltasOf(normalized, epoch)
+    const restated = { ...normalized, plannedDelta: valued.ordinary } as StagedOperationDraft
     if (isExplicitQueueApplicationInFlight(state)) {
         throw new QueueApplicationInFlightError()
     }
     const superseded: SupersededTarget[] = []
     const seq = nextSeq(state)
 
-    for (const callID of primaryTargetsFor(normalized)) {
+    for (const callID of primaryTargetsFor(restated)) {
         superseded.push(...removeSupersededTarget(state, callID))
     }
     // CP-040 §3.5.2 — the sibling key domain's half of last-write-wins. Two loops rather than
     // one because the two domains are keyed differently and each comparison is total within its
     // own domain; a single loop over "targets" would need one string set holding both kinds,
     // which is the shape that makes a collision creatable and undetectable.
-    for (const target of regionTargetsOf(normalized)) {
+    for (const target of regionTargetsOf(restated)) {
         superseded.push(...removeSupersededRegion(state, target.regionKey))
     }
 
     rebuildStagedPrimaryTargets(state)
     const operation = {
-        ...normalized,
+        ...restated,
         seq,
-        counterEpoch: state.ordinaryCounterEpoch,
+        counterEpoch: epoch,
     } as StagedOperation
     state.stagedOps.push(operation)
     for (const callID of primaryTargetsFor(operation)) {
@@ -456,6 +475,9 @@ export interface QueueApplicationCandidate {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
+    legacyTotalDelta: number
+    legacyPreAnchorDelta: number
+    legacyPostAnchorDelta: number
     /** Final array after every staged compress upsert, threaded off-live. */
     compressSummaries: SessionState["compressSummaries"]
     /** CJ-2 high-water AFTER this batch's allocations. Only ever moves forward. */
@@ -499,6 +521,9 @@ export interface QueueApplicationCandidate {
         totalDelta: number
         preAnchorDelta: number
         postAnchorDelta: number
+        legacyTotalDelta: number
+        legacyPreAnchorDelta: number
+        legacyPostAnchorDelta: number
         creditedTokens: number
     }
     extractDistillReplacements: Array<[string, string]>
@@ -555,7 +580,81 @@ export interface CommitReadyQueueApplication extends PreparedQueueApplication {
  * produced `liveRemoved` at stage time, so the subtraction below is dimensionally identical to
  * the addition it reverses rather than a second opinion about what a message weighs.
  */
-export type MeasureMessageTokens = (message: WithParts) => number
+export type MeasureMessageTokens = (message: WithParts) => number | BodyCountPair
+
+/** Derive both V1 and V2 from the surviving primitive populations, never aggregate coincidence. */
+function stagedDeltasOf(
+    op: StagedOperation | StagedOperationDraft,
+    epoch: string,
+): BodyCountPair {
+    let pair: BodyCountPair | null = null
+    if (isBlockPrune(op) && op.blocks.every((target) => target.tokens !== undefined)) {
+        pair = op.blocks.reduce(
+            (sum, target) => ({
+                ordinary: sum.ordinary + target.tokens!.ordinary,
+                legacy: sum.legacy + target.tokens!.legacy,
+            }),
+            { ordinary: 0, legacy: 0 },
+        )
+    } else if (
+        isRegionPrune(op) &&
+        op.regions.every((target) => target.legacyTokens !== undefined)
+    ) {
+        pair = op.regions.reduce(
+            (sum, target) => ({
+                ordinary: sum.ordinary + target.beforeTokens - target.afterTokens,
+                legacy:
+                    sum.legacy + target.legacyTokens!.before - target.legacyTokens!.after,
+            }),
+            { ordinary: 0, legacy: 0 },
+        )
+    } else if (isRegionExtractDistill(op) && op.region.legacyTokens) {
+        pair = {
+            ordinary: op.region.beforeTokens - op.region.afterTokens,
+            legacy: op.region.legacyTokens.before - op.region.legacyTokens.after,
+        }
+    } else if (
+        !isBlockPrune(op) &&
+        !isRegionPrune(op) &&
+        op.tool === "prune" &&
+        op.targetDeltas &&
+        op.callIDs.every((id) => op.targetDeltas![id] !== undefined)
+    ) {
+        pair = op.callIDs.reduce(
+            (sum, id) => ({
+                ordinary: sum.ordinary + op.targetDeltas![id].ordinary,
+                legacy: sum.legacy + op.targetDeltas![id].legacy,
+            }),
+            { ordinary: 0, legacy: 0 },
+        )
+    } else if (
+        !isRegionExtractDistill(op) &&
+        op.tool === "extract-distill" &&
+        op.legacyTokens
+    ) {
+        pair = {
+            ordinary: op.originalTokens - op.replacementTokens,
+            legacy: op.legacyTokens.before - op.legacyTokens.after,
+        }
+    } else if (op.tool === "compress" && op.legacyTokens) {
+        pair = {
+            ordinary: op.liveRemoved === null ? 0 : op.liveRemoved - op.newSummaryTokens,
+            legacy:
+                op.legacyTokens.removed === null
+                    ? 0
+                    : op.legacyTokens.removed - op.legacyTokens.summary,
+        }
+    }
+    if (pair) return pair
+    if (hasLegacyOrdinaryArithmetic(epoch)) {
+        return { ordinary: op.plannedDelta, legacy: op.plannedDelta }
+    }
+    throw new Error("Modern ordinary operation lacks paired per-target legacy valuation")
+}
+
+export function legacyDeltaOfStagedOperation(op: StagedOperation): number {
+    return stagedDeltasOf(op, op.counterEpoch).legacy
+}
 
 /**
  * CP-037 B-1F — derive the ONE effective apply-time operation set.
@@ -706,10 +805,20 @@ export function deriveEffectiveOps(
         }
 
         let liveRemoved = op.liveRemoved
+        let legacyRemoved = op.legacyTokens?.removed
         if (liveRemoved !== null) {
-            liveRemoved = measureMessageTokens
-                ? Math.max(0, liveRemoved - measureMessageTokens(live))
-                : null
+            if (measureMessageTokens) {
+                const measured = measureMessageTokens(live)
+                const ordinary = typeof measured === "number" ? measured : measured.ordinary
+                const legacy = typeof measured === "number" ? measured : measured.legacy
+                liveRemoved = Math.max(0, liveRemoved - ordinary)
+                if (legacyRemoved !== undefined && legacyRemoved !== null) {
+                    legacyRemoved = Math.max(0, legacyRemoved - legacy)
+                }
+            } else {
+                liveRemoved = null
+                legacyRemoved = null
+            }
         }
         // Signed, exactly as `compress.ts` computes it at stage time: growth must stay visible.
         const plannedDelta = liveRemoved === null ? 0 : liveRemoved - op.newSummaryTokens
@@ -722,7 +831,15 @@ export function deriveEffectiveOps(
             valued: measureMessageTokens !== undefined,
         })
 
-        admit({ ...op, manageableMessageIds: surviving, liveRemoved, plannedDelta })
+        admit({
+            ...op,
+            manageableMessageIds: surviving,
+            liveRemoved,
+            plannedDelta,
+            ...(op.legacyTokens
+                ? { legacyTokens: { ...op.legacyTokens, removed: legacyRemoved ?? null } }
+                : {}),
+        })
     }
     return effective
 }
@@ -786,6 +903,9 @@ function computeQueueApplication(
         totalDelta: 0,
         preAnchorDelta: 0,
         postAnchorDelta: 0,
+        legacyTotalDelta: 0,
+        legacyPreAnchorDelta: 0,
+        legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
     let compressSummaries = [...state.compressSummaries]
@@ -843,6 +963,9 @@ function computeQueueApplication(
     let preAnchorDelta = 0
     let postAnchorDelta = 0
     let creditedTokens = 0
+    let legacyTotalDelta = 0
+    let legacyPreAnchorDelta = 0
+    let legacyPostAnchorDelta = 0
 
     const recordOrigin = (callID: string, origin: ManageOrigin | undefined): void => {
         if (origin) {
@@ -854,11 +977,15 @@ function computeQueueApplication(
         // Hoisted so the block-removal branch can record its OWN share of the split without
         // asking the same question twice and risking two different answers.
         const preAnchor = isPreAnchorOperation(op, messages, anchorIndex)
+        const legacyDelta = stagedDeltasOf(op, op.counterEpoch).legacy
         totalDelta += op.plannedDelta
+        legacyTotalDelta += legacyDelta
         if (preAnchor) {
             preAnchorDelta += op.plannedDelta
+            legacyPreAnchorDelta += legacyDelta
         } else {
             postAnchorDelta += op.plannedDelta
+            legacyPostAnchorDelta += legacyDelta
         }
 
         if (isBlockPrune(op)) {
@@ -887,8 +1014,11 @@ function computeQueueApplication(
             blockRemovals.seqs.push(op.seq)
             for (const block of op.blocks) blockRemovals.blockIds.push(block.blockId)
             blockRemovals.totalDelta += op.plannedDelta
+            blockRemovals.legacyTotalDelta += legacyDelta
             if (preAnchor) blockRemovals.preAnchorDelta += op.plannedDelta
             else blockRemovals.postAnchorDelta += op.plannedDelta
+            if (preAnchor) blockRemovals.legacyPreAnchorDelta += legacyDelta
+            else blockRemovals.legacyPostAnchorDelta += legacyDelta
             blockRemovals.creditedTokens += Math.max(0, op.plannedDelta)
             perOpSummaries.push({
                 seq: op.seq,
@@ -1012,6 +1142,9 @@ function computeQueueApplication(
         totalDelta,
         preAnchorDelta,
         postAnchorDelta,
+        legacyTotalDelta,
+        legacyPreAnchorDelta,
+        legacyPostAnchorDelta,
         compressSummaries,
         nextCompressBlockId: nextBlockId,
         removalBlockIdBySeq,
@@ -1360,12 +1493,21 @@ export function applyStagedQueue(
  * persists, once for real — and an emission inside install would log both, making one
  * execution look like two to any agent tracing this signature by field.
  */
-export function logQueueExecuted(logger: Logger, result: ApplyStagedQueueResult): void {
+export function logQueueExecuted(
+    logger: Logger,
+    result: ApplyStagedQueueResult,
+    legacyPath: "V2-staged-placeholder" | "V3-bound-real" = "V2-staged-placeholder",
+): void {
     logger.debug("Queue executed", {
         count: result.opCount,
         plannedTokens: result.totalDelta,
         preAnchorDelta: result.preAnchorDelta,
         postAnchorDelta: result.postAnchorDelta,
+        ordinaryPath: "V1-selected",
+        legacyPath,
+        legacyPlannedTokens: result.legacyTotalDelta,
+        legacyPreAnchorDelta: result.legacyPreAnchorDelta,
+        legacyPostAnchorDelta: result.legacyPostAnchorDelta,
     })
 }
 
@@ -1522,11 +1664,13 @@ export function installStagedQueue(
     prepared: CommitReadyQueueApplication,
     bound?: BoundCommit | null,
 ): ApplyStagedQueueResult
+// eslint-disable-next-line no-redeclare -- TypeScript overload declaration.
 export function installStagedQueue(
     state: SessionState,
     prepared: PreparedQueueApplication,
     bound: BoundCommit,
 ): ApplyStagedQueueResult
+// eslint-disable-next-line no-redeclare -- TypeScript overload implementation.
 export function installStagedQueue(
     state: SessionState,
     prepared: PreparedQueueApplication | CommitReadyQueueApplication,
@@ -1567,6 +1711,12 @@ export function installStagedQueue(
                   totalDelta: computed.totalDelta - withheld.totalDelta,
                   preAnchorDelta: computed.preAnchorDelta - withheld.preAnchorDelta,
                   postAnchorDelta: computed.postAnchorDelta - withheld.postAnchorDelta,
+                  legacyTotalDelta:
+                      computed.legacyTotalDelta - withheld.legacyTotalDelta,
+                  legacyPreAnchorDelta:
+                      computed.legacyPreAnchorDelta - withheld.legacyPreAnchorDelta,
+                  legacyPostAnchorDelta:
+                      computed.legacyPostAnchorDelta - withheld.legacyPostAnchorDelta,
                   creditedTokens: computed.creditedTokens - withheld.creditedTokens,
                   perOpSummaries: computed.perOpSummaries.filter(
                       (summary) => !withheld.seqs.includes(summary.seq),
@@ -1626,6 +1776,9 @@ export function installStagedQueue(
         totalDelta: candidate.totalDelta,
         preAnchorDelta: candidate.preAnchorDelta,
         postAnchorDelta: candidate.postAnchorDelta,
+        legacyTotalDelta: candidate.legacyTotalDelta,
+        legacyPreAnchorDelta: candidate.legacyPreAnchorDelta,
+        legacyPostAnchorDelta: candidate.legacyPostAnchorDelta,
         perOpSummaries: candidate.perOpSummaries,
     }
 }
@@ -1642,6 +1795,7 @@ export function installStagedQueue(
 export interface QueueCurrencyIdentity {
     ordinaryCounterId: string
     ordinaryCounterEpoch: string | null
+    legacyCounterId: string
     reading: ProviderReadingIdentity
     overflowCounterId: string
     provider: string
@@ -1738,10 +1892,13 @@ export function compileQueue(
         const blockRemovalDrafts: BoundaryFreeBlockRemovalDraft[] = []
         const regionRevisionDrafts: BoundaryFreeRegionRevisionDraft[] = []
         const ordinaryPerIntent: OrdinaryCurrencyEffects["perIntent"] = {}
+        const legacyPerIntent: LegacyPathEffects["perIntent"] = {}
         const overflowPerIntent: OverflowCurrencyEffects["perIntent"] = {}
 
         let finalSignedDelta = 0
         let nonnegativeManagedCredit = 0
+        let legacyFinalSignedDelta = 0
+        let legacyNonnegativeManagedCredit = 0
 
         for (const op of ops) {
             const targets = targetsOf(op)
@@ -1751,16 +1908,26 @@ export function compileQueue(
             intents.push({ seq: op.seq, tool: op.tool, disposition, targets })
 
             const counted = disposition !== "subsumed"
-            const credit = counted ? Math.max(0, op.plannedDelta) : 0
+            const deltas = stagedDeltasOf(op, op.counterEpoch)
+            const credit = counted ? Math.max(0, deltas.ordinary) : 0
+            const legacyCredit = counted ? Math.max(0, deltas.legacy) : 0
             if (counted) {
-                finalSignedDelta += op.plannedDelta
+                finalSignedDelta += deltas.ordinary
                 nonnegativeManagedCredit += credit
+                legacyFinalSignedDelta += deltas.legacy
+                legacyNonnegativeManagedCredit += legacyCredit
             }
 
             ordinaryPerIntent[String(op.seq)] = {
                 before: beforeTokensOf(op),
                 after: afterTokensOf(op),
                 credit,
+            }
+            const legacyTokens = legacyBeforeAfterOf(op, deltas.legacy)
+            legacyPerIntent[String(op.seq)] = {
+                before: legacyTokens.before,
+                after: legacyTokens.after,
+                credit: legacyCredit,
             }
             // Pre/post-reading attribution is a BIND-time property: it depends on the exact
             // provider reading the bound candidate anchors to, which an unbound plan has no
@@ -1944,6 +2111,13 @@ export function compileQueue(
                 provenRemovalCredit: nonnegativeManagedCredit,
                 perIntent: overflowPerIntent,
             },
+            legacyPathEffects: {
+                counterId: currency.legacyCounterId,
+                representation: "staged-placeholder",
+                finalSignedDelta: legacyFinalSignedDelta,
+                nonnegativeManagedCredit: legacyNonnegativeManagedCredit,
+                perIntent: legacyPerIntent,
+            },
             displaySummaries,
             commitDraft: {
                 outputRevisionDrafts,
@@ -2122,6 +2296,37 @@ function afterTokensOf(op: StagedOperation): number {
     return 0
 }
 
+function legacyBeforeAfterOf(op: StagedOperation, delta: number): { before: number; after: number } {
+    if (isRegionPrune(op)) {
+        return op.regions.reduce(
+            (sum, target) => ({
+                before: sum.before + (target.legacyTokens?.before ?? target.beforeTokens),
+                after: sum.after + (target.legacyTokens?.after ?? target.afterTokens),
+            }),
+            { before: 0, after: 0 },
+        )
+    }
+    if (isRegionExtractDistill(op)) {
+        return {
+            before: op.region.legacyTokens?.before ?? op.region.beforeTokens,
+            after: op.region.legacyTokens?.after ?? op.region.afterTokens,
+        }
+    }
+    if (!isRegionExtractDistill(op) && op.tool === "extract-distill") {
+        return {
+            before: op.legacyTokens?.before ?? op.originalTokens,
+            after: op.legacyTokens?.after ?? op.replacementTokens,
+        }
+    }
+    if (op.tool === "compress") {
+        return {
+            before: op.legacyTokens?.removed ?? op.liveRemoved ?? 0,
+            after: op.legacyTokens?.summary ?? op.newSummaryTokens,
+        }
+    }
+    return { before: Math.max(0, delta), after: 0 }
+}
+
 function representationFor(op: StagedOperation): ToolRepresentation {
     return op.tool === "extract-distill"
         ? { kind: "extract-distill", text: op.replacementText }
@@ -2281,10 +2486,9 @@ function primaryTargetsFor(op: StagedOperation | StagedOperationDraft): string[]
  * the sibling domain exists to prevent, and nothing downstream could detect a mismatch.
  *
  * Partial supersession recomputes `plannedDelta` from the SURVIVING targets rather than copying
- * the old aggregate. The call-ID prune's equivalent path does copy it — a known live defect that
- * leaves queue totals, floor projection, stats, baseline and overflow adjustment overstating the
- * surviving plan (grounding §3.2). This declines to inherit that defect; it does not fix it for
- * tool outputs, which is outside CP-040's scope.
+ * the old aggregate. Phase C now gives call-ID prunes the equivalent per-target paired values and
+ * recomputes that sibling domain too; legacy hand-built fixtures without those values retain their
+ * historical scalar disposition.
  */
 function removeSupersededRegion(state: SessionState, regionKey: string): SupersededTarget[] {
     const superseded: SupersededTarget[] = []
@@ -2362,7 +2566,18 @@ function removeSupersededTarget(state: SessionState, callID: string): Superseded
             const removedOperation = nextCallIDs.length === 0
             superseded.push({ callID, tool: op.tool, seq: op.seq, removedOperation })
             if (!removedOperation) {
-                remaining.push({ ...op, callIDs: nextCallIDs })
+                const targetDeltas = op.targetDeltas
+                    ? Object.freeze(
+                          Object.fromEntries(
+                              nextCallIDs.map((id) => [id, op.targetDeltas![id]]),
+                          ),
+                      )
+                    : undefined
+                const next = { ...op, callIDs: nextCallIDs, targetDeltas }
+                remaining.push({
+                    ...next,
+                    plannedDelta: stagedDeltasOf(next, op.counterEpoch).ordinary,
+                })
             }
             continue
         }

@@ -1,0 +1,1292 @@
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, posix } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { build } from "esbuild"
+import { createOrdinaryBodyCounter } from "../lib/accounting/ordinary-body-counter.js"
+import { createOrdinaryCounterRegistry } from "../lib/accounting/registry.js"
+import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter.js"
+import { CLAUDE_MODEL_REGISTRATIONS } from "../lib/accounting/model-registrations.js"
+import { SELECTED_CTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/selected-ctok-v5-opus.js"
+import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
+import {
+    activeOrdinaryCounter,
+    bodyCounterId,
+    pairedBodyCounter,
+} from "../lib/state/ordinary-accounting.js"
+import {
+    buildOrdinaryCounterEpoch,
+    LEGACY_BODY_PROFILE_ID,
+    parseOrdinaryCounterEpoch,
+} from "../lib/state/ordinary-counter-epoch.js"
+import {
+    createReadingProvenanceHandler,
+    observeReadingCurrency,
+} from "../lib/state/reading-provenance.js"
+import { selectProviderReading, computeReconciliation } from "../lib/messages/sync.js"
+import { setContextCount } from "../lib/state/context-count.js"
+import {
+    armPostManagementBaseline,
+    estimatePostAnchorGrowth,
+} from "../lib/state/post-management-baseline.js"
+import { resetOnCompaction } from "../lib/state/utils.js"
+import {
+    compileQueue,
+    prepareDegradedCommitCandidate,
+    prepareStagedQueue,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { bindCommitCandidate } from "../lib/state/bind.js"
+import { projectPostInstallState } from "../lib/tools/execute.js"
+import { capturePreApplyEvidence } from "../lib/state/reset-eligibility.js"
+import { applyQueueOnOverflowPreflight, preflightOverflowAccounting, updateContextUsage } from "../lib/hooks.js"
+import { handleSweepCommand } from "../lib/commands/sweep.js"
+import { estimateTokensBatch } from "../lib/token-utils.js"
+import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
+import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
+import { addCompressedBlockHeader } from "../lib/tools/compress-utils.js"
+import { calculateToolTokenReductions } from "../lib/token-utils.js"
+import {
+    loadAllSessionStats,
+    PERSISTED_VERSION,
+    savePersistedSessionState,
+    snapshotPersistedSessionState,
+} from "../lib/state/persistence.js"
+import { validatePersistedV4 } from "../lib/state/migration.js"
+import type {
+    ActiveRepresentationTable,
+    AuthoredMutationKey,
+    CommitBoundary,
+    SessionState,
+    StagedOperationDraft,
+    UnboundComposedQueuePlan,
+    WithParts,
+} from "../lib/state/types.js"
+
+const IDENTITY = {
+    providerId: "anthropic",
+    modelId: "opus-alias",
+    apiModelId: "claude-opus-5",
+}
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
+const PRE_C_COMMIT = "e1f8797754b2cfbd13ac1fc4f95f41691e112c66"
+const noopLogger: any = {
+    debug() {},
+    info() {},
+    warn() {},
+    error() {},
+    forSession() {
+        return this
+    },
+}
+
+function selectedCounter(
+    primitive: (text: string) => number = (text) =>
+        LEGACY_BODY_COUNTER.count(text) + (text.includes("PERTURB") ? 7 : 0),
+) {
+    return createOrdinaryBodyCounter(SELECTED_CTOK_V5_OPUS_DESCRIPTOR, primitive)
+}
+
+async function registry(
+    primitive?: (text: string) => number,
+    registrations = CLAUDE_MODEL_REGISTRATIONS,
+) {
+    const selected = selectedCounter(primitive)
+    return {
+        selected,
+        registry: await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: noopLogger,
+            registrations,
+            selectedCounterLoader: async () => selected,
+        }),
+    }
+}
+
+function assistant(
+    state: SessionState,
+    id: string,
+    created: number,
+    total = 80_000,
+    model = IDENTITY,
+): WithParts {
+    return {
+        info: {
+            id,
+            sessionID: state.sessionId!,
+            role: "assistant",
+            providerID: model.providerId,
+            modelID: model.modelId,
+            time: { created },
+            tokens: {
+                input: total - 100,
+                output: 100,
+                reasoning: 11,
+                cache: { read: 0, write: 0 },
+            },
+        },
+        parts: [{ type: "step-finish", id: `${id}-finish` }],
+    } as unknown as WithParts
+}
+
+function acceptedState(counters: Awaited<ReturnType<typeof registry>>["registry"]): SessionState {
+    const state = createSessionState(counters)
+    state.sessionId = `ses_c_${Math.random().toString(36).slice(2)}`
+    state.modelContextLimit = 1_000_000
+    state.contextAwareness.usableCapacity = 1_000_000
+    const reading = assistant(state, "a1", 100)
+    const counter = counters.resolvePreferred(IDENTITY)
+    state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(IDENTITY, counter)
+    state.ordinaryReadingIdentity = IDENTITY
+    state.acceptedReadingBinding = {
+        sessionId: state.sessionId,
+        reading: { messageId: "a1", stepFinishPartId: "a1-finish", timeCreated: 100 },
+        identity: IDENTITY,
+    }
+    setContextCount(state, {
+        count: 80_000,
+        usagePct: 8,
+        provenance: "measured",
+        counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+    })
+    assert.equal(selectProviderReading([reading])?.info.id, "a1")
+    return state
+}
+
+function key(partIndex: number, suffix: string): AuthoredMutationKey {
+    return {
+        messageOrdinal: 2,
+        messageCreatedAt: 300,
+        messageId: "m2",
+        partIndex,
+        partId: `stage-${suffix}`,
+        callId: `stage-call-${suffix}`,
+    }
+}
+
+function queueMessages(state: SessionState): WithParts[] {
+    const output = (id: string, callID: string) => ({
+        type: "tool",
+        id,
+        tool: "read",
+        callID,
+        state: { status: "completed", input: {}, output: "body", time: { start: 1, end: 2 } },
+    })
+    return [
+        {
+            info: { id: "m0", sessionID: state.sessionId, role: "assistant", time: { created: 100 } },
+            parts: [output("out-a", "a"), output("out-b", "b")],
+        },
+        {
+            info: {
+                id: "m1",
+                sessionID: state.sessionId,
+                role: "assistant",
+                providerID: IDENTITY.providerId,
+                modelID: IDENTITY.modelId,
+                time: { created: 200 },
+                tokens: { input: 99, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+            },
+            parts: [{ type: "step-finish", id: "m1-finish" }],
+        },
+        {
+            info: { id: "m2", sessionID: state.sessionId, role: "assistant", time: { created: 300 } },
+            parts: [
+                { ...output("stage-compress", "stage-call-compress"), tool: "compress" },
+                { ...output("stage-distill", "stage-call-distill"), tool: "extract-distill" },
+                { ...output("stage-prune", "stage-call-prune"), tool: "prune" },
+                { ...output("execute", "execute-call"), tool: "execute-management" },
+            ],
+        },
+    ] as unknown as WithParts[]
+}
+
+function currency(state: SessionState) {
+    return {
+        ordinaryCounterId: "icm-estimate",
+        legacyCounterId: bodyCounterId(state.ordinaryCounters.legacy),
+        ordinaryCounterEpoch: state.ordinaryCounterEpoch!,
+        reading: { messageId: "m1", stepFinishPartId: "m1-finish", timeCreated: 200 },
+        overflowCounterId: "overflow-test",
+        provider: "anthropic",
+        model: "claude-opus-5",
+        tokenizer: "claude2",
+    }
+}
+
+function bindOneCompress(state: SessionState, body: string) {
+    const messages = queueMessages(state)
+    const counters = pairedBodyCounter(state)
+    const placeholder = addCompressedBlockHeader(999999, body)
+    const summary = counters.count(placeholder)
+    stageOperation(state, {
+        tool: "compress",
+        plannedDelta: 0,
+        origins: new Map(),
+        authoredKey: key(0, "compress"),
+        anchorMessageId: "m2",
+        expandedSummary: body,
+        consumedBlockIds: [],
+        manageableToolIds: [],
+        manageableMessageIds: ["m0"],
+        preserveCallIds: [],
+        guardCurrentTurn: true,
+        newSummaryTokens: summary.ordinary,
+        liveRemoved: 1_000,
+        legacyTokens: { removed: 1_000, summary: summary.legacy },
+        legacyBasis: counters.legacyBasis,
+    } as unknown as StagedOperationDraft)
+    const prepared = prepareStagedQueue(state, messages, noopLogger)
+    const compiled = compileQueue(
+        messages,
+        new Map() as ActiveRepresentationTable,
+        prepared.ops,
+        currency(state),
+    )
+    assert.equal(compiled.valid, true)
+    assert.equal((compiled as { empty: boolean }).empty, false)
+    const plan = (compiled as { plan: UnboundComposedQueuePlan }).plan
+    const commit: CommitBoundary = {
+        kind: "tool-call",
+        messageId: "m2",
+        partId: "execute",
+        callId: "execute-call",
+    }
+    const bound = bindCommitCandidate({
+        state,
+        raw: buildRawMessageIndex(messages),
+        prepared,
+        plan,
+        commitBoundary: commit,
+        reading: currency(state).reading,
+        countSummaryTokens: (text) => activeOrdinaryCounter(state).count(text),
+        countLegacySummaryTokens: (text) => state.ordinaryCounters.legacy.count(text),
+        resolveRegionEvidence: () => null,
+    })
+    const commitReady = prepareDegradedCommitCandidate(state, prepared, bound)
+    return { plan, bound, prepared: commitReady, messages }
+}
+
+function testConfig(enabled = true): any {
+    return {
+        contextAwareness: {
+            enabled,
+            mode: "optimize",
+            thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
+            accumulationInterval: { cyclic: 0, optimize: 150_000 },
+            assessmentStepLimit: 3,
+            hardFloor: { enabled: false, retentionPct: 0.5 },
+            sunsetSteps: 6,
+            modeAutoThreshold: 300_000,
+            agentModes: {},
+            modelModes: {},
+            disabledAgents: [],
+            promotion: { enabled: true },
+            reset: { enabled: false },
+            overflowProtection: {
+                enabled: true,
+                safetyMargin: 2_000,
+                operationalRoom: 4_000,
+                deprioritizeBelowTokens: 100,
+                maxWithheldOutputs: 16,
+                reRunSafeTools: ["read", "grep", "glob", "list"],
+                excludedTools: [],
+                anthropicTokenFactor: 1,
+            },
+        },
+        commands: { enabled: true, protectedTools: [] },
+        tools: {
+            settings: { protectedTools: [] },
+            prune: { permission: "allow" },
+            distill: { permission: "allow" },
+            compress: { permission: "allow", protectedTools: [] },
+        },
+        stepProtection: { enabled: false, steps: 0 },
+        protectedFilePatterns: [],
+        protectedUserMessages: true,
+        hostPermissions: { agentToolPermissions: new Map() },
+        compactionAuto: false,
+    }
+}
+
+async function loadActualPreCReader(): Promise<any> {
+    // Fresh retained evidence root. The source plugin reads exact Git-object bytes; no checkout,
+    // historical patch, or copied current module can silently turn this into a compatibility shim.
+    const evidenceRoot = mkdtempSync(join(tmpdir(), "cp053-e1-reader-"))
+    const outfile = join(evidenceRoot, "reader.mjs")
+    const readGit = (path: string) =>
+        execFileSync("git", ["show", `${PRE_C_COMMIT}:${path}`], {
+            cwd: ROOT,
+            encoding: "utf8",
+        })
+    const exists = (path: string) => {
+        try {
+            execFileSync("git", ["cat-file", "-e", `${PRE_C_COMMIT}:${path}`], {
+                cwd: ROOT,
+                stdio: "ignore",
+            })
+            return true
+        } catch {
+            return false
+        }
+    }
+    await build({
+        entryPoints: ["pre-c:lib/state/state.ts"],
+        outfile,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        target: "node24",
+        nodePaths: [join(ROOT, "node_modules")],
+        logLevel: "silent",
+        plugins: [{
+            name: "exact-pre-c-git-reader",
+            setup(esbuild) {
+                esbuild.onResolve({ filter: /^pre-c:/ }, (args) => ({
+                    path: args.path.slice("pre-c:".length),
+                    namespace: "pre-c",
+                }))
+                esbuild.onResolve({ filter: /.*/, namespace: "pre-c" }, async (args) => {
+                    if (!args.path.startsWith(".")) {
+                        return esbuild.resolve(args.path, {
+                            resolveDir: ROOT,
+                            kind: args.kind,
+                        })
+                    }
+                    const raw = posix.normalize(posix.join(posix.dirname(args.importer), args.path))
+                    const candidates = [raw, `${raw}.ts`, `${raw}.json`, posix.join(raw, "index.ts")]
+                    const path = candidates.find(exists)
+                    if (!path) throw new Error(`Pre-C source import not found: ${raw}`)
+                    return { path, namespace: "pre-c" }
+                })
+                esbuild.onLoad({ filter: /.*/, namespace: "pre-c" }, (args) => ({
+                    contents: readGit(args.path),
+                    loader: args.path.endsWith(".json") ? "json" : "ts",
+                    resolveDir: ROOT,
+                }))
+            },
+        }],
+    })
+    return import(`${pathToFileURL(outfile).href}?commit=${PRE_C_COMMIT}`)
+}
+
+describe("CP-ctx-053 Phase C — qualification and active arithmetic", () => {
+    it("separates validated qualification, runtime availability, and rollback", async () => {
+        const { selected, registry: available } = await registry()
+        assert.equal((CLAUDE_MODEL_REGISTRATIONS as any).set, undefined)
+        assert.equal(available.resolvePreferred(IDENTITY), selected)
+        assert.equal(available.resolvePreferred({ ...IDENTITY, apiModelId: "claude-sonnet-5" }), available.legacy)
+        assert.equal(available.resolvePreferred({ ...IDENTITY, providerId: "other" }), available.legacy)
+
+        const rollback = new Map(CLAUDE_MODEL_REGISTRATIONS)
+        rollback.set("claude-opus-5", { apiModelId: "claude-opus-5", state: "provisional" })
+        const { registry: rolledBack } = await registry(undefined, rollback)
+        assert.equal(rolledBack.resolvePreferred(IDENTITY), rolledBack.legacy)
+        assert.ok(rolledBack.resolveDescriptor(SELECTED_CTOK_V5_OPUS_DESCRIPTOR))
+
+        const warnings: unknown[] = []
+        const unavailable = await createOrdinaryCounterRegistry({
+            legacyCounter: LEGACY_BODY_COUNTER,
+            logger: { warn: (_message, details) => warnings.push(details) },
+            selectedCounterLoader: async () => {
+                throw new Error("test-only initialization failure")
+            },
+        })
+        assert.equal(unavailable.resolvePreferred(IDENTITY), unavailable.legacy)
+        assert.equal(warnings.length, 1)
+    })
+
+    it("retains active legacy arithmetic at the anchor and permits local handoff only after it", async () => {
+        const { registry: counters } = await registry()
+        const state = createSessionState(counters)
+        state.sessionId = "ses_handoff"
+        const a = assistant(state, "a1", 100)
+        state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(IDENTITY, counters.legacy)
+        state.ordinaryReadingIdentity = IDENTITY
+        state.acceptedReadingBinding = {
+            sessionId: state.sessionId,
+            reading: { messageId: "a1", stepFinishPartId: "a1-finish", timeCreated: 100 },
+            identity: IDENTITY,
+        }
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 70_000,
+            baselineUsagePct: 7,
+            anchorMessageId: "a1",
+            anchorCreatedAt: 100,
+            overflowReasoningCarry: 11,
+        }
+        const params = createReadingProvenanceHandler(new Map([[state.sessionId, state]]))
+        await params({
+            sessionID: state.sessionId,
+            assistantMessageID: "a1",
+            model: { providerID: "anthropic", id: "opus-alias", api: { id: "claude-opus-5" } },
+        }, {})
+        const atAnchor = observeReadingCurrency(state, [a], selectProviderReading([a])!)!
+        assert.equal(parseOrdinaryCounterEpoch(atAnchor.epoch)?.bodyProfileId, LEGACY_BODY_PROFILE_ID)
+        assert.equal(atAnchor.relation, "same")
+
+        const b = assistant(state, "b1", 200)
+        await params({
+            sessionID: state.sessionId,
+            assistantMessageID: "b1",
+            model: { providerID: "anthropic", id: "opus-alias", api: { id: "claude-opus-5" } },
+        }, {})
+        const afterAnchor = observeReadingCurrency(state, [a, b], selectProviderReading([a, b])!)!
+        assert.equal(
+            parseOrdinaryCounterEpoch(afterAnchor.epoch)?.bodyProfileId,
+            SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId,
+        )
+        assert.equal(afterAnchor.relation, "transition")
+
+        state.ordinaryRequestObservations.delete("b1")
+        const unresolved = observeReadingCurrency(state, [a, b], selectProviderReading([a, b])!)!
+        assert.equal(parseOrdinaryCounterEpoch(unresolved.epoch)?.bodyProfileId, LEGACY_BODY_PROFILE_ID)
+        assert.equal(unresolved.identity.apiModelId, null)
+    })
+})
+
+describe("CP-ctx-053 Phase C — V1/V2/V3 valuation", () => {
+    it("binds staged-placeholder V2 and exact bound-real V3 independently", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        const { plan, bound } = bindOneCompress(state, "PERTURB summary")
+        assert.equal(plan.legacyPathEffects.representation, "staged-placeholder")
+        assert.equal(bound.legacyPathEffects.representation, "bound-real")
+        assert.notEqual(
+            plan.ordinaryEffects.finalSignedDelta,
+            plan.legacyPathEffects.finalSignedDelta,
+        )
+        assert.notEqual(
+            bound.ordinaryEffects.finalSignedDelta,
+            bound.legacyPathEffects.finalSignedDelta,
+        )
+        assert.equal(bound.legacyPathEffects.counterId, bodyCounterId(counters.legacy))
+    })
+
+    it("keeps confusable equal totals equal but an independent perturbation separates them", async () => {
+        const { registry: counters } = await registry()
+        const equal = bindOneCompress(acceptedState(counters), "ordinary summary")
+        assert.equal(
+            equal.bound.ordinaryEffects.finalSignedDelta,
+            equal.bound.legacyPathEffects.finalSignedDelta,
+        )
+        const perturbed = bindOneCompress(acceptedState(counters), "PERTURB summary")
+        assert.notEqual(
+            perturbed.bound.ordinaryEffects.finalSignedDelta,
+            perturbed.bound.legacyPathEffects.finalSignedDelta,
+        )
+    })
+
+    it("projects explicit execute from bound-real V3 and preflight from staged-placeholder V2", async () => {
+        const { registry: counters } = await registry()
+        const explicitState = acceptedState(counters)
+        const explicit = bindOneCompress(explicitState, "PERTURB summary")
+        const projected = projectPostInstallState(
+            explicitState,
+            explicit.prepared,
+            explicit.bound,
+            400,
+            capturePreApplyEvidence(explicitState, 90, "explicit"),
+            testConfig(),
+            explicit.messages,
+        )
+        assert.equal(
+            projected.ordinaryCounterpart.current?.ordinaryCount,
+            80_000 - explicit.bound.ordinaryEffects.finalSignedDelta,
+        )
+        assert.equal(
+            projected.ordinaryCounterpart.current?.legacyCount,
+            80_000 - explicit.bound.legacyPathEffects.finalSignedDelta,
+        )
+        assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
+        assert.equal(
+            projected.ordinaryCounterpart.baseline?.legacyCount,
+            projected.ordinaryCounterpart.current?.legacyCount,
+        )
+
+        const preflightState = acceptedState(counters)
+        preflightState.agentName = "test-agent"
+        preflightState.resolvedMode = "optimize"
+        setContextCount(preflightState, {
+            count: 999_000,
+            usagePct: 100,
+            provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        })
+        const messages = queueMessages(preflightState)
+        const basis = pairedBodyCounter(preflightState).legacyBasis
+        stageOperation(preflightState, {
+            tool: "prune",
+            plannedDelta: 999,
+            origins: new Map(),
+            authoredKey: key(2, "prune"),
+            callIDs: ["a"],
+            targetDeltas: { a: { ordinary: 101, legacy: 207 } },
+            legacyBasis: basis,
+        })
+        const applied = applyQueueOnOverflowPreflight(
+            preflightState,
+            testConfig(),
+            noopLogger,
+            messages,
+            new Set(),
+        )
+        assert.ok(applied)
+        assert.equal(preflightState.ordinaryCounterpart.current?.source, "preflight-v2")
+        assert.equal(
+            preflightState.ordinaryCounterpart.current?.ordinaryCount,
+            999_000 - applied.preAnchorDelta,
+        )
+        assert.equal(
+            preflightState.ordinaryCounterpart.current?.legacyCount,
+            999_000 - applied.legacyPreAnchorDelta,
+        )
+        assert.equal(preflightState.stagedOps.length, 0)
+    })
+
+    it("recomputes both survivor populations after partial tool-prune supersession", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        const messages = queueMessages(state)
+        const basis = pairedBodyCounter(state).legacyBasis
+        stageOperation(state, {
+            tool: "prune",
+            plannedDelta: 999,
+            origins: new Map(),
+            authoredKey: key(2, "prune"),
+            callIDs: ["a", "b"],
+            targetDeltas: { a: { ordinary: 10, legacy: 20 }, b: { ordinary: 30, legacy: 40 } },
+            legacyBasis: basis,
+        })
+        stageOperation(state, {
+            tool: "extract-distill",
+            plannedDelta: 999,
+            origins: new Map(),
+            authoredKey: key(1, "distill"),
+            callID: "a",
+            replacementText: "replacement",
+            originalTokens: 12,
+            replacementTokens: 5,
+            legacyTokens: { before: 15, after: 6 },
+            legacyBasis: basis,
+        })
+        const prune = state.stagedOps.find((op) => op.tool === "prune") as any
+        assert.deepEqual(prune.callIDs, ["b"])
+        assert.equal(prune.plannedDelta, 30)
+        assert.deepEqual(Object.keys(prune.targetDeltas), ["b"])
+
+        const prepared = prepareStagedQueue(state, messages, noopLogger)
+        const active: ActiveRepresentationTable = new Map([
+            ["a", { address: { callID: "a", parentMessageId: "m0", partId: "out-a" } } as any],
+            ["b", { address: { callID: "b", parentMessageId: "m0", partId: "out-b" } } as any],
+        ])
+        const compiled = compileQueue(messages, active, prepared.ops, currency(state))
+        assert.equal(compiled.valid, true)
+        const plan = (compiled as { plan: UnboundComposedQueuePlan }).plan
+        assert.equal(plan.ordinaryEffects.finalSignedDelta, 37)
+        assert.equal(plan.legacyPathEffects.finalSignedDelta, 49)
+    })
+
+    it("rejects absent paired metadata and runtime counter traps before queue mutation", async () => {
+        const { registry: counters } = await registry((text) => {
+            if (text.includes("TRAP")) throw new Error("test-only trap")
+            return LEGACY_BODY_COUNTER.count(text)
+        })
+        const state = acceptedState(counters)
+        assert.throws(
+            () =>
+                stageOperation(state, {
+                    tool: "prune",
+                    callIDs: ["a"],
+                    plannedDelta: 5,
+                    origins: new Map(),
+                    authoredKey: key(2, "prune"),
+                }),
+            /paired per-target legacy valuation/,
+        )
+        assert.equal(state.stagedOps.length, 0)
+
+        const messages = queueMessages(state)
+        ;(messages[0].parts[0] as any).state.output = "TRAP"
+        assert.throws(
+            () => calculateToolTokenReductions(state, messages, ["a"], new Set()),
+            /Ordinary body count failed/,
+        )
+        assert.equal(state.stagedOps.length, 0)
+        assert.equal(state.manage.toolIds.size, 0)
+        assert.doesNotThrow(() => estimateTokensBatch(["TRAP"]))
+    })
+})
+
+describe("CP-ctx-053 Phase C — overflow legacy-path base", () => {
+    for (const [ordinaryCount, legacyCount] of [[400_000, 410_000], [410_000, 400_000]]) {
+        for (const consumer of ["projectOverflow", "applyOverflowProtection"]) {
+            it(`${consumer} uses L after real HOLD (M=${ordinaryCount}, L=${legacyCount})`, async () => {
+                const { registry: counters } = await registry()
+                const state = acceptedState(counters)
+                const config = testConfig()
+                state.agentName = "test-agent"
+                state.resolvedMode = "optimize"
+                state.modelInputLimit = 408_000
+                const anchor = assistant(state, "a1", 100, 900_000)
+                state.contextAwareness.overflowReasoningCarry = 13
+                armPostManagementBaseline(state, [anchor], ordinaryCount, 40, legacyCount, "explicit-v3")
+
+                // The real reconciliation/applier must HOLD, not adopt raw usage or switch to legacy.
+                updateContextUsage(state, config, noopLogger, [anchor], new Set(), false)
+                assert.equal(activeOrdinaryCounter(state).profileId, SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
+                assert.notEqual(activeOrdinaryCounter(state), counters.legacy)
+                assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
+                assert.equal(state.contextAwareness.lastTokenCount, ordinaryCount)
+                assert.equal(state.ordinaryCounterpart.current?.source, "hold")
+                assert.equal(state.ordinaryCounterpart.current?.legacyCount, legacyCount)
+                assert.notEqual(ordinaryCount, legacyCount)
+                assert.equal(state.overflowBoundEffects.growthCharge, 0)
+                assert.equal(state.overflowBoundEffects.suppressionCharge ?? 0, 0)
+                assert.equal(state.contextAwareness.overflowReasoningCarry, 24)
+                const expected = legacyCount + 24 + 3_000 + 10
+
+                if (consumer === "projectOverflow") {
+                    const projection = projectOverflow(state, config, [anchor], new Set())
+                    assert.ok(projection)
+                    assert.deepEqual(projection.components, {
+                        baseTokens: legacyCount,
+                        reasoningCarry: 24,
+                        postReadingGrowth: 0,
+                        imageMediaTokens: 0,
+                        providerToolOverhead: 0,
+                        futureIcmInjection: 3_000,
+                        messageIdTags: 10,
+                    })
+                    assert.equal(projection.projected, expected)
+                } else {
+                    const baseline = structuredClone(state.ordinaryCounterpart.baseline)
+                    const result = applyOverflowProtection(state, noopLogger, config, [anchor], new Set())
+                    assert.equal(result.projectedBefore, expected)
+                    assert.equal(result.projectedAfter, expected)
+                    assert.equal(result.triggerThreshold, 406_000)
+                    // Opposite directions discriminate borrowing M AND max(M,L), including the gate.
+                    assert.equal(result.triggered, legacyCount === 410_000)
+                    assert.equal(result.withheldCount, 0)
+                    assert.deepEqual(state.ordinaryCounterpart.baseline, baseline)
+                    if (result.triggered) {
+                        assert.equal(state.ordinaryCounterpart.current?.source, "overflow")
+                        assert.equal(state.ordinaryCounterpart.current?.ordinaryCount, expected)
+                        assert.equal(state.ordinaryCounterpart.current?.legacyCount, expected)
+                        assert.equal(state.contextAwareness.overflowReasoningCarry, 0)
+                    }
+                }
+            })
+        }
+    }
+
+    it("projects the bound-real execute writer's V3 count before any overflow-common rebase", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        const execution = bindOneCompress(state, "PERTURB summary")
+        const projected = projectPostInstallState(
+            state,
+            execution.prepared,
+            execution.bound,
+            400,
+            capturePreApplyEvidence(state, 90, "explicit"),
+            testConfig(),
+            execution.messages,
+        )
+        const legacyCount = 80_000 - execution.bound.legacyPathEffects.finalSignedDelta
+        assert.equal(activeOrdinaryCounter(projected).profileId, SELECTED_CTOK_V5_OPUS_DESCRIPTOR.profileId)
+        assert.equal(projected.contextAwareness.lastTokenCountProvenance, "derived")
+        assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
+        assert.equal(projected.ordinaryCounterpart.current?.legacyCount, legacyCount)
+        assert.notEqual(projected.contextAwareness.lastTokenCount, legacyCount)
+        const projection = projectOverflow(projected, testConfig(), execution.messages, new Set())
+        assert.ok(projection)
+        assert.equal(projection.components.baseTokens, legacyCount)
+        const result = applyOverflowProtection(projected, noopLogger, testConfig(), execution.messages, new Set())
+        assert.equal(result.projectedBefore, projection.projected)
+        assert.equal(result.triggered, false)
+        assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
+    })
+
+    it("keeps measured/common-O origins and legacy/no-epoch counts on their incumbent base", async () => {
+        const { registry: counters } = await registry()
+        for (const origin of ["measured", "overflow-common", "legacy-epoch", "no-epoch"]) {
+            const state = origin === "measured" || origin === "overflow-common"
+                ? acceptedState(counters)
+                : createSessionState()
+            state.modelContextLimit = 1_000_000
+            state.contextAwareness.usableCapacity = 1_000_000
+            if (origin === "legacy-epoch") {
+                state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch(IDENTITY, state.ordinaryCounters.legacy)
+            }
+            setContextCount(state, {
+                count: 80_000,
+                usagePct: 8,
+                provenance: origin === "measured" ? "measured" : "derived",
+                counterpart: {
+                    kind: "common",
+                    source: origin === "overflow-common" ? "overflow" : "provider",
+                    baseline: { kind: "clear" },
+                },
+            })
+            // Only modern-derived counts require a counterpart. A measured origin remains usable
+            // without it; legacy and unestablished epochs must retain their old no-pair fallback.
+            if (origin !== "overflow-common") state.ordinaryCounterpart.current = null
+            const messages = [assistant(state, "a1", 100)]
+            const projection = projectOverflow(state, testConfig(), messages, new Set())
+            assert.ok(projection, origin)
+            assert.equal(projection.components.baseTokens, 80_000, origin)
+            assert.equal(projection.projected, 83_010, origin)
+            const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+            assert.equal(result.projectedBefore, 83_010, origin)
+            assert.equal(result.triggered, false, origin)
+        }
+    })
+
+    it("rejects absent or mismatched modern pairs in both consumers before accounting/withholding mutation", async () => {
+        const { registry: counters } = await registry()
+        for (const defect of ["missing", "ordinaryCount", "epoch", "ordinaryCounterId", "legacyCounterId"] as const) {
+            const state = acceptedState(counters)
+            state.modelInputLimit = 10_000
+            const messages = queueMessages(state)
+            ;(messages[0].parts[0] as any).state.output = "recoverable body ".repeat(1_000)
+            armPostManagementBaseline(state, messages, 400_000, 40, 410_000, "explicit-v3")
+            assert.notEqual(activeOrdinaryCounter(state), counters.legacy)
+            if (defect === "missing") state.ordinaryCounterpart.current = null
+            else if (defect === "ordinaryCount") state.ordinaryCounterpart.current!.ordinaryCount++
+            else state.ordinaryCounterpart.current![defect] = "wrong-lineage"
+            const before = structuredClone({ ...state, ordinaryCounters: null })
+            const beforeMessages = structuredClone(messages)
+            const failure = /Modern derived context count has no matching legacy-path counterpart/
+            assert.throws(() => projectOverflow(state, testConfig(), messages, new Set()), failure, defect)
+            assert.throws(() => applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set()), failure, defect)
+            assert.deepEqual({ ...state, ordinaryCounters: null }, before, defect)
+            assert.deepEqual(messages, beforeMessages, defect)
+        }
+    })
+
+    it("adds independently clamped growth and suppression charges to L, retaining the seven terms", async () => {
+        const { registry: counters } = await registry()
+        for (const [growthCharge, suppressionCharge, charge] of [[50, -80, 50], [-80, 70, 70], [50, 70, 120], [0, 0, 0]]) {
+            const state = acceptedState(counters)
+            const messages = [assistant(state, "a1", 100)]
+            armPostManagementBaseline(state, messages, 400_000, 40, 410_000, "explicit-v3")
+            state.contextAwareness.overflowReasoningCarry = 13
+            state.overflowBoundEffects = { fullProjectionRequired: false, growthCharge, suppressionCharge }
+            const projection = projectOverflow(state, testConfig(), messages, new Set())
+            assert.ok(projection)
+            assert.deepEqual(projection.components, {
+                baseTokens: 410_000 + charge,
+                reasoningCarry: 13,
+                postReadingGrowth: 0,
+                imageMediaTokens: 0,
+                providerToolOverhead: 0,
+                futureIcmInjection: 3_000,
+                messageIdTags: 10,
+            })
+            assert.equal(projection.projected, 413_023 + charge)
+            const result = applyOverflowProtection(state, noopLogger, testConfig(), messages, new Set())
+            assert.equal(result.projectedBefore, 413_023 + charge)
+            assert.equal(result.triggered, false)
+        }
+    })
+})
+
+describe("CP-ctx-053 Phase C — process counterpart and modern persistence", () => {
+    it("rejects unsupported modern derived state and preserves pair lifecycle", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        state.contextAwareness.lastTokenCount = null
+        state.contextAwareness.lastTokenCountProvenance = null
+        state.contextAwareness.lastUsagePct = null
+        state.ordinaryCounterpart = { current: null, baseline: null }
+        assert.throws(
+            () => setContextCount(state, { count: 7, usagePct: 1, provenance: "derived" }),
+            /paired legacy witness/,
+        )
+        assert.equal(state.contextAwareness.lastTokenCount, null)
+
+        setContextCount(state, {
+            count: 100,
+            usagePct: 1,
+            provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        })
+        const messages = [assistant(state, "owner", 200)]
+        armPostManagementBaseline(state, messages, 80, 1, 70, "explicit-v3")
+        assert.equal(state.ordinaryCounterpart.current?.legacyCount, 70)
+        assert.equal(state.ordinaryCounterpart.baseline?.anchorMessageId, "owner")
+
+        setContextCount(state, {
+            count: 75,
+            usagePct: 1,
+            provenance: "derived",
+            counterpart: {
+                kind: "common",
+                source: "overflow",
+                baseline: { kind: "retain" },
+            },
+        })
+        assert.equal(state.ordinaryCounterpart.current?.ordinaryCount, 75)
+        assert.equal(state.ordinaryCounterpart.current?.legacyCount, 75)
+        assert.equal(state.ordinaryCounterpart.baseline?.legacyCount, 70)
+
+        resetOnCompaction(state, noopLogger)
+        assert.equal(state.ordinaryCounterpart.current?.legacyCount, 75)
+        assert.equal(state.ordinaryCounterpart.baseline, null)
+        const processRegistry = state.ordinaryCounters
+        resetSessionState(state)
+        assert.equal(state.ordinaryCounters, processRegistry)
+        assert.deepEqual(state.ordinaryCounterpart, { current: null, baseline: null })
+
+        const noAnchor = acceptedState(counters)
+        armPostManagementBaseline(noAnchor, [], 60, 1, 70, "explicit-v3")
+        assert.equal(noAnchor.ordinaryCounterpart.current?.legacyCount, 70)
+        assert.equal(noAnchor.ordinaryCounterpart.baseline, null)
+    })
+
+    it("HOLD/R2 counts one population in both currencies", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        const anchor = assistant(state, "a1", 100, 900_000)
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 400_000,
+            baselineUsagePct: 40,
+            anchorMessageId: "a1",
+            anchorCreatedAt: 100,
+            overflowReasoningCarry: 11,
+        }
+        setContextCount(state, {
+            count: 400_000,
+            usagePct: 40,
+            provenance: "derived",
+            counterpart: {
+                kind: "paired",
+                legacyCount: 410_000,
+                source: "hold",
+                baseline: { kind: "set", anchorMessageId: "a1", anchorCreatedAt: 100 },
+            },
+        })
+        assert.equal(
+            estimatePostAnchorGrowth(
+                state,
+                [anchor],
+                state.contextAwareness.postManagementBaseline!,
+                new Set(),
+                activeOrdinaryCounter(state),
+            ),
+            0,
+        )
+        assert.equal(
+            estimatePostAnchorGrowth(
+                state,
+                [anchor],
+                state.contextAwareness.postManagementBaseline!,
+                new Set(),
+                state.ordinaryCounters.legacy,
+            ),
+            0,
+        )
+        const selected = selectProviderReading([anchor])!
+        const outcome = computeReconciliation({
+            state,
+            config: { contextAwareness: { thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: { cyclic: 0, optimize: 150_000 }, hardFloor: { enabled: false, retentionPct: 0.5 }, assessmentStepLimit: 3, sunsetSteps: 6 } } as any,
+            policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
+            messages: [anchor],
+            compressionOmittedMessageIds: new Set(),
+            isNewTurn: true,
+            ordinaryCurrency: {
+                identity: IDENTITY,
+                epoch: state.ordinaryCounterEpoch!,
+                relation: "same",
+                requestMismatch: false,
+                preserveLegacyBaseline: false,
+                binding: state.acceptedReadingBinding,
+            },
+        }) as any
+        assert.equal(outcome.transition.resultingContextAwareness.count.count, 400_000)
+        assert.equal(
+            outcome.transition.resultingContextAwareness.count.counterpart.legacyCount,
+            410_000,
+        )
+        assert.equal(selected.info.id, "a1")
+    })
+
+    it("releases post-anchor raw readings in either direction and clears paired baseline", async () => {
+        const { registry: counters } = await registry()
+        for (const raw of [250_000, 650_000]) {
+            const state = acceptedState(counters)
+            const anchor = assistant(state, "a1", 100, 900_000)
+            armPostManagementBaseline(state, [anchor], 400_000, 40, 410_000, "explicit-v3")
+            const next = assistant(state, `c-${raw}`, 200, raw)
+            const params = createReadingProvenanceHandler(new Map([[state.sessionId!, state]]))
+            await params({
+                sessionID: state.sessionId!,
+                assistantMessageID: next.info.id,
+                model: { providerID: "anthropic", id: "opus-alias", api: { id: "claude-opus-5" } },
+            }, {})
+            const observed = observeReadingCurrency(
+                state,
+                [anchor, next],
+                selectProviderReading([anchor, next])!,
+            )!
+            const outcome = computeReconciliation({
+                state,
+                config: testConfig(),
+                policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
+                messages: [anchor, next],
+                compressionOmittedMessageIds: new Set(),
+                isNewTurn: false,
+                ordinaryCurrency: observed,
+            }) as any
+            assert.equal(outcome.transition.resultingContextAwareness.count.count, raw)
+            assert.equal(outcome.transition.resultingContextAwareness.count.counterpart.kind, "common")
+            assert.deepEqual(outcome.transition.resultingContextAwareness.count.counterpart.baseline, { kind: "clear" })
+        }
+    })
+
+    it("keeps repeat explicit accounting valid after overflow-common and HOLD paired writers", async () => {
+        const { registry: counters } = await registry()
+        for (const mode of ["overflow", "hold"] as const) {
+            const state = acceptedState(counters)
+            if (mode === "overflow") {
+                armPostManagementBaseline(state, [assistant(state, "a1", 100)], 70_000, 7, 71_000, "explicit-v3")
+                setContextCount(state, {
+                    count: 90_000,
+                    usagePct: 9,
+                    provenance: "derived",
+                    counterpart: { kind: "common", source: "overflow", baseline: { kind: "retain" } },
+                })
+            } else {
+                setContextCount(state, {
+                    count: 75_000,
+                    usagePct: 8,
+                    provenance: "derived",
+                    counterpart: {
+                        kind: "paired",
+                        legacyCount: 76_000,
+                        source: "hold",
+                        baseline: { kind: "set", anchorMessageId: "a1", anchorCreatedAt: 100 },
+                    },
+                })
+            }
+            const beforeLegacy = state.ordinaryCounterpart.current!.legacyCount
+            const operation = bindOneCompress(state, "PERTURB repeat")
+            const projected = projectPostInstallState(
+                state,
+                operation.prepared,
+                operation.bound,
+                400,
+                capturePreApplyEvidence(state, 90, "explicit"),
+                testConfig(),
+                operation.messages,
+            )
+            assert.equal(projected.ordinaryCounterpart.current?.source, "explicit-v3")
+            assert.equal(
+                projected.ordinaryCounterpart.current?.legacyCount,
+                beforeLegacy - operation.bound.legacyPathEffects.finalSignedDelta,
+            )
+        }
+    })
+
+    it("rebases an actual overflow write to common O/O while retaining the valid baseline branch", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        state.modelInputLimit = 1_000_000
+        const anchor = assistant(state, "a1", 100)
+        armPostManagementBaseline(state, [anchor], 70_000, 7, 71_000, "explicit-v3")
+        const baseline = { ...state.ordinaryCounterpart.baseline! }
+        setContextCount(state, {
+            count: 999_000,
+            usagePct: 100,
+            provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "retain" } },
+        })
+        const messages = queueMessages(state)
+        const outcome = applyOverflowProtection(
+            state,
+            noopLogger,
+            testConfig(),
+            messages,
+            new Set(),
+        )
+        assert.equal(outcome.triggered, true)
+        assert.equal(state.ordinaryCounterpart.current?.source, "overflow")
+        assert.equal(
+            state.ordinaryCounterpart.current?.ordinaryCount,
+            state.ordinaryCounterpart.current?.legacyCount,
+        )
+        assert.deepEqual(state.ordinaryCounterpart.baseline, baseline)
+    })
+
+    it("uses a direct paired sweep and clears the pair baseline on awareness-disabled raw input", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        state.agentName = "test-agent"
+        state.resolvedMode = "optimize"
+        const user = {
+            info: {
+                id: "u1",
+                sessionID: state.sessionId,
+                role: "user",
+                time: { created: 50 },
+                agent: "test-agent",
+                model: { providerID: "anthropic", modelID: "opus-alias" },
+            },
+            parts: [{ type: "text", text: "sweep" }],
+        } as unknown as WithParts
+        const reading = assistant(state, "a1", 100)
+        reading.parts.unshift({
+            type: "tool",
+            id: "sweep-part",
+            callID: "sweep-call",
+            tool: "read",
+            state: { status: "completed", input: {}, output: "PERTURB swept body", time: { start: 1, end: 2 } },
+        } as any)
+        await handleSweepCommand({
+            client: { session: { prompt: async () => ({}) } },
+            state,
+            config: testConfig(),
+            logger: noopLogger,
+            sessionId: state.sessionId!,
+            messages: [user, reading],
+            args: ["1"],
+            workingDirectory: "",
+        } as any)
+        assert.equal(state.ordinaryCounterpart.current?.source, "sweep")
+        assert.notEqual(
+            state.ordinaryCounterpart.current?.ordinaryCount,
+            state.ordinaryCounterpart.current?.legacyCount,
+        )
+
+        preflightOverflowAccounting(state, testConfig(false), noopLogger, [user, reading])
+        assert.equal(state.ordinaryCounterpart.current?.source, "provider")
+        assert.equal(
+            state.ordinaryCounterpart.current?.ordinaryCount,
+            state.ordinaryCounterpart.current?.legacyCount,
+        )
+        assert.equal(state.ordinaryCounterpart.baseline, null)
+    })
+
+    it("omits modern numeric continuity but resumes tagged stats and adopts raw after restart", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        state.stats.manageTokenCounter = 23
+        state.stats.totalManageTokens = 47
+        state.stats.counterEpoch = state.ordinaryCounterEpoch!
+        state.accumulationAnchor = 12
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 70_000,
+            baselineUsagePct: 7,
+            anchorMessageId: "a1",
+            anchorCreatedAt: 100,
+            overflowReasoningCarry: 11,
+        }
+        const raw: any = snapshotPersistedSessionState(state)
+        assert.equal(raw.stats.manageTokenCounter, 0)
+        assert.equal(raw.stats.totalManageTokens, 0)
+        assert.deepEqual(raw.stats.epochTotals[state.ordinaryCounterEpoch!], {
+            manageTokenCounter: 23,
+            totalManageTokens: 47,
+        })
+        assert.equal(raw.contextAwareness.postManagementBaseline, undefined)
+        assert.equal(raw.accumulationAnchor, undefined)
+        assert.equal("ordinaryCounterpart" in raw, false)
+
+        await savePersistedSessionState(state.sessionId!, raw, noopLogger)
+        const restored = createSessionState(counters)
+        restored.sessionId = state.sessionId
+        await restoreFromPersistence(restored, restored.sessionId!, noopLogger)
+        assert.equal(restored.ordinaryCounterEpoch, state.ordinaryCounterEpoch)
+        assert.ok(restored.acceptedReadingBinding)
+        assert.equal(restored.contextAwareness.lastTokenCount, null)
+        assert.equal(restored.contextAwareness.postManagementBaseline, null)
+        assert.deepEqual(restored.ordinaryCounterpart, { current: null, baseline: null })
+        assert.equal(restored.stats.totalManageTokens, 47)
+        assert.equal(restored.stats.manageTokenCounter, 23)
+
+        restored.modelContextLimit = 1_000_000
+        restored.contextAwareness.usableCapacity = 1_000_000
+        const reading = assistant(restored, "a1", 100, 55_000)
+        const observed = observeReadingCurrency(
+            restored,
+            [reading],
+            selectProviderReading([reading])!,
+        )!
+        assert.equal(observed.relation, "same")
+        const outcome = computeReconciliation({
+            state: restored,
+            config: { contextAwareness: { thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: { cyclic: 0, optimize: 150_000 }, hardFloor: { enabled: false, retentionPct: 0.5 }, assessmentStepLimit: 3, sunsetSteps: 6 } } as any,
+            policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
+            messages: [reading],
+            compressionOmittedMessageIds: new Set(),
+            isNewTurn: false,
+            ordinaryCurrency: observed,
+        }) as any
+        assert.equal(outcome.transition.resultingContextAwareness.count.count, 55_000)
+        assert.equal(outcome.transition.resultingContextAwareness.count.provenance, "measured")
+
+        const restoredHigh = createSessionState(counters)
+        restoredHigh.sessionId = state.sessionId
+        await restoreFromPersistence(restoredHigh, restoredHigh.sessionId!, noopLogger)
+        restoredHigh.modelContextLimit = 1_000_000
+        restoredHigh.contextAwareness.usableCapacity = 1_000_000
+        const high = assistant(restoredHigh, "a1", 100, 155_000)
+        const highObserved = observeReadingCurrency(
+            restoredHigh,
+            [high],
+            selectProviderReading([high])!,
+        )!
+        const highOutcome = computeReconciliation({
+            state: restoredHigh,
+            config: testConfig(),
+            policy: { mode: "optimize", thresholds: { advisory: 0, managementPhase: 90, critical: 94 }, accumulationInterval: 150_000, assessmentStepLimit: 3, hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6 } as any,
+            messages: [high],
+            compressionOmittedMessageIds: new Set(),
+            isNewTurn: false,
+            ordinaryCurrency: highObserved,
+        }) as any
+        assert.equal(highOutcome.transition.resultingContextAwareness.count.count, 155_000)
+        assert.equal(highOutcome.transition.resultingContextAwareness.count.provenance, "measured")
+    })
+
+    it("is admitted by the actual unmodified pre-C reader while preserving a producer-shaped region", async () => {
+        const { registry: counters } = await registry()
+        const state = acceptedState(counters)
+        const fixture = JSON.parse(
+            readFileSync(join(ROOT, "tests", "fixtures", "opencode-task-return-envelopes.json"), "utf8"),
+        )
+        const captured = (name: string) => {
+            const item = fixture.cases.find((value: any) => value.name === name)
+            assert.ok(item, `missing captured task-return fixture ${name}`)
+            return item.text as string
+        }
+        const callbackMessageId = "msg_pre_c_callback_0001"
+        const callbackPartId = "prt_pre_c_callback_0001"
+        const callId = "toolu_pre_c_0001"
+        const sourceMessages: any[] = [
+            {
+                info: { id: "msg_pre_c_start_0001", role: "assistant", sessionID: state.sessionId, time: { created: 50 } },
+                parts: [{
+                    id: "prt_pre_c_start_0001",
+                    type: "tool",
+                    tool: "task",
+                    callID: callId,
+                    state: {
+                        status: "completed",
+                        input: { description: "run the analysis" },
+                        metadata: {
+                            background: true,
+                            sessionId: fixture.childSessionId,
+                            jobId: fixture.childSessionId,
+                            parentSessionId: state.sessionId,
+                        },
+                        output: captured("running.started"),
+                    },
+                }],
+            },
+            {
+                info: { id: callbackMessageId, role: "user", sessionID: state.sessionId, time: { created: 60 } },
+                parts: [{ id: callbackPartId, type: "text", synthetic: true, text: captured("completed.plain") }],
+            },
+        ]
+        const classified = classifyAsyncCallbacks(sourceMessages).get(callbackMessageId)
+        assert.equal(classified?.kind, "classified")
+        if (classified?.kind !== "classified") throw new Error("callback classification failed")
+        const target = {
+            kind: "async-task-return-region" as const,
+            parentMessageId: callbackMessageId,
+            partId: callbackPartId,
+            region: classified.value.regionTag,
+        }
+        const regionKey = asyncRegionKey(target)
+        state.manage.regionEvidence[regionKey] = {
+            target,
+            witness: classified.witness,
+            sourceDescription: "",
+        }
+        state.manage.regionRevisions[regionKey] = [{
+            representation: { kind: "extract-distill", text: "pre-C preserved representation" },
+            commit: {
+                kind: "tool-call",
+                messageId: "msg_pre_c_author_0001",
+                partId: "prt_pre_c_author_0001",
+                callId: "toolu_pre_c_author_0001",
+            },
+            authoredKey: {
+                messageOrdinal: 0,
+                messageCreatedAt: 70,
+                messageId: "msg_pre_c_author_0001",
+                partIndex: 0,
+                partId: "prt_pre_c_author_0001",
+                callId: "toolu_pre_c_author_0001",
+            },
+            source: "extract-distill",
+        }]
+        state.stats.manageTokenCounter = 12
+        state.stats.totalManageTokens = 34
+        state.stats.counterEpoch = state.ordinaryCounterEpoch!
+        const payload = snapshotPersistedSessionState(state) as any
+        assert.equal(payload.manage.regionEvidence[regionKey].sourceDescription, "")
+        assert.equal(payload.stats.manageTokenCounter, 0)
+        await savePersistedSessionState(state.sessionId!, payload, noopLogger)
+
+        const oldReader = await loadActualPreCReader()
+        const restored = oldReader.createSessionState()
+        restored.sessionId = state.sessionId
+        const oldDecoded = await oldReader.restoreFromPersistence(
+            restored,
+            state.sessionId,
+            noopLogger,
+        )
+        assert.ok(oldDecoded, "the actual unmodified pre-C reader must admit the sidecar")
+        assert.equal(
+            restored.manage.regionRevisions[regionKey][0].representation.text,
+            "pre-C preserved representation",
+        )
+        assert.equal(restored.manage.regionEvidence[regionKey].sourceDescription, "")
+        assert.equal(restored.stats.manageTokenCounter, 0)
+        assert.equal(restored.stats.totalManageTokens, 0)
+    })
+
+    it("aggregates the selected modern epoch from tagged totals and rejects malformed maps", async () => {
+        const state = createSessionState()
+        state.sessionId = `ses_c_stats_${Math.random().toString(36).slice(2)}`
+        const selectedEpoch = buildOrdinaryCounterEpoch(IDENTITY, {
+            profileId: "test-modern-aggregate",
+            algorithmRevision: "test-v1",
+            assetId: "test-asset-v1",
+        })!
+        state.ordinaryCounterEpoch = selectedEpoch
+        state.stats = {
+            manageTokenCounter: 7,
+            totalManageTokens: 123,
+            counterEpoch: selectedEpoch,
+        }
+        state.manage.toolIds.add("test-modern-tool")
+        const payload = snapshotPersistedSessionState(state) as any
+        validatePersistedV4(payload, PERSISTED_VERSION, state.sessionId, "modern-stats.json")
+        assert.throws(
+            () => validatePersistedV4({
+                ...payload,
+                stats: { ...payload.stats, epochTotals: { [selectedEpoch]: {
+                    manageTokenCounter: "7",
+                    totalManageTokens: 123,
+                } } },
+            }, PERSISTED_VERSION, state.sessionId!, "bad-modern-stats.json"),
+            /epochTotals value/,
+        )
+        await savePersistedSessionState(state.sessionId, payload, noopLogger)
+        const aggregated = await loadAllSessionStats(noopLogger, selectedEpoch)
+        assert.equal(aggregated.totalTokens, 123)
+        assert.ok(aggregated.totalTools >= 1)
+        assert.ok(aggregated.sessionCount >= 1)
+    })
+})

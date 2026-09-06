@@ -133,8 +133,15 @@ describe("CP-ctx-053 Phase A — canonical ordinary counter epoch", () => {
 })
 
 describe("CP-ctx-053 Phase A — exact admission and relation classification", () => {
-    it("admits only the three exact provisional Anthropic API IDs", () => {
-        for (const apiModelId of ["claude-opus-5", "claude-sonnet-5", "claude-fable-5-1"]) {
+    it("separates one exact validated profile from the two exact provisional IDs", () => {
+        assert.equal(isProvisionalAnthropicModel(exact("alias", "claude-opus-5")), false)
+        assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get("claude-opus-5"), {
+            apiModelId: "claude-opus-5",
+            state: "validated",
+            bodyProfileId: "selectedCtokV5Opus",
+            evidenceRef: "Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md",
+        })
+        for (const apiModelId of ["claude-sonnet-5", "claude-fable-5-1"]) {
             assert.equal(isProvisionalAnthropicModel(exact("alias", apiModelId)), true)
             assert.deepEqual(CLAUDE_MODEL_REGISTRATIONS.get(apiModelId), {
                 apiModelId,
@@ -194,7 +201,8 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             },
         }
         const unresolved = { providerId: "anthropic", modelId: "opus-alias", apiModelId: null }
-        const provisional = exact()
+        const validated = exact()
+        const provisional = exact("sonnet-alias", "claude-sonnet-5")
 
         logOrdinaryEpochObservation(logger, {
             source: "ordinary-accounting",
@@ -202,6 +210,13 @@ describe("CP-ctx-053 Phase A — exact admission and relation classification", (
             requestMismatch: false,
             identity: unresolved,
             counterEpoch: buildOrdinaryCounterEpoch(unresolved)!,
+        })
+        logOrdinaryEpochObservation(logger, {
+            source: "ordinary-accounting",
+            relation: "transition",
+            requestMismatch: false,
+            identity: validated,
+            counterEpoch: buildOrdinaryCounterEpoch(validated)!,
         })
         logOrdinaryEpochObservation(logger, {
             source: "ordinary-accounting",

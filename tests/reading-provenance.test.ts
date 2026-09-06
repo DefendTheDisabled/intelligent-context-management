@@ -972,7 +972,7 @@ describe("CP053 accepted binding persistence and corroboration", () => {
         assert.equal(restored.contextAwareness.postManagementBaseline, null)
         assert.equal(restored.contextAwareness.lastTokenCount, null)
         assert.equal(restored.accumulationAnchor, undefined)
-        assert.equal(observeReadingCurrency(restored, [e.reading], selectProviderReading([e.reading])!)!.relation, "transition")
+        assert.equal(observeReadingCurrency(restored, [e.reading], selectProviderReading([e.reading])!)!.relation, "unestablished")
     })
 })
 

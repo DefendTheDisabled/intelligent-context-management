@@ -304,6 +304,26 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
         }
     })
 
+    it("a GPT generation successor routes to o200k, never the bytelen fallback", () => {
+        // CP-055 26308a6 regression: the literal `gpt-5` sent GPT-6's incremental tail through
+        // bytelen. The measured ~4x byte/token ratio concerns that text, not the whole projection
+        // or proof of GPT-6's exact server encoding. Match the generation class, not one literal.
+        const txt = tabular(30)
+        for (const modelId of ["gpt-6-astra", "gpt-6", "gpt-7-preview", "gpt-10-x", "gpt-5.6-sol"]) {
+            const c = resolveOverflowTokenCounter({ modelId })
+            assert.equal(c.kind, "o200k", `${modelId} → o200k`)
+            assert.equal(c.count(txt), o200kEncode(txt).length, `${modelId} counts with o200k`)
+        }
+        // Negative controls: older GPT ids and genuinely unknown families must not be captured.
+        for (const modelId of ["gpt-3.5-turbo", "gpt-4", "kimi-k2.5", "mystery-x"]) {
+            assert.equal(
+                resolveOverflowTokenCounter({ modelId }).kind,
+                "bytelen",
+                `${modelId} stays on the fallback`,
+            )
+        }
+    })
+
     it("T4: an ABSENT model (undefined / empty) → shared Claude-2, pre-§8 parity", () => {
         for (const modelId of [undefined, "", "   "]) {
             const c = resolveOverflowTokenCounter({ modelId })

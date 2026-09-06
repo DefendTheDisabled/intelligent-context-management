@@ -32,7 +32,9 @@ import {
 } from "./compress-journal"
 import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
 import {
+    assertValidOrdinaryEpochTotals,
     LEGACY_STATS_EPOCH,
+    hasLegacyOrdinaryArithmetic,
     isValidOrdinaryCounterEpoch,
 } from "./ordinary-counter-epoch"
 
@@ -453,6 +455,31 @@ export function snapshotPersistedSessionState(
         regionRevisions: sessionState.manage.regionRevisions,
         regionEvidence: sessionState.manage.regionEvidence,
     }
+    const modernArithmetic =
+        sessionState.ordinaryCounterEpoch !== null &&
+        !hasLegacyOrdinaryArithmetic(sessionState.ordinaryCounterEpoch)
+    const epochTotals = { ...sessionState.stats.epochTotals }
+    if (
+        sessionState.stats.counterEpoch &&
+        isValidOrdinaryCounterEpoch(sessionState.stats.counterEpoch) &&
+        !hasLegacyOrdinaryArithmetic(sessionState.stats.counterEpoch)
+    ) {
+        epochTotals[sessionState.stats.counterEpoch] = {
+            manageTokenCounter: sessionState.stats.manageTokenCounter,
+            totalManageTokens: sessionState.stats.totalManageTokens,
+        }
+    }
+    const persistedStats = modernArithmetic
+        ? {
+              manageTokenCounter: 0,
+              totalManageTokens: 0,
+              counterEpoch: sessionState.ordinaryCounterEpoch!,
+              ...(Object.keys(epochTotals).length > 0 ? { epochTotals } : {}),
+          }
+        : {
+              ...sessionState.stats,
+              ...(Object.keys(epochTotals).length > 0 ? { epochTotals } : {}),
+          }
     const common = {
         sessionName: sessionName,
         isSubAgent: sessionState.isSubAgent,
@@ -471,7 +498,7 @@ export function snapshotPersistedSessionState(
         // for: the region would silently revert to raw with no record that it had been withheld.
         overflowWithheldRegionKeys: [...sessionState.overflowWithheldRegionKeys],
         overflowWithheldRegions: Object.fromEntries(sessionState.overflowWithheldRegions),
-        stats: sessionState.stats,
+        stats: persistedStats,
         ...(sessionState.ordinaryCounterEpoch !== null
             ? { ordinaryCounterEpoch: sessionState.ordinaryCounterEpoch }
             : {}),
@@ -495,7 +522,7 @@ export function snapshotPersistedSessionState(
             ...(sessionState.contextAwareness.inheritedReadingCutoff !== undefined
                 ? { inheritedReadingCutoff: sessionState.contextAwareness.inheritedReadingCutoff }
                 : {}),
-            ...(sessionState.contextAwareness.postManagementBaseline?.active
+            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active
                 ? {
                       postManagementBaseline: {
                           active: true,
@@ -521,7 +548,9 @@ export function snapshotPersistedSessionState(
         checkpointEpoch: sessionState.checkpointEpoch,
         resetCount: sessionState.resetCount,
         // accumulationCounter is DERIVED on resume — persist the anchor, not the counter.
-        accumulationAnchor: sessionState.accumulationAnchor,
+        ...(!modernArithmetic && sessionState.accumulationAnchor !== undefined
+            ? { accumulationAnchor: sessionState.accumulationAnchor }
+            : {}),
         capacityManagementOccurred: sessionState.capacityManagementOccurred,
         // One-shot gates travel with their partner latch (restore is paired).
         initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
@@ -1022,15 +1051,42 @@ export async function loadAllSessionStats(
                     if (epoch !== LEGACY_STATS_EPOCH && !isValidOrdinaryCounterEpoch(epoch)) {
                         throw new Error("stats.counterEpoch is not canonical")
                     }
+                    if (state.stats.epochTotals !== undefined) {
+                        assertValidOrdinaryEpochTotals(state.stats.epochTotals)
+                    }
+                    const epochTotals = state.stats.epochTotals ?? {}
+                    const selectedTagged = epochTotals[selectedEpoch]
+                    const selectedTokens = selectedTagged
+                        ? Number(selectedTagged.totalManageTokens) || 0
+                        : epoch === selectedEpoch
+                          ? tokens
+                          : 0
+                    const taggedActivity = Object.values(epochTotals).some(
+                        (totals) =>
+                            (Number(totals?.totalManageTokens) || 0) !== 0 ||
+                            (Number(totals?.manageTokenCounter) || 0) !== 0,
+                    )
                     const hasActivity =
-                        tokens !== 0 || pendingTokens !== 0 || tools > 0 || messages > 0
+                        tokens !== 0 ||
+                        pendingTokens !== 0 ||
+                        taggedActivity ||
+                        tools > 0 ||
+                        messages > 0
                     if (!hasActivity) continue
 
                     result.totalTools += tools
                     result.totalMessages += messages
                     result.sessionCount++
-                    if (epoch === selectedEpoch) result.totalTokens += tokens
-                    else result.omittedEpochSidecars++
+                    result.totalTokens += selectedTokens
+                    const hasOtherEpochActivity =
+                        (epoch !== selectedEpoch && (tokens !== 0 || pendingTokens !== 0)) ||
+                        Object.entries(epochTotals).some(
+                            ([key, totals]) =>
+                                key !== selectedEpoch &&
+                                ((Number(totals?.totalManageTokens) || 0) !== 0 ||
+                                    (Number(totals?.manageTokenCounter) || 0) !== 0),
+                        )
+                    if (hasOtherEpochActivity) result.omittedEpochSidecars++
                 } catch {
                     // Skip invalid files
                 }

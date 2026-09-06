@@ -1,5 +1,8 @@
 # Intelligent Context Management (ICM)
 
+Edited by: Partner-GPT 2026-09-05T23:20-05:00 — document unreleased CP-ctx-053 exact-Opus ordinary body accounting
+Edited by: Principal-GPT 2026-09-06T02:47-05:00 — distinguish local estimates from duration guarantees and state the legacy projection-base contract
+
 > **Status: v1.0.0 — In Development.** Feature-complete, pending runtime testing and initial release. Not yet published as a package.
 
 A conservation-first context management plugin for [OpenCode](https://github.com/anomalyco/opencode). Forked from [Dynamic Context Pruning (DCP) v2.0.0](https://github.com/Tarquinen/opencode-dynamic-context-pruning), redesigned with a fundamentally different philosophy: context is cognitive architecture, not debt.
@@ -9,6 +12,10 @@ A conservation-first context management plugin for [OpenCode](https://github.com
 ICM gives the model tools and guidance to manage its own context window intelligently — pruning, distilling, and compressing content when capacity genuinely threatens reasoning quality. Unlike traditional approaches that treat context accumulation as a problem to solve continuously, ICM defaults to retention and activates management only when configured thresholds are reached.
 
 The model's context window is its working mind. What it holds — and how it interrelates — shapes what it can reason about, connect, and discover. Premature pruning destroys information density that the model needs to make good decisions about what to keep and what to release. ICM is designed so that when management does occur, it happens with maximum information available — producing better decisions about what matters.
+
+### Model-specific ordinary accounting (unreleased)
+
+Current development source uses a selected count-only V5 body counter only when the accepted provider reading is corroborated as exact `anthropic` / `claude-opus-5`. Provisional, unavailable, unresolved, and every other provider/model identity remain on the complete incumbent path. This changes the body term in ICM's local estimate of ordinary management effects; genuine provider usage stays authoritative. Claude's dedicated overflow tokenizer and the seven-term projection formula are unchanged. Overflow uses the matching legacy-count counterpart of a modern-derived estimate, preserving the incumbent staged-placeholder and bound-real values rather than treating a modern count as a legacy count.
 
 ## How ICM Differs from DCP
 

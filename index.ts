@@ -28,6 +28,8 @@ import { createReadingProvenanceHandler } from "./lib/state/reading-provenance"
 import { configureClientAuth, isSecureMode } from "./lib/auth"
 import { createIcmIpcServer } from "./lib/ipc-server"
 import { installArchiveReader, runMaintenanceSweep } from "./lib/log-maintenance"
+import { createOrdinaryCounterRegistry } from "./lib/accounting/registry"
+import { LEGACY_BODY_COUNTER } from "./lib/accounting/legacy-body-counter"
 
 type ShellEnvHook = (
     input: { cwd: string; sessionID?: string; callID?: string },
@@ -47,6 +49,10 @@ const plugin: Plugin = (async (ctx) => {
     }
 
     const logger = new Logger(config.debug, config.snapshots)
+    const ordinaryCounters = await createOrdinaryCounterRegistry({
+        legacyCounter: LEGACY_BODY_COUNTER,
+        logger,
+    })
     const pluginDir = dirname(fileURLToPath(import.meta.url))
     const cliPath = join(pluginDir, "lib", "cli.js")
     const shimDir = join(pluginDir, "..", "bin")
@@ -132,7 +138,12 @@ const plugin: Plugin = (async (ctx) => {
         })
 
     return {
-        "experimental.chat.system.transform": createSystemPromptHandler(sessions, logger, config),
+        "experimental.chat.system.transform": createSystemPromptHandler(
+            sessions,
+            logger,
+            config,
+            ordinaryCounters,
+        ),
 
         "experimental.chat.messages.transform": createChatMessageTransformHandler(
             ctx.client,
@@ -147,6 +158,7 @@ const plugin: Plugin = (async (ctx) => {
             logger,
             config.contextAwareness,
             config.contextAwareness.disabledAgents,
+            ordinaryCounters,
         ),
 
         "experimental.text.complete": createTextCompleteHandler(),
@@ -165,6 +177,7 @@ const plugin: Plugin = (async (ctx) => {
             logger,
             config,
             ctx.directory,
+            ordinaryCounters,
         ),
 
         "shell.env": async (

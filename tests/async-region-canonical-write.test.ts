@@ -673,6 +673,7 @@ describe("CP-040 B5 — END TO END: agent ref → real tool → real compile →
             prepared,
             currency: {
                 ordinaryCounterId: "provider-usage",
+                legacyCounterId: "legacy-test",
                 ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
                 reading: { kind: "provider-reading" },
                 overflowCounterId: "overflow-o200k",

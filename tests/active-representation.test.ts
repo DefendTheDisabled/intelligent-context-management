@@ -236,6 +236,7 @@ describe("fingerprints", () => {
         regionEvidence: [],
         ordinaryEffects: { d: 1 },
         overflowEffects: { d: 2 },
+        legacyPathEffects: { d: 3 },
     }
 
     // A spread preserves insertion order, so `{...input}` proves nothing about ordering.
@@ -352,7 +353,7 @@ describe("fingerprints", () => {
         // gets a v4-derived one; they never meet. Hence a tag move and no migration, with
         // `PERSISTED_VERSION` untouched at 5. Full reasoning and its positive control sit at the
         // constant in `fingerprints.ts`.
-        it("bound-v5", () => {
+        it("bound-v6", () => {
             assert.equal(
                 computeBoundFingerprint({
                     managementActivityGeneration: 1,
@@ -375,8 +376,9 @@ describe("fingerprints", () => {
                     exactSummaryBytes: ["[Compressed conversation b1]"],
                     ordinaryEffects: { d: 1 },
                     overflowEffects: { d: 2 },
+                    legacyPathEffects: { d: 3 },
                 }),
-                "1699547736697a13ee834f3fc34e67a6f2ef3d767babb7d0ae1b88f1137e8e66",
+                "6554966dd851a3bc036c22580586f4d0bd47d19cc0f554d1cb60fff07972b71e",
             )
         })
 
