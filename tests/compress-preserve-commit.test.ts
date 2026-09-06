@@ -313,3 +313,83 @@ describe("compound-ref preserve — commit", () => {
         assert.equal(state.manage.toolIds.has(SIB), false)
     })
 })
+
+/**
+ * MESSAGE-REF preserve keeps the WHOLE message — text AND every tool output in it (CP-ctx-054
+ * DD-U1 Option A, user-selected; forward-ported to this build).
+ *
+ * THE DEFECT: `preserveMessageIds` only kept the message out of `manageableMessageIds` (the
+ * removal domain); the tool loop still pushed every unprotected output in that message into
+ * `manageableToolIds` (the output domain), which install marks and render stubs. So
+ * `preserve: ["msg0001"]` kept the text and stubbed KEEP and SIB — the v1 "keep the message,
+ * prune its outputs" semantics, which is not the preserve contract. The compound-ref case above
+ * is the confusable contrast: there the named output stays whole and the SIBLING is stubbed
+ * (CP-038 CI-1 / CP-054 A-T6), deliberately.
+ */
+describe("message-ref preserve — the whole message, tool outputs included", () => {
+    it("FIXTURE GUARD + COMMITS: `preserve: [msgNNNN]` keeps every tool output in that message intact, outside the compress's output domain", async () => {
+        const messages = conversation()
+        const config = makeConfig()
+        const state = stateFor(messages)
+        await stageCompress(state, messages, config, ["msg0001"])
+
+        const op = state.stagedOps.find((o: any) => o.tool === "compress")
+        assert.ok(op, "compress staged")
+        assert.deepEqual(op.preserveCallIds, [], "a message ref mints no compound-ref preserve")
+        assert.equal(op.manageableMessageIds.includes("a1"), false, "the preserved message is NOT a removal target")
+        assert.deepEqual(op.manageableMessageIds, ["a2"], "control: the unpreserved message IS")
+        assert.deepEqual(op.manageableToolIds, [GONE], "the preserved message's outputs are NOT in the output domain; the removable message's output is")
+
+        const result = await runExecute(state, messages, config)
+        assert.match(result, /applied|Applied|executed|Executed/, `execute must report application, got: ${result}`)
+        assert.equal(state.stagedOps.length, 0, "the queue was consumed")
+
+        // Journal topology: a message-ref-only parent stays OUTSIDE selection (CP-054 §3.13) —
+        // nothing about it is removed, retained, evidenced, or induced.
+        const record = exactRecords(state.compressJournal)[0]
+        assert.deepEqual(record.retainedMessageIds, [])
+        assert.deepEqual(record.removableMessageIds, ["a2"])
+        assert.deepEqual(record.omittedMessageIds, ["a2"])
+        assert.deepEqual(record.preserveEvidence, [])
+        assert.deepEqual(record.inducedOutputIds, [])
+
+        // Live stores: only the removable message's output is managed.
+        assert.equal(state.manage.toolIds.has(GONE), true)
+        assert.equal(state.manage.toolIds.has(KEEP), false, "KEEP is untouched")
+        assert.equal(state.manage.toolIds.has(SIB), false, "SIB is untouched — this is the assertion the defect fails")
+        assert.equal(state.manage.revisions[KEEP], undefined)
+        assert.equal(state.manage.revisions[SIB], undefined)
+
+        // The rendered request: a2 gone; a1 whole — text and BOTH bodies byte-identical.
+        const rendered = render(state, config, messages)
+        assert.equal(rendered.some((m: any) => m.info.id === "a2"), false, "the removable message was compressed away")
+        const a1 = rendered.find((m: any) => m.info.id === "a1")
+        assert.ok(a1, "the preserved message survives beside the summary")
+        assert.equal(a1.parts.find((p: any) => p.id === "a1_t")?.text, "FIRST REPLY ".repeat(40), "its text is intact")
+        assert.equal(a1.parts.find((p: any) => p.callID === KEEP)?.state?.output, KEEP_OUTPUT, "KEEP body byte-identical")
+        assert.equal(a1.parts.find((p: any) => p.callID === SIB)?.state?.output, SIB_OUTPUT, "SIB body byte-identical — not stubbed")
+    })
+
+    it("MIXED: a compound ref AND its message ref — the parent is retained with evidence, and the message ref suppresses the sibling's induced stub", async () => {
+        const messages = conversation()
+        const config = makeConfig()
+        const state = stateFor(messages)
+        await stageCompress(state, messages, config, ["msg0001-keep00", "msg0001"])
+
+        const op = state.stagedOps.find((o: any) => o.tool === "compress")
+        assert.deepEqual(op.preserveCallIds, [KEEP])
+        assert.deepEqual(op.manageableToolIds, [GONE], "SIB is suppressed by the message ref, not staged as manageable")
+
+        await runExecute(state, messages, config)
+        const record = exactRecords(state.compressJournal)[0]
+        assert.deepEqual(record.retainedMessageIds, ["a1"], "authored compound retention still admits the parent to selected+retained")
+        assert.deepEqual(record.preserveEvidence, [{ callId: KEEP, parentMessageId: "a1", reason: "authored-preserve" }])
+        assert.deepEqual(record.inducedOutputIds, [], "no sibling effect — the message ref keeps every body")
+        assert.equal(state.manage.toolIds.has(SIB), false)
+        assert.equal(state.manage.toolIds.has(KEEP), false)
+
+        const a1 = render(state, config, messages).find((m: any) => m.info.id === "a1")
+        assert.equal(a1.parts.find((p: any) => p.callID === KEEP)?.state?.output, KEEP_OUTPUT)
+        assert.equal(a1.parts.find((p: any) => p.callID === SIB)?.state?.output, SIB_OUTPUT)
+    })
+})

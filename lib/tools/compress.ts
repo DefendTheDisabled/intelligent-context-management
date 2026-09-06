@@ -233,6 +233,31 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const asyncClassifications = classifyAsyncCallbacks(rawMessages)
             const compressProtectsTask = protectedTools.includes("task")
 
+            // CP-ctx-054 DD-U1 Option A (user-selected), forward-ported to this build: a MESSAGE
+            // ref in `preserve` keeps the whole message — its text and every tool output in it.
+            // Those outputs must stay out of `manageableToolIds`, the compress's OUTPUT domain:
+            // membership there marks and stubs an output at install even when its message
+            // survives, because the message domain below decides only removal. Before this, a
+            // message ref kept the text and stubbed the message's outputs. A compound ref naming
+            // an output in the same message still routes through `preserveCallIds`, so the
+            // parent is retained with evidence; the message ref suppresses its siblings' induced
+            // stubs rather than leaving them to CI-1 (§3.13 C6).
+            const messageRefPreservedToolIds = new Set<string>()
+            if (preserveMessageIds.size > 0) {
+                for (let i = startReference.rawIndex; i <= endReference.rawIndex; i++) {
+                    const message = rawMessages[i]
+                    if (!message || !preserveMessageIds.has(message.info.id)) {
+                        continue
+                    }
+                    const parts = Array.isArray(message.parts) ? message.parts : []
+                    for (const part of parts) {
+                        if (part.type === "tool" && part.callID) {
+                            messageRefPreservedToolIds.add(part.callID)
+                        }
+                    }
+                }
+            }
+
             for (const toolCallId of range.toolIds) {
                 const toolName = getToolNameFromMessages(
                     rawMessages,
@@ -251,6 +276,10 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 } else if (preserveCallIds.has(toolCallId)) {
                     // Preserve parameter — each keeps its whole containing message beside the summary
                     protectedToolIds.add(toolCallId)
+                } else if (messageRefPreservedToolIds.has(toolCallId)) {
+                    // Kept whole with its message-ref-preserved message: neither removed nor
+                    // stubbed, so it is not part of this compress's output domain at all.
+                    continue
                 } else {
                     manageableToolIds.push(toolCallId)
                 }
