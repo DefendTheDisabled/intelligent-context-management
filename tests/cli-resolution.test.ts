@@ -72,7 +72,21 @@ const allToolFlags = {
 
 describe("CP-043 icm-cmd command address", () => {
     it("enforces LF for the canonical POSIX wrapper and preserves wrapper semantics", () => {
-        assert.deepEqual(semanticLines(".gitattributes"), ["/bin/icm-cmd text eol=lf", ""])
+        const attributes = spawnSync(
+            "git",
+            ["check-attr", "-z", "text", "eol", "--", "bin/icm-cmd"],
+            { cwd: root, encoding: "utf8" },
+        )
+        assert.equal(attributes.status, 0, attributes.stderr)
+        assert.deepEqual(attributes.stdout.split("\0"), [
+            "bin/icm-cmd",
+            "text",
+            "set",
+            "bin/icm-cmd",
+            "eol",
+            "lf",
+            "",
+        ])
         assert.deepEqual(bytes("bin/icm-cmd"), CANONICAL_POSIX_BYTES)
         assert.deepEqual(semanticLines("bin/icm-cmd.cmd"), WINDOWS_WRAPPER_LINES)
         assert.deepEqual(semanticLines("bin/icm"), POSIX_WRAPPER_LINES)

@@ -10,7 +10,7 @@
         "clean": "node scripts/clean.mjs",
         "generate:prompts": "tsx scripts/generate-prompts.ts",
         "prebuild": "npm run generate:prompts",
-        "build": "npm run clean && tsc",
+        "build": "npm run clean && tsc && node scripts/copy-runtime-assets.mjs",
         "prepublishOnly": "npm run build",
         "dev": "opencode plugin dev",
         "typecheck": "npm run generate:prompts && tsc -p tsconfig.typecheck.json",
