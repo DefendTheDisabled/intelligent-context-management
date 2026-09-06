@@ -340,6 +340,11 @@ function isManageableEligible(
     messages: WithParts[],
 ): boolean {
     if (state.manage.toolIds.has(callID)) return false
+    // Withholding removes the live body from this request; both body tools reject the resulting
+    // external-bodyless form, so the eligibility map must not advertise it.
+    // (Forward-ported from CP-ctx-054's gate after field evidence 2026-09-06, ses_f9671a0b2: six
+    // withheld refs re-listed at eight phases, rejected in every prune, one prune failing whole.)
+    if (state.overflowWithheldCallIds.has(callID)) return false
     // Protected tools — honor promotedCallIds and allPromoted (C1 fix)
     if (
         !state.allPromoted &&

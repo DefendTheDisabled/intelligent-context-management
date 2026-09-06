@@ -220,6 +220,32 @@ describe("(a) capacity phase grows the map append-only", () => {
     })
 })
 
+// Overflow-withheld outputs are bodyless and body-rejected, so the list must not present them.
+// Both branches of the shared gate are exercised — the once-at-entry build and the capacity
+// append — each with an unwithheld sibling as the positive control through the same call.
+describe("overflow-withheld outputs are excluded from the manageable list", () => {
+    it("ENTRY BUILD: a withheld output is not mapped or listed; its unwithheld sibling is", () => {
+        const { state, messages } = setup({ toolIndices: [1, 2], listInjected: false })
+        state.overflowWithheldCallIds.add(cidOf(1))
+        state.overflowWithheldOutputs.set(cidOf(1), { tool: "read", tier: "rerun-safe", estimatedTokens: 100 })
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        assert.equal(state.manageableIdMap.has(refOf(1)), false, "withheld output is not addressable")
+        assert.equal(state.manageableIdMap.has(refOf(2)), true, "POSITIVE CONTROL: the sibling is mapped by the same build")
+        const t = injectedText(messages)
+        assert.doesNotMatch(t, new RegExp(refOf(1)), "and it is not presented to the agent")
+        assert.match(t, new RegExp(refOf(2)), "while the sibling is")
+    })
+
+    it("CAPACITY APPEND: a withheld output is not appended; its unwithheld sibling is", () => {
+        const { state, messages } = setup({ toolIndices: [1, 2] })
+        state.overflowWithheldCallIds.add(cidOf(1))
+        state.overflowWithheldOutputs.set(cidOf(1), { tool: "read", tier: "rerun-safe", estimatedTokens: 100 })
+        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        assert.equal(state.manageableIdMap.has(refOf(1)), false, "withheld output is not appended")
+        assert.equal(state.manageableIdMap.has(refOf(2)), true, "POSITIVE CONTROL: the sibling is appended by the same pass")
+    })
+})
+
 // (b)+(c) existing refs are byte-stable; appended ref is a valid prune/distill target.
 describe("(b/c) existing refs stable + appended ref is a valid target", () => {
     it("keeps existing refs and maps the new ref to its callID", () => {
