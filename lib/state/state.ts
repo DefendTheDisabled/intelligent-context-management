@@ -5,13 +5,16 @@ import {
     RESET_SEMANTICS_VERSION,
     consumeCompressionAuthorityConversion,
     loadSessionState,
+    completeLoadedStatePublication,
     markPersistPending,
     saveSessionState,
 } from "./persistence"
 import type {
     DecodedPersistedSessionState,
     LegacyPersistedSessionState,
+    CurrentSessionMetadata,
 } from "./persistence"
+import type { CandidateV7Envelope } from "./output-authority-transaction-candidate"
 import { PersistedStateError, REGION_STATE_VERSION, V4_CONVERSION_VERSION } from "./migration"
 import {
     isSubAgentSession,
@@ -46,7 +49,7 @@ export const checkSession = async (
         // rejects, so the former `.catch()` was dead code and a failed write was lost. This
         // runs inside the transform step, so the re-arm is retried by that step's own
         // coalesced flush (hooks.ts) rather than diverging from disk permanently.
-        if (!(await saveSessionState(state, logger))) {
+        if (!(await saveSessionState(state, logger, messages))) {
             logger.error("Failed to persist reset state", { sessionId: state.sessionId })
             markPersistPending(state, "compaction-reset-save-failed")
         }
@@ -60,18 +63,20 @@ export function createSessionState(): SessionState {
         agentName: undefined,
         modelId: undefined,
         manage: {
-            toolIds: new Set<string>(),
-            origins: new Map(),
-            revisions: {},
             regionRevisions: {},
             regionEvidence: {},
         },
         compressSummaries: [],
-        compressJournal: [],
-        // CJ-2: first allocatable block ID. A genuinely new unrelated session starts fresh;
-        // a fork copies the source high-water unchanged.
-        nextCompressBlockId: 1,
-        legacyCompressedMessageIds: [],
+        outputAuthority: {
+            records: [],
+            outputs: {
+                outputRepresentationAuthority: "journal",
+                revisions: {},
+                unresolvedLegacyOutputBaselines: [],
+            },
+            nextCompressBlockId: 1,
+            legacyCompressedMessageIds: [],
+        },
         stats: {
             manageTokenCounter: 0,
             totalManageTokens: 0,
@@ -81,7 +86,6 @@ export function createSessionState(): SessionState {
         manageableIdMap: new Map<string, string>(),
         manageableIdMapFrozen: false,
         asyncRegionListMap: new Map(),
-        extractDistillReplacements: new Map<string, string>(),
         stagedOps: [],
         // CQ-10: the resting/closed value, never an absence.
         composedPlan: { valid: true, empty: true, displaySummaries: [] },
@@ -172,8 +176,6 @@ export function createSessionState(): SessionState {
         accumulationNeedsDerive: false,
         accumulationAnchorNeedsReset: false,
         postManagementBaselineNeedsValidation: false,
-        legacyPersistedMigrationPending: false,
-        pendingLegacyManageMessageIds: null,
         regionReconciliationPending: false,
         persistedStateUnreadable: null,
         persistedStateUnreadableShown: false,
@@ -191,19 +193,14 @@ export function resetSessionState(state: SessionState): void {
     state.agentName = undefined
     state.modelId = undefined
     state.manage = {
-        toolIds: new Set<string>(),
-        origins: new Map(),
-        revisions: {},
         regionRevisions: {},
         regionEvidence: {},
     }
     state.compressSummaries = []
-    state.compressJournal = []
-    state.legacyCompressedMessageIds = []
     // A genuinely new unrelated session starts fresh (CJ-2). This is whole-state reset for a
     // NEW session — not `icm-cmd reset` and not compaction retirement, both of which must
     // preserve the high-water.
-    state.nextCompressBlockId = 1
+    state.outputAuthority = createSessionState().outputAuthority
     // §6.1 totality: a whole-state reset ends with no staged intents, so the plan rests.
     // `planGeneration` advances rather than resetting to 0 — it identifies plan revisions
     // within a process, and reusing a generation number a stale candidate might still carry
@@ -218,7 +215,6 @@ export function resetSessionState(state: SessionState): void {
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
     state.asyncRegionListMap = new Map()
-    state.extractDistillReplacements = new Map<string, string>()
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()
     state.executeCompletedPendingExit = false
@@ -313,8 +309,6 @@ export function resetSessionState(state: SessionState): void {
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = false
     state.postManagementBaselineNeedsValidation = false
-    state.legacyPersistedMigrationPending = false
-    state.pendingLegacyManageMessageIds = null
     state.persistedStateUnreadable = null
     state.persistedStateUnreadableShown = false
     // CP-ICM-cache-injection-gating transients (NOT persisted)
@@ -334,7 +328,7 @@ export async function ensureSessionInitialized(
     state: SessionState,
     sessionId: string,
     logger: Logger,
-    messages?: WithParts[],
+    messages: WithParts[],
 ): Promise<void> {
     if (state.sessionId === sessionId) {
         // §4.12 row 4: a session whose saved state was REFUSED must not be operated on from
@@ -354,7 +348,7 @@ export async function ensureSessionInitialized(
         state.lastCompaction = findLastCompactionTimestamp(messages)
     }
 
-    await restoreFromPersistence(state, sessionId, logger)
+    await restoreFromPersistence(state, sessionId, logger, messages)
     if (state.persistedStateUnreadable) throw new Error(state.persistedStateUnreadable)
 }
 
@@ -363,59 +357,45 @@ export async function ensureSessionInitialized(
  * Separated from ensureSessionInitialized for use in compaction-restart recovery.
  */
 export async function restoreFromPersistence(
-    state: SessionState,
+    target: SessionState,
     sessionId: string,
     logger: Logger,
-): Promise<DecodedPersistedSessionState | null> {
-    let persisted: DecodedPersistedSessionState | null
+    raw: readonly WithParts[],
+): Promise<CandidateV7Envelope | null> {
+    const state = { ...target, contextAwareness: { ...target.contextAwareness } }
+    target.persistedStateUnreadable = "ICM saved-state restore is pending"
+    let envelope: CandidateV7Envelope | null
     try {
-        persisted = await loadSessionState(sessionId, logger)
+        envelope = await loadSessionState(sessionId, logger, raw)
     } catch (error) {
         if (!(error instanceof PersistedStateError)) throw error
         // §4.12 row 4. The refusal happened before any field below was assigned, so live
         // state is untouched rather than half-built — and it must STAY that way: continuing
         // from an empty restore is the "silently initialize empty/raw" the row forbids.
         // The transform and `ensureSessionInitialized` refuse while this is set.
-        state.persistedStateUnreadable = error.message
+        target.persistedStateUnreadable = error.message
         logger.error("Refusing to load persisted session state", {
             sessionId,
             detail: error.detail,
         })
         return null
     }
-    if (persisted === null) {
+    if (envelope === null) {
+        target.persistedStateUnreadable = null
         return null
     }
-    const compressionAuthorityConverted = consumeCompressionAuthorityConversion(persisted)
+    // Metadata uses the established restore rules, not the legacy output stores.
+    const persisted = envelope.session as CurrentSessionMetadata
 
-    // §16: a pre-v4 file must be CONVERTED, not merely read. The conversion needs the raw
-    // messages (its output table reads each part's form and status), which this function
-    // does not have, so it is armed here and run once at the first reconciliation. Until
-    // then no snapshot may claim the converted version — see `snapshotPersistedSessionState`.
-    //
-    // CP-036 §8.1 — keyed on `V4_CONVERSION_VERSION`, NOT `PERSISTED_VERSION`. This flag means
-    // "this file still needs the v3→v4 conversion", which is a statement about ONE conversion,
-    // not about currency. Keyed on the current version instead, the v4→v5 bump would re-arm it
-    // for every already-converted v4 file and hand it to `migratePersistedStateToV4`, which
-    // would overwrite the exact compression journal with legacy skeletons.
-    const persistedVersion = persisted.persistedVersion ?? 0
-    state.legacyPersistedMigrationPending = persistedVersion < V4_CONVERSION_VERSION
-    state.pendingLegacyManageMessageIds = state.legacyPersistedMigrationPending
-        ? [...((persisted as LegacyPersistedSessionState).manage.messageIds ?? [])]
-        : null
+    // Historical normalization already resolved source-version semantics using the supplied
+    // raw snapshot. This isolated state receives only a complete v7 envelope; publication
+    // still precedes the final target assignment below.
+    const persistedVersion = envelope.persistedVersion
+    state.outputAuthority = structuredClone(envelope.graph)
 
     state.manage = {
-        toolIds: new Set(persisted.manage.toolIds || []),
-        origins: new Map(Object.entries(persisted.manage?.origins ?? {})) as Map<
-            string,
-            ManageOrigin
-        >,
-        // v4 authority. A pre-v4 file has none and gets `{}` here, then the §16 migration
-        // seeds it form-aware from `manage.toolIds` + `extractDistillReplacements` at first
-        // reconciliation. A valid v4 file's store is restored as it stands — including an
-        // empty one, which §4.12 makes authoritative rather than a prompt to remigrate.
-        revisions: { ...(persisted.manage?.revisions ?? {}) },
-        // CP-040 §5.2 (lane B4) — RESTORED FROM v6, empty below it.
+        // Historical normalization has emptied region state for pre-v6 sources. No output
+        // flat state is installed here, and an empty current graph never remigrates.
         //
         // Keyed on `REGION_STATE_VERSION`, never on `PERSISTED_VERSION`, for CP-036 §8.1's
         // reason: "does this file carry region state?" is not "is this file current?", and the
@@ -424,11 +404,10 @@ export async function restoreFromPersistence(
         // every region revision that can exist is authored post-v6.
         //
         // The stored witness is NOT trusted by being restored here (§5.4: "a persisted witness
-        // is never trusted as a claim"). This loader has no raw messages — the same reason the
-        // §16 conversion cannot run in it — so re-derivation and quarantine belong to the first
-        // reconciliation against fresh raw, and `regionEvidenceMatches` is the comparison. What
-        // this line restores is a graph already proven WELL-FORMED by `validatePersistedV4`,
-        // which is a different question from proven CURRENT.
+        // is never trusted as a claim"). The loader now receives host raw and validates current
+        // output authority before installation. Region witness corroboration remains the first
+        // reconciliation's job (`regionEvidenceMatches`): restoring a structurally valid region
+        // store is not proof that its recorded witness still matches current callback bytes.
         ...(persistedVersion >= REGION_STATE_VERSION
             ? {
                   regionRevisions: { ...(persisted.manage?.regionRevisions ?? {}) },
@@ -442,30 +421,9 @@ export async function restoreFromPersistence(
     // check, and arming it there would run a classification pass over every message to answer a
     // question with no subject.
     state.regionReconciliationPending = Object.keys(state.manage.regionEvidence).length > 0
-    state.compressSummaries = persisted.compressSummaries || []
-    state.compressJournal = [...(persisted.compressJournal ?? [])]
-    state.legacyCompressedMessageIds = [...(persisted.legacyCompressedMessageIds ?? [])]
-    // CJ-2 RESTART BRIDGE, completed: the persisted high-water is now a FLOOR, not the
-    // source, and BOTH terms are load-bearing.
-    //
-    // The persisted counter alone is not enough: a pre-v4 file carries none, and a v4 file
-    // written by a build that failed mid-session could lag. The active blocks alone are not
-    // enough either, and that is the CJ-2 trap — `max(active)+1` is precisely the inversion
-    // §2.15 records as a defect, because a CONSUMED or UNDONE block leaves the active set
-    // while its ID must never be reused. Taking the maximum keeps the stronger guarantee
-    // from whichever side holds it.
-    state.nextCompressBlockId = Math.max(
-        state.nextCompressBlockId,
-        persisted.nextCompressBlockId ?? 0,
-        ...state.compressSummaries.map((summary) => summary.blockId + 1),
-    )
-    // DD-2/B1: rebuild extract-distill replacements (presence-guarded; absent → empty Map,
-    // identical to pre-CP). Restored in the same snapshot as manage.toolIds so the transform
-    // re-applies the distillation (apply-management.ts applyExtractDistillReplacements before
-    // removeManagedToolOutputs) instead of overwriting it with the bare stub — the §1.2 fix.
-    state.extractDistillReplacements = new Map(
-        Object.entries(persisted.extractDistillReplacements ?? {}),
-    )
+    state.compressSummaries = []
+    // The installed graph carries the validated namespace floor and output revision streams.
+    // Dead/consumed blocks still own IDs; clearing last-queue scratch above changes no authority.
     state.stats = {
         manageTokenCounter: persisted.stats?.manageTokenCounter || 0,
         totalManageTokens: persisted.stats?.totalManageTokens || 0,
@@ -656,9 +614,16 @@ export async function restoreFromPersistence(
         state.resetNoticeShown = persisted.resetNoticeShown
     }
 
-    if (compressionAuthorityConverted) {
-        markPersistPending(state, "compression-omission-authority-converted")
+    state.persistedStateUnreadable = null
+    try {
+        await completeLoadedStatePublication(sessionId, envelope)
+    } catch (error) {
+        target.persistedStateUnreadable = error instanceof Error ? error.message : "Authority publication failed"
+        target.persistFailedOutstanding = true
+        throw error
     }
-
-    return persisted
+    // All validation, allocation and I/O finished. SessionState is an owned plain object;
+    // no extension callback or allocation is allowed after publication.
+    Object.assign(target, state)
+    return envelope
 }

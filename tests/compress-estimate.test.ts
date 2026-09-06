@@ -12,7 +12,7 @@ import { formatTokenCount, truncateMiddle } from "../lib/ui/utils.js"
 import { createSessionState } from "../lib/state/state.js"
 import { Logger } from "../lib/logger.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
-import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { seedCurrentOutputRepresentation, seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 
 // ================================================================
 // Fixtures (loose `any` — mirrors post-management-baseline.test.ts)
@@ -133,12 +133,8 @@ describe("computeLiveRemoved (§1.3.2)", () => {
             r!.liveRemoved < countTokens(bigOutput),
             "staged replacement is counted instead of raw output",
         )
-        assert.equal(state.manage.toolIds.has("t1"), false, "estimate does not mutate manage.toolIds")
-        assert.equal(
-            state.extractDistillReplacements.has("t1"),
-            false,
-            "estimate does not mutate extractDistillReplacements",
-        )
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "estimate writes no live revision")
+        assert.deepEqual(state.outputAuthority.records, [], "estimate writes no compression record")
     })
 
     it("prices a staged compress through a stack-scoped omission overlay without writing live flat state", () => {
@@ -174,7 +170,7 @@ describe("computeLiveRemoved (§1.3.2)", () => {
             false,
             "the estimate never revives the retired field",
         )
-        assert.equal(state.compressJournal.length, 0, "the overlay does not become durable authority")
+        assert.equal(state.outputAuthority.records.length, 0, "the overlay does not become durable authority")
         assert.equal(state.stagedOps.length, 1, "the overlay is discarded without mutating the queue")
     })
 
@@ -206,11 +202,11 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         assert.equal(r!.liveRemoved, onlyRemoved!.liveRemoved, "preserved edit not credited")
     })
 
-    it("T12 consumed (bN) summary credited — read from compressSummaries before mutation", () => {
+    it("T12 consumed (bN) summary credited — read from certified graph before mutation", () => {
         const state = createSessionState()
         const priorSummary = "a previously compressed summary body that should be credited ".repeat(8)
-        state.compressSummaries = [{ blockId: 1, anchorMessageId: "anchorOther", summary: priorSummary }]
-        const msgs = [msg("m1", "assistant", 1000, [text("x")])]
+        seedCurrentLegacyBlocks(state, [{ blockId: 1, anchorMessageId: "anchorOther", summary: priorSummary }])
+        const msgs = [msg("anchorOther", "assistant", 500, [text("anchor")]), msg("m1", "assistant", 1000, [text("x")])]
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [1])
         assert.ok(r)
         assert.ok(r!.consumedSummaryTokens > 0, "consumed summary credited (HIGH-1)")
@@ -362,9 +358,9 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         assert.equal(disabledLogger.enabled, false, "Logger(false) disables daily log writes")
         assert.equal(disabledLogger.snapshotMode, "off", "Logger(false) disables snapshot writes")
         const state = createSessionState()
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 1, anchorMessageId: "m1", summary: "prior summary at the removed anchor" },
-        ]
+        ])
         const msgs = [msg("m1", "assistant", 1000, [text("body")])]
         const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
         assert.ok(r, "completes even when the clone's management injects a summary (silently)")

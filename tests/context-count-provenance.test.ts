@@ -177,6 +177,45 @@ function findPairedCountObjectLiterals(path: string): string[] {
 function findContextAwarenessReplacementsInSource(path: string, source: string): string[] {
     const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
     const replacements: string[] = []
+    // A closed persisted envelope's session metadata contains no count/provenance pair.
+    // Prove its factory and lexical binding instead of exempting an entire writer site.
+    function isSnapshotMetadata(receiver: ts.Expression, use: ts.Node): boolean {
+        if (!ts.isPropertyAccessExpression(receiver) || receiver.name.text !== "session" ||
+            !ts.isIdentifier(receiver.expression)) return false
+        const binding = receiver.expression.text
+        const factories = new Set<string>()
+        for (const statement of file.statements) {
+            if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
+                !/(?:^|\/)persistence(?:\.js)?$/.test(statement.moduleSpecifier.text)) continue
+            const imports = statement.importClause?.namedBindings
+            if (imports && ts.isNamedImports(imports)) for (const entry of imports.elements) {
+                if ((entry.propertyName ?? entry.name).text === "snapshotPersistedSessionState") factories.add(entry.name.text)
+            }
+        }
+        for (let scope: ts.Node | undefined = use.parent; scope; scope = scope.parent) {
+            if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue
+            for (const statement of scope.statements) {
+                if (!ts.isVariableStatement(statement)) continue
+                for (const declaration of statement.declarationList.declarations) {
+                    if (!ts.isIdentifier(declaration.name) || declaration.name.text !== binding) continue
+                    const init = declaration.initializer
+                    if (declaration.pos >= use.pos || !(statement.declarationList.flags & ts.NodeFlags.Const) ||
+                        !init || !ts.isCallExpression(init) || !ts.isIdentifier(init.expression) ||
+                        !factories.has(init.expression.text)) return false
+                    let replaced = false
+                    function inspect(node: ts.Node): void {
+                        if (node.pos >= use.pos) return
+                        if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind) &&
+                            (node.left.getText(file) === binding || node.left.getText(file) === `${binding}.session`)) replaced = true
+                        ts.forEachChild(node, inspect)
+                    }
+                    inspect(scope)
+                    return !replaced
+                }
+            }
+        }
+        return false
+    }
     function record(node: ts.Node): void {
         replacements.push(semanticSite(path, node))
     }
@@ -186,7 +225,7 @@ function findContextAwarenessReplacementsInSource(path: string, source: string):
             isAssignmentOperator(node.operatorToken.kind) &&
             propertyName(node.left) === "contextAwareness"
         ) {
-            record(node)
+            if (!ts.isPropertyAccessExpression(node.left) || !isSnapshotMetadata(node.left.expression, node)) record(node)
         } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
             const owner = node.expression.expression.getText(file)
             const method = node.expression.name.text
@@ -307,5 +346,13 @@ describe("CP-046 context-count provenance invariant", () => {
         assert.equal(mutations.length, 4)
         assert.equal(paired.length, 1)
         assert.equal(singleFieldReplacement.length, 1)
+        const metadataCase = (declaration: string, extra = "") => findContextAwarenessReplacementsInSource(
+            join(ROOT, "lib", "synthetic-metadata.ts"),
+            `import { snapshotPersistedSessionState } from "./state/persistence.js";
+             function update(state) { ${declaration}; ${extra}; candidate.session.contextAwareness = {}; }`,
+        )
+        assert.equal(metadataCase("const candidate = snapshotPersistedSessionState(state)").length, 0)
+        assert.equal(metadataCase("const candidate = { session: state }").length, 1, "same spelling is not metadata provenance")
+        assert.equal(metadataCase("const candidate = snapshotPersistedSessionState(state)", "candidate.session = state").length, 1, "replacing the metadata receiver invalidates the proof")
     })
 })

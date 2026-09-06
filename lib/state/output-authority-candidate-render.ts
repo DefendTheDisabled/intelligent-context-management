@@ -1,57 +1,21 @@
 /**
- * CP-ctx-054 Addendum 1 Rev3, Lane 5 (§3.9 C2, and the render-time counterpart of §3.11's
- * `renderFrom` floor) — the inert candidate-domain output renderer and consumer projections.
+ * CP-ctx-054 Addendum §3.9 — current journal-authority output materialization and projections.
+ * Lane 6 wired these functions into model rendering, body tools, list admission, valuation,
+ * overflow and statistics. The candidate names remain for the shared off-live construction
+ * callers; they no longer mean this module is inert or has no production importers.
  *
- * INERT: nothing in this module is called by any live producer, consumer, loader, saver, or
- * restore path. It exists so a later, separately authorized lane (§9.3 Lane 6, the indivisible
- * authority cutover) has a correct, already-tested renderer and projection surface ready to
- * wire in. Nothing here mutates a live `SessionState`, and nothing here reads or writes
- * `manage.toolIds`, `manage.origins`, or `extractDistillReplacements` — this module knows only
- * the candidate `OutputRepresentationState`/`ToolRevisionStream` domain.
+ * Numeric `renderFrom` selection never visits dormant pre-floor rows. The table shares a
+ * raw/commit-survival memo across its target set and uses the common representation renderer
+ * in `active-representation.ts`; that module's operation/body matrix remains the only one.
+ * `projectCandidateModelView` is a copy-on-write projection whose disposition distinguishes
+ * borrowed presentation-owned parts from reachable bodies. Named consumer projections use
+ * this same `ActiveOutput` algebra, not retired flat membership or a hidden raw-body fallback.
  *
- * WHAT THIS ADDS, precisely, over Lanes 2-4:
- *
- *  1. `selectCandidateActiveRevision` — a pure numeric-floor active-revision selector over one
- *     validated `ToolRevisionStream` (Addendum §3.11.1's render-time counterpart: fork remaps
- *     the FLOOR across a copied prefix; this selects WHICH revision is active against fresh raw
- *     for ordinary rendering, never inspecting a dormant pre-floor row).
- *  2. `renderActiveOutputForTarget` in `../messages/active-representation.ts` — the ONE shared
- *     representation renderer, reused unchanged rather than duplicated (see that module's own
- *     doc comment on the extraction). `materializeActiveOutputFromCandidateStream` below is
- *     this module's candidate-domain caller of it, exactly mirroring how the live
- *     `materializeActiveOutput` calls it after `selectSurvivingRevision`.
- *  3. `materializeCandidateActiveTable` — builds an `ActiveRepresentationTable` (the SAME live
- *     type) for a set of target call IDs, from a validated `OutputRepresentationState` rather
- *     than the live flat `ToolRevisionJournal`.
- *  4. `projectCandidateModelView` — a read-only copy-on-write projection, driven by one
- *     `ActiveRepresentationTable`, with an explicitly-named
- *     `ModelPartDisposition` per occurrence so a future Lane 6 wiring cannot conflate "leave
- *     raw because a downstream layer (or upstream compression) owns this" with "body is
- *     reachable".
- *  5. Small named consumer-projection adapters (§9.3 Lane 5's "named projections... for body
- *     tools, list, valuation, overflow, context, stats") that derive facts from
- *     `ActiveOutput`/`ActiveRepresentationTable`/`OutputRepresentationState` alone — never from
- *     flat fields, never from raw body behind a bodyless/part-removed form.
- *
- * WHAT THIS DELIBERATELY DOES NOT ADD. Body-tool reach and operation legality are NOT a new
- * function here: `classifyOperation`/`getCanonicalBody`/`getManageableBody`/`describeActiveOutput`
- * (`../messages/active-representation.ts`) already operate purely on `ActiveOutput`, indifferent
- * to whether it was materialized from the live flat journal or this module's candidate stream —
- * §2.11's matrix is (and must remain) the ONE normative resolver (RA-1/RA-3; the Addendum's own
- * "reuse `classifyOperation`, do not invent a second operation matrix"). A candidate `ActiveOutput`
- * is already a first-class citizen of that algebra the moment it exists; body-tool reach for the
- * candidate domain is therefore a consequence of §2 and §3 below, not a sixth adapter.
- *
- * A LEAF-ISH MODULE FOR PRODUCTION CODE, matching Lanes 3/4B's own precedent: imports types plus
- * the Lane-2 validators from `./types` and `./output-authority-candidate-validators`, the
- * whole-state validator from `./output-authority-migration-candidate` (Lane 4A, reused rather
- * than duplicated), and the shared renderer/raw-index/identity-resolution/commit-survival
- * primitives from `../messages/active-representation` — the SAME module the live path uses, so
- * neither path can drift from the other's canonical-part construction. No import from
- * `staged-queue.ts`, `bind.ts`, `compress.ts`, `apply-management.ts`, `hooks.ts`, or any
- * `lib/tools/*`/`lib/commands/*` module, and none of those modules imports this one — proven by
- * this lane's own static-gate test (`tests/output-authority-candidate-render.test.ts`), not by
- * assertion alone.
+ * Compression visibility is an input. CURRENT model/body/count consumers supply the certified
+ * current snapshot (including per-block F17 suppression); structural validation and genuinely
+ * incomplete-raw speculative calculations are different questions. This module does not
+ * certify that supplied view, install session state, or change records/floors/commit ownership.
+ * It imports validators and shared representation primitives, not its tool/command/hook callers.
  */
 import type {
     ActiveOutput,
@@ -293,7 +257,7 @@ function materializeWithSelection(input: CandidateOutputInput, select: () => Can
     const target = identity.target
     const address = { callID: target.callID, parentMessageId: target.parentMessageId, partId: target.partId }
 
-    return renderActiveOutputForTarget(
+    const active = renderActiveOutputForTarget(
         target,
         address,
         () => {
@@ -302,6 +266,18 @@ function materializeWithSelection(input: CandidateOutputInput, select: () => Can
         },
         snapshot,
     )
+    // Historical edit/write pruning removed the entire part even while pending. Preserve
+    // that appearance only for the selected migration barrier; keep the nonterminal class
+    // so body operations still reject, and ordinary revisions cannot gain this exception.
+    const floor = input.stream?.revisions?.[input.stream.renderFrom]
+    if (active.kind === "nonterminal" && floor && isMigrationBarrierRevision(floor) &&
+        (target.rawPart.tool === "edit" || target.rawPart.tool === "write")) {
+        const selection = select()
+        if (selection.kind === "representation" && selection.isBarrier && selection.representation.kind === "prune") {
+            return { ...active, historicalPartSuppressed: true }
+        }
+    }
+    return active
 }
 
 /**
@@ -356,16 +332,19 @@ export function projectCandidateRequest(
  * function is deliberately not a fourth. Selective affected closure (matching the live
  * `materializeActiveTable`'s AM-7 discipline): only `targetCallIds` are materialized, never
  * every key in `state.revisions`.
+ * A caller already replaying this same immutable raw snapshot may pass its survival closure
+ * to share prefix hashes with replay/another policy view. The closure must not cross raw or
+ * authority mutation boundaries; omission/withholding policy remains an explicit snapshot input.
  */
 export function materializeCandidateActiveTable(
     snapshot: CandidateMaterializationSnapshot,
     fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+    survives = candidateCommitSurvival(snapshot.raw, fingerprintOrderedPartIds),
 ): ActiveRepresentationTable {
     validateOutputRepresentationCandidate(snapshot.state)
     if (snapshot.raw.duplicateToolCallIds.size || snapshot.raw.duplicateMessageIds.size) {
         throw new Error("ambiguous raw identity in candidate materialization")
     }
-    const survives = candidateCommitSurvival(snapshot.raw, fingerprintOrderedPartIds)
 
     const table = new Map<string, ActiveOutput>()
     for (const callID of snapshot.targetCallIds) {
@@ -454,9 +433,10 @@ export type ModelPartDisposition =
 export function modelPartDispositionFor(active: ActiveOutput): ModelPartDisposition {
     switch (active.kind) {
         case "absent":
-        case "nonterminal":
         case "raw-terminal":
             return { kind: "unchanged" }
+        case "nonterminal":
+            return { kind: active.historicalPartSuppressed ? "remove-part" : "unchanged" }
         case "external-bodyless":
             return active.reason === "compressed-parent"
                 ? { kind: "remove-parent-message" }
@@ -713,6 +693,9 @@ export function activeManagedCallIds(table: ActiveRepresentationTable): Readonly
     const result = new Set<string>()
     for (const [callID, active] of table) {
         switch (active.kind) {
+            case "nonterminal":
+                if (active.historicalPartSuppressed) result.add(callID)
+                break
             case "journal-body":
             case "journal-prune":
             case "journal-part-removed":

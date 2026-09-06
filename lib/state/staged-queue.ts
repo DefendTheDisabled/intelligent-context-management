@@ -1,6 +1,10 @@
+import { validateOutputAuthorityCandidateGraph, type OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
+import type { ToolRevision } from "./types"
+import { buildDirectCB3RevisionCandidate, buildCompressInducedRevisionCandidates } from "./output-authority-graded-revisions"
 import type { ToolContext } from "@opencode-ai/plugin"
 import type {
     ActiveRepresentationTable,
+    CompressSummary,
     AuthoredMutationKey,
     BoundaryFreeBlockRemovalDraft,
     BoundaryFreeCommitDraft,
@@ -72,6 +76,7 @@ import { resolvePreserveParents } from "./preserve-parent-resolver"
 // module. Safe direction: `exact-candidate-topology.ts`'s own file header states it imports
 // from neither `staged-queue.ts` nor `bind.ts`, so no cycle closes.
 import { deriveOutputAuthorityCandidate } from "./exact-candidate-topology"
+import { deriveCurrentCompressionSnapshot } from "./current-compression"
 
 export interface SupersededTarget {
     callID: string
@@ -493,8 +498,9 @@ export interface QueueApplicationCandidate {
     totalDelta: number
     preAnchorDelta: number
     postAnchorDelta: number
-    /** Final array after every staged compress upsert, threaded off-live. */
-    compressSummaries: SessionState["compressSummaries"]
+    /** Off-live queue scratch: certified starting blocks plus this batch's new stored bytes.
+     * Bind/degrade read the newly allocated entries; this array never certifies public reach. */
+    compressSummaries: CompressSummary[]
     /** CJ-2 high-water AFTER this batch's allocations. Only ever moves forward. */
     nextCompressBlockId: number
     /**
@@ -513,22 +519,9 @@ export interface QueueApplicationCandidate {
     /**
      * CP-033 B-1 — every effect a block prune contributes, held SEPARABLE from the totals.
      *
-     * WHY THIS EXISTS. A degraded batch writes no bound records, and a block's render authority
-     * is the JOURNAL (CJ-1), not `compressSummaries`. A degraded block prune that still mutated
-     * the summary/address cache would therefore leave the block RENDERED — its creating record replays and
-     * `activeBlocks.set` re-creates it, footer and all — while every agent-facing surface that
-     * addresses a block resolves against `compressSummaries`, which no longer holds it:
-     * `promoteBlockRef`, `stageBlockPrune`, `buildSearchContext`'s `summaryByBlockId` and
-     * `requiredBlockIds`. The block would be visible and unreachable, and that state persists.
-     * That is exactly the unreachable-block class §2.2/§2.3 exists to close, recreated by this
-     * CP's own degrade path.
-     *
-     * Blocks are the FIRST operation class with this property. For tool outputs the management
-     * stores ARE render authority, so a degraded tool prune genuinely applies — which is why the
-     * operator warning could truthfully say "applied in full" before this CP.
-     *
-     * Keeping the effects separable lets `installStagedQueue` withhold ALL of them when no
-     * bound commit exists, making the operation a true no-op rather than a silent non-effect.
+     * Block removal requires an exact consumption record; CB3 has no honest unanchored removal
+     * form. Withhold its accounting and visible result as well as its graph effect when no bound
+     * commit exists. Addressing and rendering both derive from that graph, never queue scratch.
      */
     blockRemovals: {
         seqs: number[]
@@ -560,6 +553,7 @@ export interface QueueApplicationCandidate {
  * what may be credited for it).
  */
 export interface PreparedQueueApplication {
+    raw: RawMessageIndex
     ops: StagedOperation[]
     effectiveOps: StagedOperation[]
     candidate: QueueApplicationCandidate
@@ -809,6 +803,7 @@ function computeQueueApplication(
     ops: StagedOperation[],
     messages: WithParts[],
     logger: Logger,
+    activeBlocks: ReadonlyMap<number, CompressSummary>,
 ): QueueApplicationCandidate {
     const anchorIndex = findLastTokenizedAssistantIndex(messages)
     const perOpSummaries: AppliedStagedOperationSummary[] = []
@@ -825,7 +820,7 @@ function computeQueueApplication(
         postAnchorDelta: 0,
         creditedTokens: 0,
     }
-    let compressSummaries = [...state.compressSummaries]
+    let compressSummaries = [...activeBlocks.values()]
 
     // CJ-2 whole-batch preflight. The high-water is a validated integer in
     // [1, Number.MAX_SAFE_INTEGER]; if the WHOLE batch would not fit, the bind fails closed
@@ -841,29 +836,20 @@ function computeQueueApplication(
         (n, op) => n + (op.tool === "compress" || isBlockPrune(op) ? 1 : 0),
         0,
     )
-    const highWater = state.nextCompressBlockId
+    const highWater = state.outputAuthority.nextCompressBlockId
     if (!Number.isSafeInteger(highWater) || highWater < 1) {
         throw new Error(
             `Compression block high-water is not a safe integer >= 1 (got ${highWater}); ` +
                 `refusing to allocate block IDs (CJ-2).`,
         )
     }
-    // The high-water is the CJ-2 guarantee (never reuse after undo); the active floor is the
-    // ANTI-COLLISION guarantee (never allocate an ID a live block already holds). Taking the
-    // max gives both, and it is what makes the counter safe wherever `compressSummaries` was
-    // populated by something other than restore — a fork, a migration, or a direct seed. A
-    // bare high-water would collide there; a bare `max(active)+1` reuses an undone ID, which
-    // is the defect §2.15 records. `max` only ever allocates HIGHER, so it never decreases.
-    // CP-033 L-2 — CLOSED, not deferred, and recorded here because this is where the apparent
-    // defect is visible. The ceiling check below tests `nextBlockId`, while each allocation
-    // re-takes `Math.max(nextBlockId, maxActiveBlockId(...) + 1)`, which LOOKS able to advance
-    // past the checked bound if `maxActive + 1 > nextBlockId`. It cannot: graph validation
-    // enforces `maxActive + 1 <= nextBlockId`, so that term never decides an allocation and the
-    // `max` collapses to `nextBlockId`. The audit raised this as an inherited shape shared with
-    // the compress branch and then WITHDREW it on that stronger ground — the invariant, not the
-    // shape. Retained as the reason the `max` is safe rather than merely conventional: anyone
-    // "fixing" the preflight to the other base, or weakening that invariant, breaks it.
-    let nextBlockId = Math.max(highWater, maxActiveBlockId(compressSummaries) + 1)
+    // Namespace ownership is durable even when a record dies or its block is suppressed.
+    // Retain the anti-collision floor, but derive it from ALL recorded identities, never a
+    // summary scratch array or merely the visible population. One pass for the whole batch.
+    let nextBlockId = state.outputAuthority.records.reduce(
+        (next, record) => Math.max(next, (record.kind === "recorded-v6-exact-compress"
+            ? record.record.createdBlockId : record.createdBlockId) + 1), highWater,
+    )
     // Compared by SUBTRACTION, never by addition. `nextBlockId + compressCount - 1 >
     // MAX_SAFE_INTEGER` looks equivalent and is not: at the ceiling, `MAX + 2` is not
     // representable and rounds DOWN to `MAX + 1`, so `- 1` returns `MAX` and the guard reads
@@ -899,23 +885,16 @@ function computeQueueApplication(
         }
 
         if (isBlockPrune(op)) {
-            // CP-033 §4.5 — the removal, in the summary/address cache and in the counter.
-            //
-            // The ID is taken BEFORE the filter below, from the pre-removal array. Both terms
-            // of the `max` are then at least as high as they would be afterwards, which is the
-            // safe direction: the high-water may only ever move forward, and a removal that
-            // lowered `maxActiveBlockId` must not thereby lower the floor for its own
-            // allocation.
-            const blockId = Math.max(nextBlockId, maxActiveBlockId(compressSummaries) + 1)
+            // A removal record owns a durable ID but creates no summary. Allocation advances
+            // the already-computed namespace floor; removing a visible block cannot lower it.
+            const blockId = nextBlockId
             nextBlockId = blockId + 1
             removalBlockIdBySeq.set(op.seq, blockId)
 
-            // B-1 — the summary-cache removal is NOT performed here. It is coupled to the record
-            // and lands in `installBoundCommit`, so the two stores can never disagree: either
-            // the removal record is written AND the block leaves `compressSummaries`, or
-            // neither happens. Performing it here would apply unconditionally, including on a
-            // degraded batch that writes no record — leaving the block rendered by the journal
-            // but unaddressable through the summary cache (see `blockRemovals` on the candidate).
+            // B-1 — only a bound removal record changes block reach. A degraded batch writes
+            // no such record and withholds the removal's accounting below. This scratch array
+            // therefore keeps the predecessor; the exact install's write-only queue result
+            // drops it, while every actual address/render consumer independently reads the graph.
             //
             // NOTHING ELSE is touched when it does land: no stub, no tombstone, and no raw
             // message, `manage.toolIds` or extract-distill overlay,
@@ -1004,7 +983,7 @@ function computeQueueApplication(
             // Re-taken per allocation, because the threaded array grows as each compress in
             // this batch upserts: successive compresses must see their predecessors, exactly
             // as the pre-CJ-2 live path produced.
-            const blockId = Math.max(nextBlockId, maxActiveBlockId(compressSummaries) + 1)
+            const blockId = nextBlockId
             nextBlockId = blockId + 1
             const storedSummary = addCompressedBlockHeader(blockId, op.expandedSummary)
             compressSummaries = upsertCompressedSummary(
@@ -1065,20 +1044,12 @@ function computeQueueApplication(
  * ML-3's single no-throw live-state application. Pure data movement by construction:
  * every value was already computed and validated in `computeQueueApplication`.
  */
-function installQueueApplication(state: SessionState, candidate: QueueApplicationCandidate): void {
-    for (const callID of candidate.manageToolIds) {
-        state.manage.toolIds.add(callID)
-    }
-    for (const [callID, origin] of candidate.origins) {
-        state.manage.origins.set(callID, origin)
-    }
-    for (const [callID, replacement] of candidate.extractDistillReplacements) {
-        state.extractDistillReplacements.set(callID, replacement)
-    }
-    state.compressSummaries = candidate.compressSummaries
-    // CJ-2: the counter only ever moves forward, so an undo that removes summaries does not
-    // hand its IDs back. `Math.max` makes that structural rather than an ordering assumption.
-    state.nextCompressBlockId = Math.max(state.nextCompressBlockId, candidate.nextCompressBlockId)
+function installQueueApplication(state: SessionState, candidate: QueueApplicationCandidate, bound?: BoundCommit | null): void {
+    // Write-only compatibility scratch, never an input to address, valuation, allocation or
+    // graph construction. Keep the last queue result coherent without deriving authority here.
+    const removed = new Set(bound?.removalRecords.flatMap((record) => record.consumedBlocks.map((edge) => edge.blockId)))
+    state.compressSummaries = candidate.compressSummaries.filter((summary) => !removed.has(summary.blockId))
+    // Block identity/high-water lives in the installed graph, independently of this token credit.
     state.stats.manageTokenCounter += candidate.creditedTokens
 }
 
@@ -1092,20 +1063,14 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
  * mutate arrays the projection shares with live state, and the throwaway run that exists
  * only to produce persistable bytes would silently corrupt the session it is modelling.
  *
-     * `materializedLegacyRecords` land BEFORE the exact records, and must land at all: a block
-     * one of those exact records consumes leaves `compressSummaries` on install, so if its
-     * legacy record were dropped the next replay would fail CJ-4.4 on a consumed block it
-     * cannot find. Bind builds them inline from `composeCompressionJournal`'s bridge; the
-     * former `ensureBlocksJournaled` pass is retired (audit F-21).
  */
 /**
  * F-1 — the records the CB-3 degrade path owes the graph.
  *
  * A degraded commit has no bound candidate, so no exact records are written. That is right
  * for the batch itself: with no commit boundary, an exact record would carry a `commit` no
- * survival check could ever evaluate. But the batch still MUTATES the flat stores, and
- * `upsertCompressedSummary` drops every consumed predecessor from `compressSummaries`. A
- * predecessor holding its own exact record would then survive in `compressJournal` with
+ * survival check could ever evaluate. But without a graded consumption record a predecessor
+ * holding its own exact record would survive in graph history with
  * nothing recording that it was consumed, and the next replay would re-add it — rendering it
  * alongside its own transclusion, or colliding on a shared anchor and failing the request
  * closed. The recorded CB-3 asymmetry reasons about the batch it declines to journal; this is
@@ -1130,12 +1095,12 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
  *     AT THE MOMENT OF EXECUTION, with no external cause and no agent-visible signal. "Same
  *     direction" answers a data-safety question; the question here is whether the agent's
  *     authored operation happened at all.
- *   · IT DID LOSE SOMETHING: ADDRESSABILITY. The block re-rendered from its creating record
- *     while every surface that can address a block — promote, prune, `replace`, `(bN)` — reads
- *     `compressSummaries`, which no longer held it. Visible and unreachable, and persisted.
+ *   · IT DID LOSE SOMETHING: ADDRESSABILITY. In the former cache-addressed implementation,
+ *     deleting scratch without a consumption record left a rendered but unreachable block.
+ *     Current public surfaces instead share certifying graph replay with the renderer.
  *
  * The repair is not a record but a WITHHOLDING: with no bound commit the block prune applies
- * nothing at all (`installStagedQueue`), so the two stores agree by construction.
+ * nothing at all (`installStagedQueue`), including its accounting and reported effects.
  */
 function buildDegradedRecords(
     state: SessionState,
@@ -1178,8 +1143,7 @@ function buildDegradedRecords(
 }
 
 interface DegradedCommitCandidate {
-    records: LegacyCompressRecord[]
-    legacyCompressedMessageIds: string[]
+    graph: OutputAuthorityCandidateGraph
 }
 
 /**
@@ -1196,10 +1160,9 @@ interface DegradedCommitCandidate {
  */
 function buildDegradedCommitCandidate(
     state: SessionState,
-    prepared: Pick<PreparedQueueApplication, "effectiveOps" | "candidate">,
+    prepared: Pick<PreparedQueueApplication, "effectiveOps" | "candidate" | "raw">,
 ): DegradedCommitCandidate | null {
     const records = buildDegradedRecords(state, prepared)
-    if (records.length === 0) return null
 
     // `computeQueueApplication` is the ONE derivation from `effectiveOps`: only compress
     // operations contribute message IDs, after current-turn exclusion has rewritten them.
@@ -1229,28 +1192,16 @@ function buildDegradedCommitCandidate(
             // Start from the sole durable legacy authority. Never seed this union from a
             // replay-derived omission set: that would turn ordinary exact-record omissions into
             // permanent legacy authority and defeat DD-12.
-            ...state.legacyCompressedMessageIds,
+            ...state.outputAuthority.legacyCompressedMessageIds,
             ...directIds,
             ...ancestry.ids,
         ]),
     ]
-    // A consumed predecessor may still be represented only by `composeCompressionJournal`'s
-    // bridge. Installation removes that predecessor from `compressSummaries`, so the bridge
-    // would disappear on the next replay and leave the new edge unresolved. Materialize the
-    // same bridge class bind already adopts, before the new records and in one candidate.
-    const existingBlockIds = new Set(
-        state.compressJournal.map((record) => record.createdBlockId),
-    )
-    const materializedLegacyRecords = preInstallJournal.filter(
-        (record): record is LegacyCompressRecord =>
-            record.kind === "legacy-compress" &&
-            !existingBlockIds.has(record.createdBlockId),
-    )
-
     // DD-6: seal against the POST-UNION floor the atomic candidate will adopt, never the
     // pre-application floor. Every legacy record this candidate adopts shares that commit-unit
     // evidence, including a bridge that would otherwise vanish when its summary is consumed.
-    const sealed = [...materializedLegacyRecords, ...records].map((record) =>
+    // Every predecessor is already in current graph history; only migration bridges old bytes.
+    const sealed = records.map((record) =>
         sealLegacyRecord(record, legacyCompressedMessageIds),
     )
 
@@ -1263,33 +1214,45 @@ function buildDegradedCommitCandidate(
     // records); render suppression is the existing disposition for any later active-anchor
     // collision. The record/topology and high-water invariants available here are nevertheless
     // validated before adoption.
-    validateCompressionGraph([...state.compressJournal, ...sealed], {
-        nextCompressBlockId: prepared.candidate.nextCompressBlockId,
+    const graph = structuredClone(state.outputAuthority)
+    graph.records.push(...sealed)
+    graph.legacyCompressedMessageIds = legacyCompressedMessageIds
+    graph.nextCompressBlockId = prepared.candidate.nextCompressBlockId
+    const append = (callId: string, revision: ToolRevision): void => {
+        const stream = graph.outputs.revisions[callId]
+        if (stream) stream.revisions.push(revision)
+        else graph.outputs.revisions[callId] = { renderFrom: 0, revisions: [revision] }
+    }
+    const removedParents = new Set(legacyCompressedMessageIds)
+    for (const op of prepared.effectiveOps) {
+        if (op.tool === "compress") {
+            const result = deriveOutputAuthorityCandidate(prepared.raw, op)
+            if (!result.valid) throw new Error(result.error.message)
+            const surviving = result.topology.outputEffects.filter((effect) => !removedParents.has(effect.parentMessageId))
+            for (const [callId, revision] of buildCompressInducedRevisionCandidates(surviving)) {
+                append(callId, revision)
+            }
+        } else if (op.tool === "extract-distill" && "callID" in op) {
+            const parent = prepared.raw.toolsByCallId.get(op.callID)?.parentMessageId
+            if (parent && !removedParents.has(parent)) append(op.callID, buildDirectCB3RevisionCandidate({
+                callId: op.callID, tool: "extract-distill", representation: { kind: "extract-distill", text: op.replacementText }, origin: op.origins.get(op.callID),
+            }))
+        } else if (op.tool === "prune" && "callIDs" in op) {
+            for (const callId of op.callIDs) {
+                const parent = prepared.raw.toolsByCallId.get(callId)?.parentMessageId
+                if (parent && !removedParents.has(parent)) append(callId, buildDirectCB3RevisionCandidate({ callId, tool: "prune", representation: { kind: "prune" }, origin: op.origins.get(callId) }))
+            }
+        }
+    }
+    validateOutputAuthorityCandidateGraph(graph, prepared.raw, {
+        rawMode: "historical", requireRenderableBlockIds: new Set(records.map((record) => record.createdBlockId)),
     })
-
-    return { records: sealed, legacyCompressedMessageIds }
+    return { graph }
 }
 
 function installBoundCommit(state: SessionState, bound: BoundCommit): void {
-    // CP-033 B-1 — the block's departure from the summary/address cache is COUPLED to its record, and this
-    // is the only site that performs it. Either both happen or neither does, so the two stores
-    // cannot disagree about whether a block exists. Driven off the RECORDS rather than off the
-    // staged operation, because the records are what replay will read: anything that reaches
-    // `compressJournal` here is exactly what stops rendering the block, so taking the same
-    // source for the derived cache makes divergence unrepresentable rather than merely unlikely.
-    if (bound.removalRecords.length > 0) {
-        const removed = new Set<number>()
-        for (const record of bound.removalRecords) {
-            for (const edge of record.consumedBlocks) removed.add(edge.blockId)
-        }
-        state.compressSummaries = state.compressSummaries.filter(
-            (summary) => !removed.has(summary.blockId),
-        )
-    }
-    for (const { callID, revision } of bound.outputRevisions) {
-        const existing = state.manage.revisions[callID]
-        state.manage.revisions[callID] = existing ? [...existing, revision] : [revision]
-    }
+    state.outputAuthority = bound.outputAuthority
+    // Block disappearance and public reach now follow this same graph, not a second cache.
     // CP-040 §3.5.2 — the sibling journal, written in the SAME authored order bind produced and
     // by the same immutable append. Immutability is not decoration here: `projectPostInstallState`
     // shallow-clones these stores and `buildStagedEstimateState` clones them again for speculative
@@ -1306,23 +1269,6 @@ function installBoundCommit(state: SessionState, bound: BoundCommit): void {
     // it, which is the failure §3.5.1's re-derivation rule exists to prevent.
     for (const { key, evidence } of bound.regionEvidence) {
         state.manage.regionEvidence[key] = evidence
-    }
-    if (
-        bound.materializedLegacyRecords.length > 0 ||
-        bound.compressRecords.length > 0 ||
-        // CP-033 §4.5 — a batch of nothing but block prunes still has history to write. Omitting
-        // this disjunct would leave `compressJournal` untouched while `installQueueApplication`
-        // had already dropped the block from the summary cache, and since the journal is render
-        // authority the block would simply come back on the next replay: the removal silently
-        // undone, with the agent told it applied.
-        bound.removalRecords.length > 0
-    ) {
-        state.compressJournal = [
-            ...state.compressJournal,
-            ...bound.materializedLegacyRecords,
-            ...bound.compressRecords,
-            ...bound.removalRecords,
-        ]
     }
 }
 
@@ -1467,8 +1413,26 @@ export function prepareStagedQueue(
             }
         }
 
-        const candidate = computeQueueApplication(state, effectiveOps, messages, logger)
+        const compression = deriveCurrentCompressionSnapshot(state, raw)
+        const recordedBlockIds = new Set(state.outputAuthority.records.map((record) =>
+            record.kind === "recorded-v6-exact-compress" ? record.record.createdBlockId : record.createdBlockId))
+        // Revalidate block reach once per application, before exact/degraded branching. A
+        // source cleanup since staging may kill or suppress the block while leaving its record.
+        for (const op of effectiveOps) {
+            const targets = isBlockPrune(op) ? op.blocks.map((block) => block.blockId)
+                : op.tool === "compress" ? op.consumedBlockIds : []
+            for (const blockId of targets) {
+                // Missing producers retain the existing exact/CB3 structural refusal and
+                // error class. This guard closes the distinct, previously valid-but-now-dead
+                // (or consumed/suppressed) producer path without replacing those diagnostics.
+                if (recordedBlockIds.has(blockId) && !compression.view.activeBlocks.has(blockId)) {
+                    throw new Error(`Queued operation targets inactive compressed block b${blockId}; nothing applied.`)
+                }
+            }
+        }
+        const candidate = computeQueueApplication(state, effectiveOps, messages, logger, compression.view.activeBlocks)
         return {
+            raw,
             ops,
             effectiveOps,
             candidate,
@@ -1603,8 +1567,8 @@ export function installStagedQueue(
 
     // CP-033 B-1 — with no bound commit there is no removal record, so a block prune must be a
     // TRUE NO-OP rather than a silent non-effect. Every effect it contributed is withheld here:
-    // it does not mutate the summary cache (that is coupled to the record in `installBoundCommit`),
-    // it contributes no line item the agent could read as applied, and it is credited nothing.
+    // it adds no removal record to the graph, contributes no applied line item, and earns no
+    // token credit. The block's current renderability and address are the same graph-derived fact.
     //
     // This is the disposition CP-037 already chose for an operation that cannot honestly apply
     // — `deriveEffectiveOps` DROPS a compress with no surviving target rather than half-applying
@@ -1630,19 +1594,16 @@ export function installStagedQueue(
               }
     // F-1 / CP-ctx-051 §6.1 — the degrade path still has to close the graph, and its complete
     // floor+record candidate must be resolved
-    // BEFORE `installQueueApplication` runs: that call replaces `compressSummaries` with an
-    // array `upsertCompressedSummary` has already stripped consumed predecessors from, so a
-    // producer lookup afterwards would miss exactly the blocks whose consumption must be
-    // recorded. Post-bind preparation already ran every throw-capable ancestry/validation step,
+    // BEFORE `installQueueApplication` runs. Post-bind preparation already ran every
+    // throw-capable ancestry/validation step over the graph, not a summary scratch array,
     // so the projection and live install consume one byte-identical, no-throw candidate. The
     // durable floor — not the candidate's direct omission list — is the authority this candidate extends.
     const degraded = bound ? null : prepared.degradedCommitCandidate
 
-    installQueueApplication(state, candidate)
+    installQueueApplication(state, candidate, bound)
     if (bound) installBoundCommit(state, bound)
     else if (degraded) {
-        state.legacyCompressedMessageIds = degraded.legacyCompressedMessageIds
-        state.compressJournal = [...state.compressJournal, ...degraded.records]
+        state.outputAuthority = degraded.graph
     }
 
     if (ops.length > 0) {
@@ -2235,17 +2196,6 @@ export function stagedTotals(state: SessionState): { opCount: number; plannedTot
         opCount: state.stagedOps.length,
         plannedTotal: state.stagedOps.reduce((sum, op) => sum + op.plannedDelta, 0),
     }
-}
-
-/** Highest block ID currently live, or 0 when none are. The anti-collision floor for CJ-2. */
-function maxActiveBlockId(summaries: readonly SessionState["compressSummaries"][number][]): number {
-    let max = 0
-    for (const summary of summaries) {
-        if (summary.blockId > max) {
-            max = summary.blockId
-        }
-    }
-    return max
 }
 
 function normalizeDraft(draft: StagedOperationDraft): StagedOperationDraft {

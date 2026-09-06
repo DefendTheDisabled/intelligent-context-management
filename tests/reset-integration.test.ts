@@ -528,6 +528,7 @@ function stagePreAnchorPrune(state: any, plannedDelta: number): void {
 function stagePostAnchorAdditiveCompress(state: any, plannedDelta: number): void {
     stageOperation(state, {
         tool: "compress",
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         anchorMessageId: "a2",
         expandedSummary: "S".repeat(400),
         consumedBlockIds: [],
@@ -905,7 +906,7 @@ describe("CP-036 §6.3 (C-03) — explicit completion, driven through `createExe
         for (const delta of [3_799, 3_800, 3_801]) {
             const { state } = await runWithDelta(delta)
             assert.equal(state.stagedOps.length, 0, `delta ${delta}: the queue applied`)
-            assert.equal(state.manage.toolIds.has("c1"), true, `delta ${delta}: the prune landed`)
+            assert.equal(state.outputAuthority.outputs.revisions.c1.revisions.at(-1).representation.kind, "prune", `delta ${delta}: the prune landed`)
             assert.equal(state.stats.totalManageTokens > 0, true, `delta ${delta}: tokens folded`)
         }
     })

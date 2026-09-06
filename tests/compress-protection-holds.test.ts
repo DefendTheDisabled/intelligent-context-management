@@ -441,10 +441,17 @@ describe("CP-ctx-054 L6 shared absolute chronology", () => {
             user("msg_current_unknown", 5, "current instruction"),
         ]
         const state = stateFor(messages)
-        const { op } = await compress(messages, state, configFor({ steps: 1 }), 0, 2)
-
-        assert.equal(op.manageableMessageIds.includes(target.info.id), false)
-        assert.equal(op.manageableToolIds.includes("call_unknown_step"), false)
+        const before = structuredClone(state.stagedOps)
+        // The whole raw identity gate now refuses before staging, rather than staging a
+        // partial plan around an identity whose chronology cannot be established.
+        await assert.rejects(compress(messages, state, configFor({ steps: 1 }), 0, 2), /ambiguous raw call or message identities/)
+        assert.deepEqual(state.stagedOps, before, "no target or otherwise-free neighbor is partially staged")
+        assert.equal(state.outputAuthority.outputs.revisions.call_unknown_step, undefined)
+        assert.deepEqual(state.outputAuthority.records, [])
+        // Remove only the identity defect: the free neighbors still reach the producer.
+        const unique = structuredClone(messages)
+        unique[3].info.id = "msg_unique_later"
+        const { op } = await compress(unique, stateFor(unique), configFor({ steps: 1 }), 0, 2)
         assert.equal(op.manageableMessageIds.includes("msg_before_unknown"), true)
         assert.equal(op.manageableMessageIds.includes("msg_known_step"), true)
     })

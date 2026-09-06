@@ -18,6 +18,7 @@ import { blockGrantKey } from "../lib/messages/utils.js"
 // resolution (a `createCompressTool`-external concern, not this Addendum's).
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
+import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 
 const noopLogger: any = {
     info() {},
@@ -273,7 +274,7 @@ describe("prune tool staging", () => {
         assert.equal(state.stagedOps.length, 1)
         assert.equal(state.stagedOps[0].tool, "prune")
         assert.deepEqual((state.stagedOps[0] as any).callIDs, ["call-read"])
-        assert.equal(state.manage.toolIds.has("call-read"), false)
+        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined)
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.phaseHadManagementTool, false)
@@ -385,8 +386,8 @@ describe("extract-distill tool staging", () => {
         assert.equal(state.stagedOps[0].tool, "extract-distill")
         assert.equal((state.stagedOps[0] as any).callID, "call-read")
         assert.match((state.stagedOps[0] as any).replacementText, /\[extract-distill output\]/)
-        assert.equal(state.manage.toolIds.has("call-read"), false)
-        assert.equal(state.extractDistillReplacements.has("call-read"), false)
+        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined)
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "no replacement authority before execution")
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.phaseHadManagementTool, false)
@@ -486,8 +487,8 @@ describe("extract-distill tool staging", () => {
 
         assert.match(result, /Extract-distill failed for all targets:/)
         assert.equal(state.stagedOps.length, 0)
-        assert.equal(state.extractDistillReplacements.size, 0)
-        assert.equal(state.manage.toolIds.size, 0)
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "no replacement authority")
+        assert.deepEqual(state.outputAuthority.records, [], "no compression authority")
     })
 })
 
@@ -511,7 +512,7 @@ describe("compress tool staging", () => {
         assert.equal(op.newSummaryTokens > countTokens(op.expandedSummary), true)
         assert.equal(op.plannedDelta, op.liveRemoved - op.newSummaryTokens)
         assert.equal(state.compressSummaries.length, 0)
-        assert.equal(state.manage.toolIds.has("call-read"), false)
+        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined)
         assert.equal(Object.hasOwn(state.manage, "messageIds"), false)
         assert.equal(rendered(state, messages, config), before)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
@@ -551,11 +552,11 @@ describe("compress tool staging", () => {
             compressOp.liveRemoved < countTokens(rawOutput),
             "staged distill replacement valued below raw output weight",
         )
-        assert.equal(state.manage.toolIds.has("call-read"), false, "estimate does not mutate manage.toolIds")
+        assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined, "estimate does not create authority")
         assert.equal(
-            state.extractDistillReplacements.has("call-read"),
-            false,
-            "estimate does not mutate extractDistillReplacements",
+            Object.keys(state.outputAuthority.outputs.revisions).length,
+            0,
+            "estimate does not create replacement authority",
         )
     })
 
@@ -720,8 +721,8 @@ describe("compress tool staging", () => {
         assert.deepEqual(op.manageableMessageIds, ["a2"])
         assert.deepEqual(
             op.manageableToolIds,
-            ["call-y"],
-            "call-y is a would-be-eligible sibling under the raw, UNCHANGED classification loop — the exact Option-B leakage this Addendum's derivation must suppress",
+            [],
+            "Lane 6 enforces Option A at staging too: no sibling receives a body effect under whole-message preservation",
         )
 
         const raw = buildRawMessageIndex(messages)
@@ -789,9 +790,9 @@ describe("execute-management tool", () => {
         state.contextAwareness.usableCapacity = 2_000
         state.stats.totalManageTokens = 5
         state.stats.manageTokenCounter = 7
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 2, anchorMessageId: "old-anchor", summary: "old summary" },
-        ]
+        ])
         stageOperation(state, {
             tool: "prune",
             callIDs: ["call-prune"],
@@ -823,16 +824,17 @@ describe("execute-management tool", () => {
             origins: new Map(),
         })
         const messages = [
+            assistantMessage([text("old block anchor")], "old-anchor", 50),
             userMessage(),
             assistantMessage(
                 [
                     toolPart("call-prune", "read", "PRUNE OUTPUT ".repeat(120)),
                     toolPart("call-distill", "read", "DISTILL OUTPUT ".repeat(120)),
-                    toolPart("call-compress", "read", "COMPRESS OUTPUT ".repeat(120)),
                 ],
-                "a-range",
+                "a-direct",
                 200,
             ),
+            assistantMessage([toolPart("call-compress", "read", "COMPRESS OUTPUT ".repeat(120))], "a-range", 300),
             assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400),
         ]
         return { state, messages, config: makeConfig() }
@@ -846,10 +848,10 @@ describe("execute-management tool", () => {
 
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.stagedPrimaryTargets.size, 0)
-        assert.equal(state.manage.toolIds.has("call-prune"), true)
-        assert.equal(state.manage.toolIds.has("call-distill"), true)
-        assert.equal(state.manage.toolIds.has("call-compress"), true)
-        assert.equal(state.extractDistillReplacements.get("call-distill"), "distilled replacement")
+        assert.equal(state.outputAuthority.outputs.revisions["call-prune"].revisions.at(-1).representation.kind, "prune")
+        assert.equal(state.outputAuthority.outputs.revisions["call-distill"].revisions.at(-1).representation.kind, "extract-distill")
+        assert.ok(state.outputAuthority.records.some((record: { kind: string }) => record.kind === "legacy-compress"), "degraded compression has journal authority")
+        assert.equal(state.outputAuthority.outputs.revisions["call-distill"].revisions.at(-1).representation.text, "distilled replacement")
         assert.equal(state.compressSummaries.at(-1)?.blockId, 3, "block ID allocated at execution time")
         assert.match(state.compressSummaries.at(-1)?.summary ?? "", /<icm-id>b3<\/icm-id>/)
         assert.equal(state.stats.manageTokenCounter, 0)
@@ -886,7 +888,7 @@ describe("execute-management tool", () => {
         assert.equal(state.executeCompletedPendingExit, false)
         assert.equal(state.phaseHadManagementTool, false)
         assert.equal(state.contextAwareness.postManagementBaseline, null)
-        assert.equal(state.manage.toolIds.size, 0)
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {})
         assert.equal(state.compressSummaries.length, 0)
     })
 
@@ -904,9 +906,9 @@ describe("execute-management tool", () => {
         state.executeCompletedPendingExit = false
         const sentinel = new Error("explicit replay sentinel")
         let firstIterator = true
-        state.compressSummaries = new Proxy(state.compressSummaries, {
+        state.outputAuthority.records = new Proxy(state.outputAuthority.records, {
             get(target, property, receiver) {
-                if (property === Symbol.iterator && firstIterator) {
+                if (property === "map" && firstIterator) {
                     firstIterator = false
                     throw sentinel
                 }
@@ -923,12 +925,12 @@ describe("execute-management tool", () => {
 
         assert.equal(caught, sentinel)
         assert.equal(
-            state.manage.toolIds.has("call-prune"),
-            false,
+            state.outputAuthority.outputs.revisions["call-prune"],
+            undefined,
             "no partial prefix — computation aborted before any live mutation",
         )
-        assert.equal(state.manage.toolIds.has("call-distill"), false)
-        assert.equal(state.extractDistillReplacements.size, 0)
+        assert.equal(state.outputAuthority.outputs.revisions["call-distill"], undefined)
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {})
         assert.equal(state.compressSummaries.length, 1, "no block allocated")
         assert.equal(
             state.stagedOps.length,
@@ -948,16 +950,16 @@ describe("execute-management tool", () => {
         assert.equal(state.contextAwareness.postManagementBaseline, null)
     })
 
-    it("§9.3 Lane 3 item 3(d) — the persisted compress journal remains UNAFFECTED by the inert candidate under either record kind; it never reaches inducedOutputIds-based or degraded records (no Lane-6 render/death claim)", async () => {
+    it("Lane 6 persists canonical records without transient candidate fields", async () => {
         const { state, messages, config } = stagedExecuteFixture()
 
         await runExecute(state, messages, config)
 
         assert.equal(state.stagedOps.length, 0, "the queue cleared on successful execute")
-        const journal = state.compressJournal as any[]
+        const journal = state.outputAuthority.records
         assert.ok(journal.length >= 1, "at least one compress record was written")
         for (const record of journal) {
-            assert.ok(!("outputEffects" in record), "no record gains the candidate's outputEffects shape")
+            assert.ok(!("inducedOutputIds" in record), "current records cannot regain retired flat topology")
             assert.ok(
                 !("outputAuthorityCandidate" in record),
                 "the inert candidate field never reaches any persisted record",
@@ -968,9 +970,9 @@ describe("execute-management tool", () => {
         // not something this Addendum's lane changes. Where an exact record DOES appear (either
         // in this fixture under different conditions, or in general), it still carries the LIVE
         // v6 `inducedOutputIds` shape, never the candidate's `outputEffects`.
-        const exactRecord = journal.find((record) => record.kind === "exact-compress")
+        const exactRecord = journal.find((record: { kind: string }) => record.kind === "exact-compress")
         if (exactRecord) {
-            assert.ok(Array.isArray(exactRecord.inducedOutputIds), "an exact record still uses inducedOutputIds")
+            assert.ok(Array.isArray(exactRecord.outputEffects), "an exact record requires complete canonical effects")
         }
         assert.doesNotMatch(
             JSON.stringify(journal),
@@ -1197,7 +1199,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         // only when `bound` is non-null. An earlier draft of this fixture asserted the
         // queue alone and passed while the authored key never resolved and bind never ran.
         assert.ok(
-            Object.keys(state.manage.revisions ?? {}).length > 0,
+            state.outputAuthority.outputs.revisions["call-read"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
             "bind produced output revisions, so the corrupted case below fails at bind",
         )
     })
@@ -1205,10 +1207,10 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     it("a malformed inherited graph fails the tool call and settles the whole obligation", async () => {
         const state = makeState()
         stagedPrune(state)
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 1, anchorMessageId: "a1", summary: "[Compressed conversation b1] one" },
             { blockId: 1, anchorMessageId: "a3", summary: "[Compressed conversation b1] two" },
-        ]
+        ])
         // The provisional-exit values the shared transition must unwind. A hand-coded
         // subset leaves whichever it forgets, and each one alone can close the phase.
         state.cooldownPending = true
@@ -1269,7 +1271,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
         }
 
         assert.equal(state.stagedOps.length, 1, "nothing applied; the queue is retained whole")
-        assert.equal(state.manage.toolIds.size, 0, "and live state was never touched")
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "and live state was never touched")
         assert.equal(state.lastManagementSucceeded, false)
         assert.equal(state.turnHasUnresolvedManagementRetry, true, "retry is marked")
         assert.equal(state.cooldownPending, false, "stay-open: cooldown cleared")
@@ -1367,10 +1369,10 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
             // It APPLIED — degrading is not refusing.
             assert.equal(state.stagedOps.length, 0, "the queue applied")
-            assert.equal(state.manage.toolIds.has("call-read"), true, "and reached live state")
+            assert.equal(state.outputAuthority.outputs.revisions["call-read"].revisions.at(-1).representation.kind, "prune", "and reached live state")
             // …and committed NOTHING. This is the half that distinguishes degrade from bind.
-            assert.deepEqual(state.manage.revisions, {}, "no output revisions were committed")
-            assert.deepEqual(state.compressJournal, [], "and no compression records")
+            assert.equal(state.outputAuthority.outputs.revisions["call-read"].revisions.at(-1).commit.kind, "legacy-unanchored", "degraded authority is not an exact commit")
+            assert.deepEqual(state.outputAuthority.records, [], "and no compression records")
 
             const signature = warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED)
             assert.equal(signature.length, 1, "exactly one WARN, as §14 specifies")
@@ -1391,7 +1393,7 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
         assert.equal(state.stagedOps.length, 0, "the queue applied")
         assert.ok(
-            Object.keys(state.manage.revisions).length > 0,
+            state.outputAuthority.outputs.revisions["call-read"].revisions.some((r: { commit: { kind: string } }) => r.commit.kind === "tool-call"),
             "and BOUND — revisions exist, which only `installBoundCommit` writes",
         )
         assert.equal(
@@ -1431,9 +1433,9 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
 
 function blockFixture(anchorParts: any[] = [text("anchor message")]) {
     const state = makeState()
-    state.compressSummaries = [
+    seedCurrentLegacyBlocks(state, [
         { blockId: 1, anchorMessageId: "a1", summary: "[Compressed conversation b1] STORED BODY" },
-    ]
+    ])
     const messages = [userMessage(), assistantMessage(anchorParts, "a1", 200)]
     return { state, messages }
 }
@@ -2124,7 +2126,7 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
         it(`${partCount}-part: one exact compress record exists per staging call`, async () => {
             const { state } = await runCp055ParallelCompressFixture(partCount)
             assert.equal(
-                state.compressJournal.filter((record: any) => record.kind === "exact-compress")
+                state.outputAuthority.records.filter((record: any) => record.kind === "exact-compress")
                     .length,
                 partCount,
             )
@@ -2132,7 +2134,7 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
 
         it(`${partCount}-part: each record carries its own distinct staging-call identity`, async () => {
             const { state } = await runCp055ParallelCompressFixture(partCount)
-            const exactRecords = state.compressJournal.filter(
+            const exactRecords = state.outputAuthority.records.filter(
                 (record: any) => record.kind === "exact-compress",
             )
             const observed = new Set<string>()
@@ -2150,7 +2152,7 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
 
         it(`${partCount}-part: lower authored part indexes receive lower block IDs`, async () => {
             const { state } = await runCp055ParallelCompressFixture(partCount)
-            const exactRecords = state.compressJournal.filter(
+            const exactRecords = state.outputAuthority.records.filter(
                 (record: any) => record.kind === "exact-compress",
             )
             const authoredOrder = [...exactRecords].sort(
@@ -2170,7 +2172,7 @@ describe("CP-ctx-055 §8.1 — same-message compress attribution", () => {
         const unresolved = entries.filter(
             (entry) => entry.message === COMMIT_BOUNDARY_UNRESOLVED,
         )
-        const exactRecords = state.compressJournal.filter(
+        const exactRecords = state.outputAuthority.records.filter(
             (record: any) => record.kind === "exact-compress",
         )
 
@@ -2277,10 +2279,10 @@ describe("CP-ctx-055 C3 — every staging handler receives invocation identity",
 
     it("block prune stages each target under its invoking call", async () => {
         const state = makeState()
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 1, anchorMessageId: "block-one", summary: "block one summary" },
             { blockId: 2, anchorMessageId: "block-two", summary: "block two summary" },
-        ]
+        ])
         state.promotedCallIds.add(blockGrantKey(1))
         state.promotedCallIds.add(blockGrantKey(2))
         const config = makeConfig()
@@ -2458,8 +2460,8 @@ describe("CP-ctx-055 §8.3 — concurrent execute attribution", () => {
 
     it("the second invocation adds no output revision or compression record", async () => {
         const { state } = await runCp055ConcurrentExecuteFixture()
-        assert.equal(state.manage.revisions["call-read"].length, 1)
-        assert.deepEqual(state.compressJournal, [])
+        assert.equal(state.outputAuthority.outputs.revisions["call-read"].revisions.length, 1)
+        assert.deepEqual(state.outputAuthority.records, [])
     })
 
     it("neither invocation degrades", async () => {

@@ -836,11 +836,11 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         assert.equal(result.success, true)
         assert.match(result.message, /re-eligible/)
         assert.equal(
-            state.manage.toolIds.has(callID),
-            false,
-            "removed from managed set → reappears in list",
+            state.outputAuthority.outputs.revisions[callID].revisions.at(-1).representation.kind,
+            "extract-distill",
+            "promotion changes authority without changing the canonical representation",
         )
-        assert.equal(state.extractDistillReplacements.has(callID), true, "distillation retained")
+        assert.equal(typeof state.outputAuthority.outputs.revisions[callID].revisions.at(-1).representation.text, "string", "distillation retained")
         assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
         assert.equal(state.manageableIdMap.get(ref), callID, "remains targetable for re-distill")
         assert.equal(
@@ -886,7 +886,7 @@ describe("promote re-eligibility + union (A1/A2/C1)", () => {
         )
         // The grant must not silently undo the prune: dropping the callID from manage.toolIds
         // would re-inflate the original body as a side effect of granting authority.
-        assert.equal(state.manage.toolIds.has(callID), true, "stub retained — prune not undone")
+        assert.equal(state.outputAuthority.outputs.revisions[callID].revisions.at(-1).representation.kind, "prune", "stub retained — prune not undone")
         assert.equal(state.promotedCallIds.has(callID), true, "compress override added")
         assert.equal(state.cliManagementOccurredLastStep, true, "C1: success sets sunset flag")
         assert.equal(state.managementActivityGeneration, 1)

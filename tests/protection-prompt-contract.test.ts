@@ -1,5 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { hostSessionClient } from "./host-session-fixture.js"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
@@ -125,6 +126,7 @@ describe("CP-ctx-054 L7a system prompt conditionals", () => {
                 new Map([["ses_l7a", state]]),
                 logger,
                 config,
+                hostSessionClient([]),
             )(
                 {
                     sessionID: "ses_l7a",

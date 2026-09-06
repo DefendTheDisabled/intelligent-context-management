@@ -4,6 +4,8 @@ import * as fs from "fs/promises"
 import { existsSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
+import { createSessionState } from "../lib/state/state.js"
+import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 
 const TEST_XDG = join(tmpdir(), `icm-session-delete-${process.pid}-${Date.now()}`)
 const PLUGIN_DIR = join(TEST_XDG, "opencode", "storage", "plugin")
@@ -19,7 +21,7 @@ const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {}, forSessi
 // Minimal persisted shape — savePersistedSessionState only JSON-serializes it and reads
 // extractDistillReplacements defensively (?? {}), so this is enough to produce a real sidecar file.
 function persistedState(): any {
-    return { manage: { toolIds: [], messageIds: [], origins: {} }, persistedVersion: 2 }
+    return snapshotPersistedSessionState(createSessionState())
 }
 
 function deletedEvent(id: string | undefined): any {
@@ -38,7 +40,7 @@ after(async () => {
 
 describe("ICM session deletion cleanup", () => {
     it("deleteSessionState removes an existing icm sidecar", async () => {
-        await savePersistedSessionState("del-1", persistedState(), noopLogger)
+        assert.equal(await savePersistedSessionState("del-1", persistedState(), noopLogger, { raw: [] }), true)
         assert.equal(existsSync(join(ICM_DIR, "del-1.json")), true)
 
         const ok = await deleteSessionState("del-1", noopLogger)
@@ -65,7 +67,7 @@ describe("ICM session deletion cleanup", () => {
     })
 
     it("handler ignores non-session.deleted events", async () => {
-        await savePersistedSessionState("keep-1", persistedState(), noopLogger)
+        assert.equal(await savePersistedSessionState("keep-1", persistedState(), noopLogger, { raw: [] }), true)
         const sessions = new Map<string, any>([["keep-1", { sessionId: "keep-1" }]])
         const handler = createSessionDeletedHandler(sessions, noopLogger)
 
@@ -76,7 +78,7 @@ describe("ICM session deletion cleanup", () => {
     })
 
     it("handler deletes the sidecar and drops the Map entry on session.deleted", async () => {
-        await savePersistedSessionState("del-2", persistedState(), noopLogger)
+        assert.equal(await savePersistedSessionState("del-2", persistedState(), noopLogger, { raw: [] }), true)
         const sessions = new Map<string, any>([["del-2", { sessionId: "del-2" }]])
         const handler = createSessionDeletedHandler(sessions, noopLogger)
 
@@ -108,8 +110,8 @@ describe("ICM session deletion cleanup", () => {
     })
 
     it("cleans each session on its own event (parent + child arrive as separate events)", async () => {
-        await savePersistedSessionState("parent-1", persistedState(), noopLogger)
-        await savePersistedSessionState("child-1", persistedState(), noopLogger)
+        assert.equal(await savePersistedSessionState("parent-1", persistedState(), noopLogger, { raw: [] }), true)
+        assert.equal(await savePersistedSessionState("child-1", persistedState(), noopLogger, { raw: [] }), true)
         const sessions = new Map<string, any>([
             ["parent-1", { sessionId: "parent-1" }],
             ["child-1", { sessionId: "child-1" }],

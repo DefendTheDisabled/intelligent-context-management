@@ -22,6 +22,8 @@ import {
 import { projectPostInstallState } from "../lib/tools/execute.js"
 import { runDurableMutation } from "../lib/state/mutation-lane.js"
 import { saveSessionState } from "../lib/state/persistence.js"
+import { composeCompressionJournal } from "../lib/state/compress-journal.js"
+import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import type {
     AuthoredMutationKey,
     CommitBoundary,
@@ -96,7 +98,10 @@ const messages = (): WithParts[] =>
         (id, index) =>
             ({
                 info: { id, role: "assistant", time: { created: (index + 1) * 100 } },
-                parts: [],
+                 parts: index === 3 ? ["a", "b"].map((suffix) => ({
+                     id: `prt_${suffix}`, type: "tool", callID: `call_${suffix}`, tool: "execute-management",
+                     state: { status: "completed", input: {}, output: "done", title: "execute", metadata: {}, time: { start: 1, end: 2 } },
+                 })) : [],
             }) as unknown as WithParts,
     )
 
@@ -129,6 +134,7 @@ function compressDraft(
         manageableToolIds: [],
         manageableMessageIds,
         preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         newSummaryTokens: 50,
         liveRemoved: 950,
     } as unknown as StagedOperationDraft
@@ -176,8 +182,8 @@ function prepareDegradedB(state: SessionState, consumedBlockIds = [1]) {
 
 function replayWithExactAUndone(state: SessionState) {
     return replayCompressionJournal({
-        journal: state.compressJournal,
-        legacyCompressedMessageIds: state.legacyCompressedMessageIds,
+        journal: composeCompressionJournal(state),
+        legacyCompressedMessageIds: state.outputAuthority.legacyCompressedMessageIds,
         raw: buildRawMessageIndex(messages()),
         commitSurvives: (commit) =>
             commit.kind !== "tool-call" || commit.partId !== "prt_a",
@@ -238,7 +244,7 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
     it("carries direct + exact-ancestry omissions through projection, live install, and restart", async () => {
         const live = seedExactA()
         assert.deepEqual(
-            live.legacyCompressedMessageIds,
+            live.outputAuthority.legacyCompressedMessageIds,
             [],
             "CONTROL: the bound exact batch did not extend the legacy floor",
         )
@@ -253,18 +259,18 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
             config,
             messages(),
         )
-        assert.deepEqual(live.legacyCompressedMessageIds, [], "projection leaves live floor untouched")
-        assert.deepEqual(projected.legacyCompressedMessageIds, ["m2", "m1"])
+        assert.deepEqual(live.outputAuthority.legacyCompressedMessageIds, [], "projection leaves live floor untouched")
+        assert.deepEqual(projected.outputAuthority.legacyCompressedMessageIds, ["m2", "m1"])
 
         installStagedQueue(live, prepared, null)
-        assert.deepEqual(live.legacyCompressedMessageIds, ["m2", "m1"])
+        assert.deepEqual(live.outputAuthority.legacyCompressedMessageIds, ["m2", "m1"])
         assert.deepEqual(
-            live.compressJournal.map((record) => `${record.kind}:b${record.createdBlockId}`),
+            composeCompressionJournal(live).map((record) => `${record.kind}:b${record.createdBlockId}`),
             ["exact-compress:b1", "legacy-compress:b2"],
         )
         assert.equal(
-            live.compressJournal[1].recordIntegrityFingerprint,
-            projected.compressJournal[1].recordIntegrityFingerprint,
+            composeCompressionJournal(live)[1].recordIntegrityFingerprint,
+            composeCompressionJournal(projected)[1].recordIntegrityFingerprint,
             "projection and live install use byte-identical floor evidence",
         )
 
@@ -277,18 +283,18 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
         )
 
         live.sessionId = "ses_cb3_ancestry_restart"
-        assert.equal(await saveSessionState(live, noopLogger), true)
+        assert.equal(await saveSessionState(live, noopLogger, messages()), true)
         const restored = createSessionState()
         restored.sessionId = live.sessionId
-        assert.ok(await restoreFromPersistence(restored, live.sessionId, noopLogger))
-        assert.deepEqual(restored.legacyCompressedMessageIds, ["m2", "m1"])
+        assert.ok(await restoreFromPersistence(restored, live.sessionId, noopLogger, messages()))
+        assert.deepEqual(restored.outputAuthority.legacyCompressedMessageIds, ["m2", "m1"])
         assert.deepEqual([...replayWithExactAUndone(restored).omittedMessageIds], ["m2", "m1"])
     })
 
     it("seals the degraded record against the post-union adopted floor", () => {
         const state = seedExactA()
         installStagedQueue(state, prepareDegradedB(state), null)
-        const record = state.compressJournal.find(
+        const record = composeCompressionJournal(state).find(
             (entry): entry is LegacyCompressRecord =>
                 entry.kind === "legacy-compress" && entry.createdBlockId === 2,
         )!
@@ -304,7 +310,7 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
                 legacyFloorEvidence: [...floor].sort(),
             })
         const validateAgainstAdoptedFloor = (fingerprint: string): void => {
-            if (fingerprint !== fingerprintFor(state.legacyCompressedMessageIds)) {
+            if (fingerprint !== fingerprintFor(state.outputAuthority.legacyCompressedMessageIds)) {
                 throw new Error("legacy record was not sealed against the adopted floor")
             }
         }
@@ -323,9 +329,9 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
         const state = createSessionState()
         stageOperation(state, compressDraft("b", ["m2"], [99]))
         const before = {
-            floor: [...state.legacyCompressedMessageIds],
+            floor: [...state.outputAuthority.legacyCompressedMessageIds],
             summaries: structuredClone(state.compressSummaries),
-            journal: structuredClone(state.compressJournal),
+            journal: structuredClone(state.outputAuthority.records),
         }
 
         assert.throws(
@@ -336,16 +342,16 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
             (error: unknown) =>
                 error instanceof CompressionGraphError && error.message.includes("b99"),
         )
-        assert.deepEqual(state.legacyCompressedMessageIds, before.floor)
+        assert.deepEqual(state.outputAuthority.legacyCompressedMessageIds, before.floor)
         assert.deepEqual(state.compressSummaries, before.summaries)
-        assert.deepEqual(state.compressJournal, before.journal)
+        assert.deepEqual(state.outputAuthority.records, before.journal)
         assert.equal(state.stagedOps.length, 1, "the failed commit retains the queue")
     })
 
     it("a failed explicit-path persist installs neither the floor nor the record", async () => {
         const live = seedExactA()
         const prepared = prepareDegradedB(live)
-        const journalBefore = structuredClone(live.compressJournal)
+        const journalBefore = structuredClone(live.outputAuthority.records)
         const boom = new Error("persist failed")
 
         await assert.rejects(
@@ -371,25 +377,24 @@ describe("CP-ctx-051 §6.1 — CB-3 durable floor candidate", () => {
                 }),
             (error: unknown) => error === boom,
         )
-        assert.deepEqual(live.legacyCompressedMessageIds, [])
-        assert.deepEqual(live.compressJournal, journalBefore)
+        assert.deepEqual(live.outputAuthority.legacyCompressedMessageIds, [])
+        assert.deepEqual(live.outputAuthority.records, journalBefore)
         assert.equal(live.stagedOps.length, 1)
     })
 
-    it("materializes a consumed bridge before the bridge disappears from the flat summary view", () => {
+    it("retains a migrated predecessor when its successor consumes the derived summary", () => {
         const state = createSessionState()
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 1, anchorMessageId: "m1", summary: "LEGACY SUMMARY" },
-        ]
-        state.nextCompressBlockId = 2
+        ])
 
         installStagedQueue(state, prepareDegradedB(state), null)
 
         assert.deepEqual(
-            state.compressJournal.map((record) => `${record.kind}:b${record.createdBlockId}`),
+            composeCompressionJournal(state).map((record) => `${record.kind}:b${record.createdBlockId}`),
             ["legacy-compress:b1", "legacy-compress:b2"],
             "the adopted graph retains a producer for B's consumed edge",
         )
-        assert.deepEqual(state.legacyCompressedMessageIds, ["m2"])
+        assert.deepEqual(state.outputAuthority.legacyCompressedMessageIds, ["m2"])
     })
 })

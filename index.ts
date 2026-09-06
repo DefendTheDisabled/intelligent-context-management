@@ -131,7 +131,7 @@ const plugin: Plugin = (async (ctx) => {
         })
 
     return {
-        "experimental.chat.system.transform": createSystemPromptHandler(sessions, logger, config),
+        "experimental.chat.system.transform": createSystemPromptHandler(sessions, logger, config, ctx.client),
 
         "experimental.chat.messages.transform": createChatMessageTransformHandler(
             ctx.client,

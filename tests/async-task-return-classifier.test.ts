@@ -824,17 +824,8 @@ describe("CP-040 4b — §4.8 category: a classified callback's bytes are Tools,
         // `?? []` — that asymmetry is the shared machinery's own statement about which fields are
         // core. Loosening it for a test literal would tolerate malformed state everywhere, and
         // could mask real corruption, to spare one fixture four lines.
-        const state: any = {
-            stats: { totalManageTokens: 0 },
-            manage: {
-                toolIds: new Set<string>(),
-                regionRevisions: {},
-                regionEvidence: {},
-            },
-            compressJournal: [],
-            overflowWithheldRegionKeys: new Set<string>(),
-            compaction: undefined,
-        }
+        const { createSessionState } = await import("../lib/state/state.js")
+        const state = createSessionState()
         const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
         const { handleContextCommand } = await import("../lib/commands/context.js")
         await handleContextCommand({

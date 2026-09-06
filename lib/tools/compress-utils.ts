@@ -1,6 +1,8 @@
 import type { SessionState, WithParts, CompressSummary } from "../state"
 import { formatBlockRef, formatMessageIdTag, parseBoundaryId } from "../message-ids"
 import { isVisibleHostUserMessage } from "../messages/utils"
+import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
+import type { CompressionSnapshot } from "../state/compress-journal"
 
 const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)|\{block_(\d+)\}/gi
 
@@ -34,8 +36,8 @@ export interface BoundaryReference {
 export interface SearchContext {
     rawMessages: WithParts[]
     rawMessagesById: Map<string, WithParts>
-    rawIndexById: Map<string, number>
-    summaryByBlockId: Map<number, CompressSummary>
+    rawIndexById: ReadonlyMap<string, number>
+    summaryByBlockId: ReadonlyMap<number, CompressSummary>
 }
 
 export interface RangeResolution {
@@ -121,30 +123,21 @@ export async function fetchSessionMessages(client: any, sessionId: string): Prom
     return Array.isArray(payload) ? payload : []
 }
 
-export function buildSearchContext(state: SessionState, rawMessages: WithParts[]): SearchContext {
+export function buildSearchContext(
+    state: SessionState,
+    rawMessages: WithParts[],
+    snapshot: CompressionSnapshot = deriveCurrentCompressionSnapshot(state, rawMessages),
+): SearchContext {
     const rawMessagesById = new Map<string, WithParts>()
-    const rawIndexById = new Map<string, number>()
     for (const msg of rawMessages) {
         rawMessagesById.set(msg.info.id, msg)
-    }
-    for (let index = 0; index < rawMessages.length; index++) {
-        const message = rawMessages[index]
-        if (!message) {
-            continue
-        }
-        rawIndexById.set(message.info.id, index)
-    }
-
-    const summaryByBlockId = new Map<number, CompressSummary>()
-    for (const summary of state.compressSummaries || []) {
-        summaryByBlockId.set(summary.blockId, summary)
     }
 
     return {
         rawMessages,
         rawMessagesById,
-        rawIndexById,
-        summaryByBlockId,
+        rawIndexById: snapshot.raw.messageIndexById,
+        summaryByBlockId: snapshot.view.activeBlocks,
     }
 }
 
@@ -417,7 +410,7 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
 export function validateSummaryPlaceholders(
     placeholders: ParsedBlockPlaceholder[],
     requiredBlockIds: number[],
-    summaryByBlockId: Map<number, CompressSummary>,
+    summaryByBlockId: ReadonlyMap<number, CompressSummary>,
     replaceBlockIds: readonly number[] = [],
 ): void {
     const issues: string[] = []
@@ -538,7 +531,7 @@ export function validateSummaryPlaceholders(
 export function injectBlockPlaceholders(
     summary: string,
     placeholders: ParsedBlockPlaceholder[],
-    summaryByBlockId: Map<number, CompressSummary>,
+    summaryByBlockId: ReadonlyMap<number, CompressSummary>,
     replaceBlockIds: readonly number[] = [],
 ): InjectedSummaryResult {
     let cursor = 0

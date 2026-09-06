@@ -17,9 +17,10 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         )
         assert.ok(
             source.includes(
-                "| `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection; an output whose metadata is not yet cached is skipped as unknown rather than pruned, and the report counts each skipped category |",
+                "| `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection. Known bodyless or nonterminal outputs are skipped as inoperable; missing protection metadata is reported separately as unknown. Each output counts under its first matching skip category |",
             ),
         )
+        assert.ok(source.includes("| `/icm stats` | Active managed tool-output and currently omitted-message counts, separately from cumulative managed-token estimates. Saved-session counts sum only readable histories with available host raw; excluded sessions are reported and contribute to none of the totals |"))
     })
 
     it("documents replacement lists, the Task-off example, per-relation parity, and additive file patterns", () => {

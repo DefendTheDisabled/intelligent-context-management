@@ -3,7 +3,7 @@
  * The compatibility projection below is solely a validation/replay input, never state.
  */
 import type {
-    AuthoredMutationKey, BlockRemovalRecord, CommitBoundary, CompressJournal,
+    AuthoredMutationKey, BlockRemovalRecord, CommitBoundary,
     ExactCompressCommitRecordCandidate, LegacyCompressRecord, OutputRepresentationState,
     RawMessageIndex, ToolRevision,
 } from "./types"
@@ -20,6 +20,8 @@ import {
     validateNoSiblingOutputEffectCollision, validateToolRevisionStreamShape,
 } from "./output-authority-candidate-validators"
 import { candidateCommitSurvival } from "./output-authority-candidate-render"
+import { candidateCompressionProjection } from "./compression-projection"
+export { candidateCompressionProjection } from "./compression-projection"
 import {
     decodeRecordedV6ExactWrapper, computeHistoricalV6RecordIntegrity,
     validateHistoricalV6InducedRevision, type RecordedV6ExactCompress,
@@ -37,17 +39,6 @@ export interface OutputAuthorityCandidateGraph {
     /** Migration-only source-schema grade. Covers dormant prefixes/quarantine, never new rows.
      * The rows themselves remain the sole evidence; no duplicate proof/renderer structure. */
     historicalOutputPrefix?: "recorded-v6"
-}
-
-export function candidateCompressionProjection(records: readonly CandidateCompressionRecord[]): CompressJournal {
-    return records.map((record) => {
-        if (record.kind === "recorded-v6-exact-compress") return decodeRecordedV6ExactWrapper(record).historical.record
-        if (record.kind !== "exact-compress") return record
-        const { outputEffects, ...messageTopology } = record
-        void outputEffects
-        // Candidate output topology is validated separately. No old induced-parent inference.
-        return { ...messageTopology, inducedOutputIds: [] }
-    })
 }
 
 export function candidateIntegrity(record: CandidateCompressionRecord): string {
@@ -103,6 +94,7 @@ export function validateOutputAuthorityCandidateGraph(
         rawMode?: "construction" | "historical"
         bindingCommit?: CommitBoundary
         preCommitOmittedMessageIds?: ReadonlySet<string>
+        requireRenderableBlockIds?: ReadonlySet<number>
     } = {},
 ): ReturnType<typeof replayCompressionJournal> {
     if (!graph || !Array.isArray(graph.records)) fail("candidate graph records must be an array")
@@ -269,6 +261,13 @@ export function validateOutputAuthorityCandidateGraph(
         preCommitOmittedMessageIds: options.preCommitOmittedMessageIds,
     })
     const replay = replayCompressionJournal({ journal, legacyCompressedMessageIds: graph.legacyCompressedMessageIds, commitSurvives: survives })
-    assertRenderable(replay.activeBlocks, raw)
+    // Durable validity is independent of present anchor availability (CP-051/F-17).
+    // The renderer suppresses unavailable historic blocks without rewriting their records.
+    // Publication still certifies the newly authored effect, not unrelated retained history.
+    const published = options.requireRenderableBlockIds ?? (options.bindingCommit
+        ? new Set(journal.filter((record) => commitIdentityKey(record.commit) === commitIdentityKey(options.bindingCommit!)).map((record) => record.createdBlockId))
+        : undefined)
+    if (options.rawMode === "construction") assertRenderable(replay.activeBlocks, raw)
+    else if (published) assertRenderable(new Map([...replay.activeBlocks].filter(([id]) => published.has(id))), raw)
     return replay
 }

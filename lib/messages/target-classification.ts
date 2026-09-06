@@ -1,10 +1,5 @@
 import type { ActiveOutput, ActiveRepresentationTable, SessionState, WithParts } from "../state"
-import {
-    buildRawMessageIndex,
-    commitSurvives,
-    materializeActiveOutput,
-    resolveTargetIdentity,
-} from "./active-representation"
+import { buildRawMessageIndex } from "./active-representation"
 import type {
     ActiveAsyncRegion,
     AsyncCallbackClassificationMap,
@@ -26,13 +21,10 @@ import {
 import type { DerivedCompressionView } from "../state"
 import { classifyCompoundRefFragment } from "../ref-grammar"
 import { parseCompoundRef } from "./utils"
-import {
-    composeCompressionJournal,
-    deriveCompressionView,
-    legacyOmitFloor,
-} from "../state/compress-journal"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
 import { isNativelyCompacted } from "../shared-utils"
+import { materializeCandidateActiveTable } from "../state/output-authority-candidate-render"
+import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 
 /**
  * CP-038 §15 step 9, consumer half — the ONE place a management tool asks §2.13 "what is
@@ -52,7 +44,8 @@ import { isNativelyCompacted } from "../shared-utils"
  * production surface that "LOOKS authoritative while being partly fabricated". That warning
  * is honoured here by naming each view's source and its completeness:
  *
- * - `compressionView`   — COMPLETE. Journal replay, exactly as `applyManagement` derives it.
+ * - `compressionView`   — COMPLETE. Certified current replay, including the same per-block
+ *                         suppression as `applyManagement`; suppression never rewrites records.
  * - `withheldCallIds`   — COMPLETE. `state.overflowWithheldCallIds` is the whole of ICM's
  *                         own withholding record.
  * - `compactedCallIds`  — COMPLETE by this codebase's own definition of native compaction:
@@ -75,22 +68,14 @@ export function buildManagementActiveView(
     state: SessionState,
     messages: WithParts[],
     callIDs: Iterable<string>,
+    withheldCallIds: ReadonlySet<string> = state.overflowWithheldCallIds,
+    snapshot?: CurrentCompressionSnapshot,
 ): ActiveRepresentationTable {
-    // AM-7: one fresh raw index per tool call, never a per-target whole-session rescan.
-    const raw = buildRawMessageIndex(messages)
-
-    const compressionView = deriveCompressionView({
-        journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: legacyOmitFloor(state),
-        raw,
-        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
-        // The authoritative transform (`applyManagement`) is where CJ-7's anchor
-        // fail-closed belongs and where it still runs. A tool asking "what form does THIS
-        // occurrence have" is not certifying the compression graph, and letting an
-        // unrelated unrenderable block abort a prune would convert a rendering fault into
-        // a management outage without protecting anything.
-        enforceRenderability: false,
-    })
+    // F17 suppression changes CURRENT visibility, not durable validity. An unsuppressed replay
+    // here would reject the very raw body the certified renderer restored. One snapshot and
+    // survival memo serve the complete target set; a supplied snapshot must match these inputs.
+    const compression = certifiedCurrentCompressionSnapshot(state, messages, snapshot)
+    const { raw, view: compressionView, commitSurvives: survives } = compression
 
     const compactedCallIds = new Set<string>()
     for (const [callID, located] of raw.toolsByCallId) {
@@ -98,34 +83,13 @@ export function buildManagementActiveView(
         if (parent && isNativelyCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
     }
 
-    const table = new Map<string, ActiveOutput>()
-    for (const callID of callIDs) {
-        if (table.has(callID)) continue
-        table.set(
-            callID,
-            // Deliberately NOT wrapped in try/catch. `MalformedJournalError` means persisted
-            // state is corrupt, and §2.9 requires ICM to fail closed rather than proceed on
-            // a model it knows is wrong. Both tools already surface a thrown error as a tool
-            // failure carrying that message, which is the fail-closed signal; inventing an
-            // agent-facing string for an unreachable corrupt-state path would add vocabulary
-            // for a branch that should never fire.
-            materializeActiveOutput({
-                identity: resolveTargetIdentity(raw, callID),
-                journal: state.manage.revisions[callID],
-                snapshot: {
-                    raw,
-                    compressionView,
-                    withholdingView: {
-                        withheldCallIds: state.overflowWithheldCallIds,
-                        storageOnlyCallIds: EMPTY_CALL_IDS,
-                    },
-                    nativeCompactionView: { compactedCallIds },
-                },
-                fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
-            }),
-        )
-    }
-    return table
+    // One table and survival memo for this raw/graph snapshot, including compression replay.
+    // No catch/fallback: malformed authority still fails the complete materialization.
+    return materializeCandidateActiveTable({
+        raw, targetCallIds: [...callIDs], state: state.outputAuthority.outputs, compressionView,
+        withholdingView: { withheldCallIds, storageOnlyCallIds: EMPTY_CALL_IDS },
+        nativeCompactionView: { compactedCallIds },
+    }, computeOrderedPartIdsFingerprint, survives)
 }
 
 const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
@@ -161,9 +125,9 @@ const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
  * list built in `inject.ts`, and overflow's candidate scan. There the array genuinely does
  * contain request-only messages, ICM's own included, and passing that array here would produce
  * exactly the vacuous gate B1 warned about, because every visible message would satisfy it.
- * Such a consumer needs evidence acquired at classification time from a storage read and cached
- * for the session, which is what rule 2 specifies and what no lane has built yet. Do not reuse
- * this factory there.
+ * Such a consumer needs a separate storage read. The transform's region-list supplier now does
+ * acquire it and keeps that raw index separate from request-only classification/presentation.
+ * Never pass its rendered request array to this factory as if it were host storage.
  */
 export function membershipFromPersistedMessages(
     persistedRaw: ReturnType<typeof buildRawMessageIndex>,
@@ -248,8 +212,8 @@ export type AsyncRegionContext = {
  *
  * HOMED HERE, beside its tool-output sibling, and that placement follows the precedent above
  * rather than departing from it: `buildManagementActiveView` assembles views for the tool-output
- * class while `materializeActiveOutput` — the actual raw inspection, identity resolution and
- * materialization — lives in `active-representation.ts`. The region split is identical: this
+ * class while the current stream materializer delegates raw inspection and rendering to
+ * `active-representation.ts`. The region split is identical: this
  * assembles, and `async-task-return.ts` materializes. AM-6's single-authority-per-occurrence-class
  * rule governs the resolver/materializer/matrix, not the gathering of views a caller hands them,
  * so this is not a second class home.
@@ -260,7 +224,7 @@ export type AsyncRegionContext = {
  *   call (AM-7), never a per-target rescan.
  * - `membership`            — COMPLETE, and see the factory above for where its authority comes
  *                             from. Callers MUST pass a storage-read array.
- * - `compressionView`       — COMPLETE. The identical journal replay the sibling uses.
+ * - `compressionView`       — COMPLETE. The identical certified current replay the sibling uses.
  * - `nativeCompactedMessageIds` — COMPLETE by this codebase's own definition of native
  *                             compaction. Message-keyed rather than callID-keyed because a
  *                             callback's equivalent of `compactedCallIds` is that same
@@ -283,8 +247,8 @@ export type AsyncRegionContext = {
  *                             interior of content ICM had already replaced with a notice in the
  *                             request, authoring a revision against bytes the model never saw.
  * - `journal`               — **COMPLETE, and wired to the live store as of lane B3.** It reads
- *                             `state.manage.regionRevisions`, the sibling of
- *                             `state.manage.revisions`, which `installBoundCommit` appends to in
+ *                             `state.manage.regionRevisions`, alongside the tool streams in
+ *                             `state.outputAuthority.outputs`, which the bound installation writes in
  *                             authored order under the batch's shared commit boundary. B2 passed
  *                             a literal `undefined` here, safe only while nothing could write a
  *                             revision; B3 made revisions writable, so that gap would now make
@@ -305,16 +269,9 @@ export function buildAsyncRegionContext(
     state: SessionState,
     persistedMessages: WithParts[],
     classifications: AsyncCallbackClassificationMap = classifyAsyncCallbacks(persistedMessages),
+    snapshot?: CurrentCompressionSnapshot,
 ): AsyncRegionContext {
-    const raw = buildRawMessageIndex(persistedMessages)
-
-    const compressionView = deriveCompressionView({
-        journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: legacyOmitFloor(state),
-        raw,
-        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
-        enforceRenderability: false,
-    })
+    const { raw, view: compressionView } = certifiedCurrentCompressionSnapshot(state, persistedMessages, snapshot)
 
     const nativeCompactedMessageIds = new Set<string>()
     for (const message of persistedMessages) {

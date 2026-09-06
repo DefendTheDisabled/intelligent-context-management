@@ -1,3 +1,4 @@
+import type { OpencodeClient } from "@opencode-ai/sdk"
 import { SessionState, WithParts } from "./state"
 import type { PluginConfig } from "./config"
 import { isIcmTurnBoundaryMessage } from "./messages/utils"
@@ -48,7 +49,7 @@ export const getEffectiveInputBoundary = (
 }
 
 /** CP-ctx-051 §4.2 — native host compaction only; no ICM omission authority is consulted. */
-export const isNativelyCompacted = (state: SessionState, msg: WithParts): boolean =>
+export const isNativelyCompacted = (state: Pick<SessionState, "lastCompaction">, msg: WithParts): boolean =>
     msg.info.time.created < state.lastCompaction
 
 /**
@@ -98,4 +99,16 @@ export const getLastUserMessage = (
         }
     }
     return null
+}
+
+/** Check the host's v2 assistant identity at the plugin SDK's v1 transport boundary. */
+export async function readHostMessages(client: Pick<OpencodeClient, "session">, sessionId: string): Promise<WithParts[]> {
+    const response = await client.session.messages({ path: { id: sessionId } })
+    if (!Array.isArray(response.data)) throw new Error("Raw session messages unavailable")
+    return response.data.map((message) => {
+        if (message.info.role !== "assistant") return { ...message, info: message.info }
+        const info = message.info
+        if (!("agent" in info) || typeof info.agent !== "string") throw new Error("Raw assistant message lacks host agent identity")
+        return { ...message, info: { ...info, agent: info.agent } }
+    })
 }

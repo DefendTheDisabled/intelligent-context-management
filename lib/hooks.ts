@@ -1,3 +1,6 @@
+import { readHostMessages } from "./shared-utils"
+import type { OpencodeClient } from "@opencode-ai/sdk"
+import { refreshToolCacheValuation } from "./state/tool-cache"
 import type {
     ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
@@ -32,7 +35,6 @@ import { computeJournalReconciliation } from "./messages/journal-reconciliation"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import {
     computeReconciliation,
-    syncToolOrigins,
     type ReconciliationDiagnostics,
 } from "./messages/sync"
 import { checkSession, setContextCount } from "./state"
@@ -63,7 +65,6 @@ import {
     type ApplyStagedQueueResult,
 } from "./state/staged-queue"
 import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
-import { migratePersistedStateToV4 } from "./state/migration"
 import {
     classifyAsyncCallbacks,
     isClassifiedAsyncCallback,
@@ -271,6 +272,11 @@ export function applyQueueOnOverflowPreflight(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
 ): ApplyStagedQueueResult | null {
+    if (state.persistedStateUnreadable ||
+        state.outputAuthority?.outputs.outputRepresentationAuthority !== "journal") {
+        logger.warn("Overflow autoapply refused: journal authority is not installed")
+        return null
+    }
     if (config.contextAwareness.overflowProtection?.enabled === false) {
         return null
     }
@@ -1270,6 +1276,7 @@ export function createSystemPromptHandler(
     sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
+    client: Pick<OpencodeClient, "session">,
 ) {
     return async (
         input: {
@@ -1306,7 +1313,8 @@ export function createSystemPromptHandler(
         if (!state) {
             const recovered = createSessionState()
             recovered.sessionId = input.sessionID
-            const persisted = await restoreFromPersistence(recovered, input.sessionID, slog)
+            const raw = await readHostMessages(client, input.sessionID)
+            const persisted = await restoreFromPersistence(recovered, input.sessionID, slog, raw)
             if (persisted) {
                 if (!recovered.agentName) {
                     slog.warn(
@@ -1584,7 +1592,7 @@ export function createChatMessageTransformHandler(
         // one that preserves the invariant rather than trading it for availability.
         if (isLanePoisoned(sessionID)) {
             try {
-                await restoreFromPersistence(state, sessionID, slog)
+                await restoreFromPersistence(state, sessionID, slog, output.messages)
                 clearStagedOps(state)
                 clearLanePoison(sessionID)
                 slog.warn("Mutation lane recovered — live state reloaded from sidecar", {
@@ -1620,44 +1628,11 @@ export function createChatMessageTransformHandler(
             }
         }
 
-        // CP-038 §16 — the v3→v4 conversion, at FIRST RECONCILIATION.
-        //
-        // It runs here rather than in the loader because its form-aware output table reads
-        // each raw tool part's form and status to reproduce what the v3 renderer actually
-        // showed, and `restoreFromPersistence` has no message array. Same shape as the MED-2
-        // check above, and for the same reason.
-        //
-        // Placed AFTER `checkSession`, which is load-bearing: a session that compacted this
-        // step has already had its journals, floor and overlays retired, and
-        // `resetOnCompaction` clears this flag — so there is no stale v3 appearance left to
-        // convert and the migration correctly does not run.
-        //
-        // Placed BEFORE `applyManagement` (and before every accounting and injection
-        // consumer) because from this step on the journal, the floor and the revision store
-        // are what those consumers read.
-        //
-        // Failure is FAIL-CLOSED, not best-effort. A migration that half-applied would leave
-        // the session in exactly the state §4.12 refuses to load, and the throw keeps the
-        // pre-v4 stamp on disk so a fixed build converts the untouched file on the next
-        // start.
-        if (state.legacyPersistedMigrationPending) {
-            const summary = migratePersistedStateToV4(state, output.messages, slog)
-            // Only now may the sidecar claim v4 — `snapshotPersistedSessionState` gates the
-            // version stamp on the flag the migration just cleared.
-            markPersistPending(state, "v3-to-v4-migration")
-            if (summary.duplicateBlockIds.length > 0) {
-                slog.warn("Migrated a session carrying duplicate legacy block IDs", {
-                    sessionID,
-                    duplicateBlockIds: summary.duplicateBlockIds,
-                })
-            }
-        }
-
         // CP-040 §5.4 (lane B4) — re-derive every restored region witness against fresh raw.
         //
-        // Placed here for the reasons the block above records, and they transfer exactly: the
-        // loader has no message array, `checkSession` has already retired a compacted session's
-        // state, and every consumer downstream reads the stores this pass corrects. A persisted
+        // Historical conversion now finishes before installation. Region reconciliation
+        // remains per-resume: checkSession has retired compacted state before downstream
+        // consumers read these stores. A persisted
         // witness is never trusted as a claim (§5.4), and this is the one place with the raw
         // bytes needed to test it.
         //
@@ -1805,10 +1780,9 @@ export function createChatMessageTransformHandler(
         state.managementPhaseEntryThisStep =
             state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
 
-        syncToolCache(state, config, slog, output.messages, preAccountingOmissions)
+        syncToolCache(state, config, slog, output.messages, preAccountingOmissions, null)
         buildToolIdList(state, output.messages, slog, preAccountingOmissions)
 
-        syncToolOrigins(state, slog, output.messages)
 
         applyQueueOnOverflowPreflight(state, config, slog, output.messages, preAccountingOmissions)
 
@@ -1859,9 +1833,11 @@ export function createChatMessageTransformHandler(
         // CP-ctx-051 §4.4 boundary 4 — always derive from post-queue authority. This is an
         // intentionally fresh certification: overflow auto-apply may have installed compression
         // records, and unconditional freshness makes stale boundary-1 reuse impossible.
+        const rawPersistenceEvidence = [...output.messages]
         const renderSnapshot = applyManagement(state, slog, config, output.messages, {
             preManagementClassifications,
         })
+        refreshToolCacheValuation(state, renderSnapshot.activeTable)
 
         const pendingUserWarnings: Pick<OverflowWarning, "message">[] = []
         if (config.compactionAuto !== false && !state.compactionMisconfigWarned) {
@@ -1908,6 +1884,7 @@ export function createChatMessageTransformHandler(
             output.messages,
             renderSnapshot.view.omittedMessageIds,
             preManagementClassifications,
+            renderSnapshot.resolveUnwithheldActive,
         )
         pendingUserWarnings.push(...overflowResult.warnings)
 
@@ -1955,6 +1932,7 @@ export function createChatMessageTransformHandler(
             output.messages,
             asyncRegionListInput,
             asyncRegionListEvidenceReadFailed,
+            renderSnapshot.activeTable,
         )
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
@@ -2005,7 +1983,7 @@ export function createChatMessageTransformHandler(
         // What DOES change: `void` discarded the promise, so a synchronous throw inside
         // (e.g. from the logger) surfaced as an unhandled rejection. That hole is closed.
         if (state.persistPending && state.sessionId) {
-            void flushPendingPersistence(state, slog).catch((error) =>
+            void flushPendingPersistence(state, slog, rawPersistenceEvidence).catch((error) =>
                 slog.error("Coalesced persistence flush threw", {
                     error: error?.message ?? String(error),
                 }),
@@ -2082,7 +2060,7 @@ export function createCommandExecuteHandler(
                 state = createSessionState()
                 state.sessionId = input.sessionID
                 // Don't add to sessions Map — this is a temporary state for commands only
-                await restoreFromPersistence(state, input.sessionID, slog)
+                await restoreFromPersistence(state, input.sessionID, slog, messages)
             }
 
             const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)

@@ -21,6 +21,7 @@ import { computeHistoricalV6RecordIntegrity, decodeHistoricalV6ExactRecord } fro
 
 type SupportedRecord = Exclude<CandidateCompressionRecord, { kind: "recorded-v6-exact-compress" }>
 type SupportedGraph = Omit<OutputAuthorityCandidateGraph, "records"> & { records: SupportedRecord[] }
+export class CompressionMappingUnavailableError extends OutputAuthorityCandidateError {}
 
 export function projectForkedOutputAuthorityCandidateGraph(
     source: SupportedGraph, sourceMessages: readonly WithParts[], input: SessionForkInfo, targetMessages: WithParts[],
@@ -147,7 +148,8 @@ export function projectForkedOutputAuthorityCandidateGraph(
             if (commit.kind !== "tool-call" && commit.kind !== "request-tail") fail("historical exact boundary changed grade")
             const authoredKey = remapAuthoredKey(old.authoredKey, input, target)
             const anchorMessageId = input.messageIDMap[old.anchorMessageId]
-            if (!authoredKey || !anchorMessageId) fail("historical record has no mapped author or anchor")
+            if (!authoredKey) fail("historical record has no mapped author")
+            if (!anchorMessageId) throw new CompressionMappingUnavailableError("historical record anchor message was not copied")
             const inducedOutputIds = old.inducedOutputIds.filter((callId) => copied.has(callId))
             const preserveEvidence = old.preserveEvidence.filter((item) => copied.has(item.callId)).map((item) => {
                 const parentMessageId = input.messageIDMap[item.parentMessageId]
@@ -171,6 +173,7 @@ export function projectForkedOutputAuthorityCandidateGraph(
             continue
         }
         if (outer.kind === "exact-compress") {
+            if (remapCommitBoundary(outer.commit, input, target) && !input.messageIDMap[outer.anchorMessageId]) throw new CompressionMappingUnavailableError("exact compression anchor message was not copied")
             const result = projectForkedExactCandidateRecord(outer, sourceRaw,
                 sourceStreams, input, target, targetRaw,
                 { hop, streams: remappedStreams, matches, targetIndices })

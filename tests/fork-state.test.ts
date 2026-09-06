@@ -5,7 +5,10 @@ import { existsSync } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
 import { createHash } from "node:crypto"
-import { makePreCutoverOutputSidecar, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { CandidateSidecarTransaction } from "../lib/state/output-authority-transaction-candidate.js"
+import { remapCurrentForkedState } from "../lib/fork.js"
+import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
+import { makePreCutoverOutputSidecar, seedCurrentOutputRepresentation, seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 
 const TEST_XDG = join(tmpdir(), `icm-fork-${process.pid}-${Date.now()}`)
 const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
@@ -14,6 +17,7 @@ let createSessionState: any
 let loadSessionState: any
 let savePersistedSessionState: any
 let PERSISTED_VERSION: number
+let snapshotPersistedSessionState: any
 let snapshotSourceState: any
 let remapForkedState: any
 let verifyRemappedState: any
@@ -30,7 +34,7 @@ let computeOrderedPartIdsFingerprint: any
 let computeStoredSummaryFingerprint: any
 let computeForkMappingFingerprint: any
 let legacyOmitFloor: any
-let composeCompressionJournal: any
+let composeLegacyCompressionJournal: any
 let applyManagement: any
 let defaultConfig: any
 let deepCloneConfig: any
@@ -55,7 +59,7 @@ const noopLogger: any = {
 before(async () => {
     process.env.XDG_DATA_HOME = TEST_XDG
     ;({ createSessionState } = await import("../lib/state/state.js"))
-    ;({ loadSessionState, savePersistedSessionState, PERSISTED_VERSION } = await import(
+    ;({ loadSessionState, savePersistedSessionState, PERSISTED_VERSION, snapshotPersistedSessionState } = await import(
         "../lib/state/persistence.js"
     ))
     const forkApi = await import("../lib/fork.js")
@@ -69,7 +73,7 @@ before(async () => {
     ;({ buildRawMessageIndex, commitSurvives } = await import("../lib/messages/active-representation.js"))
     ;({ computeOrderedPartIdsFingerprint, computeStoredSummaryFingerprint, computeForkMappingFingerprint } =
         await import("../lib/state/fingerprints.js"))
-    ;({ legacyOmitFloor, composeCompressionJournal } = await import("../lib/state/compress-journal.js"))
+    ;({ composeLegacyCompressionJournal } = await import("../lib/state/compress-journal.js"))
     ;({ applyManagement } = await import("../lib/messages/apply-management.js"))
     ;({ defaultConfig, deepCloneConfig } = await import("../lib/config.js"))
     ;({ restoreFromPersistence } = await import("../lib/state/state.js"))
@@ -110,9 +114,12 @@ function asJournalAuthority(source: any): any {
  */
 function renderTarget(restored: any, messageIds: string[]): string[] {
     const live: any = createSessionState()
-    live.legacyCompressedMessageIds = [...(restored.legacyCompressedMessageIds ?? [])]
+    live.outputAuthority.legacyCompressedMessageIds = [...(restored.legacyCompressedMessageIds ?? [])]
     live.compressSummaries = restored.compressSummaries ?? []
-    live.compressJournal = restored.compressJournal ?? []
+    const records = composeLegacyCompressionJournal(restored)
+    assert.ok(records.every((record: { kind: string }) => record.kind === "legacy-compress"), "these rendered carry controls use historical legacy blocks, not unwrapped exact records")
+    live.outputAuthority.records = records
+    live.outputAuthority.nextCompressBlockId = restored.nextCompressBlockId ?? 1
     // A REAL text part, because `isIgnoredUserMessage` treats a partless message as ignored:
     // `filterCompressedRanges` would then find no base user message and inject no summary,
     // making the "still compresses" control below vacuously pass.
@@ -153,7 +160,7 @@ function persistedOmissionIds(source: any, messages: any[]): string[] {
     const converted = asJournalAuthority(source)
     const raw = buildRawMessageIndex(messages)
     const view = deriveCompressionView({
-        journal: composeCompressionJournal(converted),
+        journal: composeLegacyCompressionJournal(converted),
         legacyCompressedMessageIds: converted.legacyCompressedMessageIds,
         raw,
         commitSurvives: (commit: any) =>
@@ -223,6 +230,11 @@ function sourceState(): any {
     }
 }
 
+async function writeHistoricalSidecar(id: string, state: unknown): Promise<void> {
+    await fs.mkdir(ICM_DIR, { recursive: true })
+    await fs.writeFile(join(ICM_DIR, `${id}.json`), JSON.stringify(state))
+}
+
 const payload = {
     sourceSessionID: "source",
     targetSessionID: "target",
@@ -233,12 +245,16 @@ const payload = {
 
 const targetMessages: any[] = [
     {
-        info: { id: "msg-target-1", time: { created: 222 } },
+        info: { id: "msg-target-1", role: "assistant", time: { created: 222 } },
         // A real host tool part carries an `id`, and the revision remap resolves through it.
         // The bare `{type, callID}` this fixture used before could not express a commit
         // boundary at all, which is half of why F-1 was invisible to the suite.
-        parts: [{ type: "tool", id: "part-target-1", callID: "call-copied" }],
+        parts: [{ type: "tool", id: "part-target-1", callID: "call-copied", tool: "read", state: { status: "completed", input: {}, output: "original copied output" } }],
     },
+]
+const sourceMessages = [
+    { info: { id: "msg-source-1", role: "assistant", time: { created: 111 } }, parts: [{ ...targetMessages[0].parts[0], id: "part-source-1" }] },
+    { info: { id: "msg-dropped", role: "assistant", time: { created: 333 } }, parts: [{ type: "tool", id: "part-dropped", callID: "call-dropped", tool: "read", state: { status: "completed", input: {}, output: "original dropped output" } }] },
 ]
 
 /**
@@ -516,37 +532,35 @@ describe("ICM fork state remapping", () => {
         // Beyond the Addendum §6.5 census (a plain assignment, not an object-literal seed) but
         // the same class of non-empty legacy byte-spelling — routed through the same helper.
         disk.manage.toolIds = makePreCutoverOutputSidecar({ toolIds: ["disk-call"] }).manage!.toolIds
-        await savePersistedSessionState("source-live", disk, noopLogger)
+        await writeHistoricalSidecar("source-live", disk)
 
         const live = createSessionState()
         live.sessionId = "source-live"
         seedCurrentOutputRepresentation(live, { callId: "live-call" })
-        live.legacyPersistedMigrationPending = true
-        live.pendingLegacyManageMessageIds = ["msg-source-1"]
-        live.legacyCompressedMessageIds = []
-        live.compressSummaries = [
+        seedCurrentLegacyBlocks(live, [
             {
                 blockId: 1,
                 anchorMessageId: "msg-source-1",
                 summary: "[Compressed conversation block b1]\n\nlive legacy bridge",
             },
-        ]
+        ], ["msg-source-1"])
         const sessions = new Map([["source-live", live]])
-        const snapshot = await snapshotSourceState("source-live", sessions, noopLogger)
+        const raw = [...sourceMessages, { info: { id: "live-parent", role: "assistant", time: { created: 444 } }, parts: [{ type: "tool", id: "live-part", callID: "live-call", tool: "read", state: { status: "completed", input: {}, output: "live raw" } }] }]
+        const snapshot = await snapshotSourceState("source-live", sessions, noopLogger, raw)
 
-        assert.deepEqual(snapshot.manage.toolIds, ["live-call"])
-        assert.equal(snapshot.compressionOmissionAuthority, "journal")
-        assert.equal("messageIds" in snapshot.manage, false)
+        assert.deepEqual(Object.keys(snapshot.graph.outputs.revisions), ["live-call"])
+        assert.equal(snapshot.outputRepresentationAuthority, "journal")
+        assert.equal("messageIds" in snapshot.session.manage, false)
         assert.deepEqual(
-            snapshot.legacyCompressedMessageIds,
+            snapshot.graph.legacyCompressedMessageIds,
             ["msg-source-1"],
             "the live unmarked non-bounded source converts to literal L",
         )
     })
 
     it("handler writes the target sidecar through the normal atomic persistence path", async () => {
-        await savePersistedSessionState("source-handler", sourceState(), noopLogger)
-        const client = { session: { messages: async () => ({ data: targetMessages }) } }
+        await writeHistoricalSidecar("source-handler", sourceState())
+        const client = { session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "source-handler" ? sourceMessages : targetMessages }) } }
         const handler = createSessionForkedHandler(client, new Map(), noopLogger)
 
         await handler({
@@ -556,28 +570,28 @@ describe("ICM fork state remapping", () => {
         })
 
         assert.equal(existsSync(join(ICM_DIR, "target-handler.json")), true)
-        const restored = await loadSessionState("target-handler", noopLogger)
-        assert.deepEqual(restored.manage.toolIds, ["call-copied"])
-        assert.equal("messageIds" in restored.manage, false, "restore invents no flat cache")
-        assert.deepEqual(restored.legacyCompressedMessageIds, ["msg-target-1"])
-        assert.equal("enrolledContextAwareness" in restored, false)
+        const restored = await loadSessionState("target-handler", noopLogger, targetMessages)
+        assert.deepEqual(Object.keys(restored.graph.outputs.revisions), ["call-copied"])
+        assert.equal("messageIds" in restored.session.manage, false, "restore invents no flat cache")
+        assert.deepEqual(restored.graph.legacyCompressedMessageIds, ["msg-target-1"])
+        assert.equal("enrolledContextAwareness" in restored.session, false)
     })
 
     it("DD-13 item 17: read-side conversion leaves the source sidecar byte-identical", async () => {
         const sourceId = "source-conversion-purity"
-        await savePersistedSessionState(sourceId, sourceState(), noopLogger)
+        await writeHistoricalSidecar(sourceId, sourceState())
         const sourcePath = join(ICM_DIR, `${sourceId}.json`)
         const digest = (bytes: Buffer): string =>
             createHash("sha256").update(bytes).digest("hex")
         const before = await fs.readFile(sourcePath)
 
-        const converted = await snapshotSourceState(sourceId, new Map(), noopLogger)
+        const converted = await snapshotSourceState(sourceId, new Map(), noopLogger, sourceMessages)
 
         const after = await fs.readFile(sourcePath)
         assert.equal(digest(after), digest(before), "fork conversion never rewrites source bytes")
-        assert.equal(converted.compressionOmissionAuthority, "journal")
-        assert.equal("messageIds" in converted.manage, false)
-        assert.deepEqual(converted.legacyCompressedMessageIds, [
+        assert.equal(converted.outputRepresentationAuthority, "journal")
+        assert.equal("messageIds" in converted.session.manage, false)
+        assert.deepEqual(converted.graph.legacyCompressedMessageIds, [
             "msg-source-1",
             "msg-dropped",
         ])
@@ -679,14 +693,13 @@ describe("ICM fork state remapping", () => {
     })
 
     it("backs up an existing target sidecar before writing fork state", async () => {
-        await savePersistedSessionState("source-backup", sourceState(), noopLogger)
-        const existing = sourceState()
-        // Beyond the Addendum §6.5 census, same as sourceState's own `disk.manage.toolIds`
-        // assignment above — found by the U-T22 executable scanner, not the original manual
-        // census, which is exactly the gap that scanner exists to close.
-        existing.manage.toolIds = makePreCutoverOutputSidecar({ toolIds: ["preexisting"] }).manage!.toolIds
-        await savePersistedSessionState("target-backup", existing, noopLogger)
-        const client = { session: { messages: async () => ({ data: targetMessages }) } }
+        await writeHistoricalSidecar("source-backup", sourceState())
+        const existing = createSessionState()
+        seedCurrentOutputRepresentation(existing, { callId: "call-copied" })
+        existing.stats.totalManageTokens = 999
+        assert.equal(await savePersistedSessionState("target-backup", snapshotPersistedSessionState(existing), noopLogger, { raw: targetMessages }), true)
+        const originalTarget = await fs.readFile(join(ICM_DIR, "target-backup.json"))
+        const client = { session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "source-backup" ? sourceMessages : targetMessages }) } }
         const handler = createSessionForkedHandler(client, new Map(), noopLogger)
 
         await handler({
@@ -699,8 +712,10 @@ describe("ICM fork state remapping", () => {
         assert.ok(
             files.some((file) => file.startsWith("target-backup.json.") && file.endsWith(".bak")),
         )
-        const restored = await loadSessionState("target-backup", noopLogger)
-        assert.deepEqual(restored.manage.toolIds, ["call-copied"])
+        const backup = files.find((file) => file.startsWith("target-backup.json.") && file.endsWith(".bak"))!
+        assert.deepEqual(await fs.readFile(join(ICM_DIR, backup)), originalTarget, "backup retains exact previous target bytes")
+        const restored = await loadSessionState("target-backup", noopLogger, targetMessages)
+        assert.deepEqual(Object.keys(restored.graph.outputs.revisions), ["call-copied"])
     })
 })
 
@@ -815,7 +830,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         // Bound to the constant, not a literal: what this test pins is that the target carries
         // the journal/floor/high-water alongside whatever version it stamps. A hardcoded number
         // made it restate an increment it does not own, and go stale on every bump.
-        assert.equal(remapped.persistedVersion, PERSISTED_VERSION)
+        assert.equal(remapped.persistedVersion, 6, "the explicitly legacy remapper emits frozen v6, not the current writer's envelope")
         assert.equal(remapped.compressJournal.length, 1, "forked journal must not be empty")
         assert.deepEqual(remapped.legacyCompressedMessageIds, ["msg-target-1"])
         assert.equal(typeof remapped.nextCompressBlockId, "number")
@@ -939,37 +954,39 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
     })
 
     it("carries everything that is not compression when compression cannot be carried (F-2)", async () => {
+        const failures: unknown[] = []
+        const diagnosticLogger = { ...noopLogger, forSession() { return this }, error: (...args: unknown[]) => failures.push(args) }
         // CP-ctx-050: the trigger changed, the behaviour under test did not. Reduced carry is
         // now reached by a genuinely unprojectable carried identity (FT-15) rather than by an
         // absent `forkPoint`, which C-2 made an ordinary whole-session fork.
-        await savePersistedSessionState("source-carry", unprojectableSource(), noopLogger)
+        await writeHistoricalSidecar("source-carry", unprojectableSource())
         const toasts: any[] = []
         const client = {
-            session: { messages: async () => ({ data: targetMessages }) },
+            session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "source-carry" ? sourceMessages : targetMessages }) },
             tui: {
                 showToast: async (args: any) => {
                     toasts.push(args)
                 },
             },
         }
-        const handler = createSessionForkedHandler(client, new Map(), noopLogger)
+        const handler = createSessionForkedHandler(client, new Map(), diagnosticLogger)
 
         // An unprojectable carried anchor → compression cannot be expressed → reduced carry.
-        await handler({ ...v4Payload, sourceSessionID: "source-carry", targetSessionID: "target-carry" })
+        await handler({ ...v4Payload, forkPoint: "msg-dropped", sourceSessionID: "source-carry", targetSessionID: "target-carry" })
 
-        const restored: any = await loadSessionState("target-carry", noopLogger)
+        const restored: any = await loadSessionState("target-carry", noopLogger, targetMessages)
         // The regression this pins is the OLD behaviour: no sidecar at all, so the target lost
         // manage.toolIds, revisions, extract-distill replacements, withholding metadata, stats
         // and the baseline as collateral for a compression problem none of them share — while
         // the compression outcome was identical either way.
-        assert.ok(restored, "a sidecar IS written now")
-        assert.deepEqual(restored.compressJournal ?? [], [], "compression is dropped WHOLE, never partially")
-        assert.deepEqual(restored.compressSummaries, [])
-        assert.deepEqual(restored.legacyCompressedMessageIds ?? [], [])
-        assert.deepEqual(restored.manage.toolIds, ["call-copied"])
-        assert.ok(restored.extractDistillReplacements["call-copied"])
-        assert.deepEqual(restored.overflowWithheldCallIds, ["call-copied"])
-        assert.equal(restored.stats.manageTokenCounter, 1)
+        assert.ok(restored, `a sidecar IS written now: ${JSON.stringify(failures)}`)
+        assert.deepEqual(restored.graph.records, [], "compression is dropped WHOLE, never partially")
+        assert.deepEqual(restored.session.compressSummaries ?? [], [])
+        assert.deepEqual(restored.graph.legacyCompressedMessageIds, [])
+        assert.deepEqual(Object.keys(restored.graph.outputs.revisions), ["call-copied"])
+        assert.ok(restored.graph.outputs.revisions["call-copied"].revisions.some((row: { representation: { text?: string } }) => row.representation.text))
+        assert.deepEqual(restored.session.overflowWithheldCallIds, ["call-copied"])
+        assert.equal(restored.session.stats.manageTokenCounter, 1)
         assert.equal(toasts.length, 1, "and it is announced, not silent")
         // CP-ctx-050 C-5b — consequence-first. The title now names what the user will FEEL
         // (an expanded context) rather than the internal artefact that was not carried.
@@ -981,13 +998,13 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         )
 
         // The retired replay cache must not be reconstructed while compression is dropped.
-        assert.equal("messageIds" in restored.manage, false, "reduced carry writes no flat cache")
+        assert.equal("messageIds" in restored.session.manage, false, "reduced carry writes no flat cache")
 
         // And the claim the toast actually makes, tested as a claim: the message the source
         // compressed away is present in the target's model view. Under the defect this array
         // came back EMPTY — msg-target-1 dropped, nothing injected in its place.
         assert.deepEqual(
-            renderTarget(restored, ["msg-target-1"]),
+            renderTarget({ compressJournal: [], compressSummaries: [], legacyCompressedMessageIds: restored.graph.legacyCompressedMessageIds }, ["msg-target-1"]),
             ["msg-target-1"],
             "conversation compressed in the original session appears here in full",
         )
@@ -996,7 +1013,7 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         // compression makes strictly more content render, so reusing it would project against
         // a view that no longer exists — stale-LOW, the one direction transport cannot absorb.
         assert.equal(
-            restored.contextAwareness?.postManagementBaseline,
+            restored.session.contextAwareness?.postManagementBaseline,
             undefined,
             "and the stale baseline goes with the compression it was measured against",
         )
@@ -1077,23 +1094,24 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
         it("arms the latch, full-projects, and lets overflow SEE the restored source", async () => {
             // CP-ctx-050: reduced carry is reached through an unprojectable carried identity
             // now that an absent `forkPoint` is an ordinary whole-session fork (C-2).
-            await savePersistedSessionState("source-fp", unprojectableSource(), noopLogger)
+            await writeHistoricalSidecar("source-fp", unprojectableSource())
+            const sourceView = [sourceMessages[0], ...targetView().slice(1), sourceMessages[1]]
             const client = {
                 // The SAME conversation the projection below reads, so arming and consumption
                 // describe one view rather than two.
-                session: { messages: async () => ({ data: targetView() }) },
+                session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "source-fp" ? sourceView : targetView() }) },
                 tui: { showToast: async () => {} },
             }
             const handler = createSessionForkedHandler(client, new Map(), noopLogger)
             // The absent `forkPoint` is NOT the cause and has not been since C-2 — it is an
             // ordinary whole-session fork. Reduced carry here comes from `unprojectableSource()`,
             // whose carried record needs an identity the copied prefix does not contain.
-            await handler({ ...payload, sourceSessionID: "source-fp", targetSessionID: "target-fp" })
+            await handler({ ...payload, forkPoint: "msg-dropped", messageIDMap: { ...payload.messageIDMap, "msg-restored": "msg-restored", "a-reading": "a-reading" }, partIDMap: { ...payload.partIDMap, prt_restored: "prt_restored" }, sourceSessionID: "source-fp", targetSessionID: "target-fp" })
 
             // The latch survives the sidecar round trip — which is the whole reason it is
             // persisted: the writer is the fork, the reader is a different session.
             const live: any = liveTarget(createSessionState())
-            await restoreFromPersistence(live, "target-fp", noopLogger)
+            assert.ok(await restoreFromPersistence(live, "target-fp", noopLogger, targetView()), "the reduced-carry target must actually be durable")
             assert.equal(
                 live.contextAwareness.inheritedReadingCutoff,
                 200,
@@ -1498,11 +1516,11 @@ describe("ICM fork carries v4 compression state (§4.11/§4.12)", () => {
     })
 
     it("announces a total refusal instead of leaving a state that looks like a fresh session", async () => {
-        await savePersistedSessionState("source-loud", sourceState(), noopLogger)
+        await writeHistoricalSidecar("source-loud", sourceState())
         const toasts: any[] = []
         const client = {
             // The target lacks the copied call, so checkCallIDs fails → `hard` → total refusal.
-            session: { messages: async () => ({ data: [{ ...targetMessages[0], parts: [] }] }) },
+            session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "source-loud" ? sourceMessages : [{ ...targetMessages[0], parts: [] }] }) },
             tui: {
                 showToast: async (args: any) => {
                     toasts.push(args)
@@ -1721,9 +1739,14 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             },
             {
                 info: { id: "tc3", sessionID: "tgt", time: { created: 80 } },
-                parts: [{ id: "ptc3", type: "tool", callID: "call-c3" }],
+                parts: [{ id: "ptc3", type: "tool", callID: "call-c3" }, { id: "ptc4", type: "tool", callID: "call-c4" }],
             },
-        ]
+        ].map((message) => ({
+            ...message, info: { ...message.info, role: "assistant" },
+            parts: message.parts.map((part) => part.type === "text"
+                ? { ...part, text: "original text" }
+                : { ...part, tool: "read", state: { status: "completed", input: {}, output: "original tool body" } }),
+        }))
     }
 
     /** The same conversation in SOURCE coordinates, for the view-equality comparison (FT-24). */
@@ -1756,8 +1779,9 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         psc1: "ptc1",
         psc2: "ptc2",
         psc3: "ptc3",
+        psc4: "ptc4",
     }
-    const CALLS = ["call-a", "call-b", "call-c1", "call-c2", "call-c3"]
+    const CALLS = ["call-a", "call-b", "call-c1", "call-c2", "call-c3", "call-c4"]
 
     /** Whole-session fork: no `forkPoint`, everything copied. */
     const widePayload: any = {
@@ -1957,14 +1981,16 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             exactRec({
                 createdBlockId: 4,
                 anchorMessageId: "sc1",
-                commit: { kind: "after-part", messageId: "s5", partId: "ps5" },
+                // Exact records require an exact boundary. On this single-part prefix,
+                // request-tail preserves the original part-survival obligation.
+                commit: { kind: "request-tail", messageId: "s5", messageCreatedAt: 50, tailPartId: "ps5", tailPartIndex: 0, orderedPartIdsFingerprint: computeOrderedPartIdsFingerprint(["ps5"]) },
                 authoredKey: {
                     messageOrdinal: 7,
                     messageCreatedAt: 80,
                     messageId: "sc3",
-                    partIndex: 0,
-                    partId: "psc3",
-                    callId: "call-c3",
+                    partIndex: 1,
+                    partId: "psc4",
+                    callId: "call-c4",
                 },
             }),
         ]
@@ -2264,7 +2290,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         // move the old flat input here before the source-coordinate seal. Calling
         // legacyOmitFloor(source) would make implementation and expectation degrade together.
         const expectedFloor = ["s2"]
-        const bridged = composeCompressionJournal({ compressJournal: [], compressSummaries: source.compressSummaries })
+        const bridged = composeLegacyCompressionJournal({ compressJournal: [], compressSummaries: source.compressSummaries })
         assert.equal(bridged.length, 1, "the summary is bridged, not journaled")
         assert.equal(bridged[0].recordIntegrityFingerprint, "", "and it arrives UNSEALED")
         const expected: any = sealLegacyRecord(bridged[0], expectedFloor)
@@ -2320,10 +2346,10 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         // migration proof outright, so a target sidecar carrying an unsealed bridge would be a
         // file the target itself could not read.
         const targetState = remapForkedState(source, widePayload, wideTarget(), first)
-        await savePersistedSessionState("s1-bridge-tgt", targetState, noopLogger)
-        const reloaded: any = await loadSessionState("s1-bridge-tgt", noopLogger)
-        assert.equal(reloaded?.compressJournal?.length, 1, "the target sidecar saves and reloads")
-        assert.deepEqual(reloaded.compressJournal[0].originProof, expected.originProof)
+        await writeHistoricalSidecar("s1-bridge-tgt", targetState)
+        const reloaded: any = await loadSessionState("s1-bridge-tgt", noopLogger, wideTarget())
+        assert.equal(reloaded?.graph.records.length, 1, "the historical target admits through the current runtime")
+        assert.deepEqual(reloaded.graph.records[0].originProof, expected.originProof)
     })
 
     // ---------------------------------------------------------------- FT-9
@@ -2521,11 +2547,11 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         // The VIEW-LEVEL assertion proves durable L is what renders; there is no target flat
         // projection whose agreement could make this check self-referential.
         const targetState: any = remapForkedState(source, widePayload, wideTarget(), projection)
-        assert.equal(legacyOmitFloor(targetState).includes("t5"), true)
+        assert.equal(targetState.legacyCompressedMessageIds.includes("t5"), true)
         const targetRaw = buildRawMessageIndex(wideTarget())
         const targetView = deriveCompressionView({
             journal: targetState.compressJournal,
-            legacyCompressedMessageIds: legacyOmitFloor(targetState),
+            legacyCompressedMessageIds: targetState.legacyCompressedMessageIds,
             raw: targetRaw,
             commitSurvives: (commit: any) => commitSurvives(commit, targetRaw, computeOrderedPartIdsFingerprint),
         })
@@ -2617,7 +2643,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         )
 
         assert.equal(
-            composeCompressionJournal({
+            composeLegacyCompressionJournal({
                 compressJournal: [exact],
                 compressSummaries: [],
             }).some((record: any) => record.kind === "legacy-compress"),
@@ -2625,23 +2651,24 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             "the discriminator has no legacy record: R4-4 residue alone selects conservative union",
         )
 
-        const converted: any = await snapshotSourceState(sourceId, new Map(), noopLogger)
-        assert.equal(converted.compressionOmissionAuthority, "journal")
+        const converted: any = await snapshotSourceState(sourceId, new Map(), noopLogger, wideSource())
+        assert.equal(converted.outputRepresentationAuthority, "journal")
         assert.equal("legacyFloorDemoted" in converted, false, "Rule S needs no per-cause marker")
-        assert.deepEqual(converted.legacyCompressedMessageIds, ["s2", "s4"])
+        assert.deepEqual(converted.graph.legacyCompressedMessageIds, ["s2", "s4"])
 
         const keep = ["s1", "s2", "s3", "s4", "s5", "sc1"]
-        const partial: any = projectForkedCompressionRaw(
+        const partial = remapCurrentForkedState(
             converted,
+            wideSource(),
             partialPayload(keep, ["call-a", "call-b", "call-c1"]),
             partialTarget(keep),
         )
-        assert.equal(partial.outcome, "carried", "every block-producing record crossed the boundary")
-        assert.deepEqual(projectedOmissionIds(partial, partialTarget(keep)), ["t2", "t4"])
+        assert.equal(partial.graph.records.length, 1, "every block-producing record crossed the boundary")
+        assert.deepEqual([...validateOutputAuthorityCandidateGraph(partial.graph, buildRawMessageIndex(partialTarget(keep))).omittedMessageIds].sort(), ["t2", "t4"])
 
-        const whole: any = projectForkedCompressionRaw(converted, widePayload, wideTarget())
-        assert.equal(whole.outcome, "carried", "whole forks remain outside Rule S")
-        assert.deepEqual(whole.legacyCompressedMessageIds, ["t2", "t4"])
+        const whole = remapCurrentForkedState(converted, wideSource(), widePayload, wideTarget())
+        assert.equal(whole.graph.records.length, 1, "whole forks carry the record")
+        assert.deepEqual(whole.graph.legacyCompressedMessageIds, ["t2", "t4"])
     })
 
     it("DD-14 Rule S: a dropped block-removal record does not count as a non-carried block producer", () => {
@@ -2757,10 +2784,10 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         assert.equal(verification.hard.length > 0, true, "a broken remap is HARD, not compression carry")
         assert.match(verification.hard.join(" "), /callID absent from target fork/)
 
-        await savePersistedSessionState("ft14-src", source, noopLogger)
+        await writeHistoricalSidecar("ft14-src", source)
         const toasts: any[] = []
         const client = {
-            session: { messages: async () => ({ data: target }) },
+            session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "ft14-src" ? wideSource() : target }) },
             tui: { showToast: async (args: any) => toasts.push(args) },
         }
         await createSessionForkedHandler(client, new Map(), noopLogger)({
@@ -2839,10 +2866,10 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         assert.match(callCollision.hard.join(" "), /copiedCallIDs contains duplicate IDs/)
 
         // And the handler's response is refusal: no sidecar, error toast.
-        await savePersistedSessionState("ft14b-src", source, noopLogger)
+        await writeHistoricalSidecar("ft14b-src", source)
         const toasts: any[] = []
         const client = {
-            session: { messages: async () => ({ data: wideTarget() }) },
+            session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "ft14b-src" ? wideSource() : wideTarget() }) },
             tui: { showToast: async (args: any) => toasts.push(args) },
         }
         await createSessionForkedHandler(client, new Map(), noopLogger)({
@@ -2878,7 +2905,8 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             compressJournal: fourExactRecords(),
             manage: { toolIds: [], messageIds: ["s2", "s4"], origins: {} },
         })
-        await savePersistedSessionState("ft16-src", source, noopLogger)
+        assert.doesNotThrow(() => new CandidateSidecarTransaction(Buffer.from(JSON.stringify(source)), wideSource()), "the source is a loadable historical graph before testing fork silence")
+        await writeHistoricalSidecar("ft16-src", source)
 
         const toasts: any[] = []
         const warnings: string[] = []
@@ -2891,7 +2919,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             },
         }
         const client = {
-            session: { messages: async () => ({ data: wideTarget() }) },
+            session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "ft16-src" ? wideSource() : wideTarget() }) },
             tui: { showToast: async (args: any) => toasts.push(args) },
         }
         await createSessionForkedHandler(client, new Map(), logger)({
@@ -2902,8 +2930,8 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
 
         assert.equal(toasts.length, 0, "no toast on the common successful path")
         assert.deepEqual(warnings, [], "and no warning or error log either")
-        const restored: any = await loadSessionState("ft16-tgt", noopLogger)
-        assert.equal(restored.compressJournal.length, 4, "the managed view did carry — not silent because empty")
+        const restored: any = await loadSessionState("ft16-tgt", noopLogger, wideTarget())
+        assert.equal(restored.graph.records.length, 4, "the managed view did carry — not silent because empty")
     })
 
     // --------------------------------------------------------------- FT-17
@@ -2911,7 +2939,9 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         const source = wideSourceState({
             compressJournal: [exactRec({ createdBlockId: 1, anchorMessageId: "s-never-copied" })],
         })
-        await savePersistedSessionState("ft17-src", source, noopLogger)
+        await writeHistoricalSidecar("ft17-src", source)
+        const sourceRaw = [...wideSource(), { info: { id: "s-never-copied", role: "assistant", time: { created: 90 } }, parts: [{ id: "ps-never-copied", type: "text", text: "uncopied source anchor" }] }]
+        assert.doesNotThrow(() => new CandidateSidecarTransaction(Buffer.from(JSON.stringify(source)), sourceRaw), "uncopied is not absent: the source graph itself must be readable")
 
         const toasts: any[] = []
         const details: any[] = []
@@ -2923,13 +2953,14 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             },
         }
         const client = {
-            session: { messages: async () => ({ data: wideTarget() }) },
+            session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "ft17-src" ? sourceRaw : wideTarget() }) },
             tui: { showToast: async (args: any) => toasts.push(args) },
         }
         await createSessionForkedHandler(client, new Map(), logger)({
             ...widePayload,
             sourceSessionID: "ft17-src",
             targetSessionID: "ft17-tgt",
+            forkPoint: "s-never-copied",
         })
 
         assert.equal(toasts.length, 1)
@@ -2947,11 +2978,11 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
     // --------------------------------------------------------------- FT-18
     it("FT-18: a target persistence failure installs nothing and announces nothing", async () => {
         const source = wideSourceState({ compressJournal: fourExactRecords() })
-        await savePersistedSessionState("ft18-src", source, noopLogger)
+        await writeHistoricalSidecar("ft18-src", source)
 
         const toasts: any[] = []
         const client = {
-            session: { messages: async () => ({ data: wideTarget() }) },
+            session: { messages: async ({ path }: { path: { id: string } }) => ({ data: path.id === "ft18-src" ? wideSource() : wideTarget() }) },
             tui: { showToast: async (args: any) => toasts.push(args) },
         }
         // A session id the filesystem cannot express: the atomic writer fails, and the handler's
@@ -2986,8 +3017,8 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         )
 
         // The source is untouched by the failure.
-        const sourceStill: any = await loadSessionState("ft18-src", noopLogger)
-        assert.equal(sourceStill.compressJournal.length, 4)
+        const sourceStill: any = await loadSessionState("ft18-src", noopLogger, wideSource())
+        assert.equal(sourceStill.graph.records.length, 4)
     })
 
     // --------------------------------------------------------------- FT-19
@@ -3099,23 +3130,24 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             legacyCompressedMessageIds: [],
             manage: { toolIds: [], messageIds: ["s5"], origins: {} },
         })
-        await savePersistedSessionState("dd13-bounded", bounded, noopLogger)
-        const boundedResume = await loadSessionState("dd13-bounded", noopLogger)
-        const boundedConverted = await snapshotSourceState("dd13-bounded", new Map(), noopLogger)
-        const boundedProjection = projectForkedCompressionRaw(
+        await writeHistoricalSidecar("dd13-bounded", bounded)
+        const boundedResume = await loadSessionState("dd13-bounded", noopLogger, wideSource())
+        const boundedConverted = await snapshotSourceState("dd13-bounded", new Map(), noopLogger, wideSource())
+        const boundedProjection = remapCurrentForkedState(
             boundedConverted,
+            wideSource(),
             widePayload,
             wideTarget(),
         )
-        assert.deepEqual(boundedResume.legacyCompressedMessageIds, [], "real-loader bounded literal L")
-        assert.deepEqual(boundedConverted.legacyCompressedMessageIds, boundedResume.legacyCompressedMessageIds)
+        assert.deepEqual(boundedResume.graph.legacyCompressedMessageIds, [], "real-loader bounded literal L")
+        assert.deepEqual(boundedConverted.graph.legacyCompressedMessageIds, boundedResume.graph.legacyCompressedMessageIds)
         assert.deepEqual(
-            persistedOmissionIds(boundedConverted, wideSource()),
+            [...validateOutputAuthorityCandidateGraph(boundedConverted.graph, buildRawMessageIndex(wideSource())).omittedMessageIds],
             [],
             "resume renders the B1 residue",
         )
         assert.deepEqual(
-            projectedOmissionIds(boundedProjection, wideTarget()),
+            [...validateOutputAuthorityCandidateGraph(boundedProjection.graph, buildRawMessageIndex(wideTarget())).omittedMessageIds],
             [],
             "fork renders the same literal bounded view",
         )
@@ -3125,25 +3157,27 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
             legacyCompressedMessageIds: [],
             manage: { toolIds: [], messageIds: ["s2"], origins: {} },
         })
-        await savePersistedSessionState("dd13-non-bounded", nonBounded, noopLogger)
-        const nonBoundedResume = await loadSessionState("dd13-non-bounded", noopLogger)
+        await writeHistoricalSidecar("dd13-non-bounded", nonBounded)
+        const nonBoundedResume = await loadSessionState("dd13-non-bounded", noopLogger, wideSource())
         const nonBoundedConverted = await snapshotSourceState(
             "dd13-non-bounded",
             new Map(),
             noopLogger,
+            wideSource(),
         )
-        const nonBoundedProjection = projectForkedCompressionRaw(
+        const nonBoundedProjection = remapCurrentForkedState(
             nonBoundedConverted,
+            wideSource(),
             widePayload,
             wideTarget(),
         )
-        assert.deepEqual(nonBoundedResume.legacyCompressedMessageIds, ["s2"], "real-loader non-bounded literal L")
+        assert.deepEqual(nonBoundedResume.graph.legacyCompressedMessageIds, ["s2"], "real-loader non-bounded literal L")
         assert.deepEqual(
-            nonBoundedConverted.legacyCompressedMessageIds,
-            nonBoundedResume.legacyCompressedMessageIds,
+            nonBoundedConverted.graph.legacyCompressedMessageIds,
+            nonBoundedResume.graph.legacyCompressedMessageIds,
         )
-        assert.deepEqual(persistedOmissionIds(nonBoundedConverted, wideSource()), ["s2"])
-        assert.deepEqual(projectedOmissionIds(nonBoundedProjection, wideTarget()), ["t2"])
+        assert.deepEqual([...validateOutputAuthorityCandidateGraph(nonBoundedConverted.graph, buildRawMessageIndex(wideSource())).omittedMessageIds], ["s2"])
+        assert.deepEqual([...validateOutputAuthorityCandidateGraph(nonBoundedProjection.graph, buildRawMessageIndex(wideTarget())).omittedMessageIds], ["t2"])
 
         // R4-3 control: bypassing conversion looks harmless for the bounded case but loses the
         // non-bounded floor. This literal opposite result is what the deleted repair delta could
@@ -3170,7 +3204,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         assert.equal("messageIds" in marked.manage, false)
         assert.deepEqual(marked.legacyCompressedMessageIds, ["s2"], "marked literal L")
 
-        const bridge = composeCompressionJournal(marked)[0]
+        const bridge = composeLegacyCompressionJournal(marked)[0]
         const expected = sealLegacyRecord(bridge, ["s2"])
         const projection = projectForkedCompressionRaw(marked, widePayload, wideTarget())
         assert.deepEqual(projection.legacyCompressedMessageIds, ["t2"])
@@ -3293,7 +3327,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         const sourceRaw = buildRawMessageIndex(sourceMessages)
         const sourceView = deriveCompressionView({
             journal: source.compressJournal,
-            legacyCompressedMessageIds: legacyOmitFloor(source),
+            legacyCompressedMessageIds: source.legacyCompressedMessageIds,
             raw: sourceRaw,
             commitSurvives: (commit: any) => commitSurvives(commit, sourceRaw, computeOrderedPartIdsFingerprint),
         })
@@ -3304,7 +3338,7 @@ describe("CP-ctx-050 fork managed-view continuity", () => {
         const targetRaw = buildRawMessageIndex(targetMessagesWide)
         const targetView = deriveCompressionView({
             journal: targetState.compressJournal,
-            legacyCompressedMessageIds: legacyOmitFloor(targetState),
+            legacyCompressedMessageIds: targetState.legacyCompressedMessageIds,
             raw: targetRaw,
             commitSurvives: (commit: any) => commitSurvives(commit, targetRaw, computeOrderedPartIdsFingerprint),
         })

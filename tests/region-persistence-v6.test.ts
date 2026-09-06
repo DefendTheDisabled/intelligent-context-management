@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { tmpdir } from "os"
+import { historicalV6Snapshot } from "./output-authority-fixtures.js"
 
 /**
  * CP-040 §5.2/§5.4/§5.5 (lane B4) — the v6 durable region graph.
@@ -199,7 +200,7 @@ describe("CP-040 B4 — the version cascade at v6", () => {
     it("CONTROL: the three constants are distinct in the ways that matter", () => {
         // ABSOLUTE, deliberately not derived from each other: an expectation computed from the
         // constant under test tracks a bad edit instead of catching it.
-        assert.equal(PERSISTED_VERSION, 6, "this suite's discriminations exist only at v6")
+        assert.equal(PERSISTED_VERSION, 7, "current envelope currency is independent of historical region semantics")
         assert.equal(RESET_SEMANTICS_VERSION, 5, "the reset boundary must not move with a bump")
         assert.equal(V4_CONVERSION_VERSION, 4, "the conversion boundary must not move with a bump")
         assert.equal(REGION_STATE_VERSION, 6)
@@ -213,36 +214,26 @@ describe("CP-040 B4 — the version cascade at v6", () => {
         )
     })
 
-    it("CONTROL: REGION_STATE_VERSION's own coincidence is disclosed, not assumed away", () => {
-        // HONEST STATEMENT OF WHAT THIS SUITE CANNOT YET PROVE, mirroring the SEAM 3 control in
-        // `v4-migration.test.ts` — and MEASURED rather than argued.
-        //
-        // `REGION_STATE_VERSION` was minted so that "does this file carry region state?" never
-        // becomes "is this file current?". But the two are BOTH 6 today, so substituting
-        // `PERSISTED_VERSION` at `state.ts`'s restore gate is behaviour-identical: measured at
-        // this commit, the full suite stayed 2032 tests / 0 fail under exactly that edit.
-        //
-        // That is the SAME shape as the defect CP-036 met at v5, where the equivalent
-        // substitution also failed nothing — and which became silent state loss the instant the
-        // constants diverged. The constant is therefore justified PROSPECTIVELY and pinned only
-        // absolutely, below; the discriminating test becomes possible at v7 and is owed then.
-        assert.equal(REGION_STATE_VERSION, 6, "the region boundary must not move with a bump")
-
-        // A DEBT GATE, not a coincidence report. The two branches here used to be `assert.ok(true)`
-        // and `assert.ok(PERSISTED_VERSION > REGION_STATE_VERSION)` — and the second is the defect:
-        // it goes GREEN at v7, which is the exact moment the owed substitution test first becomes
-        // WRITABLE. The debt would have retired itself silently, on a bump that had nothing to do
-        // with it. So the divergence now FAILS, and the only way to clear it is to write the
-        // discriminating test and delete this guard.
-        if (PERSISTED_VERSION !== REGION_STATE_VERSION) {
-            assert.fail(
-                `PERSISTED_VERSION (${PERSISTED_VERSION}) has diverged from REGION_STATE_VERSION ` +
-                    `(${REGION_STATE_VERSION}). The substitution test owed since the v6 bump is now ` +
-                    `writable: restore a sidecar stamped REGION_STATE_VERSION and prove the region ` +
-                    `gate still admits its region state, while substituting PERSISTED_VERSION at ` +
-                    `that gate refuses it. Write that test, then delete this guard.`,
-            )
-        }
+    it("a nonempty historical v6 region survives v7 admission; missing evidence refuses atomically", async () => {
+        const messageId = nextId("msg_oldregion"), partId = nextId("prt_oldregion"), callId = nextId("toolu_")
+        const messages = [taskStartMessage(callId), callbackMessage(messageId, partId)]
+        const { key, record } = evidenceFromClassifier(messages, messageId, partId)
+        const payload = v6Sidecar({ manage: { toolIds: [], revisions: {},
+            regionRevisions: { [key]: [revision(callId, messageId, partId)] }, regionEvidence: { [key]: record } } })
+        assert.equal(payload.persistedVersion, 6)
+        assert.ok(payload.persistedVersion < PERSISTED_VERSION, "currency cannot be the region acceptance floor")
+        await fs.writeFile(join(ICM_DIR, "ses_region_debt.json"), JSON.stringify(payload), "utf-8")
+        const restored = createSessionState()
+        assert.ok(await restoreFromPersistence(restored, "ses_region_debt", noopLogger, messages))
+        assert.equal(restored.manage.regionRevisions[key][0].representation.text, "distilled body")
+        assert.deepEqual(restored.manage.regionEvidence[key], record)
+        const malformed = structuredClone(payload)
+        malformed.manage.regionEvidence = {}
+        await fs.writeFile(join(ICM_DIR, "ses_region_debt_bad.json"), JSON.stringify(malformed), "utf-8")
+        const refused = createSessionState()
+        assert.equal(await restoreFromPersistence(refused, "ses_region_debt_bad", noopLogger, messages), null)
+        assert.ok(refused.persistedStateUnreadable, "restore records the fail-closed refusal instead of initializing empty")
+        assert.deepEqual(refused.manage.regionRevisions, {}, "no partial graph survives failed admission")
     })
 
     it("a v5 sidecar still restores its reset fields — the substitution's blast radius", async () => {
@@ -266,7 +257,7 @@ describe("CP-040 B4 — the version cascade at v6", () => {
         )
         const state = createSessionState()
         state.sessionId = sessionId
-        await restoreFromPersistence(state, sessionId, noopLogger)
+        assert.ok(await restoreFromPersistence(state, sessionId, noopLogger, []))
         assert.equal(state.capacityManagementOccurred, true)
         assert.equal(state.resetNoticeShown, true)
     })
@@ -291,8 +282,8 @@ describe("CP-040 B4 — the version cascade at v6", () => {
         )
         const state = createSessionState()
         state.sessionId = sessionId
-        await restoreFromPersistence(state, sessionId, noopLogger)
-        assert.equal(state.legacyPersistedMigrationPending, false)
+        assert.ok(await restoreFromPersistence(state, sessionId, noopLogger, []))
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
 
         // POSITIVE CONTROL: a genuinely pre-v4 file DOES still arm it, so the negative above is
         // discrimination rather than a predicate that never fires.
@@ -310,8 +301,9 @@ describe("CP-040 B4 — the version cascade at v6", () => {
         )
         const legacy = createSessionState()
         legacy.sessionId = legacyId
-        await restoreFromPersistence(legacy, legacyId, noopLogger)
-        assert.equal(legacy.legacyPersistedMigrationPending, true)
+        assert.ok(await restoreFromPersistence(legacy, legacyId, noopLogger, []))
+        assert.equal(Object.hasOwn(legacy, "legacyPersistedMigrationPending"), false, "atomic historical migration completes before live installation")
+        assert.equal(snapshotPersistedSessionState(legacy).persistedVersion, PERSISTED_VERSION)
     })
 })
 
@@ -333,8 +325,8 @@ describe("CP-040 §5.2 — decoding the immediate predecessor", () => {
      * wave has now hit five times.
      */
     function productionDerivedV5(state: any): any {
-        const current = snapshotPersistedSessionState(state)
-        assert.equal(current.persistedVersion, PERSISTED_VERSION, "writer must stamp current")
+        const current = historicalV6Snapshot()
+        assert.equal(current.persistedVersion, 6, "historical fixture cannot track the current writer")
         assert.ok(
             current.manage.regionRevisions !== undefined && current.manage.regionEvidence !== undefined,
             "the writer must emit both region keys, or reducing them proves nothing",
@@ -345,9 +337,9 @@ describe("CP-040 §5.2 — decoding the immediate predecessor", () => {
 
     it("the production writer emits both region keys unconditionally", () => {
         const snap = snapshotPersistedSessionState(createSessionState())
-        assert.deepEqual(snap.manage.regionRevisions, {})
-        assert.deepEqual(snap.manage.regionEvidence, {})
-        assert.equal(snap.persistedVersion, REGION_STATE_VERSION)
+        assert.deepEqual(snap.session.manage.regionRevisions, {})
+        assert.deepEqual(snap.session.manage.regionEvidence, {})
+        assert.equal(snap.persistedVersion, PERSISTED_VERSION)
     })
 
     it("a production-derived v5 payload validates, and decodes to the exact empty form", async () => {
@@ -363,7 +355,7 @@ describe("CP-040 §5.2 — decoding the immediate predecessor", () => {
         await fs.writeFile(join(ICM_DIR, `${sessionId}.json`), JSON.stringify(payload), "utf-8")
         const state = createSessionState()
         state.sessionId = sessionId
-        await restoreFromPersistence(state, sessionId, noopLogger)
+        assert.ok(await restoreFromPersistence(state, sessionId, noopLogger, []))
         assert.deepEqual(state.manage.regionRevisions, {})
         assert.deepEqual(state.manage.regionEvidence, {})
     })
@@ -385,7 +377,7 @@ describe("CP-040 §5.2 — decoding the immediate predecessor", () => {
 
         const restoredState = createSessionState()
         restoredState.sessionId = sessionId
-        await restoreFromPersistence(restoredState, sessionId, noopLogger)
+        await restoreFromPersistence(restoredState, sessionId, noopLogger, messages)
 
         // RECOMPUTE-AND-COMPARE, not "is anything persisted": the restored key must equal the
         // key recomputed from the restored record's own target. A test that a key EXISTS passes
@@ -833,7 +825,7 @@ describe("CP-040 §5.4 — re-deriving restored witnesses against fresh raw", ()
         )
         const restoredEmpty = createSessionState()
         restoredEmpty.sessionId = emptyId
-        await restoreFromPersistence(restoredEmpty, emptyId, noopLogger)
+        await restoreFromPersistence(restoredEmpty, emptyId, noopLogger, [])
         assert.equal(restoredEmpty.regionReconciliationPending, false)
 
         // POSITIVE CONTROL: a non-empty graph DOES arm it, so the negative above is
@@ -849,7 +841,7 @@ describe("CP-040 §5.4 — re-deriving restored witnesses against fresh raw", ()
         )
         const restoredFull = createSessionState()
         restoredFull.sessionId = fullId
-        await restoreFromPersistence(restoredFull, fullId, noopLogger)
+        await restoreFromPersistence(restoredFull, fullId, noopLogger, g.messages)
         assert.equal(restoredFull.regionReconciliationPending, true)
     })
 })

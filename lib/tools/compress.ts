@@ -1,7 +1,7 @@
 import { tool } from "@opencode-ai/plugin"
 import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
 import type { ManageToolContext } from "./types"
-import type { SessionState, StagedRegionTarget, WithParts } from "../state"
+import type { CompressSummary, SessionState, StagedRegionTarget, WithParts } from "../state"
 import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
 import { markPersistPending, saveSessionState } from "../state/persistence"
@@ -49,7 +49,6 @@ import {
 } from "./queue-result"
 // CP-ctx-054 Addendum 1 Rev3, Lane 3 §3.7.2/§3.3 — same acyclic direction as every other
 // `lib/state/*`/`lib/messages/*` import in this file.
-import { buildRawMessageIndex } from "../messages/active-representation"
 import { buildOutputAuthorityEvidence } from "../state/output-authority-evidence"
 import {
     addCompressedBlockHeader,
@@ -66,27 +65,6 @@ import {
 } from "./compress-utils"
 
 const PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE = 999999
-
-/**
- * Finds the tool name for a given callID within a message range.
- * Used to check whether a tool in a compress range is protected.
- */
-function getToolNameFromMessages(
-    messages: WithParts[],
-    startIndex: number,
-    endIndex: number,
-    callID: string,
-): string | null {
-    for (let i = startIndex; i <= endIndex; i++) {
-        const parts = Array.isArray(messages[i].parts) ? messages[i].parts : []
-        for (const part of parts) {
-            if (part.type === "tool" && part.callID === callID) {
-                return part.tool ?? null
-            }
-        }
-    }
-    return null
-}
 
 const COMPRESS_TOOL_DESCRIPTION = loadPrompt("compress-tool-spec")
 
@@ -174,10 +152,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // that same value. A fresh tool-time fetch already contains the invoking assistant's
             // `step-start`; treating its larger total as the clock here would release holds one
             // step before those sibling consumers.
-            const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
+            const compressionSnapshotForStage = deriveCurrentCompressionSnapshot(
                 state,
                 rawMessages,
-            ).view.omittedMessageIds
+            )
+            const compressionOmittedMessageIds = compressionSnapshotForStage.view.omittedMessageIds
             const absoluteChronology = stepChronology(
                 state,
                 rawMessages,
@@ -190,7 +169,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const asyncClassifications = classifyAsyncCallbacks(rawMessages)
 
             // 4. Build search context
-            const searchContext = buildSearchContext(state, rawMessages)
+            const searchContext = buildSearchContext(state, rawMessages, compressionSnapshotForStage)
 
             // 5. Resolve boundary IDs
             const { startReference, endReference } = resolveBoundaryIds(
@@ -276,6 +255,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const fileHeldToolIds = new Set<string>()
             const stepHeldToolIds = new Set<string>()
             const stepProtectionActive = isStepProtected(state, ctx.config, state.currentStep)
+            const rawIndexForStageGuards = compressionSnapshotForStage.raw
+            const indexedMessage = (id: string): WithParts | undefined => {
+                const index = rawIndexForStageGuards.messageIndexById.get(id)
+                return index === undefined ? undefined : rawMessages[index]
+            }
             for (let index = startReference.rawIndex; index <= endReference.rawIndex; index++) {
                 const message = rawMessages[index]
                 if (!message) continue
@@ -305,12 +289,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             }
 
             for (const toolCallId of range.toolIds) {
-                const toolName = getToolNameFromMessages(
-                    rawMessages,
-                    startReference.rawIndex,
-                    endReference.rawIndex,
-                    toolCallId,
-                )
+                const parent = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.parentMessageId
+                if (parent && preserveMessageIds.has(parent)) continue
+                const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
                 // Protection check with promotion override (§5.5)
                 if (
                     hardHeldToolIds.has(toolCallId) ||
@@ -345,12 +326,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // their variables and changes no existing decision.
             const configuredProtectedToolIds: string[] = []
             for (const toolCallId of range.toolIds) {
-                const toolName = getToolNameFromMessages(
-                    rawMessages,
-                    startReference.rawIndex,
-                    endReference.rawIndex,
-                    toolCallId,
-                )
+                const toolName = rawIndexForStageGuards.toolsByCallId.get(toolCallId)?.tool
                 if (
                     toolName &&
                     protectedTools.includes(toolName) &&
@@ -372,7 +348,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const stepHeldMessageIds: string[] = []
             const callbackHeldMessageIds: string[] = []
             for (const msgId of range.messageIds) {
-                const msg = rawMessages.find((m) => m.info.id === msgId)
+                const msg = indexedMessage(msgId)
                 if (!msg) continue
                 if (
                     ctx.config.protectedUserMessages &&
@@ -413,7 +389,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     callbackHeldMessageIds.push(msgId)
                 }
             }
-            const outputAuthorityEvidence = buildOutputAuthorityEvidence(buildRawMessageIndex(rawMessages), {
+            const outputAuthorityEvidence = buildOutputAuthorityEvidence(rawIndexForStageGuards, {
                 messagePreserveIds: [...preserveMessageIds],
                 configuredProtectedToolIds,
                 fileHeldToolIds: [...fileHeldToolIds],
@@ -428,7 +404,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // any protected tool part must be preserved to keep that content in context.
             const manageableMessageIds: string[] = []
             for (const msgId of range.messageIds) {
-                const msg = rawMessages.find((m) => m.info.id === msgId)
+                const msg = indexedMessage(msgId)
                 if (!msg) {
                     manageableMessageIds.push(msgId)
                     continue
@@ -761,9 +737,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // a strict fresh-raw precondition. Ordinary overlap stays at incumbent v6's
             // message-only authority until cutover; candidate topology is captured only by
             // `compileQueue` and direct candidate tests.
-            const rawIndexForStageGuards = buildRawMessageIndex(rawMessages)
             assertNoStaleQueuedCompressPreserve(state, rawIndexForStageGuards)
-            validateNoStagedCompressOverlap(state, manageableMessageIds)
 
             // === Compress post-op estimate: single-pass subset delta (anchored on lastTokens) ===
             // This block runs before staging. The staged summary stores expandedSummary only;
@@ -782,6 +756,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 rawMessages,
                 manageableMessageIds,
                 injected.consumedBlockIds,
+                compressionSnapshotForStage.view.activeBlocks,
             )
             const liveRemoved = estimate === null ? null : estimate.liveRemoved
             if (estimate === null) {
@@ -810,7 +785,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 manageableToolIds,
                 preserveCallIds,
             )
-            const staged = stageOperation(state, {
+            const stagedInput: Omit<import("../state/types").StagedCompressOperation, "seq"> = {
                 tool: "compress",
                 anchorMessageId,
                 expandedSummary: injected.expandedSummary,
@@ -854,7 +829,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                         ).length === 0,
                 },
                 origins: new Map(),
-            })
+            }
+            validateNoStagedCompressOverlap(state, rawIndexForStageGuards, { ...stagedInput, seq: -1 })
+            const staged = stageOperation(state, stagedInput)
             logger.debug("Operation staged", {
                 tool: "compress",
                 seq: staged.operation.seq,
@@ -924,7 +901,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
             // already applied in memory, so a failed write must not fail the tool call — surface
             // it and re-arm the coalesced flush instead of diverging from disk permanently.
-            if (!(await saveSessionState(state, logger))) {
+            if (!(await saveSessionState(state, logger, rawMessages))) {
                 logger.error("Failed to persist state", { sessionId: state.sessionId })
                 markPersistPending(state, "compress-stage-save-failed")
             }
@@ -1046,7 +1023,7 @@ export function measureMessageTokensFor(
 
 /**
  * Compute the compress operation's live token reduction (§1.3.2). MUST be called BEFORE the
- * caller mutates state.compressSummaries (upsertCompressedSummary) and state.manage, so:
+ * caller installs the next graph, so:
  *   (1) consumed (bN) summaries are still present to count (HIGH-1), and
  *       (2) the removed-message clone runs through applyManagement() with PRE-this-compress state — applying
  *       only prior ops' stubs / distill replacements / edit-write removals, never this op's own
@@ -1061,14 +1038,23 @@ export function computeLiveRemoved(
     rawMessages: WithParts[],
     manageableMessageIds: string[],
     consumedBlockIds: number[],
+    activeBlocks?: ReadonlyMap<number, CompressSummary>,
 ): { liveRemoved: number; consumedSummaryTokens: number } | null {
     try {
         const removedIds = new Set(manageableMessageIds)
-        // (1) Consumed prior compressed summaries (HIGH-1) — read NOW, before the caller's
-        //     upsertCompressedSummary drops them from state.compressSummaries.
-        const consumedSummaryTokens = state.compressSummaries
-            .filter((s) => consumedBlockIds.includes(s.blockId))
-            .reduce((n, s) => n + countTokens(s.summary), 0)
+        // Value the same certified blocks the public address resolves. The full-raw snapshot
+        // is supplied by production staging; standalone callers derive it once, never from
+        // the subset rendered below. Earlier staged consumption cannot earn the credit twice.
+        const unavailable = new Set(state.stagedOps.flatMap((op) =>
+            isBlockPrune(op) ? op.blocks.map((block) => block.blockId) :
+                op.tool === "compress" ? op.consumedBlockIds : []))
+        const blocks: ReadonlyMap<number, CompressSummary> = activeBlocks ?? (consumedBlockIds.length > 0
+            ? deriveCurrentCompressionSnapshot(state, rawMessages).view.activeBlocks : new Map<number, CompressSummary>())
+        let consumedSummaryTokens = 0
+        for (const id of new Set(consumedBlockIds)) {
+            const summary = blocks.get(id)
+            if (summary && !unavailable.has(id)) consumedSummaryTokens += countTokens(summary.summary)
+        }
         // (2) Removed messages at CURRENT representation: clone just those messages and run the
         //     real applyManagement() once with a disabled logger (no log pollution of the session daily file).
         const onlyRemoved = rawMessages.filter((mm) => removedIds.has(mm.info.id))
@@ -1167,13 +1153,10 @@ function buildStagedEstimateState(state: SessionState): {
 } {
     const manage = {
         ...state.manage,
-        toolIds: new Set(state.manage.toolIds),
-        origins: new Map(state.manage.origins),
         // Speculative valuation must see the SAME output representations the real path
         // would, so it carries the live journal rather than an empty one. Shallow-copied:
         // this builder layers staged ops onto its clone, and a future edit that appended a
         // revision here must not write through to live state.
-        revisions: { ...state.manage.revisions },
         // CP-040 §3.5.2 — carried for the reason the line above gives, applied to the sibling
         // class: a speculative valuation that saw an EMPTY region journal would price an
         // already-pruned callback at its raw body and report a saving that cannot land twice.
@@ -1181,19 +1164,22 @@ function buildStagedEstimateState(state: SessionState): {
         regionRevisions: { ...state.manage.regionRevisions },
         regionEvidence: { ...state.manage.regionEvidence },
     }
-    const extractDistillReplacements = new Map(state.extractDistillReplacements)
+    const outputAuthority = structuredClone(state.outputAuthority)
+    const overlay = (callId: string, representation: import("../state/types").ToolRepresentation): void => {
+        const revision: import("../state/types").ToolRevision = {
+            representation, commit: { kind: "legacy-unanchored" },
+            source: representation.kind === "prune" ? "prune" : "extract-distill",
+        }
+        const stream = outputAuthority.outputs.revisions[callId]
+        if (stream) stream.revisions.push(revision)
+        else outputAuthority.outputs.revisions[callId] = { renderFrom: 0, revisions: [revision] }
+    }
     const speculativeOmissionOverlay = new Set<string>()
 
-    // CP-033 §4.5 — a queued block prune must be visible to this speculative valuation, or a
-    // later compress would price a block the queue has already committed to removing and report
-    // a `consumedSummaryTokens` saving that cannot land. `computeLiveRemoved` reads
-    // `state.compressSummaries` on the state this builds, so the withholding belongs here.
-    const prunedBlockIds = new Set<number>()
     for (const op of state.stagedOps) {
         if (isBlockPrune(op)) {
-            for (const block of op.blocks) {
-                prunedBlockIds.add(block.blockId)
-            }
+            // Block consumption credit is excluded by computeLiveRemoved from its full-raw
+            // certified map. No summary cache or invented durable record in this subset view.
         } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
             // CP-040 §3.5.2 — a staged region operation contributes to NEITHER collection, and
             // that is correct rather than an omission: `manage.toolIds` and the stack-scoped
@@ -1217,14 +1203,13 @@ function buildStagedEstimateState(state: SessionState): {
             // over-stated.
         } else if (op.tool === "prune") {
             for (const callID of op.callIDs) {
-                manage.toolIds.add(callID)
+                overlay(callID, { kind: "prune" })
             }
         } else if (op.tool === "extract-distill") {
-            manage.toolIds.add(op.callID)
-            extractDistillReplacements.set(op.callID, op.replacementText)
+            overlay(op.callID, { kind: "extract-distill", text: op.replacementText })
         } else {
             for (const callID of op.manageableToolIds) {
-                manage.toolIds.add(callID)
+                overlay(callID, { kind: "prune" })
             }
             for (const messageId of op.manageableMessageIds) {
                 speculativeOmissionOverlay.add(messageId)
@@ -1236,13 +1221,7 @@ function buildStagedEstimateState(state: SessionState): {
         state: {
             ...state,
             manage,
-            extractDistillReplacements,
-            compressSummaries:
-                prunedBlockIds.size === 0
-                    ? state.compressSummaries
-                    : state.compressSummaries.filter(
-                          (summary) => !prunedBlockIds.has(summary.blockId),
-                      ),
+            outputAuthority,
         },
         speculativeOmissionOverlay,
     }

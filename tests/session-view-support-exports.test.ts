@@ -251,7 +251,7 @@ describe("checkSession", () => {
         ])
 
         assert.equal(state.lastCompaction, 500, "advances to the observed compaction")
-        assert.equal(state.manage.toolIds.size, 0, "stale management state was reset")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0, "stale management state was reset")
     })
 
     it("does not reset when the newest compaction is not newer than the recorded one", async () => {
@@ -262,7 +262,7 @@ describe("checkSession", () => {
         await checkSession(state, noopLogger, [compactionMessage("sum1", 100)])
 
         assert.equal(state.lastCompaction, 100)
-        assert.equal(state.manage.toolIds.size, 1, "live state survives a re-observation")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state survives a re-observation")
     })
 
     it("leaves the step count untouched on both branches (CP-ctx-051 §4.4)", async () => {
@@ -302,7 +302,7 @@ describe("ensureSessionInitialized", () => {
         state.persistedStateUnreadable = "sidecar failed validation"
 
         await assert.rejects(
-            () => ensureSessionInitialized(state, "ses_same", noopLogger),
+            () => ensureSessionInitialized(state, "ses_same", noopLogger, []),
             /sidecar failed validation/,
         )
     })
@@ -314,9 +314,9 @@ describe("ensureSessionInitialized", () => {
         state.sessionId = "ses_same"
         seedCurrentOutputRepresentation(state, { callId: "c-live" })
 
-        await ensureSessionInitialized(state, "ses_same", noopLogger)
+        await ensureSessionInitialized(state, "ses_same", noopLogger, [])
 
-        assert.equal(state.manage.toolIds.size, 1, "live state was not reset")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state was not reset")
         assert.equal(state.sessionId, "ses_same")
     })
 
@@ -338,7 +338,7 @@ describe("ensureSessionInitialized", () => {
             assistantMessage("a1", 100, [{ type: "step-start" }]),
         ])
 
-        assert.equal(state.manage.toolIds.size, 0, "prior session state was cleared")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0, "prior session state was cleared")
         assert.equal(state.currentStep, 0, "left at the reset default — not derived here")
         assert.equal(state.persistedStateUnreadable, null, "a missing sidecar is not a refusal")
     })

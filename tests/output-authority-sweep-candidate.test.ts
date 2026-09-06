@@ -62,8 +62,19 @@ it("missing/raced target and failed raw read return specific refusal, no partial
     assert.equal(prepareSweepCandidateAtBoundary(() => messages, ["ghost"]).status, "refused")
     assert.deepEqual(prepareSweepCandidateAtBoundary(() => { throw Error("unavailable") }, ["read"]), { status: "refused", reason: "sweep-raw-read-failed", installable: false })
 })
-it("live sweep writer stays flat and does not import candidate preparation", () => {
+it("live sweep uses fresh-bound canonical revisions and persists before install", () => {
     const source = readFileSync(new URL("../lib/commands/sweep.ts", import.meta.url), "utf8")
-    assert.match(source, /state\.manage\.toolIds\.add\(id\)/)
-    assert.doesNotMatch(source, /from ["'][^"']*output-authority/)
+    const flatWrite = /state\.manage\.toolIds\.add\(id\)/
+    assert.match("state.manage.toolIds.add(id)", flatWrite)
+    assert.doesNotMatch("state.outputAuthority.outputs.revisions[id]", flatWrite)
+    assert.doesNotMatch(source, flatWrite)
+    const steps = ["await client.session.messages(", "prepareSweepCandidateAtBoundary(",
+        "state.outputAuthority.outputs.revisions[id]", "validateOutputAuthorityCandidateGraph(",
+        "await saveSessionState(", "Object.assign(ctx.state, state)"]
+    let previous = -1
+    for (const step of steps) {
+        const index = source.indexOf(step)
+        assert.ok(index > previous, `missing or reordered sweep authority step: ${step}`)
+        previous = index
+    }
 })

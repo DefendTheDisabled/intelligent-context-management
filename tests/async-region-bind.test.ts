@@ -531,7 +531,7 @@ describe("CP-040 §3.5.2 — install writes the sibling journal and evidence sto
         assert.deepEqual(state.manage.regionRevisions[e.key][0].representation, { kind: "prune" })
         assert.equal(state.manage.regionEvidence[e.key]?.target.partId, e.target.partId)
         // The sibling stores stay separate — CP-038's tool journal is untouched.
-        assert.deepEqual(state.manage.revisions, {})
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {})
     })
 
     it("a second commit APPENDS rather than replacing, and does not write through a clone", () => {

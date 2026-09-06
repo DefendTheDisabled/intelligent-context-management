@@ -165,11 +165,15 @@ export async function handleInitManagement(ctx: InitManagementContext): Promise<
 
     const sessionId = state.sessionId
     const candidate = snapshotPersistedSessionState(state)
-    candidate.initManagementUsedThisEpoch = true
-    if (record) candidate.initControlRecord = record
-    if (candidate.contextAwareness) candidate.contextAwareness.managementPhaseActive = true
+    candidate.session.initManagementUsedThisEpoch = true
+    if (record) candidate.session.initControlRecord = record
+    const serializedAwareness = candidate.session.contextAwareness
+    if (!serializedAwareness || typeof serializedAwareness !== "object" || Array.isArray(serializedAwareness)) {
+        throw new Error("init-management snapshot lacks serialized context awareness")
+    }
+    candidate.session.contextAwareness = { ...serializedAwareness, managementPhaseActive: true }
 
-    if (!sessionId || !(await saveCandidateSessionState(sessionId, candidate, logger))) {
+    if (!sessionId || !(await saveCandidateSessionState(sessionId, candidate, logger, ctx.messages))) {
         logger.error("init-management refused — control candidate could not be persisted", {
             sessionId,
         })

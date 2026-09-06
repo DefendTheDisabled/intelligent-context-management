@@ -790,6 +790,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
     }
 
     const toolPart = (callID: string): any => ({
+        id: `part-${callID}`,
         type: "tool",
         callID,
         tool: "read",
@@ -802,6 +803,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
 
     it("arms the baseline (active, anchor=latest assistant) using getDisplayCeiling — not raw contextLimit", async () => {
         const state = createSessionState()
+        state.sessionId = "ses_sweep"
         state.modelContextLimit = 1_000_000
         state.modelInputLimit = 258_400 // input-limited → getDisplayCeiling diverges from contextLimit
         state.contextAwareness.usableCapacity = 238_400
@@ -823,7 +825,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
             },
         ]
         await handleSweepCommand({
-            client: sweepClient,
+            client: { session: { ...sweepClient.session, messages: async () => ({ data: messages }) } },
             state,
             config: sweepConfig,
             logger: sweepLogger,

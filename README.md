@@ -185,12 +185,14 @@ ICM does not run automatic pruning strategies. All context management is deliber
 
 ## Commands
 
+<!-- Edited by: Partner-GPT 2026-09-05T14:28-05:00 — CP-ctx-054 B: name stats populations and distinguish sweep inoperability from unknown metadata. -->
+
 | Command | Description |
 |---------|-------------|
 | `/icm` | Show available commands |
 | `/icm context` | Token usage breakdown by category (system, user, assistant, tools), management savings, and the effective protection configuration (`Protection (effective)`: the three protected-tool lists, user-message protection, file patterns, the governing step hold, promotion) |
-| `/icm stats` | Cumulative pruning statistics |
-| `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection; an output whose metadata is not yet cached is skipped as unknown rather than pruned, and the report counts each skipped category |
+| `/icm stats` | Active managed tool-output and currently omitted-message counts, separately from cumulative managed-token estimates. Saved-session counts sum only readable histories with available host raw; excluded sessions are reported and contribute to none of the totals |
+| `/icm sweep` | Prune all tool outputs since the last user message. Optional count: `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages`, and step protection. Known bodyless or nonterminal outputs are skipped as inoperable; missing protection metadata is reported separately as unknown. Each output counts under its first matching skip category |
 | `/icm help` | Detailed help information |
 
 ## Architecture Overview

@@ -189,7 +189,7 @@ function makeState(opts: { tool?: string; mapped?: boolean; mapTo?: string } = {
 /** A surviving revision: `legacy-message` survives while its message is in raw. */
 function revise(state: any, representation: ToolRevision["representation"]): void {
     const commit: CommitBoundary = { kind: "legacy-message", messageId: "a1" }
-    state.manage.revisions[CALL] = [{ representation, commit }]
+    state.outputAuthority.outputs.revisions[CALL] = { renderFrom: 0, revisions: [{ representation, commit }] }
 }
 
 async function distill(state: any, messages: any[], config = makeConfig()): Promise<string> {
@@ -596,7 +596,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
 
     function reviseP(state: any, representation: ToolRevision["representation"]): void {
         const commit: CommitBoundary = { kind: "legacy-message", messageId: "a1" }
-        state.manage.revisions[PROMOTE_CALL] = [{ representation, commit }]
+        state.outputAuthority.outputs.revisions[PROMOTE_CALL] = { renderFrom: 0, revisions: [{ representation, commit }] }
     }
 
     const protectedConfig = () =>
@@ -843,7 +843,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
                 const state = promoteState()
                 state.overflowWithheldCallIds.add(PROMOTE_CALL)
                 // Parent in the omit floor → folded into a block → no longer active.
-                state.legacyCompressedMessageIds = ["a1"]
+                state.outputAuthority.legacyCompressedMessageIds = ["a1"]
                 return promote(state, promoteMessages(promotePart()), [PROMOTE_REF])
             },
             expect: `${PROMOTE_REF}: nothing to promote — no live body, and its containing message is no longer active.`,
@@ -960,7 +960,7 @@ describe("CP-038 §4.15.5 — promote result branches", () => {
 
         assert.ok(result.includes("(pruned stub) — this output no longer anchors"))
         assert.equal(state.promotedCallIds.has(PROMOTE_CALL), true, "authority granted")
-        assert.equal(state.manage.toolIds.has(PROMOTE_CALL), true, "stub retained")
+        assert.equal(state.outputAuthority.outputs.revisions[PROMOTE_CALL].revisions.at(-1).representation.kind, "prune", "stub retained")
         assert.equal(JSON.stringify(messages), before, "canonical bytes unchanged")
     })
 })

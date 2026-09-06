@@ -2,6 +2,7 @@ import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 // Type-only, therefore erased — `context-count.ts` imports this module back, and a
 // type-only edge carries no runtime cycle.
 import type { ContextCountUpdate } from "./context-count"
+import type { OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 // CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
 // single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
 // and `AuthoredMutationKey`; naming its stores here would close a runtime cycle if the import
@@ -90,8 +91,6 @@ export interface ManageOrigin {
 }
 
 export interface Manage {
-    toolIds: Set<string>
-    origins: Map<string, ManageOrigin>
     /**
      * §2.3's append-only per-call output journal — the v4 authority for "what form does
      * this output have now?". `toolIds` and `extractDistillReplacements` become
@@ -101,7 +100,6 @@ export interface Manage {
      * (`// state.manage.revisions`): it is a management record store, so it belongs beside
      * the other three rather than at the top level.
      */
-    revisions: ToolRevisionJournal
     /**
      * CP-040 §3.5.2 — the SIBLING journal, beside `revisions` and deliberately not inside it.
      *
@@ -198,7 +196,7 @@ export interface PrunedBlockTarget {
  * defensible, but it is also systematically WRONG — a block sits where old history was and is
  * therefore nearly always pre-anchor. The anchor is the block's position, it is in hand at
  * stage time, and a block is immutable once created and its ID never reused, so this copy
- * cannot drift from `compressSummaries`.
+ * cannot drift from its immutable creating record. Application also rechecks current reach.
  */
 export interface StagedBlockPruneOperation extends StagedOperationBase {
     tool: "prune"
@@ -598,29 +596,25 @@ export interface SessionState {
     /** Cached model ID from chat.message hook — used for per-model mode overrides */
     modelId: string | undefined
     manage: Manage
+    /** The sole canonical compression/output history. No flat output authority exists. */
+    outputAuthority: OutputAuthorityCandidateGraph
     /**
-     * PROCESS-LOCAL DERIVED CACHE of `compressJournal` replay (§2.15 CJ-1), not authority.
-     * Retained because every current renderer/valuation consumer reads it.
-     *
-     * The v3→v4 migration HAS landed, so `legacyRecordsFromV3` no longer bridges "until
-     * migration"; it bridges the residue migration leaves behind — blocks that predate any
-     * record, which after v4 means anything created before the first bind. A restored v4
-     * sidecar carries its journal directly.
+     * WRITE-ONLY queue-result scratch retained for the preparation compatibility interface.
+     * It can be empty or stale after restore/render and is never persisted or read as current
+     * authority. Public addresses, estimates and preparation derive a fresh certifying graph
+     * snapshot; allocation uses durable record identities and the high-water, never this array.
      */
     compressSummaries: CompressSummary[]
     /**
      * §2.15's sibling append-only compression journal. Together with `manage.revisions` it
      * forms the one management-commit history that undoes atomically per commit (CJ-3).
      */
-    compressJournal: CompressJournal
     /**
      * CJ-2 block-ID high-water. Allocation is `nextCompressBlockId++` in authored order —
      * NEVER `max(active)+1`, which reuses an ID after undo. Validated integer in
      * `[1, Number.MAX_SAFE_INTEGER]`.
      */
-    nextCompressBlockId: number
     /** CJ-8 legacy floor: seeded once from version-scoped v3 flat input, then durable authority. */
-    legacyCompressedMessageIds: string[]
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>
     toolIdList: string[]
@@ -637,7 +631,6 @@ export interface SessionState {
     /** Extract-distill replacements (callID → distillation text) re-applied each transform by
      *  apply-management.ts. PERSISTED (DD-2/B1): a reconstruction overlay so a restart re-applies the
      *  distillation instead of downgrading the item to the removal stub — NOT a retrieval store. */
-    extractDistillReplacements: Map<string, string>
     /** Ordered management-operation queue. Process-local / phase-local; NOT persisted. */
     stagedOps: StagedOperation[]
     /**
@@ -989,38 +982,12 @@ export interface SessionState {
      *  is absent, the stale baseline is cleared. Per-resume transient — NOT persisted. */
     postManagementBaselineNeedsValidation: boolean
     /**
-     * CP-038 §16: a pre-v4 sidecar was restored and the migration has not run yet.
-     *
-     * Set by `restoreFromPersistence`, consumed ONCE in the transform head where
-     * `output.messages` exists — the form-aware output table reads the raw parts' form and
-     * status, which the loader cannot see. Per-resume transient, NOT persisted.
-     *
-     * It also GATES the version stamp: `snapshotPersistedSessionState` writes v3 while this
-     * is set, because a file stamped v4 with an unmigrated journal, floor or revision store
-     * is read under §4.12's *"valid v4, empty → never remigrate"* rule and loses all three
-     * permanently. The version bump and the conversion are one unit, and this is where that
-     * is enforced rather than argued.
-     */
-    legacyPersistedMigrationPending: boolean
-    /**
-     * CP-ctx-051 §7.2/§7.4 — the flat omission bytes restored from a pre-v4 sidecar while
-     * the raw-dependent v3→v4 conversion is pending.
-     *
-     * This is conversion input only: it is not model-view authority, is never consulted by a
-     * renderer, and has exactly two readers — the conversion-pending persistence snapshot and
-     * `migratePersistedStateToV4`. Successful conversion, whole-state reset, and compaction all
-     * clear it. `null` means no pre-v4 handoff is outstanding; an empty array is a real, empty
-     * legacy input.
-     */
-    pendingLegacyManageMessageIds: string[] | null
-    /**
      * CP-040 §5.4 (lane B4): a v6 sidecar carrying region evidence was restored and its
      * witnesses have not yet been re-derived against fresh raw.
      *
      * Set by `restoreFromPersistence` ONLY when the restored graph is non-empty, and consumed
-     * once in the transform head where `output.messages` exists — the same shape, and the same
-     * reason, as `legacyPersistedMigrationPending` above: the loader has no message array, and
-     * a witness may never be trusted as a stored claim (§5.4). Per-resume transient, NOT
+     * once in the transform head against that request's fresh raw. A witness may never be
+     * trusted as a stored claim (§5.4). Per-resume transient, NOT
      * persisted; a fresh session and an empty graph both leave it false, so the ordinary path
      * pays nothing.
      *
@@ -1757,7 +1724,7 @@ export type ActiveOutput =
           canonicalPart: CanonicalToolPart
       }
     | { kind: "external-bodyless"; address?: TargetAddress; reason: ExternalBodylessReason }
-    | { kind: "nonterminal"; address: TargetAddress; status: "pending" | "running" | "unknown" }
+    | { kind: "nonterminal"; address: TargetAddress; status: "pending" | "running" | "unknown"; historicalPartSuppressed?: true }
     | { kind: "absent"; callID: string; reason: TargetAbsentReason }
 
 export type ActiveRepresentationTable = ReadonlyMap<string, ActiveOutput>
@@ -2232,7 +2199,9 @@ export interface BoundCommitCandidate {
     commitBoundary: CommitBoundary
     /** Target-bearing: a bare `ToolRevision[]` cannot say which output it changed. */
     outputRevisions: Array<{ callID: string; revision: ToolRevision }>
-    compressRecords: ExactCompressCommitRecord[]
+    compressRecords: ExactCompressCommitRecordCandidate[]
+    /** Whole validated graph, allocated before either persist or local installation. */
+    outputAuthority: OutputAuthorityCandidateGraph
     /**
      * CP-033 §4.5 — the block removals this commit writes, as their OWN collection.
      *

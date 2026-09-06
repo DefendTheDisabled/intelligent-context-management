@@ -36,7 +36,6 @@ function violations(path: string, source: string): string[] {
         "lib/state/compress-journal.ts",
         "lib/state/migration.ts",
         "lib/state/persistence.ts",
-        "lib/state/state.ts",
         // CP054 P4 reads the old field only in its inert v6 byte normalizer.
         "lib/state/output-authority-transaction-candidate.ts",
     ])
@@ -75,8 +74,10 @@ describe("CP-ctx-051 A2 — live flat omission field is retired", () => {
             ["lib/state/compress-journal.ts", 1],
             ["lib/state/migration.ts", 9],
             ["lib/state/persistence.ts", 3],
-            ["lib/state/state.ts", 1],
-            ["lib/state/output-authority-transaction-candidate.ts", 2],
+            ["lib/state/state.ts", 0],
+            // Third occurrence: the explicitly historical v0–v3 carrier's input to the
+            // incumbent migration. It never becomes a current SessionState field.
+            ["lib/state/output-authority-transaction-candidate.ts", 3],
         ])
         for (const [path, expected] of expectedAllowedDirectCounts) {
             const source = readFileSync(join(root, path), "utf8")

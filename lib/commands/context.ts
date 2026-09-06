@@ -40,6 +40,9 @@
  *   belong with "Assistant" since reasoning IS assistant-generated content.
  */
 
+import { buildManagementActiveView } from "../messages/target-classification"
+import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
+import { activeManagedCallIds, projectCandidateModelView, copyCandidateMessageForWrite } from "../state/output-authority-candidate-render"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import type { SessionState, WithParts } from "../state"
@@ -132,7 +135,15 @@ function activeCallbackPartText(
  * `(state, messages)` — exporting it changes no behavior.
  */
 export function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdown {
-    const commandCompressionView = deriveCommandCompressionView(state, messages)
+    const compression = deriveCurrentCompressionSnapshot(state, messages)
+    const commandCompressionView = deriveCommandCompressionView(state, messages, compression)
+    const active = buildManagementActiveView(state, messages,
+        compression.raw.orderedToolCallIds, undefined, compression)
+    // Correlation and positive membership come from host raw, BEFORE the canonical projection
+    // can change a Task-start body or remove a tool part. All three views share certification.
+    const regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
+    const managed = activeManagedCallIds(active)
+    messages = projectCandidateModelView(messages, active).map(copyCandidateMessageForWrite)
     const breakdown: TokenBreakdown = {
         system: 0,
         user: 0,
@@ -140,7 +151,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         tools: 0,
         toolCount: 0,
         managedTokens: state.stats.totalManageTokens,
-        managedToolCount: state.manage.toolIds.size,
+        managedToolCount: managed.size,
         managedRegionCount: Object.keys(state.manage.regionRevisions).length,
         messagesOmittedNow: commandCompressionView.messagesOmittedNow,
         total: 0,
@@ -211,7 +222,6 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // `inject.ts` manageable-outputs list and overflow's candidate scan, which work from the
     // TRANSFORM view where request-only messages (ICM's own included) would satisfy the gate
     // vacuously. `/icm context` is not one of them.
-    const regionContext = buildAsyncRegionContext(state, messages)
     const compressionOmittedMessageIds = commandCompressionView.omittedMessageIds
 
     for (const msg of messages) {
@@ -263,8 +273,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
                     foundToolIds.add(toolPart.callID)
                 }
 
-                const isManaged = toolPart.callID && state.manage.toolIds.has(toolPart.callID)
-                if (!isCompacted && !isManaged) {
+                if (!isCompacted) {
                     if (toolPart.state?.input) {
                         const inputStr =
                             typeof toolPart.state.input === "string"

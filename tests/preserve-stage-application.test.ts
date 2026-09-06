@@ -98,7 +98,7 @@ function topologyFor(
     return result.topology
 }
 
-function expectV6AdmissionButCandidateConflict(input: {
+function expectSourceAndCandidateConflict(input: {
     state: SessionState
     raw: RawMessageIndex
     newLiveOperation: CompressOverrides
@@ -119,17 +119,17 @@ function expectV6AdmissionButCandidateConflict(input: {
         "future exact candidate authority must reject the shared unit",
     )
 
-    const liveMessages = input.newLiveOperation.manageableMessageIds ?? []
-    assert.doesNotThrow(
-        () => validateNoStagedCompressOverlap(input.state, liveMessages),
-        "incumbent v6 message-only admission must remain unchanged before cutover",
-    )
-    stageCompress(input.state, input.newLiveOperation)
-    assert.equal(input.state.stagedOps.length, 2, "the admitted operation reaches the v6 queue")
+    // Lane 6 retires v6 admission. Distinct anchors ensure this tests the shared effect,
+    // not the pre-existing same-anchor refusal masking an unwired topology check.
+    const proposed = stageCompress(createSessionState(), { ...input.newLiveOperation, anchorMessageId: "new-anchor" }).operation
+    assert.ok(proposed.tool === "compress")
+    const before = structuredClone(input.state.stagedOps)
+    assert.throws(() => validateNoStagedCompressOverlap(input.state, input.raw, proposed), /Overlaps a queued compress range/)
+    assert.deepEqual(input.state.stagedOps, before, "the source gate refuses before staging or mutation")
 }
 
-describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate overlap", () => {
-    it("shared held parent + same sibling output: v6 admits; candidate rejects by call ID", () => {
+describe("CP-ctx-054 Lane 6 — source admission enforces the complete shared-unit authority", () => {
+    it("shared held parent + same sibling output: source and candidate reject by call ID", () => {
         const state = createSessionState()
         const raw = buildRawMessageIndex([toolMessage("held-parent", ["call-shared"])])
         const evidence: StagedCompressOutputAuthorityEvidence = {
@@ -143,7 +143,7 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
             outputAuthorityEvidence: evidence,
         })
 
-        expectV6AdmissionButCandidateConflict({
+        expectSourceAndCandidateConflict({
             state,
             raw,
             newLiveOperation: {
@@ -154,7 +154,7 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
         })
     })
 
-    it("two compound preserves in one parent: v6 admits disjoint removals; candidate rejects", () => {
+    it("two compound preserves in one parent: source and candidate reject despite disjoint removals", () => {
         const state = createSessionState()
         const raw = buildRawMessageIndex([
             toolMessage("q1", []),
@@ -166,7 +166,7 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
             preserveCallIds: ["call-a"],
         })
 
-        expectV6AdmissionButCandidateConflict({
+        expectSourceAndCandidateConflict({
             state,
             raw,
             newLiveOperation: {
@@ -177,7 +177,7 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
         })
     })
 
-    it("removal versus external surviving effect after a hold: v6 admits; candidate rejects", () => {
+    it("removal versus external surviving effect after a hold: source and candidate reject", () => {
         const state = createSessionState()
         const raw = buildRawMessageIndex([toolMessage("held-parent", ["call-inside"])])
         const heldEvidence: StagedCompressOutputAuthorityEvidence = {
@@ -191,7 +191,7 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
             outputAuthorityEvidence: heldEvidence,
         })
 
-        expectV6AdmissionButCandidateConflict({
+        expectSourceAndCandidateConflict({
             state,
             raw,
             newLiveOperation: { manageableMessageIds: ["held-parent"] },
@@ -199,7 +199,7 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
         })
     })
 
-    it("removal versus compound-retained parent: v6 admits; candidate rejects", () => {
+    it("removal versus compound-retained parent: source and candidate reject", () => {
         const state = createSessionState()
         const raw = buildRawMessageIndex([
             toolMessage("q1", []),
@@ -210,7 +210,7 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
             preserveCallIds: ["call-preserved"],
         })
 
-        expectV6AdmissionButCandidateConflict({
+        expectSourceAndCandidateConflict({
             state,
             raw,
             newLiveOperation: { manageableMessageIds: ["retained-parent"] },
@@ -221,11 +221,17 @@ describe("CP-ctx-054 P1 — incumbent v6 live admission versus inert candidate o
     it("retains incumbent message-only rejection and guidance for a direct overlap", () => {
         const state = createSessionState()
         stageCompress(state, { manageableMessageIds: ["m1"] })
+        const raw = buildRawMessageIndex([toolMessage("m1", []), toolMessage("m2", [])])
+        const proposed = (id: string) => {
+            const op = stageCompress(createSessionState(), { manageableMessageIds: [id], anchorMessageId: "different-anchor" }).operation
+            assert.ok(op.tool === "compress")
+            return op
+        }
         assert.throws(
-            () => validateNoStagedCompressOverlap(state, ["m1"]),
+            () => validateNoStagedCompressOverlap(state, raw, proposed("m1")),
             /Overlaps a queued compress range/,
         )
-        assert.doesNotThrow(() => validateNoStagedCompressOverlap(state, ["m2"]))
+        assert.doesNotThrow(() => validateNoStagedCompressOverlap(state, raw, proposed("m2")))
     })
 })
 

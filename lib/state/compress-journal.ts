@@ -1,3 +1,4 @@
+import { candidateCompressionProjection } from "./compression-projection"
 import type {
     CommitBoundary,
     CompressJournal,
@@ -663,9 +664,9 @@ function validateExactRecordTopology(
  * for callers that construct malformed duplicate arrays across an `any` boundary.
  */
 export function legacyOmitFloor(state: {
-    legacyCompressedMessageIds?: readonly string[]
+    outputAuthority: { legacyCompressedMessageIds: readonly string[] }
 }): string[] {
-    return [...new Set(state.legacyCompressedMessageIds ?? [])]
+    return [...new Set(state.outputAuthority.legacyCompressedMessageIds)]
 }
 
 /**
@@ -724,25 +725,19 @@ export function sealLegacyRecord(
 /**
  * The journal replay input for the LIVE path (CJ-1 + CJ-8).
  *
- * `state.compressJournal` is authority, but a session can still hold blocks that predate any
- * record. That residue is no longer restored v3 sidecar state: the journals persist, a
- * v4 restore carries its journal directly, and a pre-v4 file is migration-converted before
- * rendering. What remains is anything created before the first bind, plus whatever that
- * conversion left flat. Those reach
- * replay through the `legacyRecordsFromV3` bridge, and are EXCLUDED from it once a real
- * record covers the same block, or the graph would carry a duplicate `createdBlockId` and
- * CJ-4 would fail closed on it.
- *
- * This is the ONE definition of that composition. Homed here rather than in `bind.ts` because
- * both the renderer and the commit paths need it, and a second inline copy is exactly the
- * two-call-sites-disagreeing-about-a-derived-set defect this file already guards against.
- *
- * Note it bridges every active block absent from the journal, which is why no separate
- * pre-pass is needed to journal a block before consuming it: any consumable predecessor is
- * either already journaled or bridged here.
+ * Current graph records are the only input; a scratch-only summary cannot create history.
+ * Historical bridging is version-scoped in composeLegacyCompressionJournal below. This
+ * projection retains recorded-v6 inner grammar while exposing its message/block semantics.
  */
 export function composeCompressionJournal(
-    state: Pick<SessionState, "compressJournal" | "compressSummaries">,
+    state: Pick<SessionState, "outputAuthority">,
+): CompressJournal {
+    return candidateCompressionProjection(state.outputAuthority.records)
+}
+
+/** Version-scoped bridge used only by the legacy decoder/migration. */
+export function composeLegacyCompressionJournal(
+    state: { compressJournal: CompressJournal; compressSummaries: CompressSummary[] },
 ): CompressJournal {
     const journaled = new Set(state.compressJournal.map((record) => record.createdBlockId))
     const bridged = legacyRecordsFromV3(
@@ -860,7 +855,7 @@ export interface UnmarkedFloorConversion<T extends UnmarkedCompressionOmissionSt
 export function convertUnmarkedFloor<T extends UnmarkedCompressionOmissionState>(
     persisted: T,
 ): UnmarkedFloorConversion<T> {
-    const composed = composeCompressionJournal({
+    const composed = composeLegacyCompressionJournal({
         compressJournal: persisted.compressJournal ?? [],
         compressSummaries: persisted.compressSummaries ?? [],
     })
@@ -1073,8 +1068,8 @@ export function assertRenderable(
 }
 
 /**
- * The derived view every consumer reads (CQ-11). `compressSummaries` and compress-induced
- * flat message marks become process-local caches, never authority.
+ * The derived view every current block consumer reads (CQ-11), through the certifying kernel
+ * below at full-raw boundaries. Queue scratch and historical flat marks are not authority.
  *
  * `enforceRenderability` distinguishes the two regimes, and the distinction is CJ-7's own:
  * it fires **"before model conversion"**. The authoritative transform sees the whole
@@ -1126,8 +1121,9 @@ export interface CompressionSnapshotInput {
  *
  * Certifying mode preserves F-17's existing per-block recovery: survival-filter, suppress the
  * active record named by `UnrenderableCompressionError`, then re-replay until `assertRenderable`
- * succeeds. Non-certifying mode is one replay with renderability disabled, for subset valuation
- * and classification only. Every non-typed failure propagates unchanged in both modes.
+ * succeeds. Non-certifying mode is one replay with renderability disabled, for incomplete-raw
+ * speculation and structural/counterfactual calculations, not current body/count visibility.
+ * Every non-typed failure propagates unchanged in both modes.
  *
  * The no-progress guard is intentionally the incumbent guard, not a product state. §4.4.1 proves
  * it unreachable for a well-formed composed journal, but retaining it makes any violated premise

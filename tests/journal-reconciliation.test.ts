@@ -168,7 +168,7 @@ function exactRecord(over: Record<string, any>): any {
         omittedMessageIds: [],
         retainedMessageIds: [],
         marginallyNewlyOmittedMessageIds: [],
-        inducedOutputIds: [],
+        outputEffects: [],
         createdBlockId: 1,
         anchorMessageId: "a1",
         storedSummary: "[block b1] a summary",
@@ -193,9 +193,9 @@ function run(state: any, messages: any[], counter = gptCounter) {
 describe("CP-038 PA-1 — output-revision selection against the reading", () => {
     it("NEGATIVE CONTROL: unchanged survival produces neither a change nor a charge", () => {
         const state = makeState()
-        state.manage.revisions.c1 = [
+        state.outputAuthority.outputs.revisions.c1 = { renderFrom: 0, revisions: [
             { representation: { kind: "extract-distill", text: LONG_TEXT }, commit: commitInA1 },
-        ]
+        ] }
 
         const result = run(state, conversation())
 
@@ -206,9 +206,9 @@ describe("CP-038 PA-1 — output-revision selection against the reading", () => 
 
     it("a post-reading revision LARGER than what the reading saw is reported and charged", () => {
         const state = makeState()
-        state.manage.revisions.c1 = [
+        state.outputAuthority.outputs.revisions.c1 = { renderFrom: 0, revisions: [
             { representation: { kind: "extract-distill", text: LONG_TEXT }, commit: commitInA3 },
-        ]
+        ] }
 
         const result = run(state, conversation())
 
@@ -225,9 +225,9 @@ describe("CP-038 PA-1 — output-revision selection against the reading", () => 
 
     it("PA-3: a commit inside the READING message classifies same-assistant-post-reading", () => {
         const state = makeState()
-        state.manage.revisions.c1 = [
+        state.outputAuthority.outputs.revisions.c1 = { renderFrom: 0, revisions: [
             { representation: { kind: "extract-distill", text: LONG_TEXT }, commit: commitInA2 },
-        ]
+        ] }
 
         const result = run(state, conversation())
 
@@ -241,7 +241,7 @@ describe("CP-038 PA-1 — output-revision selection against the reading", () => 
 
     it("a post-reading SHRINK is reported but never credited (§9.4 prefers overestimation)", () => {
         const state = makeState()
-        state.manage.revisions.c1 = [{ representation: { kind: "prune" }, commit: commitInA3 }]
+        state.outputAuthority.outputs.revisions.c1 = { renderFrom: 0, revisions: [{ representation: { kind: "prune" }, commit: commitInA3 }] }
 
         const result = run(state, conversation())
 
@@ -257,7 +257,7 @@ describe("CP-038 PA-1 — output-revision selection against the reading", () => 
         // charge is unit-driven rather than operation-driven — a rule that assumed "prune
         // always shrinks" would be wrong here, and silently.
         const state = makeState()
-        state.manage.revisions.c1 = [{ representation: { kind: "prune" }, commit: commitInA3 }]
+        state.outputAuthority.outputs.revisions.c1 = { renderFrom: 0, revisions: [{ representation: { kind: "prune" }, commit: commitInA3 }] }
 
         const result = run(state, conversation({ c1Output: TINY_OUTPUT }))
 
@@ -269,10 +269,10 @@ describe("CP-038 PA-1 — output-revision selection against the reading", () => 
 
     it("the newest INCLUDED revision is `from`, not the newest revision", () => {
         const state = makeState()
-        state.manage.revisions.c1 = [
+        state.outputAuthority.outputs.revisions.c1 = { renderFrom: 0, revisions: [
             { representation: { kind: "extract-distill", text: SMALL_TEXT }, commit: commitInA1 },
             { representation: { kind: "extract-distill", text: LONG_TEXT }, commit: commitInA3 },
-        ]
+        ] }
 
         const result = run(state, conversation())
 
@@ -293,7 +293,7 @@ describe("CP-038 PA-1 — output-revision selection against the reading", () => 
 describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass", () => {
     it("NEGATIVE CONTROL: every commit surviving charges nothing", () => {
         const state = makeState()
-        state.compressJournal = [exactRecord({ omittedMessageIds: ["old1"] })]
+        state.outputAuthority.records = [exactRecord({ omittedMessageIds: ["old1"] })]
 
         const result = run(
             state,
@@ -312,7 +312,7 @@ describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass
 
     it("a commit removed by cleanup charges the source its skip restores", () => {
         const state = makeState()
-        state.compressJournal = [exactRecord({ omittedMessageIds: ["old1"] })]
+        state.outputAuthority.records = [exactRecord({ omittedMessageIds: ["old1"] })]
         const restored = {
             info: { id: "old1", role: "assistant", time: { created: 800 } },
             parts: [{ id: "prt_old1", type: "text", text: RESTORED_BODY }],
@@ -329,8 +329,8 @@ describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass
 
     it("a source independently owned by the durable floor adds no undo growth", () => {
         const state = makeState()
-        state.compressJournal = [exactRecord({ omittedMessageIds: ["old1"] })]
-        state.legacyCompressedMessageIds = ["old1"]
+        state.outputAuthority.records = [exactRecord({ omittedMessageIds: ["old1"] })]
+        state.outputAuthority.legacyCompressedMessageIds = ["old1"]
         const restored = {
             info: { id: "old1", role: "assistant", time: { created: 800 } },
             parts: [{ id: "prt_old1", type: "text", text: RESTORED_BODY }],
@@ -344,7 +344,7 @@ describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass
 
     it("a message the undo did NOT bring back into raw is not charged", () => {
         const state = makeState()
-        state.compressJournal = [exactRecord({ omittedMessageIds: ["never-in-raw"] })]
+        state.outputAuthority.records = [exactRecord({ omittedMessageIds: ["never-in-raw"] })]
 
         const result = run(state, conversation({ withA3: false }))
 
@@ -354,7 +354,7 @@ describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass
     it("a consumed predecessor block that renders again is charged its summary", () => {
         const state = makeState()
         // b1 survives (bound to a1); b2 consumed it and is bound to the removed a3.
-        state.compressJournal = [
+        state.outputAuthority.records = [
             exactRecord({ createdBlockId: 1, commit: commitInA1, storedSummary: "[b1] first" }),
             exactRecord({
                 createdBlockId: 2,
@@ -386,7 +386,7 @@ describe("CP-038 PA-1 — compression-undo growth from a read-only survival pass
 describe("CP-038 §9.4 C-4 — the charge is denominated in the overflow counter", () => {
     it("resolves a DIFFERENT charge per model family, and none of them is the estimator", () => {
         const state = makeState()
-        state.compressJournal = [exactRecord({ omittedMessageIds: ["old1"] })]
+        state.outputAuthority.records = [exactRecord({ omittedMessageIds: ["old1"] })]
         const restored = {
             info: { id: "old1", role: "assistant", time: { created: 800 } },
             parts: [{ id: "prt_old1", type: "text", text: RESTORED_BODY }],
@@ -463,7 +463,7 @@ describe("CP-038 §9.4 — growthCharge in the pre-accounting transition", () =>
      *  which expects commit/fingerprint machinery these hand-built journal records do not carry. */
     function currentOmittedIds(state: any): Set<string> {
         const ids = new Set<string>()
-        for (const record of state.compressJournal ?? []) {
+        for (const record of state.outputAuthority.records) {
             for (const id of record.omittedMessageIds ?? []) ids.add(id)
         }
         return ids
@@ -485,7 +485,7 @@ describe("CP-038 §9.4 — growthCharge in the pre-accounting transition", () =>
 
     it("charges compression-undo growth while the count is a CARRIED estimate", () => {
         const state = makeState()
-        state.compressJournal = [exactRecord({ omittedMessageIds: ["old1"] })]
+        state.outputAuthority.records = [exactRecord({ omittedMessageIds: ["old1"] })]
         // The sticky baseline armed at the (now removed) management step: the reading is
         // older than the anchor, so the resolver HOLDs and reports baselineCount + growth —
         // and post-anchor growth finds nothing, because the anchor itself is gone.
@@ -514,7 +514,7 @@ describe("CP-038 §9.4 — growthCharge in the pre-accounting transition", () =>
 
     it("NEGATIVE CONTROL: a MEASURED reading takes no compression charge", () => {
         const state = makeState()
-        state.compressJournal = [exactRecord({ omittedMessageIds: ["old1"] })]
+        state.outputAuthority.records = [exactRecord({ omittedMessageIds: ["old1"] })]
 
         const outcome = reconcile(state, conversationWithRestored())
 
@@ -528,9 +528,9 @@ describe("CP-038 §9.4 — growthCharge in the pre-accounting transition", () =>
 
     it("output growth is charged on a measured step and reaches selectedRevisionChanges", () => {
         const state = makeState()
-        state.manage.revisions.c1 = [
+        state.outputAuthority.outputs.revisions.c1 = { renderFrom: 0, revisions: [
             { representation: { kind: "extract-distill", text: LONG_TEXT }, commit: commitInA3 },
-        ]
+        ] }
 
         const outcome = reconcile(state, conversation())
 

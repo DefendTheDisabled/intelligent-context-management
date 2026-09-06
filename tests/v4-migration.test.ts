@@ -1,5 +1,6 @@
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
+import { legacyV3MigrationState } from "./output-authority-fixtures.js"
 import * as fs from "fs/promises"
 import { join } from "path"
 import { tmpdir } from "os"
@@ -86,15 +87,22 @@ async function restored(sessionId: string, extra: Record<string, unknown>): Prom
     await writeSidecar(sessionId, extra)
     const state = createSessionState()
     state.sessionId = sessionId
-    await restoreFromPersistence(state, sessionId, noopLogger)
+    assert.ok(await restoreFromPersistence(state, sessionId, noopLogger, migrationRaw()))
     return state
+}
+
+function migrationRaw() {
+    return [
+        ...["a1", "a2", "a3"].map((id, index) => ({ info: { id, role: "assistant", time: { created: index + 1 } }, parts: [{ id: `p-${id}`, type: "text", text: "original summary anchor" }] })),
+        { info: { id: "m1", role: "assistant", time: { created: 1000 } }, parts: [{ id: "p-x", type: "tool", tool: "read", callID: "call-x", state: { status: "completed", input: {}, output: "original x" } }] },
+    ]
 }
 
 // ================================================================
 // The one-unit invariant — the whole reason this lane ships together
 // ================================================================
 describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
-    it("a restored-but-unconverted v3 file is NOT stamped v4, and carries no v4 fields", async () => {
+    it("a v3 restore installs only a fully converted current envelope, never a partially stamped graph", async () => {
         // THE TRAP: stamping v4 here makes the NEXT load read an empty journal and empty
         // floor as authoritative under §4.12 ("never remigrate from stale flat fields"),
         // permanently discarding the legacy floor and every legacy block.
@@ -102,7 +110,7 @@ describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
             manage: { toolIds: [], messageIds: ["m-gone-1", "m-gone-2"] },
             compressSummaries: [block(1, "a1")],
         })
-        assert.equal(state.legacyPersistedMigrationPending, true, "conversion is armed")
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false, "atomic conversion completes before installation")
 
         const snap = snapshotPersistedSessionState(state)
         // CP-036 §8.1 — the pending stamp is anchored to the CONVERSION version, not to "one
@@ -111,17 +119,17 @@ describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
         // COMPLETED. This assertion is what caught that, so it is expressed the corrected way.
         assert.equal(
             snap.persistedVersion,
-            V4_CONVERSION_VERSION - 1,
-            "must not claim the v4 conversion yet",
+            PERSISTED_VERSION,
+            "only the fully converted graph claims current currency",
         )
-        assert.equal(snap.compressJournal, undefined)
-        assert.equal(snap.legacyCompressedMessageIds, undefined)
-        assert.equal(snap.nextCompressBlockId, undefined)
-        assert.equal(snap.manage.revisions, undefined)
+        assert.equal(snap.graph.records.length, 1)
+        assert.deepEqual(snap.graph.legacyCompressedMessageIds, ["m-gone-1", "m-gone-2"])
+        assert.equal(snap.graph.nextCompressBlockId, 2)
+        assert.deepEqual(snap.graph.outputs.revisions, {})
         assert.deepEqual(
-            snap.manage.messageIds,
-            ["m-gone-1", "m-gone-2"],
-            "conversion-pending snapshot reconstructs flat input from the migration carrier",
+            Object.hasOwn(state, "pendingLegacyManageMessageIds"),
+            false,
+            "completed conversion retires the flat migration carrier",
         )
     })
 
@@ -132,7 +140,7 @@ describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
             manage: { toolIds: [], messageIds: ["m-gone-1"] },
             compressSummaries: [block(1, "a1")],
         })
-        migratePersistedStateToV4(state, [], noopLogger)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
 
         const snap = snapshotPersistedSessionState(state)
         assert.equal(snap.persistedVersion, PERSISTED_VERSION)
@@ -144,10 +152,10 @@ describe("CP-038 §16 — version bump and conversion are ONE unit", () => {
             snap.persistedVersion >= V4_CONVERSION_VERSION,
             "the completed conversion must be reflected in the stamp",
         )
-        assert.equal(snap.compressJournal?.length, 1)
-        assert.deepEqual(snap.legacyCompressedMessageIds, ["m-gone-1"])
-        assert.equal(snap.nextCompressBlockId, 2)
-        assert.deepEqual(snap.manage.revisions, {})
+        assert.equal(snap.graph.records.length, 1)
+        assert.deepEqual(snap.graph.legacyCompressedMessageIds, ["m-gone-1"])
+        assert.equal(snap.graph.nextCompressBlockId, 2)
+        assert.deepEqual(snap.graph.outputs.revisions, {})
     })
 })
 
@@ -161,13 +169,13 @@ describe("CP-038 §16 — compression journal, floor and high-water", () => {
             // "currently missing" must be PRESERVED rather than pruned (§16 step 2).
             manage: { toolIds: [], messageIds: ["m3", "m1", "m3", "m2"] },
         })
-        migratePersistedStateToV4(state, [], noopLogger)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
         assert.deepEqual(
-            state.legacyCompressedMessageIds,
+            state.outputAuthority.legacyCompressedMessageIds,
             ["m3", "m1", "m2"],
             "duplicates removed, first-seen order stable",
         )
-        assert.equal(state.pendingLegacyManageMessageIds, null, "successful conversion clears input")
+        assert.equal(Object.hasOwn(state, "pendingLegacyManageMessageIds"), false, "successful conversion leaves no live carrier")
         assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "legacy bytes never become live authority")
     })
 
@@ -176,10 +184,10 @@ describe("CP-038 §16 — compression journal, floor and high-water", () => {
             manage: { toolIds: [], messageIds: ["m9"] },
             compressSummaries: [block(1, "a1"), block(4, "a2")],
         })
-        migratePersistedStateToV4(state, [], noopLogger)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
 
-        assert.equal(state.compressJournal.length, 2)
-        for (const record of state.compressJournal) {
+        assert.equal(state.outputAuthority.records.length, 2)
+        for (const record of state.outputAuthority.records) {
             assert.equal(record.kind, "legacy-compress")
             assert.equal(record.commit.kind, "legacy-unanchored", "no boundary inferred from anchor")
             assert.equal(record.originProof.kind, "legacy-migration")
@@ -195,8 +203,8 @@ describe("CP-038 §16 — compression journal, floor and high-water", () => {
         const state = await restored("mig-highwater", {
             compressSummaries: [block(1, "a1"), block(7, "a2"), block(3, "a3")],
         })
-        migratePersistedStateToV4(state, [], noopLogger)
-        assert.equal(state.nextCompressBlockId, 8)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
+        assert.equal(state.outputAuthority.nextCompressBlockId, 8)
     })
 
     it("refuses malformed flat conversion input at decode rather than silently dropping it", async () => {
@@ -206,7 +214,7 @@ describe("CP-038 §16 — compression journal, floor and high-water", () => {
         // CP-ctx-051 §7.5 moves this gate before partial installation: a floor silently
         // missing an entry would resurrect that message.
         await assert.rejects(
-            () => loadSessionState("mig-bad-floor", noopLogger),
+            () => loadSessionState("mig-bad-floor", noopLogger, migrationRaw()),
             (error: any) => error instanceof PersistedStateError,
         )
     })
@@ -227,14 +235,14 @@ describe("CP-038 CJ-2 — the restart bridge is a floor, and both terms are load
             legacyCompressedMessageIds: [],
             nextCompressBlockId: 5,
         })
-        assert.equal(state.nextCompressBlockId, 5, "a retired block's ID is never reused")
+        assert.equal(state.outputAuthority.nextCompressBlockId, 5, "a retired block's ID is never reused")
     })
 
     it("the ACTIVE blocks win when no counter was persisted (a pre-v4 file)", async () => {
         const state = await restored("bridge-active", {
             compressSummaries: [block(1, "a1"), block(2, "a2")],
         })
-        assert.equal(state.nextCompressBlockId, 3, "no persisted counter → seed from blocks")
+        assert.equal(state.outputAuthority.nextCompressBlockId, 3, "no persisted counter → seed from blocks")
     })
 })
 
@@ -251,13 +259,13 @@ describe("CP-ctx-051 A2 — unmarked v4 authority conversion", () => {
             legacyCompressedMessageIds: [],
             nextCompressBlockId: 1,
         })
-        assert.equal(state.legacyPersistedMigrationPending, false, "no conversion is armed")
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false, "no conversion is armed")
         assert.deepEqual(
-            state.legacyCompressedMessageIds,
+            state.outputAuthority.legacyCompressedMessageIds,
             ["stale-1", "stale-2"],
             "unmarked v4 is conversion input until the journal marker is written",
         )
-        assert.deepEqual(state.compressJournal, [])
+        assert.deepEqual(state.outputAuthority.records, [])
     })
 })
 
@@ -273,15 +281,15 @@ describe("CP-038 §4.12 — a refused sidecar fails closed", () => {
             legacyCompressedMessageIds: ["m1"],
             nextCompressBlockId: 3,
         })
-        const loaded = await loadSessionState("failclosed-ok", noopLogger)
+        const loaded = await loadSessionState("failclosed-ok", noopLogger, migrationRaw())
         assert.ok(loaded, "a valid v4 sidecar is readable")
-        assert.deepEqual(loaded.legacyCompressedMessageIds, ["m1"])
+        assert.deepEqual(loaded.graph.legacyCompressedMessageIds, ["m1"])
     })
 
     it("a file from a NEWER ICM throws rather than loading as empty", async () => {
         await writeSidecar("failclosed-future", { persistedVersion: PERSISTED_VERSION + 1 })
         await assert.rejects(
-            () => loadSessionState("failclosed-future", noopLogger),
+            () => loadSessionState("failclosed-future", noopLogger, migrationRaw()),
             (error: any) => error instanceof PersistedStateError,
         )
     })
@@ -292,7 +300,7 @@ describe("CP-038 §4.12 — a refused sidecar fails closed", () => {
             compressJournal: [{ kind: "exact-compress" }], // no block id, anchor, proof…
         })
         await assert.rejects(
-            () => loadSessionState("failclosed-malformed", noopLogger),
+            () => loadSessionState("failclosed-malformed", noopLogger, migrationRaw()),
             (error: any) => error instanceof PersistedStateError,
         )
     })
@@ -303,8 +311,8 @@ describe("CP-038 §4.12 — a refused sidecar fails closed", () => {
             persistedVersion: 4,
             contextAwareness: { usableCapacity: null, activated: false, criticalActive: false, managementPhaseActive: false, inheritedReadingCutoff: 200 },
         })
-        const loaded = await loadSessionState("cutoff-ok", noopLogger)
-        assert.equal(loaded?.contextAwareness?.inheritedReadingCutoff, 200)
+        const loaded = await loadSessionState("cutoff-ok", noopLogger, migrationRaw())
+        assert.equal(loaded?.session.contextAwareness?.inheritedReadingCutoff, 200)
     })
 
     for (const [label, value] of [
@@ -389,20 +397,11 @@ describe("CP-038 §16 — form-aware output migration", () => {
      * that calibrates them.
      */
     function migrateRows(parts: any[], opts: { marked?: string[]; replaced?: [string, string][] }) {
-        const state = createSessionState()
-        state.lastCompaction = 0
-        seedCurrentOutputRepresentation(
-            state,
-            (opts.marked ?? []).map((callId) => ({ callId })),
-        )
+        const state = legacyV3MigrationState(opts)
         // `replaced` is independent of `marked` (a call can be replaced without being marked,
         // or vice versa — the assertions below rely on that independence), so each replaced
         // entry is seeded with `managed: false` rather than through the paired default, which
         // would incorrectly add every replaced callID to `manage.toolIds` too.
-        seedCurrentOutputRepresentation(
-            state,
-            (opts.replaced ?? []).map(([callId, text]) => ({ callId, replacement: text, managed: false })),
-        )
         const messages = [{ info: { id: "m1", role: "assistant", time: { created: 1000 } }, parts }]
         return migrateOutputRevisions(state, messages)
     }
@@ -482,8 +481,7 @@ describe("CP-038 §16 — form-aware output migration", () => {
     })
 
     it("fabricates no revision for a withheld output", () => {
-        const state = createSessionState()
-        seedCurrentOutputRepresentation(state, { callId: "c1" })
+        const state = legacyV3MigrationState({ marked: ["c1"] })
         state.overflowWithheldCallIds.add("c1")
         const messages = [
             {
@@ -522,7 +520,7 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
             legacyCompressedMessageIds: ["m-floor-authoritative"],
         })
         assert.equal(
-            state.legacyPersistedMigrationPending,
+            Object.hasOwn(state, "legacyPersistedMigrationPending"),
             false,
             "an already-converted file must not be re-converted by a later bump",
         )
@@ -533,7 +531,8 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
             persistedVersion: V4_CONVERSION_VERSION - 1,
             manage: { toolIds: [], messageIds: ["m-raw-1"] },
         })
-        assert.equal(state.legacyPersistedMigrationPending, true)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
+        assert.deepEqual(state.outputAuthority.legacyCompressedMessageIds, ["m-raw-1"], "the old conversion actually ran before install")
     })
 
     // --- THE DATA-DESTRUCTION GUARD -------------------------------------------
@@ -557,12 +556,12 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
         })
 
         assert.deepEqual(
-            state.legacyCompressedMessageIds,
+            state.outputAuthority.legacyCompressedMessageIds,
             ["m-floor-authoritative", "m-raw-1"],
             "A2 converts the unmarked authority without losing the prior durable floor",
         )
-        assert.deepEqual(Object.keys(state.manage.revisions), ["call-x"], "revisions preserved")
-        assert.equal(state.nextCompressBlockId, 7, "block high-water preserved")
+        assert.deepEqual(Object.keys(state.outputAuthority.outputs.revisions), ["call-x"], "revisions preserved")
+        assert.equal(state.outputAuthority.nextCompressBlockId, 7, "block high-water preserved")
     })
 
     it("POSITIVE CONTROL: the same shape at v3 DOES convert, rebuilding the floor", async () => {
@@ -573,16 +572,14 @@ describe("CP-036 §8.1 — V4_CONVERSION_VERSION separates conversion from curre
             manage: { toolIds: [], messageIds: ["m-raw-1"] },
             legacyCompressedMessageIds: ["m-floor-authoritative"],
         })
-        assert.equal(state.legacyPersistedMigrationPending, true)
-
-        migratePersistedStateToV4(state, [], noopLogger)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false, "migration is atomic before install")
 
         assert.deepEqual(
-            state.legacyCompressedMessageIds,
+            state.outputAuthority.legacyCompressedMessageIds,
             ["m-raw-1"],
             "conversion rebuilds the floor - the exact overwrite the guard prevents at v4",
         )
-        assert.equal(state.legacyPersistedMigrationPending, false)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
     })
 
     // --- SEAM 2: the validator gate -------------------------------------------

@@ -4,6 +4,7 @@ import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { computeCandidateRecordIntegrity } from "../lib/state/fingerprints.js"
 
 const logger: any = {
     debug() {},
@@ -61,12 +62,13 @@ function makeState(suffix: string): any {
     return state
 }
 
-function captureClient(): { client: any; messages: string[] } {
+function captureClient(raw: any[]): { client: any; messages: string[] } {
     const messages: string[] = []
     return {
         messages,
         client: {
             session: {
+                messages: async () => ({ data: raw }),
                 prompt: async ({ body }: any) => {
                     messages.push(body.parts[0].text)
                     return {}
@@ -82,7 +84,7 @@ async function sweep(input: {
     messages: any[]
     args?: string[]
 }): Promise<string> {
-    const captured = captureClient()
+    const captured = captureClient(input.messages)
     await handleSweepCommand({
         client: captured.client,
         state: input.state,
@@ -122,7 +124,7 @@ function exactOmissionRecord(): any {
         omittedMessageIds: ["msg_omitted"],
         retainedMessageIds: [],
         marginallyNewlyOmittedMessageIds: [],
-        inducedOutputIds: [],
+        outputEffects: [],
         createdBlockId: 1,
         anchorMessageId: "msg_commit",
         storedSummary: "summary",
@@ -141,9 +143,28 @@ function exactOmissionRecord(): any {
 }
 
 describe("CP-ctx-054 L5 sweep protection", () => {
+    it("separates known inoperable forms from missing protection metadata", async () => {
+        const state = makeState("inoperable")
+        const cache = new SelectiveDropMap<string, any>()
+        for (const id of ["withheld", "pending", "unknown"]) cache.dropped.add(id)
+        state.toolParameters = cache
+        state.overflowWithheldCallIds.add("withheld")
+        const pending = tool("pending")
+        pending.state.status = "running"
+        const report = await sweep({ state, config: makeConfig((config) => { config.commands.protectedTools = ["write"] }), messages: [
+            openingUser(), message("bodies", "assistant", 2, [tool("withheld"), pending, tool("unknown"), tool("ordinary")]),
+        ] })
+        assert.match(report, /\(skipped: 2 inoperable, 1 unknown \(recent or uncached\)\)/)
+        assert.match(report, /Inoperable outputs have no manageable body or are not terminal; sweep leaves them unchanged\./)
+        assert.deepEqual(Object.keys(state.outputAuthority.outputs.revisions), ["ordinary"])
+        assert.doesNotMatch(report, /promote/)
+    })
     it("warms a cold cache with the current journal omission view before collecting candidates", async () => {
         const state = makeState("omission")
-        state.compressJournal = [exactOmissionRecord()]
+        const record = exactOmissionRecord()
+        record.recordIntegrityFingerprint = computeCandidateRecordIntegrity(record)
+        state.outputAuthority.records = [record]
+        state.outputAuthority.nextCompressBlockId = 2
         const messages = [
             message("msg_omitted", "assistant", 2, [tool("call_omitted")]),
             message("msg_commit", "assistant", 3, [tool("call_commit", "compress")]),
@@ -154,7 +175,7 @@ describe("CP-ctx-054 L5 sweep protection", () => {
 
         assert.equal(state.toolParameters.has("call_omitted"), false)
         assert.equal(state.toolParameters.has("call_commit"), true)
-        assert.equal(state.manage.toolIds.has("call_omitted"), false)
+        assert.equal(state.outputAuthority.outputs.revisions.call_omitted, undefined)
     })
 
     it("protects the same command tool with a warm or cold initial cache", async () => {
@@ -178,7 +199,7 @@ describe("CP-ctx-054 L5 sweep protection", () => {
                     message("msg_tools", "assistant", 2, [tool("call_write", "write")]),
                 ],
             })
-            return { managed: state.manage.toolIds.has("call_write"), report }
+            return { managed: state.outputAuthority.outputs.revisions.call_write?.revisions.at(-1)?.representation.kind === "prune", report }
         }
 
         const cold = await run(false)
@@ -217,7 +238,7 @@ describe("CP-ctx-054 L5 sweep protection", () => {
             ],
         })
 
-        assert.deepEqual([...state.manage.toolIds].sort(), ["call_managed", "call_swept"])
+        assert.deepEqual(Object.keys(state.outputAuthority.outputs.revisions).sort(), ["call_managed", "call_swept"])
         const exactSkip =
             "(skipped: 1 already managed, 1 protected tool(s), 1 protected file path(s), 1 in user message(s), 1 unknown (recent or uncached))"
         const exactExplanation =
@@ -244,7 +265,7 @@ describe("CP-ctx-054 L5 sweep protection", () => {
                     message("msg_unknown", "assistant", 2, [tool("call_unknown")]),
                 ],
             })
-            return { managed: state.manage.toolIds.has("call_unknown"), report }
+            return { managed: state.outputAuthority.outputs.revisions.call_unknown?.revisions.at(-1)?.representation.kind === "prune", report }
         }
 
         for (const predicate of [
@@ -290,7 +311,7 @@ describe("CP-ctx-054 L5 sweep protection", () => {
                     ]),
                 ],
             })
-            return { managed: state.manage.toolIds.has("call_recent"), report }
+            return { managed: state.outputAuthority.outputs.revisions.call_recent?.revisions.at(-1)?.representation.kind === "prune", report }
         }
 
         for (const awarenessEnabled of [true, false]) {
@@ -322,7 +343,7 @@ describe("CP-ctx-054 L5 sweep protection", () => {
             messages: [openingUser(), message("msg_no_input", "assistant", 2, [noInput])],
         })
 
-        assert.equal(state.manage.toolIds.has("call_no_input"), true)
+        assert.equal(state.outputAuthority.outputs.revisions.call_no_input.revisions.at(-1).representation.kind, "prune")
     })
 
     it("keeps async callback regions outside sweep's tool-part-only target class", async () => {

@@ -1,5 +1,8 @@
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
+import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
+import { composeCompressionJournal } from "../lib/state/compress-journal.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
@@ -79,7 +82,7 @@ function messages(): any[] {
                 time: { created: 200 },
                 tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
             },
-            parts: [{ type: "step-finish", id: "sf1" }],
+            parts: [{ type: "step-finish", id: "sf1" }, { type: "tool", id: "p-c1", callID: "c1", tool: "read", state: { status: "completed", input: {}, output: "raw" } }],
         },
     ]
 }
@@ -117,7 +120,7 @@ describe("§9 rule 7: the overflow preflight gates auto-apply on persistence hea
 
         assert.equal(applied, null, "no queue application while persistence is unhealthy")
         assert.equal(state.stagedOps.length, queuedBefore, "the queue is retained whole")
-        assert.equal(state.manage.toolIds.size, 0, "nothing was applied to live state")
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "nothing was applied to live state")
         assert.equal(
             warnings.filter((w) => w.message === GATE_MESSAGE).length,
             1,
@@ -149,7 +152,7 @@ describe("§9 rule 7: the overflow preflight gates auto-apply on persistence hea
         assert.notEqual(applied, null, "the healthy path still auto-applies unchanged")
         assert.equal(applied?.opCount, 1)
         assert.equal(state.stagedOps.length, 0, "the queue was consumed")
-        assert.equal(state.manage.toolIds.has("c1"), true, "and it reached live state")
+        assert.equal(buildManagementActiveView(state, messages(), ["c1"]).get("c1")?.kind, "journal-prune", "and it reached live state")
     })
 })
 
@@ -202,6 +205,7 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
             manageableToolIds: [],
             manageableMessageIds: ["u1"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             newSummaryTokens: 20,
             liveRemoved: 420,
         } as any)
@@ -226,8 +230,8 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
             0,
             "the routine overflow case must NOT take the degrade branch",
         )
-        assert.equal(state.compressJournal.length, 1, "one record for one compress")
-        const record = state.compressJournal[0]
+        assert.equal(state.outputAuthority.records.length, 1, "one record for one compress")
+        const record = composeCompressionJournal(state)[0]
         assert.equal(record.kind, "exact-compress", "exact, not legacy-grade")
         assert.equal(
             record.commit.kind,
@@ -264,7 +268,7 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
         assert.equal(applied, null, "no queue application without a provable boundary")
         assert.equal(state.stagedOps.length, queuedBefore, "the queue is retained WHOLE")
         assert.equal(state.compressSummaries.length, 0, "nothing reached live state")
-        assert.equal(state.compressJournal.length, 0, "and no records were committed")
+        assert.equal(state.outputAuthority.records.length, 0, "and no records were committed")
         assert.equal(
             warnings.filter((w) => w.message === COMMIT_BOUNDARY_UNRESOLVED).length,
             1,
@@ -288,10 +292,10 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
      * failed and kept failing. A hard session lock, not a failed operation.
      */
     function corruptedByDuplicateBlockId(state: SessionState): SessionState {
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 1, anchorMessageId: "u1", summary: "[Compressed conversation b1] one" },
             { blockId: 1, anchorMessageId: "a1", summary: "[Compressed conversation b1] two" },
-        ] as any
+        ])
         return state
     }
 
@@ -311,7 +315,7 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
 
         assert.equal(applied, null, "declined, so overflow falls back to withholding")
         assert.equal(state.stagedOps.length, queuedBefore, "the queue is retained WHOLE")
-        assert.equal(state.compressJournal.length, 0, "and nothing was committed")
+        assert.equal(state.outputAuthority.records.length, 2, "the corrupt input is unchanged; nothing was committed")
     })
 
     it("POSITIVE CONTROL: the same fixture without the corruption still auto-applies", () => {
@@ -330,7 +334,7 @@ describe("CP-038 §15 steps 5+6: overflow's ROUTINE auto-apply commits exact rec
         )
 
         assert.notEqual(applied, null, "bind IS reached and the queue IS applied")
-        assert.equal(state.compressJournal.length, 1)
+        assert.equal(state.outputAuthority.records.length, 1)
     })
 
     it("the declined bind settles obligation 3 rather than a subset of it", () => {
@@ -371,7 +375,7 @@ describe("the health flag is set and cleared by the coalesced flush", () => {
         markPersistPending(state, "test-dirty")
         const { logger } = capturingLogger()
 
-        await flushPendingPersistence(state, logger)
+        await flushPendingPersistence(state, logger, [])
 
         // The flush early-returns without a sessionId, so health is untouched - it never
         // attempted a write. This pins that the flag tracks ATTEMPTS, not dirtiness.

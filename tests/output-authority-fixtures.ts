@@ -2,12 +2,9 @@
  * CP-ctx-054 Addendum 1 Rev3, Lane 2 — the test-only Fixture Authority Split (Addendum §6.5).
  *
  * `seedCurrentOutputRepresentation` is the only helper ordinary behavior tests use to
- * establish a CURRENT (pre-cutover) managed-output form on a live `SessionState`. Before a
- * future Lane 6 authority cutover, its implementation writes the currently authoritative flat
- * fields (`state.manage.toolIds`, `state.extractDistillReplacements`) so every test that calls
- * it stays behavior-identical; nothing about that runtime behavior changes in this lane. At
- * Lane 6, in the same commit as the production cutover, its implementation changes to emit
- * validated journal streams only, and the flat-current branch is deleted (Addendum §6.5 item 1).
+ * establish a CURRENT managed-output form on a live `SessionState`. It emits validated
+ * journal streams only. Historical flat appearances belong in the serialized legacy entrance,
+ * not in a second live-state authority (Addendum §6.5 item 1).
  *
  * `makePreCutoverOutputSidecar` is the only helper allowed to spell non-empty legacy
  * `manage.toolIds` / `prune.toolIds`, `origins`, or a top-level `extractDistillReplacements`
@@ -22,9 +19,15 @@
  * the fixture values explicitly rather than reading them back out of this module.
  */
 import type { ManageOrigin, SessionState } from "../lib/state/types.js"
+import type { LegacyCompressRecord, CompressSummary } from "../lib/state/types.js"
+import { computeOriginMigrationFingerprint } from "../lib/state/fingerprints.js"
+import { recomputeRecordIntegrity } from "../lib/state/migration.js"
+import type { PersistedSessionState } from "../lib/state/persistence.js"
+import type { LegacyV3MigrationState } from "../lib/state/migration.js"
+import { buildDirectCB3RevisionCandidate, appendToolRevisionCandidate } from "../lib/state/output-authority-graded-revisions.js"
 
 // ----------------------------------------------------------------
-// seedCurrentOutputRepresentation — live SessionState, current (pre-cutover) authority
+// seedCurrentOutputRepresentation — live SessionState, current journal authority
 // ----------------------------------------------------------------
 
 export interface CurrentOutputSeed {
@@ -32,29 +35,19 @@ export interface CurrentOutputSeed {
     /** Provide only for an extract-distill replacement; omit for an ordinary managed/pruned stub. */
     replacement?: string
     /**
-     * Defaults to `true`. Real extract-distill/prune always marks `callId` managed via
-     * `manage.toolIds` (state-persistence.test.ts's "same-snapshot atomicity" pairing), so
-     * this should stay `true` for nearly every seed. Set `false` only to reproduce a narrow
-     * fixture that seeds `extractDistillReplacements` WITHOUT also marking the call managed —
-     * i.e. `replacement` is required whenever `managed` is `false`, since an unmanaged,
-     * non-replaced seed would do nothing.
+     * Transitional caller annotation only; it does not create a separate managed mark.
+     * Current authority follows the representation. Historical missing-flat-mark tests must
+     * use makePreCutoverOutputSidecar rather than infer current eligibility from this flag.
      */
     managed?: boolean
-    /** Provide to also seed `state.manage.origins.set(callId, origin)` — the same-call
-     *  provenance record a real prune/extract-distill/sweep decision would have left
-     *  alongside the `toolIds`/`extractDistillReplacements` mark above. Omit when a test does
-     *  not exercise origin-dependent behavior. */
+    /** Optional coarse direct-operation evidence. The graded producer checks source match;
+     * a last-user sweep origin cannot invent an after-part boundary. */
     origin?: ManageOrigin
 }
 
 /**
- * Marks one or more call IDs as already managed on a live `SessionState`, exactly as an
- * earlier prune (bare `callId`) or extract-distill (`callId` + `replacement`) decision would
- * have left it — optionally including the same-call `manage.origins` provenance record.
- * Accepts a single seed or an array so both single-call and bulk/loop call sites convert
- * uniformly. Each of the three underlying mutations (`toolIds.add`, `extractDistillReplacements
- * .set`, `origins.set`) is independent and idempotent per call ID, so their relative order
- * within one seed does not matter.
+ * Appends one or more validated graded revisions. This establishes a representation for
+ * consumer tests; real exact-producer tests must execute the real tool/binder pipeline.
  */
 export function seedCurrentOutputRepresentation(
     state: SessionState,
@@ -62,19 +55,47 @@ export function seedCurrentOutputRepresentation(
 ): void {
     const list = Array.isArray(seeds) ? seeds : [seeds]
     for (const seed of list) {
-        if (seed.managed ?? true) state.manage.toolIds.add(seed.callId)
-        if (seed.replacement !== undefined) {
-            state.extractDistillReplacements.set(seed.callId, seed.replacement)
-        }
-        if (seed.origin !== undefined) {
-            state.manage.origins.set(seed.callId, seed.origin)
-        }
+        const tool = seed.replacement === undefined ? "prune" : "extract-distill"
+        const revision = buildDirectCB3RevisionCandidate({
+            callId: seed.callId, tool, origin: seed.origin,
+            representation: seed.replacement === undefined ? { kind: "prune" } : { kind: "extract-distill", text: seed.replacement },
+        })
+        state.outputAuthority.outputs.revisions[seed.callId] = appendToolRevisionCandidate(
+            state.outputAuthority.outputs.revisions[seed.callId], revision,
+        )
     }
 }
 
 // ----------------------------------------------------------------
 // makePreCutoverOutputSidecar — serialized (non-live) legacy payload fragments
 // ----------------------------------------------------------------
+
+/** Current graded block fixture, not a summary-cache write or an invented exact history.
+ * Consumer tests use this for an already-migrated, unanchored block. Migration tests must
+ * instead pass actual old serialized bytes through their historical decoder entrance. */
+export function seedCurrentLegacyBlocks(
+    state: SessionState,
+    summaries: readonly CompressSummary[],
+    floor: readonly string[] = [],
+): void {
+    state.outputAuthority.legacyCompressedMessageIds = [...floor]
+    state.outputAuthority.records = summaries.map((summary): LegacyCompressRecord => {
+        const record: LegacyCompressRecord = {
+            kind: "legacy-compress", createdBlockId: summary.blockId,
+            anchorMessageId: summary.anchorMessageId, storedSummary: summary.summary,
+            commit: { kind: "legacy-unanchored" }, forkLineage: [],
+            originProof: { kind: "legacy-migration", originMigrationFingerprint:
+                computeOriginMigrationFingerprint({ legacyBlockId: summary.blockId,
+                    anchorMessageId: summary.anchorMessageId, storedSummary: summary.summary,
+                    legacyFloorEvidence: [...floor].sort() }) },
+            recordIntegrityFingerprint: "",
+        }
+        record.recordIntegrityFingerprint = recomputeRecordIntegrity(record)
+        return record
+    })
+    state.outputAuthority.nextCompressBlockId = Math.max(1, ...summaries.map((s) => s.blockId + 1))
+    state.compressSummaries = summaries.map((s) => ({ ...s }))
+}
 
 export interface PreCutoverOutputSidecarFixture {
     toolIds?: string[]
@@ -124,4 +145,33 @@ export function makePreCutoverOutputSidecar(fixture: PreCutoverOutputSidecarFixt
         result.extractDistillReplacements = fixture.extractDistillReplacements
     }
     return result
+}
+
+/** Frozen v6 serialized shell from a69608d: no current serializer or SessionState API.
+ * This is decoder input, not proof that today's public producer still emits v6. */
+export function historicalV6Snapshot(seed?: PersistedSessionState): PersistedSessionState {
+    return structuredClone(seed ?? {
+        persistedVersion: 6,
+        compressionOmissionAuthority: "journal",
+        manage: { toolIds: [], origins: {}, revisions: {}, regionRevisions: {}, regionEvidence: {} },
+        compressJournal: [], compressSummaries: [], nextCompressBlockId: 1,
+        legacyCompressedMessageIds: [], extractDistillReplacements: {},
+        overflowWithheldCallIds: [], overflowWithheldOutputs: {},
+        overflowWithheldRegionKeys: [], overflowWithheldRegions: {},
+        stats: { manageTokenCounter: 0, totalManageTokens: 0 },
+        contextAwareness: { usableCapacity: null, activated: false, criticalActive: false,
+            managementPhaseActive: false, managementCycleCount: 0, lastManagementTimestamp: null },
+        checkpointEpoch: 0, resetCount: 0, accumulationAnchor: 0,
+        capacityManagementOccurred: false, initManagementUsedThisEpoch: false, resetNoticeShown: false,
+        lastUpdated: "2026-09-04T00:00:00.000Z",
+    })
+}
+
+/** Actual v3 migration input shape, kept separate from the current constructor. */
+export function legacyV3MigrationState(input: { marked?: readonly string[]; replaced?: readonly (readonly [string, string])[] } = {}): LegacyV3MigrationState {
+    // Independent old stores: a replacement never implicitly marks its call as managed.
+    return { manage: { toolIds: new Set(input.marked ?? []), revisions: {} }, extractDistillReplacements: new Map(input.replaced ?? []),
+        overflowWithheldCallIds: new Set(), lastCompaction: 0,
+        pendingLegacyManageMessageIds: [], legacyPersistedMigrationPending: true,
+        compressSummaries: [], compressJournal: [], legacyCompressedMessageIds: [], nextCompressBlockId: 1 }
 }

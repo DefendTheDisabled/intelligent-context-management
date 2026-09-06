@@ -9,7 +9,6 @@ import { buildOutputAuthorityMigrationCandidate, decodeLegacyOutputAuthorityInpu
 import { activeManagedCallIds, materializeCandidateActiveTable, projectCandidateModelView } from "../lib/state/output-authority-candidate-render.js"
 import { validateRevisionJournalShape } from "../lib/state/migration.js"
 import { makePreCutoverOutputSidecar, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
-import { syncToolOrigins } from "../lib/messages/sync.js"
 import { createSessionState } from "../lib/state/state.js"
 import { rawIndexFixture } from "./raw-index-fixtures.js"
 import type { ManageOrigin, ToolRevision, WithParts, OutputRepresentationState, StagedCompressOperation, ExactCompressCommitRecordCandidate } from "../lib/state/types.js"
@@ -37,14 +36,21 @@ function barrierCommit(options: Parameters<typeof migrate>[0]) {
 }
 
 describe("P2 migration evidence", () => {
-    it("incumbent origin cleanup retracts a mark but not replacement bytes", () => {
-        const state = createSessionState()
-        seedCurrentOutputRepresentation(state, { callId: "c", replacement: "REPLACEMENT", origin: { source: "extract-distill", originMessageId: "origin" } })
-        assert.equal(state.manage.toolIds.has("c"), true)
-        assert.equal(state.extractDistillReplacements.get("c"), "REPLACEMENT")
-        syncToolOrigins(state, { info() {} } as any, [message()])
-        assert.equal(state.manage.toolIds.has("c"), false)
-        assert.equal(state.extractDistillReplacements.get("c"), "REPLACEMENT")
+    it("historical replacement remains unanchored after old origin death, unlike an ordinary prune", () => {
+        // v6's mark-only cleanup is retired. Its retained replacement obligation belongs to
+        // migration, not a current-state fixture pretending that the old flat stores still exist.
+        const replacement = migrate({ replacement: "REPLACEMENT", origin: { source: "extract-distill", originMessageId: "origin" } }).candidate
+        const prune = migrate({ origin: { source: "prune", originMessageId: "origin" } }).candidate
+        const active = (state: OutputRepresentationState) => materializeCandidateActiveTable({
+            raw: buildRawMessageIndex([message()]), targetCallIds: ["c"], state,
+            compressionView: { omittedMessageIds: new Set(), compressedParentCallIds: new Set(), activeBlocks: new Map() },
+            withholdingView: { withheldCallIds: new Set(), storageOnlyCallIds: new Set() },
+            nativeCompactionView: { compactedCallIds: new Set() },
+        }, () => "unused").get("c")!
+        assert.equal(getCanonicalBody(active(replacement)), "REPLACEMENT")
+        assert.equal(active(replacement).kind, "journal-body")
+        assert.equal(active(prune).kind, "raw-terminal")
+        assert.equal(getCanonicalBody(active(prune)), "RAW")
     })
     for (const source of ["prune", "sweep"] as const) {
         it(`unique ordinary ${source} mark preserves its coarse cleanup boundary`, () => {

@@ -1,3 +1,7 @@
+import { deriveOutputAuthorityCandidate } from "./exact-candidate-topology"
+import { computeCandidateRecordIntegrity } from "./fingerprints"
+import { validateOutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
+import type { ExactCompressCommitRecordCandidate } from "./types"
 import type {
     ActiveOutput,
     ActiveRepresentationTable,
@@ -47,7 +51,6 @@ import {
     createsBlock,
     legacyOmitFloor,
     replayCompressionJournal,
-    sealLegacyRecord,
     validateCompressionGraph,
 } from "./compress-journal"
 import {
@@ -166,7 +169,7 @@ import { membershipFromPersistedMessages } from "../messages/target-classificati
  *      naming because nothing else documents it as load-bearing: if a future path ever made
  *      a transform reachable during the persist await, overflow's `installStagedQueue` would
  *      land while execute held a candidate computed from pre-overflow state, and execute's
- *      install would then overwrite `state.compressSummaries` wholesale — dropping
+ *      install would then overwrite `state.outputAuthority` wholesale — dropping
  *      overflow's block and double-counting `manageTokenCounter`. That is precisely the
  *      hazard ML-6 retires.
  */
@@ -174,13 +177,8 @@ import { membershipFromPersistedMessages } from "../messages/target-classificati
 /**
  * Everything §6.1 binds except `candidateState`, which only the durable path builds.
  *
-     * `materializedLegacyRecords` is an implementation carrier, NOT part of §6.1's normative
-     * shape. Bind may have to give a pre-journal block a `legacy-compress` record so this
-     * commit's graph is closed (built inline below from `composeCompressionJournal`'s bridge;
-     * the former `ensureBlocksJournaled` pass is retired — see the note at its old site);
-     * those records must reach the
- * journal with the commit that needed them, or the very next replay would fail CJ-4.4 on a
- * consumed block it cannot find. Carrying them here keeps `install` a pure data move.
+ * `materializedLegacyRecords` is an empty compatibility carrier, not a current migration path.
+ * Every current block already has a record; only the historical decoder bridges old summaries.
  */
 export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
     materializedLegacyRecords: LegacyCompressRecord[]
@@ -216,13 +214,13 @@ export type BoundCommit = Omit<BoundCommitCandidate, "candidateState"> & {
  * Deliberately NOT in the agent-visible result text at any site — but the reason BRANCHES, and
  * one reason for all of them would now be false at one branch. It branches by RENDER AUTHORITY,
  * the same axis the operator warning below distinguishes on:
- *   · at the two DEGRADE sites, for TOOL OUTPUTS — the management stores remain render
- *     authority, so the queue applied exactly as the agent asked. Its only consequence, that
+ *   · at the two DEGRADE sites, for TOOL OUTPUTS — the current graph receives graded
+ *     revisions, so the queue applied exactly as the agent asked. Its consequence, that
  *     those compressions are legacy-grade and hence not exact-undoable, is one the agent has no
  *     available action against;
  *   · at the two DEGRADE sites, for a BLOCK PRUNE — it applied NOTHING. The JOURNAL is render
  *     authority for a block, so with no record there is nothing to apply, and CP-033 B-1
- *     withholds the operation whole rather than letting the summary/address cache drift.
+ *     withholds the operation whole. Rendering and addressing both read that same graph.
  *     Re-issuing the
  *     prune IS an available action, so the former clause is false here. It is still not
  *     surfaced at this site, and the ground is STRUCTURAL rather than hopeful: the withholding
@@ -634,25 +632,13 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
 
     // --- pre-commit derived omit set (step 9's `marginal` subtrahend) -----
     const baseJournal = composeCompressionJournal(state)
-    // Records this bind had to invent so the graph closes — bridged v3 blocks and any
-    // active block still lacking a record. They must reach the journal WITH this commit
-    // (see `BoundCommit.materializedLegacyRecords`): a block consumed by one of the exact
-    // records below leaves `compressSummaries`, so if its legacy record were not persisted
-    // the very next replay would fail CJ-4.4 on a consumed block it cannot find.
+    // Every current predecessor already has a graph record, including migrated legacy blocks.
+    // The compatibility result carrier stays empty; bind never invents records from scratch.
     // F-20: ONE definition of the floor, shared with the renderer. Bind formerly read
     // `state.legacyCompressedMessageIds`, which is `[]` until the v3→v4 migration, so every
     // already-omitted message counted as newly omitted here while the renderer knew better.
     const legacyFloor = legacyOmitFloor(state)
-    const existingBlockIds = new Set(state.compressJournal.map((record) => record.createdBlockId))
-    // F-22 — SEALED on the way in. These bridged records are about to become persisted
-    // history, so they may not carry the in-memory bridge's empty fingerprints; sealing here
-    // fixes each value against the floor of the commit that adopts it.
-    const materializedLegacyRecords = baseJournal
-        .filter(
-            (record): record is LegacyCompressRecord =>
-                record.kind === "legacy-compress" && !existingBlockIds.has(record.createdBlockId),
-        )
-        .map((record) => sealLegacyRecord(record, legacyFloor))
+    const materializedLegacyRecords: LegacyCompressRecord[] = []
     const preCommitOmitted = replayCompressionJournal({
         journal: baseJournal,
         legacyCompressedMessageIds: legacyFloor,
@@ -673,7 +659,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     )
 
     // --- (9) recompute sets, and (11) build the records -------------------
-    const compressRecords: ExactCompressCommitRecord[] = []
+    const compressRecords: ExactCompressCommitRecordCandidate[] = []
     const inducedRevisions: Array<{ callID: string; authoredKey: AuthoredMutationKey }> = []
     let boundSummaryTokenTotal = 0
     let placeholderSummaryTokenTotal = 0
@@ -730,13 +716,14 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // that parent, and those marks become journal-backed `compress-induced` revisions
         // rather than flat state. An output in a REMOVABLE parent gets none: it leaves with
         // its parent (§6.2 "subsumed"), so a revision would claim a transition nothing sees.
-        const retainedSet = new Set(draft.retainedMessageIds)
-        const inducedOutputIds: string[] = []
-        for (const callID of op?.tool === "compress" ? op.manageableToolIds : []) {
-            const parentMessageId = raw.toolsByCallId.get(callID)?.parentMessageId
-            if (parentMessageId === undefined || !retainedSet.has(parentMessageId)) continue
-            inducedOutputIds.push(callID)
-            inducedRevisions.push({ callID, authoredKey: draft.authoredKey })
+        if (!op || op.tool !== "compress") throw new UnboundDraftError("Missing compress intent")
+        const derived = deriveOutputAuthorityCandidate(raw, op)
+        if (!derived.valid) throw new UnboundDraftError("Compress output topology no longer resolves")
+        const exactTopology = derived.topology
+        for (const effect of exactTopology.outputEffects) {
+            if (effect.disposition === "surviving-revision") {
+                inducedRevisions.push({ callID: effect.callId, authoredKey: draft.authoredKey })
+            }
         }
 
         const marginal = [...omitted].filter((messageId) => !preCommitOmitted.has(messageId))
@@ -754,16 +741,16 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             op?.tool === "compress" ? (op.newSummaryTokens ?? 0) : 0
 
         const topology = {
-            selectedSourceMessageIds: draft.selectedSourceMessageIds,
-            removableMessageIds: draft.removableMessageIds,
+            selectedSourceMessageIds: exactTopology.selectedSourceMessageIds,
+            removableMessageIds: exactTopology.removableMessageIds,
             omittedMessageIds: [...omitted],
-            retainedMessageIds: draft.retainedMessageIds,
+            retainedMessageIds: exactTopology.retainedMessageIds,
             marginallyNewlyOmittedMessageIds: marginal,
-            inducedOutputIds,
+            outputEffects: exactTopology.outputEffects,
             createdBlockId: blockId,
             anchorMessageId: draft.anchorMessageId,
             consumedBlocks,
-            preserveEvidence: draft.preserveEvidence,
+            preserveEvidence: exactTopology.preserveEvidence,
         }
 
         compressRecords.push({
@@ -1019,16 +1006,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // is that a removal's forward edge — `edge.blockId < record.createdBlockId` — is satisfied
     // by monotonic allocation, and that a removal consuming a block another record in this same
     // batch also consumes fails CJ-4.4 here rather than at the next load.
-    const candidateJournal: CompressJournal = [...baseJournal, ...compressRecords, ...removalRecords]
-    validateCompressionGraph(candidateJournal, {
-        nextCompressBlockId: prepared.candidate.nextCompressBlockId,
-        // The subtrahend this bind actually used, with the commit it belongs to — the only
-        // place CJ-4.2's `marginal` is an equality rather than a containment.
-        preCommitOmittedMessageIds: preCommitOmitted,
-        bindingCommit: commitBoundary,
-        raw,
-        commitSurvives: (commit) => commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
-    })
+    // Whole-graph validation runs below after every new record has its integrity seal.
 
     // --- (11) fingerprints + the shared commit ----------------------------
     const boundFingerprint = computeBoundFingerprint({
@@ -1055,7 +1033,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             omittedMessageIds: record.omittedMessageIds,
             retainedMessageIds: record.retainedMessageIds,
             marginallyNewlyOmittedMessageIds: record.marginallyNewlyOmittedMessageIds,
-            inducedOutputIds: record.inducedOutputIds,
+            outputEffects: record.outputEffects,
             consumedBlocks: record.consumedBlocks,
             preserveEvidence: record.preserveEvidence,
         })),
@@ -1104,6 +1082,10 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // destructuring is what makes that class of omission unrepresentable: the three
         // fields carried beside the topology are named, `recordIntegrityFingerprint` is
         // excluded so the digest stays well-founded, and everything else is in by default.
+        if (record.kind === "exact-compress") {
+            record.recordIntegrityFingerprint = computeCandidateRecordIntegrity(record)
+            continue
+        }
         const {
             recordIntegrityFingerprint: _excluded,
             originProof,
@@ -1111,15 +1093,24 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
             commit,
             ...currentTopology
         } = record
-        record.recordIntegrityFingerprint = computeRecordIntegrityFingerprint({
-            originProof,
-            currentTopology,
-            currentCommit: commit,
-            forkLineage,
-        })
+        record.recordIntegrityFingerprint = computeRecordIntegrityFingerprint({ originProof, currentTopology, currentCommit: commit, forkLineage })
     }
 
+    const outputAuthority = structuredClone(state.outputAuthority)
+    outputAuthority.records.push(...compressRecords, ...removalRecords)
+    outputAuthority.nextCompressBlockId = prepared.candidate.nextCompressBlockId
+    for (const { callID, revision } of outputRevisions) {
+        const stream = outputAuthority.outputs.revisions[callID]
+        if (stream) stream.revisions.push(revision)
+        else outputAuthority.outputs.revisions[callID] = { renderFrom: 0, revisions: [revision] }
+    }
+    validateOutputAuthorityCandidateGraph(outputAuthority, raw, {
+        rawMode: "historical", bindingCommit: commitBoundary,
+        preCommitOmittedMessageIds: preCommitOmitted,
+    })
+
     return {
+        outputAuthority,
         managementActivityGeneration: state.managementActivityGeneration,
         planGeneration: state.planGeneration,
         orderedIntentKeys,

@@ -1,7 +1,6 @@
 import type { CompressSummary, DerivedCompressionView, SessionState, WithParts } from "../state"
 import {
     composeCompressionJournal,
-    deriveCompressionSnapshot,
     deriveCompressionView,
     legacyOmitFloor,
 } from "../state/compress-journal"
@@ -18,6 +17,9 @@ import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } fr
 import type { UserMessage } from "@opencode-ai/sdk/v2"
 import { asyncRegionWithholdingView, canonicalRegionWriteFor, classifyAsyncCallbacks } from "./async-task-return"
 import type { AsyncCallbackClassificationMap, AsyncRegionKey } from "./async-task-return"
+import { materializeCandidateActiveTable, projectCandidateModelView } from "../state/output-authority-candidate-render"
+import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
+export { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 
 // M4 fix: updated placeholder per SPEC §6.5
 // Exported (CP-ICM-compress-accuracy-and-planning §1.3.6) so calculateTokensSaved values the
@@ -61,22 +63,12 @@ export const applyManagement = (
      * second pass.
      */
     options: ApplyManagementOptions = {},
-): CompressionSnapshot => {
-    // CQ-11: rendering derives from CJ-1 survival-filtered replay, never from a derived cache.
-    // `compressSummaries` is a bridge/cache; the journal plus durable legacy floor are authority.
-    // CP-ctx-051 A2 converts unmarked v4-v6 input before it reaches this boundary.
-    //
-    // `composeCompressionJournal` is what makes that true now that bind writes exact
-    // records: it returns the real records, plus the v3 bridge for blocks that predate any
-    // record. That residue is no longer "restored sidecar state" — the journals persist
-    // and a v4 restore carries its journal directly, while a pre-v4 file is migration-
-    // converted before it ever reaches rendering — so what the bridge now covers is anything
-    // created before the first bind. A block
-    // covered by a real record is EXCLUDED from the bridge, or the graph would carry a
-    // duplicate `createdBlockId` and CJ-4 would fail closed on it.
-    //
-    // With no records the composition is exactly the old bridge, so pre-bind behaviour is
-    // unchanged — which is what the differential fixtures assert.
+): CompressionSnapshot & {
+    activeTable: import("../state/types").ActiveRepresentationTable
+    resolveUnwithheldActive: () => import("../state/types").ActiveRepresentationTable
+} => {
+    // Rendering and public block reach share current graph replay plus per-block certification.
+    // Historical summary bridging belongs exclusively to version-scoped migration, never here.
     const speculative = options.speculative === true
 
     // CP-040 §4.5 (lane B5) — resolved BEFORE `filterCompressedRanges` rebuilds `messages` and
@@ -160,12 +152,42 @@ export const applyManagement = (
                 : computeSuppressionCharge(state, config, messages, raw, compressionView)
     }
 
+    const compactedCallIds = new Set<string>()
+    for (const [callId, location] of raw.toolsByCallId) {
+        const parent = raw.messagesById.get(location.parentMessageId)
+        if (parent && isNativelyCompacted(state, parent as WithParts)) compactedCallIds.add(callId)
+    }
+    const authority = state.outputAuthority
+    const materialization = {
+        raw,
+        targetCallIds: raw.orderedToolCallIds,
+        state: authority.outputs,
+        compressionView,
+        withholdingView: { withheldCallIds: state.overflowWithheldCallIds, storageOnlyCallIds: new Set<string>() },
+        nativeCompactionView: { compactedCallIds },
+    }
+    const active = materializeCandidateActiveTable(materialization, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
+    // Same post-queue raw/graph snapshot, different withholding policy. No replay over the
+    // rendered array; no table retained across requests or a subsequent authority install.
+    let unwithheld = state.overflowWithheldCallIds.size === 0 ? active : undefined
+    const resolveUnwithheldActive = () => {
+        if (state.outputAuthority !== authority) throw new Error("Output authority changed after render snapshot")
+        return unwithheld ??= materializeCandidateActiveTable({
+            ...materialization,
+            withholdingView: { withheldCallIds: new Set(), storageOnlyCallIds: new Set() },
+        }, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
+    }
     filterCompressedRanges(state, logger, messages, compressionView)
-    removeManagedFullTools(state, logger, messages)
-    applyExtractDistillReplacements(state, logger, messages)
-    removeManagedToolOutputs(state, logger, messages)
-    removeManagedToolInputs(state, logger, messages)
-    removeManagedToolErrors(state, logger, messages)
+    const canonical = projectCandidateModelView(messages, active, compressionView.omittedMessageIds)
+    // Projection already deep-copies addressed raw/replacement tool parts. Complete mutable
+    // ownership for its borrowed tool arms here, paying only for those remaining subtrees.
+    // Text containers are detached for the downstream region/presentation writers.
+    messages.splice(0, messages.length, ...canonical.map((message) => ({
+        ...message,
+        parts: message.parts.map((part) => part.type === "tool"
+            ? !active.has(part.callID) || active.get(part.callID)?.kind === "external-bodyless" ? structuredClone(part) : part
+            : { ...part }),
+    })) as WithParts[])
 
     if (preFilterClassifications && preFilterCompactedMessageIds) {
         writeCanonicalAsyncRegions(
@@ -179,7 +201,7 @@ export const applyManagement = (
             regionRevisionKeys,
         )
     }
-    return compressionSnapshot
+    return { ...compressionSnapshot, activeTable: active, resolveUnwithheldActive }
 }
 
 type ApplyManagementOptions =
@@ -193,30 +215,6 @@ type ApplyManagementOptions =
           speculativeOmissionOverlay?: never
           preManagementClassifications?: AsyncCallbackClassificationMap
       }
-
-/**
- * CP-ctx-051 §4.4 — derive one stack-scoped view at an authoritative boundary.
- *
- * This wrapper single-homes the live-state/raw binding shared by the pre-accounting boundary,
- * authoritative rendering and command-local consumers. The pure kernel remains responsible for
- * replay and certification; this function only supplies current state, raw and commit survival.
- */
-export function deriveCurrentCompressionSnapshot(
-    state: SessionState,
-    messages: WithParts[],
-    mode: "certifying" | "non-certifying" = "certifying",
-): CompressionSnapshot {
-    const raw = buildRawMessageIndex(messages)
-    return deriveCompressionSnapshot({
-        journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: legacyOmitFloor(state),
-        raw,
-        commitSurvives: (commit) =>
-            commitSurvives(commit, raw, computeOrderedPartIdsFingerprint),
-        mode,
-        alreadyWarnedBlockIds: state.unrenderableBlocksWarned,
-    })
-}
 
 /**
  * The pre-filter natively-compacted message IDs, resolved at the same point as the correlation
@@ -492,12 +490,9 @@ function computeSuppressionCharge(
         charge += counter.count(summary.summary)
     }
 
-    // Source messages that render again. INERT TODAY and written anyway: while the flat omit
-    // floor outlives the record (`legacyOmitFloor`'s union), a filtered record's omissions stay
-    // in the floor and nothing returns, so this loop finds nothing. §15 step 9 changes that,
-    // and a charge that silently under-counted from the day the floor was demoted would be far
-    // harder to find than one written correctly now. Same discipline, and the same reason, as
-    // the restoration loop in `computeJournalReconciliation`.
+    // Source messages restored by certification contribute growth as well as predecessor
+    // blocks. A separate durable legacy floor can still keep a message omitted; only the
+    // difference between this counterfactual and the certified current view is charged.
     for (const messageId of counterfactual.omittedMessageIds) {
         if (rendered.omittedMessageIds.has(messageId)) continue
         const msg = raw.messagesById.get(messageId) as WithParts | undefined
@@ -508,177 +503,6 @@ function computeSuppressionCharge(
     }
 
     return charge
-}
-
-const removeManagedFullTools = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
-    const messagesToRemove: string[] = []
-
-    for (const msg of messages) {
-        if (isNativelyCompacted(state, msg)) {
-            continue
-        }
-
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        const partsToRemove: string[] = []
-
-        for (const part of parts) {
-            if (part.type !== "tool") {
-                continue
-            }
-            if (!state.manage.toolIds.has(part.callID)) {
-                continue
-            }
-            if (part.tool !== "edit" && part.tool !== "write") {
-                continue
-            }
-
-            partsToRemove.push(part.callID)
-        }
-
-        if (partsToRemove.length === 0) {
-            continue
-        }
-
-        msg.parts = parts.filter(
-            (part) => part.type !== "tool" || !partsToRemove.includes(part.callID),
-        )
-
-        if (msg.parts.length === 0) {
-            messagesToRemove.push(msg.info.id)
-        }
-    }
-
-    if (messagesToRemove.length > 0) {
-        const result = messages.filter((msg) => !messagesToRemove.includes(msg.info.id))
-        messages.length = 0
-        messages.push(...result)
-    }
-}
-
-/**
- * Apply extract-distill in-place replacements.
- * Runs BEFORE removeManagedToolOutputs so that extract-distilled items get their replacement
- * content while removeManagedToolOutputs skips them (via extractDistillReplacements check).
- */
-const applyExtractDistillReplacements = (
-    state: SessionState,
-    logger: Logger,
-    messages: WithParts[],
-): void => {
-    if (state.extractDistillReplacements.size === 0) {
-        return
-    }
-
-    for (const msg of messages) {
-        if (isNativelyCompacted(state, msg)) {
-            continue
-        }
-
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        for (const part of parts) {
-            if (part.type !== "tool") {
-                continue
-            }
-            if (!part.callID || !state.extractDistillReplacements.has(part.callID)) {
-                continue
-            }
-            if (part.state.status !== "completed") {
-                continue
-            }
-
-            part.state.output = state.extractDistillReplacements.get(part.callID)!
-        }
-    }
-}
-
-const removeManagedToolOutputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
-    for (const msg of messages) {
-        if (isNativelyCompacted(state, msg)) {
-            continue
-        }
-
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        for (const part of parts) {
-            if (part.type !== "tool") {
-                continue
-            }
-            if (!state.manage.toolIds.has(part.callID)) {
-                continue
-            }
-            // Skip extract-distilled items — their replacement was applied by
-            // applyExtractDistillReplacements() earlier in the pipeline
-            if (state.extractDistillReplacements.has(part.callID)) {
-                continue
-            }
-            if (part.state.status !== "completed") {
-                continue
-            }
-            if (part.tool === "question" || part.tool === "edit" || part.tool === "write") {
-                continue
-            }
-
-            part.state.output = REMOVED_TOOL_OUTPUT_REPLACEMENT
-        }
-    }
-}
-
-const removeManagedToolInputs = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
-    for (const msg of messages) {
-        if (isNativelyCompacted(state, msg)) {
-            continue
-        }
-
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        for (const part of parts) {
-            if (part.type !== "tool") {
-                continue
-            }
-            if (!state.manage.toolIds.has(part.callID)) {
-                continue
-            }
-            if (part.state.status !== "completed") {
-                continue
-            }
-            if (part.tool !== "question") {
-                continue
-            }
-
-            if (part.state.input?.questions !== undefined) {
-                part.state.input.questions = REMOVED_QUESTION_INPUT_REPLACEMENT
-            }
-        }
-    }
-}
-
-const removeManagedToolErrors = (state: SessionState, logger: Logger, messages: WithParts[]): void => {
-    for (const msg of messages) {
-        if (isNativelyCompacted(state, msg)) {
-            continue
-        }
-
-        const parts = Array.isArray(msg.parts) ? msg.parts : []
-        for (const part of parts) {
-            if (part.type !== "tool") {
-                continue
-            }
-            if (!state.manage.toolIds.has(part.callID)) {
-                continue
-            }
-            if (part.state.status !== "error") {
-                continue
-            }
-
-            // Remove all string inputs for errored tools
-            const input = part.state.input
-            if (input && typeof input === "object") {
-                for (const key of Object.keys(input)) {
-                    if (typeof input[key] === "string") {
-                        input[key] = REMOVED_TOOL_ERROR_INPUT_REPLACEMENT
-                    }
-                }
-            }
-        }
-    }
 }
 
 const filterCompressedRanges = (

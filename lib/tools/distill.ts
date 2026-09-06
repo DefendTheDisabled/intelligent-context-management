@@ -403,22 +403,12 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 const messages: WithParts[] = messagesResponse.data || messagesResponse
 
                 await ensureSessionInitialized(state, sessionId, logger, messages)
-                const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
-                    state,
-                    messages,
-                ).view.omittedMessageIds
-                syncToolCache(state, config, logger, messages, compressionOmittedMessageIds)
-
-                // §2.11/§2.13 — one materialization for the whole call (AM-7), consulted per
-                // target below. Refs that resolve to no callID are simply absent from the view;
-                // they fail identity before the matrix is ever asked.
-                const activeView = buildManagementActiveView(
-                    state,
-                    messages,
-                    args.targets
-                        .map((t) => state.manageableIdMap.get(t.id))
-                        .filter((callID): callID is string => typeof callID === "string"),
-                )
+                const compression = deriveCurrentCompressionSnapshot(state, messages)
+                const compressionOmittedMessageIds = compression.view.omittedMessageIds
+                // The cache already values this population; body tools reuse its canonical
+                // table. Missing refs still fail identity before the operation matrix.
+                const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
+                syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
                 const successes: TargetSuccess[] = []
                 const failures: TargetFailure[] = []
@@ -462,7 +452,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // contain it. Dispatch is on the ref's GRAMMAR — membership is decided later,
                     // from classification evidence.
                     if (compoundRefFragmentKind(ref) === "region") {
-                        if (!regionContext) regionContext = buildAsyncRegionContext(state, messages)
+                        if (!regionContext) regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
                         const outcome = resolveRegionDistillTarget(
                             state,
                             regionContext,
@@ -522,7 +512,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // `msgNNNN` is not a missing tool output; the generic identity cause below would
                     // send the agent to <manageable-outputs> for a form that can never appear there.
                     if (parseMessageRef(ref) !== null) {
-                        if (!regionContext) regionContext = buildAsyncRegionContext(state, messages)
+                        if (!regionContext) regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
                         const rawId = state.messageRefs.byRef.get(ref)
                         failures.push({
                             ref,
@@ -896,7 +886,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
                 // already applied in memory, so a failed write must not fail the tool call — surface
                 // it and re-arm the coalesced flush instead of diverging from disk permanently.
-                if (!(await saveSessionState(state, logger))) {
+                if (!(await saveSessionState(state, logger, messages))) {
                     logger.error("Failed to persist state", { sessionId: state.sessionId })
                     markPersistPending(state, "extract-distill-stage-save-failed")
                 }

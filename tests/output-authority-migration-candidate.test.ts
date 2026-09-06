@@ -650,7 +650,9 @@ describe("buildOutputAuthorityMigrationCandidate — unresolved quarantine: inac
         assert.equal(candidate.revisions[ghostCallId], undefined)
         // Complete history remains outside the active stream domain.
         const quarantineEntry = candidate.unresolvedLegacyOutputBaselines.find((e) => e.callId === ghostCallId)
-        assert.deepEqual(quarantineEntry, { callId: ghostCallId, marked: false, replacement: undefined, origin: undefined, revisions: oldRevisions })
+        assert.deepEqual(quarantineEntry, { callId: ghostCallId, marked: false, revisions: oldRevisions })
+        assert.equal(Object.hasOwn(quarantineEntry!, "replacement"), false)
+        assert.equal(Object.hasOwn(quarantineEntry!, "origin"), false)
         assert.equal(summary.quarantinedRevisionRowCount, 2)
         // Migration was NOT blocked: the unrelated resolvable call in the same build still
         // migrated normally.
@@ -990,13 +992,33 @@ describe("migration-candidate parity against the current five-mutator output (gr
     it("PARITY — marked edit, PENDING: real render ALSO drops the whole part (mutator 1 has no status gate); candidate agrees", () => {
         const callId = "call-parity-edit-pending"
         const messages = [userMessage(), assistantMessage([toolPart(callId, "edit", "pending", "diff text")])]
-        const state = stateFor([callId])
+        const state = createSessionState()
+        state.outputAuthority.outputs = buildOutputAuthorityMigrationCandidate(
+            decode(makePreCutoverOutputSidecar({ toolIds: [callId] })), messages,
+        ).candidate
         const rendered = renderClone(state, messages)
         assert.equal(
             findPart(rendered, "a1", callId),
             undefined,
             "GROUND TRUTH: mutator 1 removes a marked edit part at ANY status, including pending",
         )
+        const historical = buildManagementActiveView(state, messages, [callId]).get(callId)!
+        assert.equal(historical.kind, "nonterminal")
+        assert.equal(activeManagedCallIds(new Map([[callId, historical]])).has(callId), true)
+        assert.equal(classifyOperation(historical, "prune").kind, "reject")
+        assert.equal(classifyOperation(historical, "extract-distill").kind, "reject")
+
+        // Same requested representation, but NOT a historical barrier: neither rendering
+        // nor body authority may turn an ordinary new prune into permission over pending work.
+        const current = createSessionState()
+        current.outputAuthority.outputs.revisions[callId] = { renderFrom: 0, revisions: [{
+            source: "prune", representation: { kind: "prune" }, commit: { kind: "legacy-unanchored" },
+        }] }
+        assert.ok(findPart(renderClone(current, messages), "a1", callId))
+        const currentForm = buildManagementActiveView(current, messages, [callId]).get(callId)!
+        assert.equal(activeManagedCallIds(new Map([[callId, currentForm]])).has(callId), false)
+        assert.equal(classifyOperation(currentForm, "prune").kind, "reject")
+        assert.equal(classifyOperation(currentForm, "extract-distill").kind, "reject")
 
         const decoded = decode(makePreCutoverOutputSidecar({ toolIds: [callId] }))
         const { candidate } = buildOutputAuthorityMigrationCandidate(decoded, messages)
@@ -1010,7 +1032,10 @@ describe("migration-candidate parity against the current five-mutator output (gr
             userMessage(),
             assistantMessage([toolPart(callId, "question", "completed", "orig", { questions: ["Q1?"] })]),
         ]
-        const state = stateFor([callId], { [callId]: "distilled question text" })
+        const state = createSessionState()
+        state.outputAuthority.outputs = buildOutputAuthorityMigrationCandidate(
+            decode(makePreCutoverOutputSidecar({ toolIds: [callId], extractDistillReplacements: { [callId]: "distilled question text" } })), messages,
+        ).candidate
         const rendered = renderClone(state, messages)
         const renderedPart = findPart(rendered, "a1", callId)
         assert.equal(renderedPart.state.output, "distilled question text")
@@ -1688,3 +1713,6 @@ describe("validateToolRevisionStreamShape — hardened fail-closed validation (s
         })
     })
 })
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
+import { classifyOperation } from "../lib/messages/active-representation.js"
+import { activeManagedCallIds } from "../lib/state/output-authority-candidate-render.js"

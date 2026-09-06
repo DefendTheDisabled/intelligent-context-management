@@ -443,8 +443,8 @@ export function buildOutputAuthorityMigrationCandidate(
             unresolved.push({
                 callId,
                 marked: input.toolIds.has(callId),
-                replacement: input.extractDistillReplacements.get(callId),
-                origin: structuredClone(input.origins.get(callId)),
+                ...(input.extractDistillReplacements.has(callId) ? { replacement: input.extractDistillReplacements.get(callId)! } : {}),
+                ...(input.origins.has(callId) ? { origin: structuredClone(input.origins.get(callId)!) } : {}),
                 revisions: structuredClone(oldHistory),
             })
             continue

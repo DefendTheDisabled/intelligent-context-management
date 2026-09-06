@@ -7,6 +7,7 @@ import type {
     WithParts,
 } from "../lib/state/types.js"
 import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
+import { computeCandidateRecordIntegrity } from "../lib/state/fingerprints.js"
 import {
     composeCompressionJournal,
     deriveCompressionSnapshot,
@@ -190,8 +191,14 @@ function makeState(records: ExactCompressCommitRecord[], sessionId?: string): an
     state.modelContextLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
     state.resolvedMode = "optimize"
-    state.compressJournal = records
-    state.nextCompressBlockId = Math.max(1, ...records.map((record) => record.createdBlockId + 1))
+    state.outputAuthority.records = records.map(({ inducedOutputIds, ...record }) => {
+        assert.deepEqual(inducedOutputIds, [], "these message-algebra fixtures own no body effects")
+        assert.deepEqual(record.preserveEvidence, [], "these message-algebra fixtures preserve no output")
+        const current = { ...record, outputEffects: [], preserveEvidence: [] }
+        current.recordIntegrityFingerprint = computeCandidateRecordIntegrity(current)
+        return current
+    })
+    state.outputAuthority.nextCompressBlockId = Math.max(1, ...records.map((record) => record.createdBlockId + 1))
     return state
 }
 
@@ -296,15 +303,16 @@ describe("CP-ctx-051 lane H — exact undo matrix", () => {
         })
         const sessionId = `ses_lane_h_restart_${process.pid}_${Date.now()}`
         const state = makeState([record], sessionId)
-        assert.equal(await saveSessionState(state, logger), true)
+        const raw = [textMessage("anchor-restart", "user", "prompt"), textMessage("source-restart", "assistant", "raw"), commitMessage("commit-1", "part-commit-1", "apply-1")]
+        assert.equal(await saveSessionState(state, logger, raw), true)
 
         try {
             const restored = makeState([], sessionId)
-            restored.compressJournal = []
-            const persisted = await restoreFromPersistence(restored, sessionId, logger)
+            restored.outputAuthority.records = []
+            const persisted = await restoreFromPersistence(restored, sessionId, logger, raw)
             assert.ok(persisted)
             assert.equal("messageIds" in restored.manage, false)
-            assert.equal(restored.compressJournal.length, 1)
+            assert.equal(restored.outputAuthority.records.length, 1)
 
             const undone = [
                 textMessage("anchor-restart", "user", "prompt"),
@@ -416,7 +424,7 @@ describe("CP-ctx-051 lane H — exact undo matrix", () => {
             removableMessageIds: ["source-legacy"],
         })
         const state = makeState([record])
-        state.legacyCompressedMessageIds = ["source-legacy"]
+        state.outputAuthority.legacyCompressedMessageIds = ["source-legacy"]
         const undone = [
             textMessage("anchor-legacy", "user", "prompt"),
             textMessage("source-legacy", "assistant", "raw but legacy-hidden"),

@@ -1,3 +1,5 @@
+import type { OpencodeClient } from "@opencode-ai/sdk"
+import { readHostMessages } from "./shared-utils"
 import { resolveEnrolledContextAwarenessPolicy, type ContextAwarenessConfig } from "./config"
 import type { Logger } from "./logger"
 import { createSessionState, restoreFromPersistence } from "./state/state"
@@ -99,7 +101,7 @@ export function logEnrolledContextAwarenessPolicy(
 }
 
 export function createChatMessageEnrollmentHandler(
-    client: unknown,
+    client: Pick<OpencodeClient, "session">,
     sessions: Map<string, SessionState>,
     logger: Logger,
     contextAwareness: ContextAwarenessConfig,
@@ -151,7 +153,8 @@ export function createChatMessageEnrollmentHandler(
         // The policy is materialized before Map insertion, so consumers never see partial state.
         const state = createSessionState()
         state.sessionId = sessionID
-        await restoreFromPersistence(state, sessionID, slog)
+        const raw = await readHostMessages(client, sessionID)
+        await restoreFromPersistence(state, sessionID, slog, raw)
         applyEnrollmentContextAwarenessPolicy(state, contextAwareness, {
             sessionID,
             isSubAgent,

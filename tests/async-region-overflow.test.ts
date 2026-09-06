@@ -37,7 +37,8 @@ import { buildAsyncRegionContext, materializeRegionRef } from "../lib/messages/t
 import { classifyAsyncRegionOperation } from "../lib/messages/async-task-return.js"
 import { snapshotPersistedSessionState, PERSISTED_VERSION } from "../lib/state/persistence.js"
 import { validatePersistedV4 } from "../lib/state/migration.js"
-import { remapForkedState, verifyRemappedState } from "../lib/fork.js"
+import { remapCurrentForkedState } from "../lib/fork.js"
+import { decodeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -1025,7 +1026,7 @@ describe("CP-040 §4.7 — region withholding survives a snapshot", () => {
         const key = s.key
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
-        const snapshot: any = snapshotPersistedSessionState(state as any, SESSION)
+        const snapshot: any = snapshotPersistedSessionState(state as any, SESSION).session
 
         assert.deepEqual(snapshot.overflowWithheldRegionKeys, [key])
         assert.equal(snapshot.overflowWithheldRegions[key].parentMessageId, "cb1")
@@ -1041,7 +1042,7 @@ describe("CP-040 §4.7 — region withholding survives a snapshot", () => {
         const msgs = scene(bigBody(2_000)).render()
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
-        const snapshot: any = snapshotPersistedSessionState(state as any, SESSION)
+        const snapshot: any = snapshotPersistedSessionState(state as any, SESSION).session
 
         // PROVE THE RECORD EXISTS BEFORE PROVING WHAT IT OMITS. An "does not contain" assertion
         // over an EMPTY object is trivially true, so without this the test passes when nothing was
@@ -1121,9 +1122,16 @@ describe("CP-040 §4.7 — region withholding survives a fork", () => {
         applyOverflowProtection(state, noopLogger, makeConfig(), src.render(), new Set<string>())
         assert.equal(state.overflowWithheldRegionKeys.has(src.key), true, "precondition: withheld")
         const source: any = snapshotPersistedSessionState(state as any, SESSION)
+        const sourceRaw = src.render(), targetRaw = child.render()
+        assert.equal(sourceRaw.length, targetRaw.length)
         const payload: any = {
-            messageIDMap: { [src.callbackId]: child.callbackId },
-            partIDMap: { [src.callbackPartId]: child.callbackPartId },
+            sourceSessionID: SESSION,
+            targetSessionID: SESSION,
+            messageIDMap: Object.fromEntries(sourceRaw.map((message, i) => [message.info.id, targetRaw[i].info.id])),
+            partIDMap: Object.fromEntries(sourceRaw.flatMap((message, i) => {
+                assert.equal(message.parts.length, targetRaw[i].parts.length)
+                return message.parts.map((part: { id: string }, j: number) => [part.id, targetRaw[i].parts[j].id])
+            })),
             copiedCallIDs: ["toolu_start_b7b"],
         }
         return { src, child, source, payload }
@@ -1132,7 +1140,7 @@ describe("CP-040 §4.7 — region withholding survives a fork", () => {
     it("recomputes the key from remapped ids — and drops it when the callback was not copied", () => {
         const { src, child, source, payload } = forkFixture()
 
-        const remapped: any = remapForkedState(source, payload, child.render())
+        const remapped: any = remapCurrentForkedState(source, src.render(), payload, child.render()).session
 
         assert.deepEqual(remapped.overflowWithheldRegionKeys, [child.key], "the CHILD's key")
         assert.equal(
@@ -1148,23 +1156,24 @@ describe("CP-040 §4.7 — region withholding survives a fork", () => {
 
         // NEGATIVE, same fixture: the callback message was not carried into the child. "Not
         // copied" is expected prefix absence, filtered before verification rather than a mismatch.
-        const dropped: any = remapForkedState(source, { ...payload, messageIDMap: {} }, child.render())
+        const withoutCallback = {
+            ...payload,
+            messageIDMap: Object.fromEntries(Object.entries(payload.messageIDMap).filter(([id]) => id !== src.callbackId)),
+            partIDMap: Object.fromEntries(Object.entries(payload.partIDMap).filter(([id]) => id !== src.callbackPartId)),
+        }
+        const dropped: any = remapCurrentForkedState(source, src.render(), withoutCallback, child.render().filter((message) => message.info.id !== child.callbackId)).session
         assert.deepEqual(dropped.overflowWithheldRegionKeys, [], "dropped, not carried un-remapped")
         assert.deepEqual(dropped.overflowWithheldRegions, {})
     })
 
     it("fails the fork closed when a record still names a SOURCE message", () => {
         const { src, child, source, payload } = forkFixture()
-        const remapped: any = remapForkedState(source, payload, child.render())
+        const envelope = remapCurrentForkedState(source, src.render(), payload, child.render())
+        const remapped: any = envelope.session
         const childMessages = child.render()
 
         // CONTROL FIRST: the correctly remapped state raises nothing on this field.
-        const clean = verifyRemappedState(remapped, payload, childMessages, source)
-        assert.equal(
-            clean.hard.some((m: string) => m.includes("overflowWithheldRegions.parentMessageId")),
-            false,
-            "a properly remapped record is silent",
-        )
+        assert.doesNotThrow(() => decodeCandidateV7(Buffer.from(JSON.stringify(envelope)), childMessages), "a properly remapped record validates")
 
         // The F-1 defect shape: a carried-but-un-remapped record is a SOURCE id in a target
         // sidecar. `checkCallIDs` cannot catch it for this class — a region has no CallID — so
@@ -1179,10 +1188,6 @@ describe("CP-040 §4.7 — region withholding survives a fork", () => {
                 },
             },
         }
-        const result = verifyRemappedState(corrupted, payload, childMessages, source)
-        assert.ok(
-            result.hard.some((m: string) => m.includes("overflowWithheldRegions.parentMessageId")),
-            "an un-remapped source id must fail the fork closed",
-        )
+        assert.throws(() => decodeCandidateV7(Buffer.from(JSON.stringify({ ...envelope, session: corrupted })), childMessages), "an un-remapped source id must fail the current envelope closed")
     })
 })

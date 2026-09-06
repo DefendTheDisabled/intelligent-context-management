@@ -3,6 +3,8 @@ import type { Logger } from "../logger"
 import { PluginConfig } from "../config"
 import { countToolTokens } from "../token-utils"
 import { isStepProtected, stepChronology } from "./utils"
+import { buildManagementActiveView } from "../messages/target-classification"
+import type { ActiveRepresentationTable } from "./types"
 
 const MAX_TOOL_CACHE_SIZE = 1000
 
@@ -15,6 +17,7 @@ export function syncToolCache(
     logger: Logger,
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
+    requestActiveTable?: ActiveRepresentationTable | null,
 ): void {
     try {
         logger.info("Syncing tool parameters from OpenCode messages")
@@ -25,13 +28,20 @@ export function syncToolCache(
         const chronology = stepChronology(state, messages, compressionOmittedMessageIds, {
             includeToolParts: true,
         })
+        // null is the transform's admission-only pass. Its renderer owns the final
+        // post-queue table and refreshes valuation from that same table below.
+        const active = requestActiveTable === null ? null : requestActiveTable ?? buildManagementActiveView(state, messages, chronology.toolOccurrences.map(({ part }) => part.callID))
         for (const { part, step: deliveryStep } of chronology.toolOccurrences) {
             if (!part.callID) continue
 
             // §13.5.3: Step protection bypassed during reset — recent content must be manageable
             const isProtectedByStep = isStepProtected(state, config, deliveryStep)
 
-            if (state.toolParameters.has(part.callID)) {
+            const form = active?.get(part.callID)
+            const tokenCount = form && "canonicalPart" in form ? countToolTokens(form.canonicalPart) : undefined
+            const existing = state.toolParameters.get(part.callID)
+            if (existing) {
+                if (active) existing.tokenCount = tokenCount
                 continue
             }
 
@@ -39,9 +49,6 @@ export function syncToolCache(
                 continue
             }
 
-            const allProtectedTools = config.tools.settings.protectedTools
-            const isProtectedTool = allProtectedTools.includes(part.tool)
-            const tokenCount = isProtectedTool ? undefined : countToolTokens(part)
 
             state.toolParameters.set(part.callID, {
                 tool: part.tool,
@@ -64,6 +71,13 @@ export function syncToolCache(
         logger.warn("Failed to sync tool parameters from OpenCode", {
             error: error instanceof Error ? error.message : String(error),
         })
+    }
+}
+
+export function refreshToolCacheValuation(state: SessionState, active: ActiveRepresentationTable): void {
+    for (const [callId, entry] of state.toolParameters) {
+        const form = active.get(callId)
+        entry.tokenCount = form && "canonicalPart" in form ? countToolTokens(form.canonicalPart) : undefined
     }
 }
 

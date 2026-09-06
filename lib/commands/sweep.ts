@@ -7,6 +7,11 @@
  *   /icm sweep 10     - Remove the last 10 tools
  */
 
+import { buildManagementActiveView } from "../messages/target-classification"
+import { activeManagedCallIds } from "../state/output-authority-candidate-render"
+import { prepareSweepCandidateAtBoundary } from "../state/output-authority-sweep-candidate"
+import { validateOutputAuthorityCandidateGraph } from "../state/output-authority-candidate-graph"
+import { buildRawMessageIndex, classifyOperation } from "../messages/active-representation"
 import type { Logger } from "../logger"
 import type { SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
@@ -38,6 +43,7 @@ interface SweepSkippedCounts {
     protectedTool: number
     protectedFile: number
     userMessage: number
+    inoperable: number
     unknown: number
 }
 
@@ -101,6 +107,7 @@ function appendSkippedSummary(lines: string[], skipped: SweepSkippedCounts): voi
         skipped.protectedTool > 0 ? `${skipped.protectedTool} protected tool(s)` : "",
         skipped.protectedFile > 0 ? `${skipped.protectedFile} protected file path(s)` : "",
         skipped.userMessage > 0 ? `${skipped.userMessage} in user message(s)` : "",
+        skipped.inoperable > 0 ? `${skipped.inoperable} inoperable` : "",
         skipped.unknown > 0 ? `${skipped.unknown} unknown (recent or uncached)` : "",
     ].filter((part) => part !== "")
     if (skippedParts.length > 0) {
@@ -110,6 +117,9 @@ function appendSkippedSummary(lines: string[], skipped: SweepSkippedCounts): voi
         lines.push(
             "Unknown outputs are skipped rather than swept: their metadata is not cached yet (within step protection) or was evicted, so their protection could not be checked.",
         )
+    }
+    if (skipped.inoperable > 0) {
+        lines.push("Inoperable outputs have no manageable body or are not terminal; sweep leaves them unchanged.")
     }
 }
 
@@ -125,6 +135,7 @@ function formatSweepMessage(
         protectedTool: 0,
         protectedFile: 0,
         userMessage: 0,
+        inoperable: 0,
         unknown: 0,
     },
 ): string {
@@ -162,11 +173,18 @@ function formatSweepMessage(
 }
 
 export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void> {
-    const { client, state, config, logger, sessionId, messages, args, workingDirectory } = ctx
+    const { client, config, logger, sessionId, args, workingDirectory } = ctx
+    const response = await client.session.messages({ path: { id: sessionId } })
+    const messages: WithParts[] = response.data
+    if (!Array.isArray(messages)) throw new Error("Sweep refused: fresh raw messages unavailable")
+    const state = { ...ctx.state, outputAuthority: structuredClone(ctx.state.outputAuthority),
+        stats: { ...ctx.state.stats }, contextAwareness: { ...ctx.state.contextAwareness } }
 
-    const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(state, messages).view
-        .omittedMessageIds
-    syncToolCache(state, config, logger, messages, compressionOmittedMessageIds)
+    const compression = deriveCurrentCompressionSnapshot(state, messages)
+    const compressionOmittedMessageIds = compression.view.omittedMessageIds
+    const active = buildManagementActiveView(state, messages,
+        compression.raw.orderedToolCallIds, undefined, compression)
+    syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, active)
     const params = getCurrentParams(state, messages, logger)
     const protectedTools = config.commands.protectedTools
 
@@ -224,9 +242,11 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         protectedTool: 0,
         protectedFile: 0,
         userMessage: 0,
+        inoperable: 0,
         unknown: 0,
     }
     const newToolIds: string[] = []
+    const managed = activeManagedCallIds(active)
     // Supplying currentStep asks the shared predicate only whether the governing hold is active
     // (including reset lift); cache admission already decided each occurrence's chronology.
     const missingMetadataNeedsFailClosed =
@@ -237,7 +257,7 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     // Classify each candidate exactly once. Cache admission carries the governing step-hold
     // decision: a recent output has no entry until the hold expires (or reset lifts it).
     for (const id of toolIdsToSweep) {
-        if (state.manage.toolIds.has(id)) {
+        if (managed.has(id)) {
             skipped.managed++
             continue
         }
@@ -258,7 +278,12 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
             skipped.userMessage++
             continue
         }
-        if (!entry && missingMetadataNeedsFailClosed) {
+        const form = active.get(id)
+        if (form && classifyOperation(form, "prune").kind === "reject") {
+            skipped.inoperable++
+            continue
+        }
+        if (!form || (!entry && missingMetadataNeedsFailClosed)) {
             logger.debug(`Sweep: skipping output with unknown metadata (${id})`)
             skipped.unknown++
             continue
@@ -275,12 +300,8 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
 
     // Add to manage list and record origins
     const originMessageId = getLastUserMessage(messages)?.info.id || ""
-    for (const id of newToolIds) {
-        state.manage.toolIds.add(id)
-        if (originMessageId) {
-            state.manage.origins.set(id, { source: "sweep", originMessageId })
-        }
-    }
+    const prepared = prepareSweepCandidateAtBoundary(() => messages, newToolIds)
+    if (prepared.status === "refused") throw new Error(`Sweep refused: ${prepared.reason}`)
 
     // Calculate tokens managed
     const tokensSaved = calculateTokensSaved(
@@ -288,7 +309,15 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         messages,
         newToolIds,
         compressionOmittedMessageIds,
+        { compression, active },
     )
+    for (const [id, revision] of prepared.revisions) {
+        const stream = state.outputAuthority.outputs.revisions[id]
+        if (stream) stream.revisions.push(revision)
+        else state.outputAuthority.outputs.revisions[id] = { renderFrom: 0, revisions: [revision] }
+    }
+    validateOutputAuthorityCandidateGraph(state.outputAuthority, buildRawMessageIndex(messages), { rawMode: "historical" })
+    logger.debug("Sweep boundary captured", { boundary: prepared.boundary, lastUserOriginMessageId: originMessageId })
     state.stats.manageTokenCounter += tokensSaved
     state.stats.totalManageTokens += state.stats.manageTokenCounter
     state.stats.manageTokenCounter = 0
@@ -319,10 +348,11 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     // Persist state. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): sweep is a
     // durable-candidate class mutation, and `saveSessionState` never rejects, so the former
     // `.catch()` was dead code that let a failed write diverge from disk permanently.
-    if (!(await saveSessionState(state, logger))) {
+    if (!(await saveSessionState(state, logger, messages))) {
         logger.error("Failed to persist state after sweep", { sessionId: state.sessionId })
-        markPersistPending(state, "sweep-save-failed")
+        throw new Error("Sweep candidate could not be persisted; nothing applied")
     }
+    Object.assign(ctx.state, state)
 
     const message = formatSweepMessage(
         newToolIds.length,

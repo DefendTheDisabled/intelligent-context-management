@@ -8,7 +8,10 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 import { compileQueue, prepareStagedQueue, installStagedQueue } from "../lib/state/staged-queue.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
-import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
+import { historicalV6Snapshot, legacyV3MigrationState } from "./output-authority-fixtures.js"
+import { validatePersistedV4 } from "../lib/state/migration.js"
+import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/active-representation.js"
+import type { ToolRevisionJournal, ToolRevision } from "../lib/state/types.js"
 import {
     getSessionFilePath,
     loadSessionState,
@@ -128,6 +131,15 @@ function remappedVector(): V6ExactCompressCommitRecord {
 const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
 logger.forSession = () => logger
 
+/** Frozen old-reader boundary: pin the old version ceiling before the retained sparse-v6
+ * normalizer. This deliberately does not call the live v7 loader and expect v6 behavior. */
+async function loadHistoricalV6(id: string) {
+    const path = getSessionFilePath(id)
+    const bytes = await fs.readFile(path)
+    validatePersistedV4(JSON.parse(bytes.toString()), 6, id, path)
+    return normalizeCandidateV6Bytes(bytes)
+}
+
 async function produced(
     shape: "removed" | "held" | "message-preserved" | "compound",
     consistentBindTopology = true,
@@ -156,78 +168,25 @@ async function produced(
             part("execute-call", "execute-management"),
         ]),
     ] as unknown as WithParts[]
-    const state = createSessionState()
-    state.sessionId = "ses_historical_test"
-    state.contextAwareness.managementPhaseActive = true
-    if (shape === "compound") state.manageableIdMap.set("msg0000-keep00", "keep00")
-    const config = deepCloneConfig(defaultConfig)
-    config.manageNotification = "off"
-    config.protectedUserMessages = false
-    config.protectedFilePatterns = []
-    config.contextAwareness.stepProtection = 0
-    config.stepProtection.enabled = false
-    config.tools.compress.protectedTools = ["task"]
-    const tool: any = createCompressTool({
-        config,
-        logger,
-        workingDirectory: "C:/fixture",
-        client: {
-            session: { messages: async () => ({ data: messages }) },
-            tui: { showToast: async () => {} },
-        },
-        getState: () => state,
-    } as any)
-    await tool.execute(
-        {
-            topic: "historic",
-            content: { startId: "msg0000", endId: "msg0001", summary: "summary" },
-            ...(shape === "message-preserved" ? { preserve: ["msg0000"] } : {}),
-            ...(shape === "compound" ? { preserve: ["msg0000-keep00"] } : {}),
-        },
-        {
-            sessionID: state.sessionId,
-            messageID: "m2",
-            callID: "compress-call",
-            ask: async () => {},
-        },
-    )
-    assert.equal(state.stagedOps.length, 1)
-    // Bind-contract witness ONLY: Finding A removes this parent before the public producer
-    // reaches bind. Supply the consistent selected topology that bind's v6 contract accepts.
-    // This does NOT demonstrate a successful current public compound-preserve operation.
-    if (shape === "compound" && consistentBindTopology) {
-        const staged = state.stagedOps[0]
-        if (staged.tool !== "compress") throw new Error("expected staged compress")
-        staged.manageableMessageIds.unshift("m0")
-    }
-    const prepared = prepareStagedQueue(state, messages, logger)
-    const reading = { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 }
-    const compiled = compileQueue(
-        messages,
-        buildManagementActiveView(
-            state,
-            messages,
-            buildRawMessageIndex(messages).orderedToolCallIds,
-        ),
-        prepared.ops,
-        {
-            ordinaryCounterId: "provider-usage",
-            reading,
-            overflowCounterId: "overflow-o200k",
-            provider: "openai",
-            model: "gpt-5.5",
-            tokenizer: "o200k",
-        },
-    )
-    assert.equal(compiled.valid, true, "actual staged producer must compile exactly")
-    if (!compiled.valid || compiled.empty)
-        throw new Error("fixture did not compile a nonempty plan")
-    const bound = bindCommitCandidate({
-        state,
-        raw: buildRawMessageIndex(messages),
-        prepared,
-        plan: compiled.plan as UnboundComposedQueuePlan,
-        commitBoundary: requestTail
+    // Frozen v6 contract fixture. The old producer is no longer the current producer; calling
+    // v7 then relabelling its bytes v6 would erase precisely the compatibility distinction
+    // these tests owe. These are schema/bind-contract witnesses, not live operational evidence.
+    const selected = shape === "removed" || (shape === "compound" && consistentBindTopology) ? ["m0", "m1"] : ["m1"]
+    const record: V6ExactCompressCommitRecord = {
+        kind: "exact-compress", createdBlockId: 1,
+        authoredKey: { messageOrdinal: 2, messageCreatedAt: 300, messageId: "m2", partIndex: 0, partId: "p-compress-call", callId: "compress-call" },
+        selectedSourceMessageIds: selected,
+        removableMessageIds: shape === "removed" ? ["m0", "m1"] : ["m1"],
+        omittedMessageIds: shape === "removed" ? ["m0", "m1"] : ["m1"],
+        retainedMessageIds: shape === "compound" && consistentBindTopology ? ["m0"] : [],
+        marginallyNewlyOmittedMessageIds: shape === "removed" ? ["m0", "m1"] : ["m1"],
+        inducedOutputIds: shape === "compound" ? ["ordinary"] : [],
+        preserveEvidence: shape === "compound" ? [{ callId: "keep00", parentMessageId: "m0", reason: "authored-preserve" }] : [],
+        anchorMessageId: shape === "removed" || shape === "compound" ? "m0" : "m1", storedSummary: "summary",
+        consumedBlocks: [], forkLineage: [],
+        originProof: { kind: "bound-candidate", originBoundFingerprint: "frozen-v6-bind-contract-fixture" },
+        recordIntegrityFingerprint: "",
+        commit: requestTail
             ? {
                   kind: "request-tail",
                   messageId: "m2",
@@ -245,13 +204,18 @@ async function produced(
                   partId: "p-execute-call",
                   callId: "execute-call",
               },
-        reading,
-        countSummaryTokens: (s) => s.length,
-        resolveRegionEvidence: () => null,
-    })
-    installStagedQueue(state, prepared, bound)
-    const serialized = JSON.parse(JSON.stringify(snapshotPersistedSessionState(state)))
-    return { state, messages, serialized, record: serialized.compressJournal[0] }
+    }
+    record.recordIntegrityFingerprint = computeHistoricalV6RecordIntegrity(record)
+    decodeHistoricalV6ExactRecord(record)
+    const base = historicalV6Snapshot()
+    const revisions: ToolRevisionJournal = shape === "compound" ? { ordinary: [{ source: "compress-induced", representation: { kind: "prune" }, commit: record.commit, authoredKey: record.authoredKey }] } : {}
+    const serialized = { ...base,
+        manage: { ...base.manage, ...makePreCutoverOutputSidecar({ toolIds: ["ordinary", "second"] }).manage, revisions },
+        compressJournal: [record],
+        compressSummaries: [{ blockId: 1, anchorMessageId: record.anchorMessageId, summary: record.storedSummary }],
+        nextCompressBlockId: 2, legacyCompressedMessageIds: [] as string[],
+    }
+    return { state: serialized, messages, serialized, record }
 }
 
 describe("CP054 H1 historical v6 grammar and immutable digest", () => {
@@ -277,7 +241,7 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
         assert.deepEqual(remappedVector().originProof, vector().originProof)
     })
     for (const shape of ["removed", "held", "message-preserved"] as const) {
-        it(`actual ${shape} producer → bind/install → serialize → historical record decode`, async () => {
+        it(`frozen ${shape} v6 serializer shape → historical record decode`, async () => {
             const { serialized, record } = await produced(shape)
             assert.equal(serialized.persistedVersion, 6)
             assert.equal(record.kind, "exact-compress")
@@ -392,7 +356,7 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
         }
     })
     it("v3 seeding creates legacy compression only, never exact records with missing pairs", () => {
-        const state = createSessionState()
+        const state = legacyV3MigrationState()
         state.pendingLegacyManageMessageIds = []
         state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "legacy summary" }]
         migratePersistedStateToV4(state, [], logger)
@@ -404,7 +368,7 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
             HistoricalV6RecordError,
         )
     })
-    it("the codec has only closed inert importers and no evolving digest dependency", () => {
+    it("the codec has only named version-owned importers and no evolving digest dependency", () => {
         const root = new URL("../lib/", import.meta.url)
         const walk = (dir: string): string[] =>
             readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -430,6 +394,7 @@ describe("CP054 H1 historical v6 grammar and immutable digest", () => {
         for (const path of files.filter((path) => !path.endsWith(own))) {
             if (
                 path.endsWith("output-authority-candidate-graph.ts") ||
+                path.endsWith("/compression-projection.ts") || path.endsWith("\\compression-projection.ts") ||
                 path.endsWith("output-authority-historical-migration-candidate.ts") ||
                 path.endsWith("output-authority-graph-fork.ts")
             )
@@ -488,9 +453,9 @@ function memoryStorage(original: Uint8Array, failure = "") {
 
 describe("CP054 P4 candidate sidecar transaction", () => {
     for (const shape of ["removed", "held", "message-preserved", "compound"] as const) {
-        it(`${shape}: actual v6 serializer through transaction/reload preserves immediate and latent view`, async () => {
+        it(`${shape}: frozen v6 serializer shape through transaction/reload preserves immediate and latent view`, async () => {
             const { state, messages } = await produced(shape)
-            const bytes = Buffer.from(JSON.stringify(snapshotPersistedSessionState(state), null, 2))
+            const bytes = Buffer.from(JSON.stringify(historicalV6Snapshot(state), null, 2))
             const tx = new CandidateSidecarTransaction(bytes, messages)
             const io = memoryStorage(bytes)
             const originalPublish = io.storage.publish
@@ -519,14 +484,16 @@ describe("CP054 P4 candidate sidecar transaction", () => {
                 "publish",
             ])
             assert.deepEqual(io.files.get("backup-0"), bytes)
-            assert.equal(PERSISTED_VERSION, 6)
+            assert.equal(PERSISTED_VERSION, 7, "the cutover writer is current; the input remains frozen v6")
             const loaded = decodeCandidateV7(io.disk(), messages)
             assert.deepEqual(tx.snapshot().memory?.envelope, loaded)
             assert.equal(tx.snapshot().memory?.persistencePending, false)
             for (const current of [messages, messages.filter((m) => m.info.id !== "m2")]) {
                 const { replay, projection } = projectHistorical(loaded.graph, current)
                 const old = structuredClone(current)
-                applyManagement(state, logger, deepCloneConfig(defaultConfig), old)
+                for (const message of old) for (const part of message.parts) {
+                    if (part.type === "tool" && part.state.status === "completed" && state.manage.toolIds.includes(part.callID)) part.state.output = REMOVED_TOOL_OUTPUT_REPLACEMENT
+                }
                 assert.deepEqual(
                     projection.messages,
                     old.filter((m) => !replay.omittedMessageIds.has(m.info.id)),
@@ -577,7 +544,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
     ]) {
         it(`${failure}: no install, no candidate canonical bytes, no retry laundering`, async () => {
             const bytes = Buffer.from(
-                JSON.stringify(snapshotPersistedSessionState(createSessionState())),
+                JSON.stringify(historicalV6Snapshot()),
             )
             const tx = new CandidateSidecarTransaction(bytes, [])
             const io = memoryStorage(bytes, failure)
@@ -599,7 +566,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
     for (const failure of ["after-rename", "indeterminate"]) {
         it(`${failure}: disk commit is not falsely called rollback`, async () => {
             const bytes = Buffer.from(
-                JSON.stringify(snapshotPersistedSessionState(createSessionState())),
+                JSON.stringify(historicalV6Snapshot()),
             )
             const tx = new CandidateSidecarTransaction(bytes, [])
             const io = memoryStorage(bytes, failure)
@@ -616,7 +583,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
     it("serial candidate races reject stale source; same-lane queued/current v6 writers cannot overwrite", async () => {
         const state = createSessionState()
         state.sessionId = `ses_p4_${++transactionId}`
-        const old = snapshotPersistedSessionState(state)
+        const old = historicalV6Snapshot()
         const bytes = Buffer.from(JSON.stringify(old))
         const io = memoryStorage(bytes)
         const a = new CandidateSidecarTransaction(bytes, [])
@@ -624,9 +591,10 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         const results = await Promise.all([
             a.publish(state.sessionId, io.storage),
             b.publish(state.sessionId, io.storage),
-            saveSessionState(state, logger),
+            saveSessionState(state, logger, []),
             savePersistedSessionState(state.sessionId, old as any, logger, {
                 backupExisting: true,
+                raw: [],
             }),
         ])
         assert.equal(results[0].status, "published")
@@ -637,12 +605,12 @@ describe("CP054 P4 candidate sidecar transaction", () => {
             installable: false,
         })
         assert.deepEqual(results.slice(2), [false, false])
-        assert.equal(await saveSessionState(state, logger), false)
+        assert.equal(await saveSessionState(state, logger, []), false)
         assert.equal(b.snapshot().memory, undefined)
         assert.equal(decodeCandidateV7(io.disk(), []).persistedVersion, 7)
     })
     it("sparse incumbent-loadable v6 defaults; present malformed fields never become defaults", () => {
-        const sparse: any = snapshotPersistedSessionState(createSessionState())
+        const sparse: any = historicalV6Snapshot()
         for (const key of [
             "compressJournal",
             "compressSummaries",
@@ -725,7 +693,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
     })
     it("sync overflow is a prepared local swap plus pending, never first-v7 migration or disk I/O", () => {
         const bytes = Buffer.from(
-            JSON.stringify(snapshotPersistedSessionState(createSessionState())),
+            JSON.stringify(historicalV6Snapshot()),
         )
         const migrate = new CandidateSidecarTransaction(bytes, [])
         assert.throws(() => migrate.installOverflowCandidate(), /already-published/)
@@ -754,10 +722,10 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         const { state, messages } = await produced("held")
         const id = `ses_p4_roundtrip_${++transactionId}`
         const path = getSessionFilePath(id)
-        const bytes = Buffer.from(JSON.stringify(snapshotPersistedSessionState(state)))
+        const bytes = Buffer.from(JSON.stringify(historicalV6Snapshot(state)))
         await fs.mkdir(dirname(path), { recursive: true })
         await fs.writeFile(path, bytes, { flag: "wx" })
-        const old = await loadSessionState(id, logger)
+        const old = await loadHistoricalV6(id)
         assert.ok(old)
         const tx = new CandidateSidecarTransaction(bytes, messages)
         const storage: CandidateSidecarStorage = {
@@ -771,16 +739,16 @@ describe("CP054 P4 candidate sidecar transaction", () => {
             publish: (temp) => fs.rename(temp, path),
         }
         assert.equal((await tx.publish(id, storage)).status, "published")
-        await assert.rejects(loadSessionState(id, logger), /newer ICM/)
+        await assert.rejects(loadHistoricalV6(id), /newer ICM/)
         const backup = await fs.readFile(`${path}.backup`)
         assert.deepEqual(backup, bytes)
         // Rollback deliberately uses old code + exact backup, not a downgrade converter.
         await fs.writeFile(`${path}.rollback`, backup, { flag: "wx" })
         await fs.rename(`${path}.rollback`, path)
         assert.deepEqual(await fs.readFile(path), bytes)
-        assert.deepEqual(await loadSessionState(id, logger), old)
+        assert.deepEqual(await loadHistoricalV6(id), old)
         // Actual sparse old-reader admission is a separate positive control.
-        const sparse: any = snapshotPersistedSessionState(createSessionState())
+        const sparse: any = historicalV6Snapshot()
         for (const key of [
             "compressJournal",
             "compressSummaries",
@@ -790,7 +758,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         ])
             delete sparse[key]
         await fs.writeFile(path, JSON.stringify(sparse))
-        assert.ok(await loadSessionState(id, logger))
+        assert.ok(await loadHistoricalV6(id))
         assert.equal(
             normalizeCandidateV6Bytes(Buffer.from(JSON.stringify(sparse))).nextCompressBlockId,
             1,
@@ -799,7 +767,7 @@ describe("CP054 P4 candidate sidecar transaction", () => {
         // fixture that would hide lost blocks. Absent IDs are assigned; malformed ones refuse.
         sparse.compressSummaries = [{ anchorMessageId: "m0", summary: "legacy summary" }]
         await fs.writeFile(path, JSON.stringify(sparse))
-        const sparseOld = await loadSessionState(id, logger)
+        const sparseOld = await loadHistoricalV6(id)
         assert.equal(sparseOld!.compressSummaries[0].blockId, 1)
         const bridged = new CandidateSidecarTransaction(
             Buffer.from(JSON.stringify(sparse)),
@@ -848,11 +816,12 @@ function projectHistorical(graph: OutputAuthorityCandidateGraph, messages: WithP
 }
 
 describe("CP054 H2 actual v6 migration and mixed graph", () => {
-    it("Finding A: current public compound-preserve producer is rejected, not an operational witness", async () => {
-        await assert.rejects(produced("compound", false), /preserve evidence.*not retained/)
+    it("historical inconsistent compound topology is rejected by migration, not relabelled as current producer evidence", async () => {
+        const { serialized, messages } = await produced("compound", false)
+        assert.throws(() => buildHistoricalV6AuthorityMigrationCandidate(serialized, messages), /preserve|retained|selected|induced/i)
     })
     for (const shape of ["removed", "held", "message-preserved", "compound"] as const) {
-        it(`${shape === "compound" ? "compound BIND-CONTRACT" : `${shape} public producer`}: serializer/migration/graph preserves immediate and record-death latent view`, async () => {
+        it(`frozen ${shape} v6 bind-contract: migration/graph preserves immediate and record-death latent view`, async () => {
             const { state, messages, serialized, record } = await produced(shape)
             const before = structuredClone(serialized)
             const result = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
@@ -864,7 +833,7 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
             for (const current of [messages, messages.filter((m) => m.info.id !== "m2")]) {
                 const { replay, projection } = projectHistorical(result.graph, current)
                 const oldReplay = replayCompressionJournal({
-                    journal: state.compressJournal,
+                    journal: state.compressJournal!,
                     legacyCompressedMessageIds: state.legacyCompressedMessageIds,
                     commitSurvives: candidateCommitSurvival(
                         buildRawMessageIndex(current),
@@ -877,7 +846,13 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
                     "same exact message/block algebra, including record death",
                 )
                 const oldRendered = structuredClone(current)
-                applyManagement(state, logger, deepCloneConfig(defaultConfig), oldRendered)
+                // Frozen ordinary-tool v6 renderer for this closed fixture class. Summary
+                // insertion is excluded below and independently covered by exact replay.
+                for (const message of oldRendered) for (const part of message.parts) {
+                    if (part.type === "tool" && part.state.status === "completed" && state.manage.toolIds.includes(part.callID)) {
+                        part.state.output = REMOVED_TOOL_OUTPUT_REPLACEMENT
+                    }
+                }
                 assert.deepEqual(
                     projection.messages,
                     oldRendered.filter((m) => !oldReplay.omittedMessageIds.has(m.info.id)),
@@ -1208,13 +1183,16 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
             const r = serialized.compressJournal[0]
             if (defect === "fingerprint") r.storedSummary += "bad"
             if (defect === "new-field") {
-                r.outputEffects = []
+                Object.assign(r, { outputEffects: [] })
                 r.recordIntegrityFingerprint = recomputeRecordIntegrity(r)
             }
             if (defect === "new-version") serialized.persistedVersion = 7
             if (defect === "missing-pair") delete serialized.manage.revisions.ordinary
-            if (defect === "wrong-owner")
-                serialized.manage.revisions.ordinary[0].authoredKey.callId = "wrong"
+            if (defect === "wrong-owner") {
+                const key = serialized.manage.revisions.ordinary[0].authoredKey
+                assert.ok(key)
+                key.callId = "wrong"
+            }
             if (defect === "wrong-form")
                 serialized.manage.revisions.ordinary[0].representation = {
                     kind: "extract-distill",
@@ -1270,7 +1248,7 @@ describe("CP054 H2 actual v6 migration and mixed graph", () => {
     })
     it("bind-contract exact ownership coexists with degraded history and absent-call flat quarantine", async () => {
         const { serialized, messages } = await produced("compound")
-        const degraded = {
+        const degraded: ToolRevision = {
             source: "compress-induced",
             representation: { kind: "prune" },
             commit: { kind: "legacy-unanchored" },
@@ -1376,7 +1354,7 @@ describe("CP054 H3 historical fork closure", () => {
         )
     })
     for (const shape of ["removed", "held", "message-preserved", "compound"] as const) {
-        it(`${shape === "compound" ? "bind-contract compound" : `public ${shape}`}: migration/full fork/reload/render and multihop`, async () => {
+        it(`frozen ${shape} v6 bind-contract: migration/full fork/reload/render and multihop`, async () => {
             const { serialized, messages } = await produced(shape)
             const { graph } = buildHistoricalV6AuthorityMigrationCandidate(serialized, messages)
             const before = structuredClone(graph),

@@ -648,7 +648,7 @@ describe("CP-037 §3.3 — the message grant is a key INSIDE the one grant", () 
         // CONTROL: this IS a real snapshot of THIS state — it carries a live value set above —
         // so the absence asserted is the field being unpersisted, not an empty snapshot.
         assert.equal(
-            snapshot.contextAwareness?.managementCycleCount,
+            snapshot.session.contextAwareness?.managementCycleCount,
             7,
             "the snapshot captured live state",
         )
@@ -1984,7 +1984,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
             live,
         )
 
-        const exact = projected.compressJournal.filter((r: any) => r.kind === "exact-compress")
+        const exact = snapshotPersistedSessionState(projected).graph.records.filter((r) => r.kind === "exact-compress")
         assert.equal(exact.length, 1, "FIXTURE GUARD: the projection must carry the exact record")
         assert.equal(
             exact[0].omittedMessageIds.includes("u_A"),
@@ -2222,7 +2222,7 @@ describe("CP-037 B-1F — exclusion reaches the journal record, both currencies,
         assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "the flat field stays absent")
         assert.equal(state.compressSummaries.length, summariesBefore, "no summary block was created")
         assert.equal(state.nextCompressBlockId, nextBlockBefore, "and no block ID was consumed")
-        assert.equal(state.compressJournal.length, 0, "no journal record — not even a degraded one")
+        assert.equal(state.outputAuthority.records.length, 0, "no journal record — not even a degraded one")
         assert.equal(state.stagedOps.length, 0, "the queue still CLEARS, so it cannot re-drop forever")
         // Settlement: the attempt succeeded, so retry resolves — but nothing is credited.
         assert.equal(state.turnHasUnresolvedManagementRetry, false, "no retry is left advertised")
@@ -2399,6 +2399,7 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
             manageableToolIds: toolIds,
             manageableMessageIds: messageIds,
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             newSummaryTokens: 120,
             liveRemoved: 4_000,
             plannedDelta: 3_880,
@@ -2446,7 +2447,7 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
 
         const { persisted } = await capturingPersist(() => runExplicitCaller(state, msgs, config))
 
-        const live = exactRecords(state.compressJournal)
+        const live = exactRecords(state.outputAuthority.records)
         assert.equal(live.length, 1, "FIXTURE GUARD: the caller must have bound an exact record")
         assert.equal(
             live[0].omittedMessageIds.includes("u_A"),
@@ -2457,7 +2458,7 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
 
         // The persisted candidate is written BEFORE the live mutation, so a defect here survives
         // a restart even when live state is correct. Only the caller reaches this ordering.
-        const saved = exactRecords(persisted.compressJournal)
+        const saved = exactRecords(persisted.graph.records)
         assert.equal(saved.length, 1, "FIXTURE GUARD: the sidecar must carry the exact record")
         assert.equal(
             saved[0].omittedMessageIds.includes("u_A"),
@@ -2500,7 +2501,7 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
 
         assert.ok(applied, "PRECONDITION: the projection was over trigger, so the queue auto-applied")
         assert.equal(applied.opCount, 1, "one operation applied")
-        const records = exactRecords(state.compressJournal)
+        const records = exactRecords(state.outputAuthority.records)
         assert.equal(records.length, 1, "FIXTURE GUARD: overflow must have bound an exact record")
         assert.equal(
             records[0].omittedMessageIds.includes("u_A"),
@@ -2546,8 +2547,8 @@ describe("CP-037 B-1F — the exported production CALLERS preserve the now-curre
         )
 
         assert.match(String(out), /\b0 operations?\b/, "the agent is told zero operations applied")
-        assert.equal(exactRecords(state.compressJournal).length, 0, "no exact record was written")
-        assert.equal(state.compressJournal.length, 0, "and no degraded record either")
+        assert.equal(exactRecords(state.outputAuthority.records).length, 0, "no exact record was written")
+        assert.equal(state.outputAuthority.records.length, 0, "and no degraded record either")
         assert.equal(state.stagedOps.length, 0, "the queue still clears")
         // NEGATIVE CLAIMS ON A CALIBRATED PATH. An earlier draft of these two read
         // `state.postManagementBaseline` — one level too shallow, where the value is always

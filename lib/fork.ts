@@ -1,3 +1,7 @@
+import type { CurrentSessionMetadata } from "./state/persistence"
+import { projectForkedOutputAuthorityCandidateGraph, CompressionMappingUnavailableError } from "./state/output-authority-graph-fork"
+import { serializeCandidateV7, decodeCandidateV7, type CandidateV7Envelope } from "./state/output-authority-transaction-candidate"
+import { composeLegacyCompressionJournal } from "./state/compress-journal"
 import type { Logger } from "./logger"
 import type {
     JournalAuthorityPersistedSessionState,
@@ -95,7 +99,9 @@ export function createSessionForkedHandler(
 ) {
     return async (input: SessionForkInfo): Promise<void> => {
         const slog = logger.forSession(input.targetSessionID)
-        const source = await snapshotSourceState(input.sourceSessionID, sessions, logger.forSession(input.sourceSessionID))
+        const sourceMessages = await loadTargetMessages(client, input.sourceSessionID, slog)
+        if (!sourceMessages) throw new Error("Fork refused: source raw evidence unavailable")
+        const source = await snapshotSourceState(input.sourceSessionID, sessions, logger.forSession(input.sourceSessionID), sourceMessages)
         if (!source) {
             slog.info("Skipping ICM fork migration; source state not found", {
                 sourceSessionID: input.sourceSessionID,
@@ -115,10 +121,17 @@ export function createSessionForkedHandler(
 
         // CP-ctx-050 C-1 — computed ONCE. Running projection separately for remap and
         // verification would replay the graph twice for one fork.
-        const projection = projectForkedCompression(source, input, targetMessages)
-        const remapped = remapForkedState(source, input, targetMessages, projection)
-        const verification = verifyRemappedState(remapped, input, targetMessages, source, projection)
-        if (verification.hard.length > 0) {
+        let remapped: CandidateV7Envelope
+        const compressionCarryReasons: string[] = []
+        try {
+            try {
+                remapped = remapCurrentForkedState(source, sourceMessages, input, targetMessages)
+            } catch (error) {
+                if (!(error instanceof CompressionMappingUnavailableError)) throw error
+                remapped = remapReducedCurrentForkedState(source, sourceMessages, input, targetMessages)
+                compressionCarryReasons.push(error.message)
+            }
+        } catch (error) {
             // Still a total refusal, and still correct: a `hard` failure says the REMAP is
             // unsound, so there is no subset that is safe to keep. What changes is that it can
             // no longer pass for a fresh session — the target's absent sidecar now has a stated
@@ -138,28 +151,27 @@ export function createSessionForkedHandler(
                 {
                     sourceSessionID: input.sourceSessionID,
                     targetSessionID: input.targetSessionID,
-                    errors: verification.hard,
+                    error: error instanceof Error ? error.message : String(error),
                 },
             )
             return
         }
-        if (verification.soft.length > 0) {
-            slog.warn("ICM fork migration soft verification warnings", {
-                sourceSessionID: input.sourceSessionID,
-                targetSessionID: input.targetSessionID,
-                warnings: verification.soft,
-            })
-        }
-
-        const compressionCarried = verification.compressionCarry.length === 0
-        const toWrite = compressionCarried
-            ? remapped
-            : withoutCompressionHistory(remapped, targetMessages)
+        const toWrite = remapped
 
         const ok = await savePersistedSessionState(input.targetSessionID, toWrite, slog, {
             backupExisting: true,
+            raw: targetMessages,
         })
         if (!ok) return
+
+        const soft = currentForkWarnings(source, toWrite, input)
+        if (soft.length > 0) {
+            slog.warn("ICM fork migration soft verification warnings", {
+                sourceSessionID: input.sourceSessionID,
+                targetSessionID: input.targetSessionID,
+                warnings: soft,
+            })
+        }
 
         // ANNOUNCED AFTER THE PERSIST SUCCEEDS, and the ordering is the substance (F2-2). This
         // message tells the user what the target session now HAS — that output revisions,
@@ -171,9 +183,9 @@ export function createSessionForkedHandler(
         // nothing by design, so there is no persist for it to be true-after; reporting before
         // the early return is the only truthful placement there. Same function, opposite
         // ordering, because the two announcements make opposite claims.
-        if (!compressionCarried) {
-            // CP-ctx-050 C-5b — same seam, consequence-first register. `detail.reasons` keeps
-            // the record kinds, counts and section references, so nothing diagnostic is lost.
+        if (compressionCarryReasons.length > 0) {
+            // The reason is the actual failed mapping; counts identify the discarded class.
+            // Soft carried-text/partial-membership diagnostics are reported separately above.
             await announceForkOutcome(
                 client,
                 slog,
@@ -186,7 +198,9 @@ export function createSessionForkedHandler(
                 {
                     sourceSessionID: input.sourceSessionID,
                     targetSessionID: input.targetSessionID,
-                    reasons: verification.compressionCarry,
+                    reasons: compressionCarryReasons,
+                    sourceCompressionRecordCount: source.graph.records.length,
+                    sourceRecordKinds: unique(source.graph.records.map((record) => record.kind)),
                 },
             )
         }
@@ -195,10 +209,42 @@ export function createSessionForkedHandler(
             targetSessionID: input.targetSessionID,
             messageCount: Object.keys(input.messageIDMap).length,
             copiedCallCount: input.copiedCallIDs.length,
-            compressionCarried,
-            revisionCallCount: Object.keys(toWrite.manage.revisions ?? {}).length,
+            compressionCarried: compressionCarryReasons.length === 0,
+            revisionCallCount: Object.keys(toWrite.graph.outputs.revisions).length,
         })
     }
+}
+
+/** Diagnostic-only comparison AFTER a verified full/reduced target was published.
+ * Opaque prose is conserved, not rewritten. A record absent in the target is a temporal
+ * drop or separately reported reduced carry, not a partial-membership warning. */
+function currentForkWarnings(source: CandidateV7Envelope, target: CandidateV7Envelope, input: SessionForkInfo): string[] {
+    const warnings = new Set<string>()
+    const sourceIds = Object.keys(input.messageIDMap)
+    const mentionsSource = (text: string): boolean => sourceIds.some((id) => text.includes(id))
+    const unwrap = (record: CandidateV7Envelope["graph"]["records"][number]) => record.kind === "recorded-v6-exact-compress" ? record.record : record
+    const sourceByBlock = new Map(source.graph.records.map((outer) => { const record = unwrap(outer); return [record.createdBlockId, record] }))
+    for (const outer of target.graph.records) {
+        const record = unwrap(outer)
+        if (record.kind !== "block-removal" && mentionsSource(record.storedSummary)) warnings.add("source message ID appears in compress summary prose")
+        const old = sourceByBlock.get(record.createdBlockId)
+        if (record.kind !== "exact-compress" || old?.kind !== "exact-compress") continue
+        const droppedPreserve = old.preserveEvidence.length - record.preserveEvidence.length
+        if (droppedPreserve > 0) warnings.add(`b${record.createdBlockId}: ${droppedPreserve} preserve-evidence entr(ies) not copied`)
+        if ("inducedOutputIds" in old && "inducedOutputIds" in record) {
+            const dropped = old.inducedOutputIds.length - record.inducedOutputIds.length
+            if (dropped > 0) warnings.add(`b${record.createdBlockId}: ${dropped} induced output call(s) not copied`)
+        } else if ("outputEffects" in old && "outputEffects" in record) {
+            const dropped = old.outputEffects.length - record.outputEffects.length
+            if (dropped > 0) warnings.add(`b${record.createdBlockId}: ${dropped} output effect(s) not copied`)
+        }
+    }
+    for (const stream of Object.values(target.graph.outputs.revisions)) {
+        for (const row of stream.revisions) {
+            if (row.representation.kind === "extract-distill" && mentionsSource(row.representation.text)) warnings.add("source message ID appears in carried output revision text")
+        }
+    }
+    return [...warnings]
 }
 
 /**
@@ -229,25 +275,66 @@ export async function snapshotSourceState(
     sourceSessionID: string,
     sessions: Map<string, SessionState>,
     logger: Logger,
-): Promise<JournalAuthorityPersistedSessionState | null> {
+    raw: readonly WithParts[],
+): Promise<CandidateV7Envelope | null> {
     const live = sessions.get(sourceSessionID)
     const source = live
         ? snapshotPersistedSessionState(live)
-        : await loadSessionState(sourceSessionID, logger)
+        : await loadSessionState(sourceSessionID, logger, raw)
     if (!source) return null
 
     // CP-ctx-051 §9.3.1 / DD-13 — the fork and resume entry paths answer the omission question
     // through the same single-homed conversion. This is deliberately read-side and pure: a raw
     // source sidecar is never rewritten merely because another session forked from it.
-    if (source.compressionOmissionAuthority === COMPRESSION_OMISSION_AUTHORITY) return source
     // DD-13 — every unmarked source converts here, including pre-v4. A pre-v4 composed journal
     // is all legacy, so the conservative branch is forced and yields the same stable-unique flat
     // floor as loader migration; version-gating this call would instead seal its bridge against
     // an empty floor. The fork does NOT perform the other transient job: raw-dependent v3→v4
     // output-revision migration remains loader-owned.
-    return convertUnmarkedFloor(source).state
+    return decodeCandidateV7(serializeCandidateV7(source, raw), raw)
 }
 
+function remapReducedCurrentForkedState(
+    source: CandidateV7Envelope, sourceMessages: readonly WithParts[],
+    input: SessionForkInfo, targetMessages: WithParts[],
+): CandidateV7Envelope {
+    // Establish the complete source BEFORE retiring any authority. Corruption cannot be
+    // repaired by deleting its compression records and pretending the remainder was sound.
+    const checked = decodeCandidateV7(serializeCandidateV7(source, sourceMessages), sourceMessages)
+    const reduced = structuredClone(checked)
+    reduced.graph.records = []
+    reduced.graph.legacyCompressedMessageIds = []
+    for (const [callId, stream] of Object.entries(reduced.graph.outputs.revisions)) {
+        // Historical prefixes/barriers preserve old flat appearance independently. Current
+        // compress-owned effects retire WITH the records, never as orphan direct revisions.
+        stream.revisions = stream.revisions.filter((row, index) => index < stream.renderFrom || row.source !== "compress-induced")
+        if (!stream.revisions.length) delete reduced.graph.outputs.revisions[callId]
+    }
+    // The unchanged strict mapper proves identity and every remaining stream in the child.
+    const result = structuredClone(remapCurrentForkedState(reduced, sourceMessages, input, targetMessages))
+    const metadata = result.session as CurrentSessionMetadata
+    const candidate: CandidateV7Envelope = { ...result, session: {
+        ...result.session, contextAwareness: reducedForkContextAwareness(metadata.contextAwareness, targetMessages),
+    } }
+    return decodeCandidateV7(serializeCandidateV7(candidate, targetMessages), targetMessages)
+}
+
+export function remapCurrentForkedState(
+    source: CandidateV7Envelope, sourceMessages: readonly WithParts[],
+    input: SessionForkInfo, targetMessages: WithParts[],
+): CandidateV7Envelope {
+    // Parser boundary: this codec validates the closed non-output metadata before narrowing.
+    const checked = decodeCandidateV7(serializeCandidateV7(source, sourceMessages), sourceMessages)
+    const metadata = checked.session as CurrentSessionMetadata
+    const projection = projectForkedOutputAuthorityCandidateGraph(checked.graph, sourceMessages, input, targetMessages)
+    const envelope: CandidateV7Envelope = {
+        persistedVersion: 7, outputRepresentationAuthority: "journal", graph: projection.graph,
+        session: JSON.parse(JSON.stringify(remapForkedMetadata(metadata, input, targetMessages))),
+    }
+    return decodeCandidateV7(serializeCandidateV7(envelope, targetMessages), targetMessages)
+}
+
+/** Historical v6 test oracle only. Current production uses remapCurrentForkedState. */
 export function remapForkedState(
     source: JournalAuthorityPersistedSessionState,
     input: SessionForkInfo,
@@ -257,6 +344,26 @@ export function remapForkedState(
     // function growing a second return channel or the pipeline running twice.
     projection: ForkCompressionProjection = projectForkedCompression(source, input, targetMessages),
 ): JournalAuthorityPersistedSessionState {
+    const metadata = remapForkedMetadata(source, input, targetMessages)
+    const copied = new Set(input.copiedCallIDs)
+    const target = buildForkTargetIndex(targetMessages)
+    return {
+        ...metadata,
+        manage: { ...metadata.manage,
+            toolIds: unique((source.manage.toolIds ?? []).filter((id) => copied.has(id))),
+            origins: remapOrigins(source.manage.origins ?? {}, input, copied),
+            revisions: remapForkedRevisions(source.manage.revisions ?? {}, input, target, copied),
+        },
+        compressSummaries: projection.compressSummaries, compressJournal: projection.compressJournal,
+        legacyCompressedMessageIds: projection.legacyCompressedMessageIds,
+        compressionOmissionAuthority: COMPRESSION_OMISSION_AUTHORITY,
+        nextCompressBlockId: projection.nextCompressBlockId,
+        extractDistillReplacements: filterRecordByKeys(source.extractDistillReplacements ?? {}, copied),
+        persistedVersion: 6,
+    }
+}
+
+function remapForkedMetadata(source: CurrentSessionMetadata, input: SessionForkInfo, targetMessages: WithParts[]): CurrentSessionMetadata {
     const copiedCallIDs = new Set(input.copiedCallIDs)
     const target = buildForkTargetIndex(targetMessages)
     const postManagementBaseline = source.contextAwareness?.postManagementBaseline?.active
@@ -270,9 +377,6 @@ export function remapForkedState(
     // it while its cached omission IDs stayed behind, hiding messages with no active block. The
     // projected journal and mapped persistent legacy field are authority; the summaries here are
     // derived from the replay that validated against target raw.
-    const compressSummaries = projection.compressSummaries
-    const legacyCompressedMessageIds = projection.legacyCompressedMessageIds
-    const compressJournal = projection.compressJournal
     const initControlRecord = forkedInitControlRecord(source.initControlRecord, input, target)
     // CP-040 §5.5 (v6). Computed as a PAIR because the journal is keyed by the evidence's key:
     // carrying one without the other would leave a revision history addressed to a target the
@@ -291,24 +395,13 @@ export function remapForkedState(
 
     return {
         manage: {
-            toolIds: unique((source.manage.toolIds ?? []).filter((id) => copiedCallIDs.has(id))),
-            origins: remapOrigins(source.manage.origins ?? {}, input, copiedCallIDs),
-            ...(source.manage.revisions
-                ? { revisions: remapForkedRevisions(source.manage.revisions, input, target, copiedCallIDs) }
-                : {}),
             regionRevisions,
             regionEvidence,
         },
-        compressSummaries,
-        compressJournal,
-        legacyCompressedMessageIds,
-        compressionOmissionAuthority: COMPRESSION_OMISSION_AUTHORITY,
         // CJ-2 is a FLOOR, and both terms are load-bearing exactly as they are on the restart
         // bridge: the source high-water alone is wrong if a block outlives a stale counter,
         // and max-active+1 alone re-issues the ID of a consumed or undone block. A fork copies
         // its source high-water (§4.13) and may only ever raise it.
-        nextCompressBlockId: projection.nextCompressBlockId,
-        extractDistillReplacements: filterRecordByKeys(source.extractDistillReplacements ?? {}, copiedCallIDs),
         overflowWithheldCallIds: unique((source.overflowWithheldCallIds ?? []).filter((id) => copiedCallIDs.has(id))),
         overflowWithheldOutputs: filterRecordByKeys(source.overflowWithheldOutputs ?? {}, copiedCallIDs),
         // CP-040 §4.7 — the region sibling. Filtered by classification in the CHILD rather than by
@@ -404,7 +497,6 @@ export function remapForkedState(
         // shown no notice, and with evidence forced false above, a copied latch would be
         // orphaned on arrival (the R-16 shape, created by the fork itself).
         resetNoticeShown: false,
-        persistedVersion: PERSISTED_VERSION,
         lastUpdated: new Date().toISOString(),
     }
 }
@@ -416,6 +508,7 @@ export function remapForkedState(
  * (the CQ-10 lesson from `handleQueueClear`). Making it required turns any future call site
  * that forgets it into a compile error.
  */
+/** Historical v6 test oracle only; current graph admission is performed by the shared validator. */
 export function verifyRemappedState(
     state: JournalAuthorityPersistedSessionState,
     input: SessionForkInfo,
@@ -667,10 +760,7 @@ function messageIdOfCommit(commit: CommitBoundary): string | null {
  * identity of the reading it INHERITED, and projections cover the full current view until the
  * session observes a reading of its own.
  */
-function withoutCompressionHistory(
-    state: JournalAuthorityPersistedSessionState,
-    targetMessages: WithParts[],
-): JournalAuthorityPersistedSessionState {
+function reducedForkContextAwareness(awareness: CurrentSessionMetadata["contextAwareness"], targetMessages: WithParts[]): CurrentSessionMetadata["contextAwareness"] {
     // Record WHEN the inherited readings end, rather than a bare "be conservative once".
     //
     // The copied prefix contains a tokenized assistant whose usage was measured against the
@@ -693,11 +783,11 @@ function withoutCompressionHistory(
     // will take its first reading against its own view, so nothing is armed.
     const cutoff = inheritedReadingCutoffFor(targetMessages)
     const armed = cutoff === undefined ? {} : { inheritedReadingCutoff: cutoff }
-    const contextAwareness = state.contextAwareness
+    const contextAwareness = awareness
         ? (({ postManagementBaseline, ...rest }) => {
               void postManagementBaseline
               return { ...rest, ...armed }
-          })(state.contextAwareness)
+           })(awareness)
         : // A source with no context-awareness block still forks a message prefix carrying a
           // stale-view reading, so arming cannot be conditional on the block existing. The
           // remaining values are `createSessionState`'s own initial ones, and each is skipped
@@ -709,13 +799,7 @@ function withoutCompressionHistory(
               managementPhaseActive: false,
               ...armed,
           }
-    return {
-        ...state,
-        compressSummaries: [],
-        compressJournal: [],
-        legacyCompressedMessageIds: [],
-        contextAwareness,
-    }
+    return contextAwareness
 }
 
 async function loadTargetMessages(client: any, sessionID: string, logger: Logger): Promise<WithParts[] | null> {
@@ -1026,6 +1110,7 @@ function sealSourceBridgeRecords(
  * omission mirror independently, which let a legitimately dropped record leave its omissions
  * behind after its summary disappeared.
  */
+/** Historical v6 test oracle only. Current graph projection is projectForkedOutputAuthorityCandidateGraph. */
 export function projectForkedCompression(
     source: JournalAuthorityPersistedSessionState,
     input: SessionForkInfo,
@@ -1040,7 +1125,7 @@ export function projectForkedCompression(
     // rewritten into the target's — so its origin proof and the lineage hop minted from it both
     // attest the source. See `sealSourceBridgeRecords`.
     const sourceJournal = sealSourceBridgeRecords(
-        composeCompressionJournal({
+        composeLegacyCompressionJournal({
             compressJournal: source.compressJournal ?? [],
             compressSummaries: source.compressSummaries ?? [],
         }),

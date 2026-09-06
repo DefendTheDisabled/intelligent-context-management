@@ -29,7 +29,7 @@
  *     form, because that is the form a body tool takes.
  */
 
-import type { SessionState, WithParts, ToolParameterEntry } from "../state"
+import type { CompressSummary, SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 // sendIgnoredMessage removed — handlers called from IPC server (F46).
@@ -64,6 +64,8 @@ import {
 import { estimateTokensBatch } from "../token-utils"
 import { isStepProtected, stepChronology } from "../state/utils"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import type { CurrentCompressionSnapshot } from "../state/current-compression"
+import type { AsyncRegionContext } from "../messages/target-classification"
 import { admitManageableCallID } from "../messages/inject"
 import {
     activeOutputFor,
@@ -112,6 +114,10 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     // === Process each ref ===
     const successes: string[] = []
     const failures: string[] = []
+    // Grants never mutate representation. One lazy certified view serves this synchronous
+    // batch, including its delivery chronology; the next invocation derives from fresh raw.
+    let compression: ReturnType<typeof deriveCurrentCompressionSnapshot> | undefined
+    const compressionFor = () => compression ??= deriveCurrentCompressionSnapshot(state, messages)
 
     // CP-040 §4.3 — classify ONCE per command, not once per ref. The classifier walks the whole
     // snapshot and derives episode pairings across it, so calling it inside the loop would be
@@ -129,11 +135,35 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
     let stepCache: Map<string, number> | null = null
     const deliverySteps = (): Map<string, number> => {
         if (!stepCache) {
-            const omissions = deriveCurrentCompressionSnapshot(state, messages).view
-                .omittedMessageIds
+            const omissions = compressionFor().view.omittedMessageIds
             stepCache = stepChronology(state, messages, omissions).stepAtMessage
         }
         return stepCache
+    }
+
+    let activeCache: ReturnType<typeof buildManagementActiveView> | undefined
+    let regionCache: AsyncRegionContext | undefined
+    const views: PromotionViews = {
+        compression: compressionFor,
+        active: () => {
+            if (activeCache) return activeCache
+            const snapshot = compressionFor()
+            const ids = new Set<string>()
+            for (const ref of args) {
+                if (isBlockRef(ref)) continue
+                const parsed = parseCompoundRef(ref)
+                const mapped = state.manageableIdMap.get(ref)
+                if (mapped) { ids.add(mapped); continue }
+                const rawId = state.messageRefs.byRef.get(parsed?.messageRef ?? ref)
+                const parent = rawId ? snapshot.raw.messagesById.get(rawId) : undefined
+                for (const part of parent?.parts ?? []) {
+                    if (part.type !== "tool") continue
+                    if (!parsed || extractFragment(part.callID, parsed.fragment.length) === parsed.fragment) ids.add(part.callID)
+                }
+            }
+            return activeCache = buildManagementActiveView(state, messages, ids, undefined, snapshot)
+        },
+        regions: () => regionCache ??= buildAsyncRegionContext(state, messages, asyncClassifications(), compressionFor()),
     }
 
     for (const ref of args) {
@@ -145,18 +175,19 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
                 config,
                 asyncClassifications,
                 deliverySteps,
+                views,
             )
             successes.push(...result.successes)
             failures.push(...result.failures)
         } else if (isCompoundRef(ref)) {
-            const result = promoteCompoundRef(ref, state, messages, config)
+            const result = promoteCompoundRef(ref, state, messages, config, views)
             if (result.success) {
                 successes.push(result.line!)
             } else {
                 failures.push(result.error!)
             }
         } else if (isBlockRef(ref)) {
-            const result = promoteBlockRef(ref, state)
+            const result = promoteBlockRef(ref, state, compressionFor().view.activeBlocks)
             if (result.success) {
                 successes.push(result.line!)
             } else {
@@ -196,6 +227,12 @@ export async function handlePromote(ctx: PromoteContext): Promise<CommandResult>
 }
 
 // === Internal helpers ===
+
+interface PromotionViews {
+    compression: () => CurrentCompressionSnapshot
+    active: () => ReturnType<typeof buildManagementActiveView>
+    regions: () => AsyncRegionContext
+}
 
 /**
  * Resolve a compound ref to its underlying callID by matching the
@@ -278,7 +315,6 @@ type PromoteBranch =
 function promoteBranch(
     ref: string,
     active: ActiveOutput,
-    flat: { distilled: boolean; pruned: boolean },
 ): PromoteBranch {
     const compressOnly = (why: string): PromoteBranch => ({ kind: "compress-only", why })
 
@@ -331,10 +367,6 @@ function promoteBranch(
                     // legacy stub would emit the plain ordinary line and imply a body that is
                     // not there. Scoped to the ordinary form, which is the only one the flat
                     // store's defect-2 language names.
-                    if (flat.distilled) {
-                        return { kind: "journal-body" }
-                    }
-                    if (flat.pruned) return compressOnly("pruned stub")
                     return { kind: "raw-ordinary" }
                 case "question-completed":
                 case "ordinary-error":
@@ -391,17 +423,24 @@ function alreadyPromotedOutput(
  *
  * Resolves the callID via the frozen map first, then by scanning messages — so a managed
  * (extract-distilled / pruned) item is detected for re-eligibility (§10.4) even when a
- * rebuilt map in a later phase has filtered it out (it lives in manage.toolIds).
+ * rebuilt map in a later phase has filtered it out. Form comes from the current revision stream.
  */
 function promoteCompoundRef(
     ref: string,
     state: SessionState,
     messages: WithParts[],
     config: PluginConfig,
+    views: PromotionViews,
+    resolved?: {
+        activeView: ReturnType<typeof buildManagementActiveView>
+        occurrence: ResolvedToolOccurrence
+        parent: WithParts
+        deliveryStep: () => number
+    },
 ): { success: boolean; line?: string; error?: string } {
     // Resolve to callID: frozen map (authoritative this phase) then message scan. Retain the
     // occurrence proof so a real-but-uncached part earns a truthful cause.
-    const occurrence = resolveRefToOccurrence(ref, state, messages)
+    const occurrence = resolved?.occurrence ?? resolveRefToOccurrence(ref, state, messages)
     const callID = state.manageableIdMap.get(ref) ?? occurrence?.callID
     if (!callID) {
         // Defect-1 fix: bare `ref not found` asserted a false identity — the ref may be
@@ -413,12 +452,9 @@ function promoteCompoundRef(
     const entry = state.toolParameters.get(callID)
     if (!entry) {
         if (occurrence?.callID === callID) {
-            const omissions = deriveCurrentCompressionSnapshot(state, messages).view
-                .omittedMessageIds
-            const deliveryStep =
-                stepChronology(state, messages, omissions).stepAtMessage.get(
-                    occurrence.parentMessageId,
-                ) ?? 0
+            const deliveryStep = resolved ? resolved.deliveryStep() :
+                stepChronology(state, messages, views.compression().view.omittedMessageIds)
+                    .stepAtMessage.get(occurrence.parentMessageId) ?? 0
             return {
                 success: false,
                 error: isStepProtected(state, config, deliveryStep)
@@ -443,7 +479,7 @@ function promoteCompoundRef(
     if (config.protectedUserMessages) {
         const parsed = parseCompoundRef(ref)
         const rawId = parsed ? state.messageRefs.byRef.get(parsed.messageRef) : undefined
-        const containing = rawId ? messages.find((m) => m.info.id === rawId) : undefined
+        const containing = resolved?.parent ?? (rawId ? messages.find((m) => m.info.id === rawId) : undefined)
         if (containing && containing.info.role === "user") {
             // CP-037 F-10: this guard is unchanged and correct — it protects a tool PART inside
             // a user message, the class the other three `protectedUserMessages` guards own
@@ -462,14 +498,8 @@ function promoteCompoundRef(
         }
     }
 
-    const active = activeOutputFor(buildManagementActiveView(state, messages, [callID]), callID)
-    const distilledFlat = state.extractDistillReplacements.has(callID)
-    const branch = promoteBranch(ref, active, {
-        distilled: distilledFlat,
-        // Managed in the flat store with no retained replacement IS the v3 shape of a pure
-        // prune — the same condition the superseded reject keyed on.
-        pruned: state.manage.toolIds.has(callID) && !distilledFlat,
-    })
+    const active = activeOutputFor(resolved?.activeView ?? views.active(), callID)
+    const branch = promoteBranch(ref, active)
     if (branch.kind === "reject") {
         return { success: false, error: branch.message }
     }
@@ -521,9 +551,6 @@ function promoteCompoundRef(
     // NOT: dropping it from manage.toolIds would re-inflate the original body, undoing the
     // prune as a side effect of granting authority. The matrix already governs what may then
     // act on it, so authority and representation stay separate concerns.
-    if (state.manage.toolIds.has(callID) && state.extractDistillReplacements.has(callID)) {
-        state.manage.toolIds.delete(callID)
-    }
     state.manageableIdMap.set(ref, callID)
     state.promotedCallIds.add(callID)
 
@@ -630,13 +657,8 @@ function promoteUserAuthoredMessage(
  * needs its own resolution, its own already-eligible and not-found errors, and its own result
  * line.
  *
- * RESOLUTION SOURCE, stated because a more authoritative option exists and is the wrong one
- * here. This resolves against `state.compressSummaries`, which is exactly what
- * `buildSearchContext` builds `summaryByBlockId` from (`compress-utils.ts:104-107`). Matching
- * that source is the property that matters: a block this command grants is precisely a block
- * `compress` can name. Resolving against the derived replay view instead would be more
- * authoritative in the abstract and less correct in effect — it could grant on a block the
- * very next compress call rejects as unknown, which is a worse failure than the one it avoids.
+ * Resolution uses the same certifying raw/graph view as compress and block prune. A cleared
+ * or stale queue scratch array cannot withdraw a rendered block or grant a ghost block.
  *
  * `allPromoted` needs no branch here and gets none: it already means "every promotable
  * occurrence is promoted" (`state/types.ts` on the field), so a block enters its reach by
@@ -645,13 +667,14 @@ function promoteUserAuthoredMessage(
 function promoteBlockRef(
     ref: string,
     state: SessionState,
+    activeBlocks: ReadonlyMap<number, CompressSummary>,
 ): { success: boolean; line?: string; error?: string } {
     const blockId = parseBlockRef(ref)
     if (blockId === null) {
         return { success: false, error: `${ref}: invalid ref format` }
     }
 
-    const summary = (state.compressSummaries || []).find((s) => s.blockId === blockId)
+    const summary = activeBlocks.get(blockId)
     if (!summary) {
         return { success: false, error: `${ref}: no active compressed block with that ID.` }
     }
@@ -848,7 +871,7 @@ function promoteAsyncCallbackMessage(
     witness: CooperativePluginWitness,
     state: SessionState,
     config: PluginConfig,
-    messages: WithParts[],
+    regionContext: AsyncRegionContext,
     deliveryStep: number,
 ): { successes: string[]; failures: string[] } {
     // CP-040 wave-end fix 3 — EVERY line below is keyed on `msgRef`, the ref the agent actually
@@ -892,7 +915,7 @@ function promoteAsyncCallbackMessage(
     // bodyless forms can still release a C anchor without advertising body reach.
     const regionRef = `${msgRef}-${classification.regionTag}`
     const { active } = materializeRegionAt(
-        buildAsyncRegionContext(state, messages),
+        regionContext,
         msg.info.id,
         classification.regionTag,
         regionRef,
@@ -1009,6 +1032,7 @@ function promoteMessageRef(
     config: PluginConfig,
     asyncClassifications: () => AsyncCallbackClassificationMap,
     deliverySteps: () => Map<string, number>,
+    views: PromotionViews,
 ): { successes: string[]; failures: string[] } {
     const successes: string[] = []
     const failures: string[] = []
@@ -1057,7 +1081,7 @@ function promoteMessageRef(
             config,
             // Needed for the SF-1 active-form check: the region context is derived from the
             // live snapshot, so the branch cannot advertise an address against a stale view.
-            messages,
+            views.regions(),
             // Re-derived from the current snapshot every time, never stored (§4.4). A message
             // absent from the chronology was compacted away, and 0 is the correct floor: the
             // whole pre-compaction span is old, not recent.
@@ -1093,10 +1117,16 @@ function promoteMessageRef(
 
     // Collect promotable tool parts: protected (union) OR extract-distilled (re-eligible).
     const promotableParts: Array<{ part: any; fragment6: string }> = []
+    const activeParts = views.active()
+    // Grant changes do not change active representation. Resolve this message's exceptional
+    // uncached age only once, lazily; no per-part transcript/prefix work in the inner loop.
+    let delivered: number | undefined
+    const deliveryStep = () => delivered ??= stepChronology(state, messages,
+        views.compression().view.omittedMessageIds).stepAtMessage.get(msg.info.id) ?? 0
     for (const part of parts) {
         if (part.type !== "tool" || !part.callID) continue
         const isProtectedPart = protectedTools.has(part.tool)
-        const isExtractDistilled = state.extractDistillReplacements.has(part.callID)
+        const isExtractDistilled = activeParts.get(part.callID)?.kind === "journal-body"
         if (isProtectedPart || isExtractDistilled) {
             promotableParts.push({
                 part,
@@ -1122,7 +1152,10 @@ function promoteMessageRef(
         const fragment = hasCollision ? extractFragment(part.callID, 8) : fragment6
         const compoundRef = `${msgRef}-${fragment}`
 
-        const result = promoteCompoundRef(compoundRef, state, messages, config)
+        const result = promoteCompoundRef(compoundRef, state, messages, config, views, {
+            activeView: activeParts, occurrence: { callID: part.callID, parentMessageId: msg.info.id },
+            parent: msg, deliveryStep,
+        })
         if (result.success) {
             successes.push(result.line!)
         } else {

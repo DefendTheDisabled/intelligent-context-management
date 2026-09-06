@@ -37,13 +37,9 @@ import { isNativelyCompacted } from "../shared-utils"
  * would read its empty journal and empty floor as authoritative — silently discarding the
  * legacy omit floor and every legacy block. A half-landed migration is worse than none.
  *
- * That same rule is why the whole migration runs at FIRST RECONCILIATION rather than at
- * load: the form-aware output table (below) needs the raw messages, which the loader does
- * not have. Splitting it — compression at load, outputs later — would let any save in
- * between stamp v4 with empty `manage.revisions` and spring exactly the trap above on the
- * output half. `snapshotPersistedSessionState` therefore refuses to claim v4 while
- * `legacyPersistedMigrationPending` is set, so the invariant is enforced in code rather
- * than by argument.
+ * The current loader supplies raw to an isolated historical carrier, performs this conversion
+ * there, and publishes the complete v7 graph before live installation. The pending flag belongs
+ * only to that carrier. No current session or transform can hold a half-migrated graph.
  */
 
 /**
@@ -55,7 +51,7 @@ import { isNativelyCompacted } from "../shared-utils"
  * correct only while the two coincided at v4. They stop coinciding the moment anything bumps
  * the version, and both failures are silent:
  *
- *   - `restoreFromPersistence` arms `legacyPersistedMigrationPending` from that comparison, and
+ *   - The historical carrier arms `legacyPersistedMigrationPending` from that comparison, and
  *     ONLY `migratePersistedStateToV4` clears it. Keyed on the current version, a v5 build
  *     would hand every already-converted **v4** sidecar to the v3→v4 conversion, which
  *     overwrites `compressJournal` with `legacyRecordsFromV3` skeletons and rebuilds
@@ -748,15 +744,22 @@ function migrateLegacyFloor(messageIds: Iterable<string>): string[] {
  *     v3. It must not become visible across the upgrade — hence no `legacy-opaque` for any
  *     error status, and no revision at all when an error part carries no mark.
  */
+/** Historical pre-v4 migration input only; never a current SessionState. */
+export interface LegacyV3MigrationState {
+    manage: { toolIds: Set<string>; revisions: ToolRevisionJournal }
+    extractDistillReplacements: Map<string, string>
+    overflowWithheldCallIds: Set<string>
+    lastCompaction: number
+    pendingLegacyManageMessageIds: string[] | null
+    legacyPersistedMigrationPending: boolean
+    compressSummaries: CompressSummary[]
+    compressJournal: CompressJournal
+    legacyCompressedMessageIds: string[]
+    nextCompressBlockId: number
+}
+
 export function migrateOutputRevisions(
-    state: Pick<
-        SessionState,
-        | "manage"
-        | "extractDistillReplacements"
-        | "overflowWithheldCallIds"
-        | "lastCompaction"
-        | "pendingLegacyManageMessageIds"
-    >,
+    state: Pick<LegacyV3MigrationState, "manage" | "extractDistillReplacements" | "overflowWithheldCallIds" | "lastCompaction" | "pendingLegacyManageMessageIds">,
     messages: readonly WithParts[],
 ): ToolRevisionJournal {
     const revisions: ToolRevisionJournal = {}
@@ -766,7 +769,7 @@ export function migrateOutputRevisions(
         // A compacted message's parts are not rendered at all, so there is no v3 appearance
         // to preserve and nothing to migrate.
         if (
-            isNativelyCompacted(state as SessionState, msg) ||
+            isNativelyCompacted(state, msg) ||
             pendingLegacyMessageIds.has(msg.info.id)
         ) {
             continue
@@ -886,7 +889,7 @@ export interface V4MigrationSummary {
  * floor.
  */
 export function migratePersistedStateToV4(
-    state: SessionState,
+    state: LegacyV3MigrationState,
     messages: readonly WithParts[],
     logger: Logger,
 ): V4MigrationSummary {

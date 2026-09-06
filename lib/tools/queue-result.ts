@@ -1,3 +1,5 @@
+import { candidateTopologiesOverlap, deriveOutputAuthorityCandidate } from "../state/exact-candidate-topology"
+import type { StagedCompressOperation } from "../state/types"
 import type { PluginConfig } from "../config"
 import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry } from "../state"
 import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
@@ -228,10 +230,20 @@ export function hasStagedUnitOverlap(
 
 export function validateNoStagedCompressOverlap(
     state: SessionState,
-    manageableMessageIds: readonly string[],
+    raw: RawMessageIndex,
+    proposed: StagedCompressOperation,
 ): void {
-    if (hasStagedUnitOverlap(state, manageableMessageIds)) {
-        throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+    const current = deriveOutputAuthorityCandidate(raw, proposed)
+    if (!current.valid) throw new Error(current.error.message)
+    for (const op of state.stagedOps) {
+        if (op.tool !== "compress") continue
+        const queued = deriveOutputAuthorityCandidate(raw, op)
+        if (!queued.valid) throw new Error(queued.error.message)
+        if (op.anchorMessageId === proposed.anchorMessageId ||
+            op.consumedBlockIds.some((id) => proposed.consumedBlockIds.includes(id)) ||
+            candidateTopologiesOverlap(current.topology, queued.topology)) {
+            throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+        }
     }
 }
 

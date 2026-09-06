@@ -8,6 +8,8 @@ import { handleStatsCommand } from "../lib/commands/stats.js"
 import { handleHelpCommand } from "../lib/commands/help.js"
 import { buildUnrenderableBlocksWarning } from "../lib/state/compress-journal.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
+import { saveSessionState } from "../lib/state/persistence.js"
+import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -19,7 +21,7 @@ function message(id: string, role: "user" | "assistant", created: number, parts:
             time: { created },
             ...(role === "user"
                 ? { agent: "build", model: { providerID: "test", modelID: "test" } }
-                : { tokens: { input: 500, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }),
+                : { agent: "build", tokens: { input: 500, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }),
         },
         parts,
     }
@@ -41,7 +43,7 @@ function exactRecord(): any {
         omittedMessageIds: ["source", "absent-history"],
         retainedMessageIds: [],
         marginallyNewlyOmittedMessageIds: [],
-        inducedOutputIds: [],
+        outputEffects: [],
         createdBlockId: 1,
         anchorMessageId: "absent-anchor",
         storedSummary: "summary",
@@ -68,11 +70,36 @@ async function capture(run: (client: any) => Promise<void>): Promise<string> {
 }
 
 describe("CP-ctx-051 lane E — truthful human surfaces", () => {
+    it("stats separates active readable populations, cumulative tokens and excluded sessions", async () => {
+        const raw = [message("removed", "assistant", 1, [{ id: "text", type: "text", text: "old" }]), message("body", "assistant", 2, [{ id: "part", type: "tool", callID: "call", tool: "read", state: { status: "completed", input: {}, output: "raw" } }])]
+        const saved = createSessionState()
+        saved.sessionId = "stats-readable"
+        saved.stats.totalManageTokens = 123
+        seedCurrentLegacyBlocks(saved, [], ["removed", "absent"])
+        seedCurrentOutputRepresentation(saved, { callId: "call" })
+        assert.equal(await saveSessionState(saved, logger, raw), true)
+        const unavailable = createSessionState()
+        unavailable.sessionId = "stats-unavailable"
+        unavailable.stats.totalManageTokens = 9999
+        assert.equal(await saveSessionState(unavailable, logger, []), true)
+        let report = ""
+        await handleStatsCommand({ state: createSessionState(), logger, sessionId: "stats-view", messages: [], client: { session: {
+            messages: async ({ path }: any) => { if (path.id !== saved.sessionId) throw Error("raw unavailable"); return { data: raw } },
+            prompt: async ({ body }: any) => { report = body.parts[0].text; return {} },
+        } } })
+        const aggregate = report.split("Readable saved sessions:")[1]
+        assert.match(aggregate, /Cumulative tokens managed: ~123 tokens/)
+        assert.match(aggregate, /Active managed tool outputs: 1/)
+        assert.match(aggregate, /Present messages omitted now: 1/)
+        assert.match(aggregate, /Sessions included: 1/)
+        assert.match(aggregate, /Sessions excluded: 1/)
+    })
     it("context and stats count the certified current view, not the non-certifying classification view", async () => {
         const state = createSessionState()
         state.lastCompaction = 5
-        state.compressJournal = [exactRecord()]
-        state.legacyCompressedMessageIds = ["native-old"]
+        state.outputAuthority.records = [exactRecord()]
+        state.outputAuthority.nextCompressBlockId = 2
+        state.outputAuthority.legacyCompressedMessageIds = ["native-old"]
         const messages = [
             message("native-old", "user", 1, [{ id: "old-part", type: "text", text: "old" }]),
             message("source", "user", 10, [{ id: "source-part", type: "text", text: "source" }]),
@@ -115,7 +142,12 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         )
         assert.match(context, /Messages omitted now: 0/)
         assert.match(stats, /Messages omitted now: 0/)
-        assert.match(stats, /Distinct messages represented in retained compression history:/)
+        assert.match(stats, /Readable saved sessions:/)
+        assert.match(stats, /Active managed tool outputs:/)
+        assert.match(stats, /Present messages omitted now:/)
+        assert.match(stats, /Cumulative tokens managed:/)
+        assert.match(stats, /Sessions excluded:.*raw evidence or saved state unavailable/)
+        assert.doesNotMatch(stats, /retained compression history|All-time:/)
     })
 
     it("help states the grade-accurate undo consequence byte-exactly", async () => {

@@ -1277,7 +1277,7 @@ describe("candidateValuationText", () => {
 })
 
 // ================================================================
-// 7. Static gates — Lane 5 inertness (proves, does not merely assert)
+// 7. Lane 6 retires candidate inertness: all authority consumers must join the source graph.
 // ================================================================
 
 const testsDir = path.dirname(fileURLToPath(import.meta.url))
@@ -1309,10 +1309,10 @@ function walkTsFiles(dir: string): string[] {
 const CANDIDATE_RENDER_IMPORT_PATTERN =
     /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["'][^"']*output-authority-candidate-render(?:\.js)?["']/
 
-describe("static gate — Lane 5 inertness", () => {
-    it("candidate renderer and P3 graph/fork closure have no live importer, even indirectly", () => {
+describe("static gate — Lane 6 source authority completeness", () => {
+    it("every required authority consumer imports the canonical graph closure", () => {
         const offenders: string[] = []
-        const closedIsland = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["'][^"']*output-authority-(?:candidate-render|candidate-graph|graph-fork|historical-v6|historical-migration-candidate|transaction-candidate)(?:\.js)?["']/
+        const closedIsland = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["'][^"']*(?:output-authority-(?:candidate-render|candidate-graph|graph-fork|historical-v6|historical-migration-candidate|transaction-candidate)|compression-projection)(?:\.js)?["']/
         for (const file of walkTsFiles(libDir)) {
             if (candidateOnlyModules.has(path.resolve(file))) continue
             const text = fs.readFileSync(file, "utf8")
@@ -1321,8 +1321,24 @@ describe("static gate — Lane 5 inertness", () => {
         assert.ok(closedIsland.test('import { x } from "./output-authority-graph-fork"'))
         assert.ok(closedIsland.test('import { x } from "./output-authority-historical-migration-candidate"'))
         assert.ok(closedIsland.test('import { x } from "./output-authority-transaction-candidate"'))
+        assert.ok(closedIsland.test('import { x } from "./compression-projection"'))
+        assert.ok(!closedIsland.test('import { x } from "./compression-projection-lookalike"'))
         assert.ok(!closedIsland.test('a prose output-authority-graph-fork.ts reference'))
-        assert.deepEqual(offenders, [], `Lane 5 module must not be imported by any live lib/ file yet: ${offenders.join(", ")}`)
+        // Required consumers, NOT an expanded importer allowlist: additional legitimate
+        // readers are permitted, but losing any of these cutover edges is a regression.
+        const required = ["commands/context.ts", "commands/stats.ts", "commands/sweep.ts", "fork.ts",
+            "messages/apply-management.ts", "messages/journal-reconciliation.ts", "messages/overflow-protection.ts",
+            "messages/target-classification.ts", "state/bind.ts", "state/compress-journal.ts",
+            "state/persistence.ts", "state/staged-queue.ts", "state/state.ts", "state/types.ts", "token-utils.ts"]
+        const consumers = new Set(offenders.map((file) => path.relative(libDir, file).replaceAll("\\", "/")))
+        const missing = (population: Set<string>) => required.filter((name) => !population.has(name))
+        assert.deepEqual(missing(consumers), [])
+        const broken = new Set(consumers)
+        broken.delete("messages/apply-management.ts")
+        assert.deepEqual(missing(broken), ["messages/apply-management.ts"], "missing-edge negative control")
+        const lostProjection = new Set(consumers)
+        lostProjection.delete("state/compress-journal.ts")
+        assert.deepEqual(missing(lostProjection), ["state/compress-journal.ts"], "moved projection edge remains required")
     })
 
     it("sanity: the import-pattern gate actually discriminates (positive control)", () => {
@@ -1336,7 +1352,7 @@ describe("static gate — Lane 5 inertness", () => {
         )
     })
 
-    it("apply-management.ts still contains its five flat mutators, unchanged and unwired to Lane 5", () => {
+    it("apply-management uses canonical materialization instead of the retired flat mutators", () => {
         const text = fs.readFileSync(path.resolve(libDir, "messages", "apply-management.ts"), "utf8")
         for (const name of [
             "removeManagedFullTools",
@@ -1345,9 +1361,14 @@ describe("static gate — Lane 5 inertness", () => {
             "removeManagedToolInputs",
             "removeManagedToolErrors",
         ]) {
-            assert.ok(text.includes(name), `apply-management.ts must still define ${name}`)
+            const executable = new RegExp(`\\b${name}\\s*\\(`)
+            assert.match(`${name}(state)`, executable)
+            assert.doesNotMatch(`the retired \`${name}\` mutator`, executable)
+            assert.doesNotMatch(text, executable, `retired flat mutator ${name} cannot regain authority`)
         }
-        assert.ok(!text.includes("output-authority-candidate-render"), "apply-management.ts must not import Lane 5's module yet")
+        assert.match(text, CANDIDATE_RENDER_IMPORT_PATTERN)
+        assert.match(text, /materializeCandidateActiveTable\(/)
+        assert.match(text, /projectCandidateModelView\(/)
     })
 
     it("active-representation.ts's live exports are unchanged: materializeActiveOutput/materializeActiveTable keep their signatures", () => {

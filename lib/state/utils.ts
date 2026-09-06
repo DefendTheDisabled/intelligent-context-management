@@ -3,6 +3,7 @@ import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isMessageOutsideModelView } from "../shared-utils"
 import { clearInitControlRecord } from "./init-control"
+export { findLastCompactionTimestamp } from "./compaction-timestamp"
 
 export async function isSubAgentSession(client: any, sessionID: string): Promise<boolean> {
     try {
@@ -11,16 +12,6 @@ export async function isSubAgentSession(client: any, sessionID: string): Promise
     } catch (error: any) {
         return false
     }
-}
-
-export function findLastCompactionTimestamp(messages: WithParts[]): number {
-    for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i]
-        if (msg.info.role === "assistant" && msg.info.summary === true) {
-            return msg.info.time.created
-        }
-    }
-    return 0
 }
 
 /**
@@ -144,8 +135,6 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
 
     // Reset management state (messages renumbered after compaction)
     state.toolParameters.clear()
-    state.manage.toolIds = new Set<string>()
-    state.manage.origins = new Map()
     state.compressSummaries = []
     // F-19 — §4.13/CJ-10: compaction retires the JOURNALS too, not only derived caches.
     //
@@ -159,8 +148,12 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // `compaction.auto = false` is permanent standing config for this project, so the trigger
     // is a deliberate `/compact` or `/summarize` rather than the automatic path — agent- and
     // user-reachable either way.
-    state.compressJournal = []
-    state.manage.revisions = {}
+    state.outputAuthority = {
+        records: [],
+        outputs: { outputRepresentationAuthority: "journal", revisions: {}, unresolvedLegacyOutputBaselines: [] },
+        legacyCompressedMessageIds: [],
+        nextCompressBlockId: state.outputAuthority.nextCompressBlockId,
+    }
     // CP-040 §5.6 — THE REGION SIBLINGS RETIRE ON THE SAME EVENT, AND FOR F-19'S OWN REASON.
     //
     // F-19 above retired the CallID journal because "the derived caches were already cleared here,
@@ -194,12 +187,10 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     // — worse for diagnosis — would keep a compaction-retired session indistinguishable from a
     // genuinely restored one at the `hooks.ts` reconciliation branch.
     state.regionReconciliationPending = false
-    state.legacyCompressedMessageIds = []
     state.toolIdList = []
     state.manageableIdMap = new Map<string, string>()
     state.manageableIdMapFrozen = false
     state.asyncRegionListMap = new Map()
-    state.extractDistillReplacements = new Map<string, string>()
     state.stagedOps = []
     state.stagedPrimaryTargets = new Set<string>()
     state.executeCompletedPendingExit = false
@@ -287,13 +278,6 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.persistPending = false
     state.accumulationNeedsDerive = false
     state.accumulationAnchorNeedsReset = true
-    // §4.13 retires the journals, floor and overlays above, so there is no longer a v3
-    // appearance to convert — a pending §16 migration is moot and must not run against a
-    // rebuilt conversation. Clearing it also releases the v4 version stamp.
-    state.legacyPersistedMigrationPending = false
-    // CP-ctx-051 §7.4 — clear the migration-only bytes at the same retirement boundary. Leaving
-    // them behind would let a later snapshot or conversion reintroduce pre-compaction omissions.
-    state.pendingLegacyManageMessageIds = null
     // DO NOT RESET: checkpointEpoch, resetCount (session-lifetime diagnostic counters).
     // Preserving resetCount across compaction is deliberate and carries no claim: it is a
     // MIXED, non-authorizing diagnostic (see types.ts), and compaction of an unapplied reset

@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import * as fs from "fs/promises"
 import { join } from "path"
 import { tmpdir } from "os"
+import { createSessionState, restoreFromPersistence } from "../lib/state/state"
+import type { WithParts } from "../lib/state/types"
 
 /**
  * CP-038 §16 step 6 / EX-3 — restore-side duplicate block-ID PREVENTION.
@@ -63,10 +65,16 @@ const summary = (extra: Record<string, unknown>) => ({
 })
 
 async function restoredBlockIds(sessionId: string, summaries: unknown[]): Promise<number[]> {
-    await writeSidecar(sessionId, summaries)
-    const state = await loadSessionState(sessionId, captureLogger)
+    // Distinct anchors isolate block-ID assignment from the separate active-anchor collision gate.
+    const fixture = summaries.map((value, index) => {
+        assert.ok(value && typeof value === "object")
+        return { ...value, anchorMessageId: `m${index + 1}` }
+    })
+    await writeSidecar(sessionId, fixture)
+    const raw = fixture.map((value, index) => ({ info: { id: value.anchorMessageId, role: "assistant", time: { created: index + 1 } }, parts: [{ id: `p${index + 1}`, type: "text", text: "original anchor" }] }))
+    const state = await loadSessionState(sessionId, captureLogger, raw)
     assert.ok(state, "sidecar loaded")
-    return state.compressSummaries.map((s: any) => s.blockId)
+    return state.graph.records.map((record: { createdBlockId: number }) => record.createdBlockId)
 }
 
 describe("CP-038 EX-3 — restore never manufactures a duplicate block ID", () => {
@@ -123,13 +131,19 @@ describe("CP-038 EX-3 — restore never manufactures a duplicate block ID", () =
 
     it("surfaces duplicates already on disk instead of silently renumbering them", async () => {
         warnings.length = 0
-        const ids = await restoredBlockIds("ex3-preexisting", [
-            summary({ blockId: 1 }),
-            summary({ blockId: 1 }),
-        ])
+        const id = "ex3-preexisting"
+        await writeSidecar(id, [summary({ blockId: 1, anchorMessageId: "m1" }), summary({ blockId: 1, anchorMessageId: "m2" })])
+        const path = join(ICM_DIR, `${id}.json`)
+        const original = await fs.readFile(path)
+        const raw = ["m1", "m2"].map((messageId, index) => ({ info: { id: messageId, role: "assistant", time: { created: index + 1 } }, parts: [{ id: `p${index}`, type: "text", text: "anchor" }] })) as unknown as WithParts[]
+        await assert.rejects(loadSessionState(id, captureLogger, raw), /duplicate block id/i)
+        const state = createSessionState()
+        assert.equal(await restoreFromPersistence(state, id, captureLogger, raw), null)
+        assert.ok(state.persistedStateUnreadable)
+        assert.deepEqual(state.outputAuthority.records, [])
+        assert.deepEqual(await fs.readFile(path), original, "refusal neither renumbers nor rewrites the original")
         // Deliberately NOT repaired: renumbering a record other persisted state may
         // reference would trade a visible collision for a silent mis-binding.
-        assert.deepEqual(ids, [1, 1], "stored IDs are preserved")
         const warned = warnings.find((w) => /duplicate block IDs/.test(w.message))
         assert.ok(warned, "the condition is reported rather than left to be inferred")
         assert.deepEqual(warned.detail.duplicateBlockIds, [1])

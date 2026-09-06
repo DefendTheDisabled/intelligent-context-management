@@ -276,12 +276,12 @@ function scene(opts: {
  */
 function assertRegionOnly(s: Scene): void {
     assert.deepEqual(
-        Object.keys(s.state.manage.revisions),
+        Object.keys(s.state.outputAuthority.outputs.revisions),
         [],
         "precondition: no tool revisions — otherwise the tool half could supply the charge",
     )
     assert.deepEqual(
-        s.state.compressJournal ?? [],
+        s.state.outputAuthority.records,
         [],
         "precondition: no compression records — otherwise the first early return is not exercised",
     )

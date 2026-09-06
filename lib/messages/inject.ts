@@ -1,3 +1,7 @@
+import type { ActiveRepresentationTable } from "../state/types"
+import { buildManagementActiveView } from "./target-classification"
+import { classifyOperation } from "./active-representation"
+import { countToolTokens } from "../token-utils"
 import type {
     SessionState,
     WithParts,
@@ -307,13 +311,14 @@ function buildManageableIdMap(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    active: ActiveRepresentationTable,
 ): void {
     const fragmentsByMessage = new Map<string, Map<string, string>>()
 
     state.toolParameters.forEach((entry, callID) => {
         // CP-ICM-capacity-list-refresh (MF5): shared eligibility predicate + ref minter, so the
         // entry build here and growManageableIdMap (capacity append) cannot drift.
-        if (!isManageableEligible(state, config, callID, entry, messages)) return
+        if (!isManageableEligible(state, config, callID, entry, messages, active)) return
         const compoundRef = addManageableEntry(state, callID, messages, fragmentsByMessage)
         if (compoundRef) {
             logger.debug(
@@ -345,8 +350,9 @@ function isManageableEligible(
     callID: string,
     entry: { tool: string; parameters: any },
     messages: WithParts[],
+    active: ActiveRepresentationTable,
 ): boolean {
-    if (state.manage.toolIds.has(callID)) return false
+    if (!bodyFormEligible(state, callID, active)) return false
     // Withholding removes the live body from this request; both body tools reject the resulting
     // external-bodyless form, so the eligibility map must not advertise it.
     if (state.overflowWithheldCallIds.has(callID)) return false
@@ -440,13 +446,14 @@ function growManageableIdMap(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    active: ActiveRepresentationTable,
 ): void {
     const existingCallIDs = new Set(state.manageableIdMap.values())
     const fragmentsByMessage = seedFragmentOccupancy(state)
     let appended = 0
     state.toolParameters.forEach((entry, callID) => {
         if (existingCallIDs.has(callID)) return
-        if (!isManageableEligible(state, config, callID, entry, messages)) return
+        if (!isManageableEligible(state, config, callID, entry, messages, active)) return
         const ref = addManageableEntry(state, callID, messages, fragmentsByMessage)
         if (ref) appended++
     })
@@ -563,11 +570,18 @@ export function deriveAsyncRegionListEntries(
 // counter never resets → capacitySurfaceDueThisStep self-sustains → per-step injection (M1).
 // Returns the callID iff renderable (in map, not managed, in toolIdList, AND present in
 // toolParameters), else null.
-function renderableCallID(state: SessionState, ref: string): string | null {
+function bodyFormEligible(state: SessionState, callID: string, table: ActiveRepresentationTable): boolean {
+    const active = table.get(callID)
+    if (!active) return false
+    if (active.kind === "journal-body" && !state.allPromoted && !state.promotedCallIds.has(callID)) return false
+    return classifyOperation(active, "prune").kind !== "reject" && active.kind !== "journal-prune" && active.kind !== "journal-part-removed"
+}
+
+function renderableCallID(state: SessionState, ref: string, active: ActiveRepresentationTable): string | null {
     const callID = state.manageableIdMap.get(ref)
     if (!callID) return null
     if (state.stagedPrimaryTargets.has(callID)) return null
-    if (state.manage.toolIds.has(callID)) return null
+    if (!bodyFormEligible(state, callID, active)) return null
     if (state.overflowWithheldCallIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
@@ -687,6 +701,7 @@ function collectDisplayCandidates(
     refs: Iterable<string>,
     messages: WithParts[],
     config: PluginConfig,
+    active: ActiveRepresentationTable,
     regionInput?: AsyncRegionListInput,
 ): ManageableDisplayCandidate[] {
     const out: ManageableDisplayCandidate[] = []
@@ -704,14 +719,15 @@ function collectDisplayCandidates(
             })
             continue
         }
-        const callID = renderableCallID(state, ref)
+        const callID = renderableCallID(state, ref, active)
         if (!callID) continue
         const entry = state.toolParameters.get(callID)!
+        const form = active.get(callID)!
         out.push({
             ref,
             tool: entry.tool,
             description: extractParameterKey(entry.tool, entry.parameters),
-            tokenCount: entry.tokenCount,
+            tokenCount: "canonicalPart" in form ? countToolTokens(form.canonicalPart) : undefined,
             messageIdx: messageIndexOf(state, ref, messages),
         })
     }
@@ -723,6 +739,7 @@ function isRenderableRef(
     config: PluginConfig,
     ref: string,
     messages: WithParts[],
+    active: ActiveRepresentationTable,
     regionInput?: AsyncRegionListInput,
     regionEvidenceReadFailed = false,
 ): boolean {
@@ -733,7 +750,7 @@ function isRenderableRef(
             : regionEvidenceReadFailed
               ? regionRefSurvivesEvidenceFailure(state, ref, messages)
               : false
-        : renderableCallID(state, ref) !== null
+        : renderableCallID(state, ref, active) !== null
 }
 
 function renderManageableLine(
@@ -777,6 +794,7 @@ function buildCapacityDeltaNotice(
     config: PluginConfig,
     messages: WithParts[],
     unsurfacedRefs: string[],
+    active: ActiveRepresentationTable,
     regionInput?: AsyncRegionListInput,
 ): string | null {
     const candidates = collectDisplayCandidates(
@@ -784,6 +802,7 @@ function buildCapacityDeltaNotice(
         unsurfacedRefs,
         messages,
         config,
+        active,
         regionInput,
     )
     if (candidates.length === 0) return null
@@ -836,6 +855,7 @@ const buildManageableItemsList = (
     logger: Logger,
     messages: WithParts[],
     configuredMode: ManagementMode,
+    active: ActiveRepresentationTable,
     regionInput?: AsyncRegionListInput,
     regionEvidenceReadFailed = false,
 ): string => {
@@ -849,11 +869,11 @@ const buildManageableItemsList = (
         // append-only growth (growManageableIdMap) modify the MAP afterward; the entry-frozen
         // BASE (entryListLines) is unaffected — growth surfaces via the landed delta path.
         if (!state.manageableIdMapFrozen) {
-            buildManageableIdMap(state, config, logger, messages)
+            buildManageableIdMap(state, config, logger, messages, active)
             state.manageableIdMapFrozen = true
         }
         const refs = [...state.manageableIdMap.keys(), ...state.asyncRegionListMap.keys()]
-        const candidates = collectDisplayCandidates(state, refs, messages, config, regionInput)
+        const candidates = collectDisplayCandidates(state, refs, messages, config, active, regionInput)
 
         // CP-ICM-capacity-list-refresh (D7 + MF-C): the display cap is CAPACITY-SCOPED and pairs
         // with Path-B surfacing (which paginates the capped-out overflow into view as the agent
@@ -899,6 +919,7 @@ const buildManageableItemsList = (
                 config,
                 ref,
                 messages,
+                active,
                 regionInput,
                 regionEvidenceReadFailed,
             )
@@ -1131,6 +1152,7 @@ export const insertManagementContext = (
     messages: WithParts[],
     regionInput?: AsyncRegionListInput,
     regionEvidenceReadFailed = false,
+    requestActiveTable?: ActiveRepresentationTable,
 ): void => {
     // === ACTIVATION GATE ===
     // If ICM has not activated, no operational injection of any kind
@@ -1144,6 +1166,7 @@ export const insertManagementContext = (
         config.contextAwareness,
         (message, details) => logger.warn(message, details),
     )
+    const active = requestActiveTable ?? buildManagementActiveView(state, messages, state.toolParameters.keys())
     if (!enrolledPolicy) {
         unwindUnavailableDisposition(state, logger, "unenrolled")
         return
@@ -1209,7 +1232,7 @@ export const insertManagementContext = (
     const capAboveThreshold =
         thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
     if (capacityActive && state.managementListInitialized && (pruneEnabled || distillEnabled)) {
-        growManageableIdMap(state, config, logger, messages)
+        growManageableIdMap(state, config, logger, messages, active)
     }
     // One derivation feeds entry, capacity delta, and frozen revalidation. Candidate entries are
     // minted only from storage-backed evidence and only on their first eligible encounter.
@@ -1228,7 +1251,7 @@ export const insertManagementContext = (
     if (capacityActive && state.managementListInitialized) {
         for (const ref of state.manageableIdMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
-            if (!renderableCallID(state, ref)) continue
+            if (!renderableCallID(state, ref, active)) continue
             capacityUnsurfaced.push(ref)
         }
         // CP-ctx-054 L3 — async regions are walked second through their class-specific renderer.
@@ -1639,6 +1662,7 @@ export const insertManagementContext = (
                 logger,
                 messages,
                 enrolledPolicy.configuredMode,
+                active,
                 regionInput,
                 regionEvidenceReadFailed,
             )
@@ -1663,6 +1687,7 @@ export const insertManagementContext = (
                 config,
                 messages,
                 capacityUnsurfaced,
+                active,
                 regionInput,
             )
             if (deltaNotice) {

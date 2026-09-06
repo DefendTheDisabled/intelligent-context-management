@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { handleContextCommand } from "../lib/commands/context.js"
 import { createChatMessageTransformHandler } from "../lib/hooks.js"
-import { remapForkedState } from "../lib/fork.js"
+import { remapCurrentForkedState } from "../lib/fork.js"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
 import { snapshotPersistedSessionState } from "../lib/state/persistence.js"
 
@@ -292,8 +292,9 @@ describe("CP-ctx-054 L7b effective-protection enrollment log", () => {
         assert.equal("protectionConfigLogged" in persisted, false)
         assert.doesNotMatch(JSON.stringify(persisted), /protectionConfigLogged/)
 
-        const forked: any = remapForkedState(
+        const forked = remapCurrentForkedState(
             persisted,
+            [],
             {
                 sourceSessionID: "source",
                 targetSessionID: "target",

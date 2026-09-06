@@ -1,9 +1,10 @@
-import { describe, it, before, after } from "node:test"
+import { describe, it, before, after, mock } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "fs/promises"
-import { existsSync } from "fs"
+import { existsSync, promises as mutableFs } from "fs"
 import { join } from "path"
 import { tmpdir } from "os"
+import { syncBuiltinESMExports } from "node:module"
 import {
     makePreCutoverOutputSidecar,
     seedCurrentOutputRepresentation,
@@ -204,10 +205,10 @@ describe("anchor-absent guard (B5 / legacy)", () => {
         s.contextAwareness.activated = true
         s.checkpointEpoch = 3
         // accumulationAnchor stays undefined → JSON.stringify omits the key (a v0-shaped file).
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "anchor-absent", noopLogger)
+        await restoreFromPersistence(r, "anchor-absent", noopLogger, [])
         assert.equal(r.accumulationAnchor, undefined, "no anchor restored")
         assert.equal(r.accumulationNeedsDerive, false, "derive NOT flagged when anchor absent")
         assert.equal(r.accumulationCounter, 0, "counter stays at the 0 default")
@@ -255,9 +256,9 @@ describe("save/restore round-trip + S38 invariant", () => {
         s.contextAwareness.lastTokenCountProvenance = "measured"
         s.stepsSinceManagement = 5
         s.cooldownPending = true
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
-        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "s38.json"), "utf-8"))
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "s38.json"), "utf-8")).session
         assert.equal(raw.contextAwareness.usableCapacity, 777_777, "usableCapacity persists")
         assert.equal("modelContextLimit" in raw, false)
         assert.equal("modelInputLimit" in raw, false)
@@ -267,7 +268,7 @@ describe("save/restore round-trip + S38 invariant", () => {
         assert.equal("lastTokenCountProvenance" in raw.contextAwareness, false)
 
         const r = createSessionState()
-        const persisted = await restoreFromPersistence(r, "s38", noopLogger)
+        const persisted = await restoreFromPersistence(r, "s38", noopLogger, [])
         assert.notEqual(persisted, null)
 
         // CM restored:
@@ -321,13 +322,13 @@ describe("messageRefs derive (DD-5/B6)", () => {
         s.messageRefs.byRawId.set("raw-1", "msg0001")
         s.messageRefs.byRef.set("msg0001", "raw-1")
         s.messageRefs.nextRef = 5
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
-        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "msgrefs.json"), "utf-8"))
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "msgrefs.json"), "utf-8")).session
         assert.equal("messageRefs" in raw, false, "messageRefs not written to disk")
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "msgrefs", noopLogger)
+        await restoreFromPersistence(r, "msgrefs", noopLogger, [])
         assert.equal(
             r.messageRefs.byRawId.size,
             0,
@@ -363,9 +364,9 @@ describe("staged queue non-persistence", () => {
         s.turnBoundaryVoluntary = true
         s.turnHasUnresolvedManagementRetry = true
         s.lastObservedTerminalAssistantId = "a-observed"
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
-        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "staged-nonpersist.json"), "utf-8"))
+        const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "staged-nonpersist.json"), "utf-8")).session
         assert.equal("stagedOps" in raw, false, "stagedOps not written to disk")
         assert.equal(
             "stagedPrimaryTargets" in raw,
@@ -398,7 +399,7 @@ describe("staged queue non-persistence", () => {
         r.turnBoundaryVoluntary = true
         r.turnHasUnresolvedManagementRetry = true
         r.lastObservedTerminalAssistantId = "a-dirty"
-        await restoreFromPersistence(r, "staged-nonpersist", noopLogger)
+        await restoreFromPersistence(r, "staged-nonpersist", noopLogger, [])
         assert.equal(r.stagedOps.length, 0, "restore clears process-local staged ops")
         assert.equal(r.stagedPrimaryTargets.size, 0, "restore clears staged target gate")
         assert.equal(r.executeCompletedPendingExit, false, "restore clears execute latch")
@@ -420,10 +421,10 @@ describe("atomic + ordered write (DD-6)", () => {
         s.sessionId = "atomic"
         s.contextAwareness.activated = true
         s.checkpointEpoch = 11
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
         const r = createSessionState()
-        const persisted = await restoreFromPersistence(r, "atomic", noopLogger)
+        const persisted = await restoreFromPersistence(r, "atomic", noopLogger, [])
         assert.notEqual(persisted, null, "file parsed (not a torn file → null)")
         assert.equal(r.checkpointEpoch, 11)
 
@@ -442,15 +443,15 @@ describe("atomic + ordered write (DD-6)", () => {
         s.contextAwareness.activated = true
         // Snapshot is captured synchronously at call time, so p1 captures epoch=1.
         s.checkpointEpoch = 1
-        const p1 = saveSessionState(s, noopLogger)
+        const p1 = saveSessionState(s, noopLogger, [])
         s.checkpointEpoch = 2
-        const p2 = saveSessionState(s, noopLogger)
+        const p2 = saveSessionState(s, noopLogger, [])
         const [r1, r2] = await Promise.all([p1, p2])
         assert.equal(r1, true)
         assert.equal(r2, true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "ordering", noopLogger)
+        await restoreFromPersistence(r, "ordering", noopLogger, [])
         assert.equal(r.checkpointEpoch, 2, "newest submission (epoch 2) lands last")
     })
 })
@@ -470,11 +471,11 @@ describe("coalesced flush cadence (A1)", () => {
         markPersistPending(s, "set-site-b")
         assert.equal(s.persistPending, true, "marks set the dirty flag")
 
-        await flushPendingPersistence(s, noopLogger)
+        await flushPendingPersistence(s, noopLogger, [])
         assert.equal(s.persistPending, false, "flag cleared on successful flush")
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "flush", noopLogger)
+        await restoreFromPersistence(r, "flush", noopLogger, [])
         assert.equal(r.checkpointEpoch, 9, "coalesced flush wrote the state")
     })
 
@@ -482,7 +483,7 @@ describe("coalesced flush cadence (A1)", () => {
         const s = createSessionState()
         s.sessionId = "noflush"
         s.persistPending = false
-        await flushPendingPersistence(s, noopLogger)
+        await flushPendingPersistence(s, noopLogger, [])
         assert.equal(
             existsSync(join(ICM_DIR, "noflush.json")),
             false,
@@ -587,7 +588,7 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         // The CallID sibling, populated alongside so its retirement can prove the function
         // actually ran — without it, a `resetOnCompaction` that did nothing at all would still
         // have to be told apart from one that retired the region stores correctly.
-        s.manage.revisions["call-1"] = [{ representation: { kind: "prune" } }]
+        // The current entrance below supplies a complete, graded revision.
         seedCurrentOutputRepresentation(s, { callId: "call-1" })
 
         // PREMISE: the fixture really populated all three region fields.
@@ -601,8 +602,8 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         assert.deepEqual(s.manage.regionRevisions, {}, "region journal retired")
         assert.equal(s.regionReconciliationPending, false, "reconciliation disarmed")
         // The pre-existing siblings, proving execution rather than a vacuous pass.
-        assert.deepEqual(s.manage.revisions, {}, "control: the CallID journal still retires")
-        assert.equal(s.manage.toolIds.size, 0, "control: the flat cache still clears")
+        assert.deepEqual(s.outputAuthority.outputs.revisions, {}, "control: the CallID journal still retires")
+        assert.deepEqual(s.outputAuthority.records, [], "control: the compression journal also clears")
     })
 
     it("checkSession persists the RETIRED graph, and a restart does not re-arm over it", async () => {
@@ -617,10 +618,10 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         keep.contextAwareness.activated = true
         keep.manage.regionEvidence[g.key] = g.evidence
         keep.manage.regionRevisions[g.key] = g.revisions
-        assert.equal(await saveSessionState(keep, noopLogger), true)
+        assert.equal(await saveSessionState(keep, noopLogger, []), true)
 
         const kept = createSessionState()
-        await restoreFromPersistence(kept, "region-retire-control", noopLogger)
+        await restoreFromPersistence(kept, "region-retire-control", noopLogger, [])
         assert.equal(
             Object.keys(kept.manage.regionEvidence).length,
             1,
@@ -644,7 +645,7 @@ describe("CP-040 §5.6 — compaction retires the async-region graph", () => {
         await checkSession(s, noopLogger, [compactionMarker(9_000_000_000_000)])
 
         const back = createSessionState()
-        await restoreFromPersistence(back, "region-retire-compacted", noopLogger)
+        await restoreFromPersistence(back, "region-retire-compacted", noopLogger, [compactionMarker(9_000_000_000_000)])
         assert.deepEqual(back.manage.regionEvidence, {}, "the sidecar holds retired evidence")
         assert.deepEqual(back.manage.regionRevisions, {}, "the sidecar holds a retired journal")
         assert.equal(
@@ -664,26 +665,28 @@ describe("extractDistillReplacements persistence (DD-2/B1)", () => {
             { callId: "call-1", replacement: "DISTILLED ONE" },
             { callId: "call-2", replacement: "DISTILLED TWO" },
         ])
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        const messages = toolMessages("call-1")
+        messages[0].parts.push(...toolMessages("call-2")[0].parts)
+        assert.equal(await saveSessionState(s, noopLogger, messages), true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "ed-roundtrip", noopLogger)
-        assert.equal(r.extractDistillReplacements.size, 2)
-        assert.equal(r.extractDistillReplacements.get("call-1"), "DISTILLED ONE")
-        assert.equal(r.extractDistillReplacements.get("call-2"), "DISTILLED TWO")
+        await restoreFromPersistence(r, "ed-roundtrip", noopLogger, messages)
+        assert.equal(Object.keys(r.outputAuthority.outputs.revisions).length, 2)
+        assert.equal(r.outputAuthority.outputs.revisions["call-1"].revisions.at(-1).representation.text, "DISTILLED ONE")
+        assert.equal(r.outputAuthority.outputs.revisions["call-2"].revisions.at(-1).representation.text, "DISTILLED TWO")
         // Same-snapshot atomicity (§8): the manage.toolIds it pairs with also restored.
-        assert.equal(r.manage.toolIds.has("call-1"), true)
+        assert.equal(r.outputAuthority.outputs.revisions["call-1"].revisions.at(-1).representation.kind, "extract-distill")
     })
 
     it("absent entries → restores to an empty Map (no throw)", async () => {
         const s = createSessionState()
         s.sessionId = "ed-absent"
         s.contextAwareness.activated = true
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "ed-absent", noopLogger)
-        assert.equal(r.extractDistillReplacements.size, 0)
+        await restoreFromPersistence(r, "ed-absent", noopLogger, [])
+        assert.deepEqual(r.outputAuthority.outputs.revisions, {})
     })
 
     it("§1.2 regression: on resume the management transform re-applies the distillation, NOT the stub", () => {
@@ -745,7 +748,9 @@ describe("overflow withholding persistence (CP-ICM-overflow-protection M-3)", ()
             tier: "caution",
             estimatedTokens: 14_500,
         })
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        const messages = toolMessages("call-read")
+        messages[0].parts.push(...toolMessages("call-bash")[0].parts)
+        assert.equal(await saveSessionState(s, noopLogger, messages), true)
 
         const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "overflow-roundtrip.json"), "utf-8"))
         // Incidental to this test's subject: it pins that a save stamps the CURRENT schema,
@@ -753,8 +758,8 @@ describe("overflow withholding persistence (CP-ICM-overflow-protection M-3)", ()
         // v5→v6 (CP-040) bumps do not surface here as unrelated breakage; the literal value
         // is pinned deliberately in the migration suite, where the version IS the subject.
         assert.equal(raw.persistedVersion, PERSISTED_VERSION)
-        assert.deepEqual(raw.overflowWithheldCallIds, ["call-read", "call-bash"])
-        assert.equal(raw.overflowWithheldOutputs["call-read"].tool, "read")
+        assert.deepEqual(raw.session.overflowWithheldCallIds, ["call-read", "call-bash"])
+        assert.equal(raw.session.overflowWithheldOutputs["call-read"].tool, "read")
         assert.equal(
             JSON.stringify(raw).includes("ORIGINAL FULL OUTPUT"),
             false,
@@ -762,7 +767,7 @@ describe("overflow withholding persistence (CP-ICM-overflow-protection M-3)", ()
         )
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "overflow-roundtrip", noopLogger)
+        await restoreFromPersistence(r, "overflow-roundtrip", noopLogger, messages)
         assert.equal(r.overflowWithheldCallIds.has("call-read"), true)
         assert.equal(r.overflowWithheldCallIds.has("call-bash"), true)
         assert.deepEqual(r.overflowWithheldOutputs.get("call-read"), {
@@ -840,9 +845,9 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
             legacyCompressedMessageIds: [],
         })
 
-        assert.ok(await loadSessionState("authority-unmarked-absent", noopLogger))
-        assert.ok(await loadSessionState("authority-unmarked-array", noopLogger))
-        assert.ok(await loadSessionState("authority-unmarked-null", noopLogger))
+        assert.ok(await loadSessionState("authority-unmarked-absent", noopLogger, []))
+        assert.ok(await loadSessionState("authority-unmarked-array", noopLogger, []))
+        assert.ok(await loadSessionState("authority-unmarked-null", noopLogger, []))
     })
 
     for (const [label, value] of [
@@ -858,7 +863,7 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
                 legacyCompressedMessageIds: [],
             })
             await assert.rejects(
-                () => loadSessionState(`authority-unmarked-bad-${label}`, noopLogger),
+                () => loadSessionState(`authority-unmarked-bad-${label}`, noopLogger, []),
                 (error: any) => error instanceof PersistedStateError,
             )
         })
@@ -866,7 +871,7 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
 
     it("accepts only the exact marker literal", async () => {
         await writeRawSessionFile("authority-marker-ok", markedAuthorityBase())
-        assert.ok(await loadSessionState("authority-marker-ok", noopLogger))
+        assert.ok(await loadSessionState("authority-marker-ok", noopLogger, []))
 
         for (const [suffix, marker] of [
             ["foreign", "legacy"],
@@ -878,7 +883,7 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
                 compressionOmissionAuthority: marker,
             })
             await assert.rejects(
-                () => loadSessionState(`authority-marker-${suffix}`, noopLogger),
+                () => loadSessionState(`authority-marker-${suffix}`, noopLogger, []),
                 (error: any) => error instanceof PersistedStateError,
             )
         }
@@ -895,7 +900,7 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
             else delete candidate.legacyCompressedMessageIds
             await writeRawSessionFile(`authority-floor-${suffix}`, candidate)
             await assert.rejects(
-                () => loadSessionState(`authority-floor-${suffix}`, noopLogger),
+                () => loadSessionState(`authority-floor-${suffix}`, noopLogger, []),
                 (error: any) => error instanceof PersistedStateError,
             )
         }
@@ -908,8 +913,8 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
             markedAuthorityBase({ toolIds: [], messageIds: [] }),
         )
 
-        assert.ok(await loadSessionState("authority-flat-absent", noopLogger))
-        assert.ok(await loadSessionState("authority-flat-empty", noopLogger))
+        assert.ok(await loadSessionState("authority-flat-absent", noopLogger, []))
+        assert.ok(await loadSessionState("authority-flat-empty", noopLogger, []))
     })
 
     it("refuses malformed or nonempty flat input under journal authority, and restore fails closed", async () => {
@@ -918,7 +923,7 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
             markedAuthorityBase({ toolIds: [], messageIds: "m1" }),
         )
         await assert.rejects(
-            () => loadSessionState("authority-flat-malformed", noopLogger),
+            () => loadSessionState("authority-flat-malformed", noopLogger, []),
             (error: any) => error instanceof PersistedStateError,
         )
 
@@ -931,6 +936,7 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
             state,
             "authority-flat-nonempty",
             noopLogger,
+            [],
         )
         assert.equal(restored, null)
         assert.match(state.persistedStateUnreadable, /nonempty under journal omission authority/)
@@ -943,15 +949,16 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
             persistedVersion: PERSISTED_VERSION + 1,
         })
         await assert.rejects(
-            () => loadSessionState("authority-future", noopLogger),
+            () => loadSessionState("authority-future", noopLogger, []),
             (error: any) => error instanceof PersistedStateError,
         )
     })
 
     it("emits the marker and no flat member after lane A2 switches writer authority", () => {
         const snapshot = snapshotPersistedSessionState(createSessionState())
-        assert.equal(snapshot.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
-        assert.equal("messageIds" in snapshot.manage, false)
+        assert.equal(snapshot.outputRepresentationAuthority, "journal")
+        assert.equal(Object.hasOwn(snapshot.session.manage, "messageIds"), false, "region metadata cannot carry flat message authority")
+        assert.deepEqual(snapshot.graph.legacyCompressedMessageIds, [])
     })
 
     it("repeats the same conversion after a failed write, then a written marker prevents re-entry", async () => {
@@ -964,45 +971,41 @@ describe("CP-ctx-051 §7.5 — omission-authority decode validation", () => {
             legacyCompressedMessageIds: [],
             nextCompressBlockId: 1,
         })
-        let conversions = 0
-        const logger = {
-            ...noopLogger,
-            info(message: string) {
-                if (message === "Converted unmarked compression omission authority") conversions++
-            },
-        }
-
+        const path = join(ICM_DIR, `${sessionId}.json`)
+        const original = await fs.readFile(path)
+        let publications = 0
+        const rename = mutableFs.rename
+        const intercepted = mock.method(mutableFs, "rename", async (...args: Parameters<typeof mutableFs.rename>) => {
+            publications++
+            if (publications === 1) throw new Error("crash before publish")
+            return rename(...args)
+        })
+        syncBuiltinESMExports()
         const first = createSessionState()
         first.sessionId = sessionId
-        await restoreFromPersistence(first, sessionId, logger)
-        assert.deepEqual(first.legacyCompressedMessageIds, ["m-orphan"])
-        assert.equal(conversions, 1)
-        assert.equal(first.persistPending, true)
-        assert.equal(first.persistPendingReason, "compression-omission-authority-converted")
-
-        setPhysicalWriteForTests(async () => {
-            throw new Error("crash before publish")
-        })
         try {
-            assert.equal(await saveSessionState(first, logger), false)
+            await assert.rejects(() => restoreFromPersistence(first, sessionId, noopLogger, []))
+            assert.deepEqual(first.outputAuthority.legacyCompressedMessageIds, [], "failed publication installs no converted authority")
+            assert.equal(publications, 1)
+            assert.equal(first.persistFailedOutstanding, true)
+            assert.ok(first.persistedStateUnreadable)
+            assert.deepEqual(await fs.readFile(path), original, "failure preserves the ORIGINAL unmarked bytes")
+            const second = createSessionState()
+            second.sessionId = sessionId
+            assert.ok(await restoreFromPersistence(second, sessionId, noopLogger, []))
+            assert.deepEqual(second.outputAuthority.legacyCompressedMessageIds, ["m-orphan"])
+            assert.equal(publications, 2, "untouched old bytes repeat the conversion/publication")
+            assert.equal(second.persistedStateUnreadable, null)
+            const written = JSON.parse(await fs.readFile(path, "utf8"))
+            assert.equal(written.outputRepresentationAuthority, "journal")
+            assert.equal("messageIds" in written.session.manage, false)
+            const third = await loadSessionState(sessionId, noopLogger, [])
+            assert.deepEqual(third.graph.legacyCompressedMessageIds, ["m-orphan"])
+            assert.equal(publications, 2, "a written current marker never re-enters migration publication")
         } finally {
-            setPhysicalWriteForTests(null)
+            intercepted.mock.restore()
+            syncBuiltinESMExports()
         }
-
-        const second = createSessionState()
-        second.sessionId = sessionId
-        await restoreFromPersistence(second, sessionId, logger)
-        assert.deepEqual(second.legacyCompressedMessageIds, ["m-orphan"])
-        assert.equal(conversions, 2, "the untouched unmarked bytes repeat the same pure conversion")
-        assert.equal(second.persistPending, true, "each conversion owes its marker write")
-        assert.equal(await saveSessionState(second, logger), true)
-
-        const written = JSON.parse(await fs.readFile(join(ICM_DIR, `${sessionId}.json`), "utf8"))
-        assert.equal(written.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
-        assert.equal("messageIds" in written.manage, false)
-        const third = await loadSessionState(sessionId, logger)
-        assert.deepEqual(third.legacyCompressedMessageIds, ["m-orphan"])
-        assert.equal(conversions, 2, "a written marker never re-enters conversion")
     })
 })
 
@@ -1014,29 +1017,30 @@ describe("CP-ctx-051 §7.2/§7.4 — pre-v4 flat handoff", () => {
             manage: { toolIds: [], messageIds: ["m-old"] },
         })
         const state = createSessionState()
-        await restoreFromPersistence(state, "authority-pre-v4-handoff", noopLogger)
+        assert.ok(await restoreFromPersistence(state, "authority-pre-v4-handoff", noopLogger, []))
 
-        assert.equal(state.legacyPersistedMigrationPending, true)
-        assert.deepEqual(state.pendingLegacyManageMessageIds, ["m-old"])
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
+        assert.equal(Object.hasOwn(state, "pendingLegacyManageMessageIds"), false)
         assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "migration input is not live authority")
         const pendingSnapshot = snapshotPersistedSessionState(state)
         assert.equal(
-            "compressionOmissionAuthority" in pendingSnapshot,
-            false,
-            "conversion-pending state must not claim current authority",
+            pendingSnapshot.outputRepresentationAuthority,
+            "journal",
+            "only fully converted state can be installed",
         )
         assert.deepEqual(
-            pendingSnapshot.manage.messageIds,
+            pendingSnapshot.graph.legacyCompressedMessageIds,
             ["m-old"],
             "a save before raw reconciliation preserves the conversion input",
         )
 
         resetOnCompaction(state, noopLogger)
-        assert.equal(state.legacyPersistedMigrationPending, false)
-        assert.equal(state.pendingLegacyManageMessageIds, null)
+        assert.equal(Object.hasOwn(state, "legacyPersistedMigrationPending"), false)
+        assert.equal(Object.hasOwn(state, "pendingLegacyManageMessageIds"), false)
         const retiredSnapshot = snapshotPersistedSessionState(state)
-        assert.equal("messageIds" in retiredSnapshot.manage, false)
-        assert.equal(retiredSnapshot.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
+        assert.equal("messageIds" in retiredSnapshot.session.manage, false)
+        assert.equal(retiredSnapshot.outputRepresentationAuthority, "journal")
+        assert.deepEqual(retiredSnapshot.graph.legacyCompressedMessageIds, [], "compaction retires the migrated floor")
     })
 })
 
@@ -1049,10 +1053,10 @@ describe("paired one-shot gates (DD-3/B2)", () => {
         s.initManagementUsedThisEpoch = true
         s.capacityManagementOccurred = true // partner of resetNoticeShown
         s.resetNoticeShown = true
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "gates-full", noopLogger)
+        await restoreFromPersistence(r, "gates-full", noopLogger, [])
         assert.equal(
             r.initManagementUsedThisEpoch,
             true,
@@ -1073,7 +1077,7 @@ describe("paired one-shot gates (DD-3/B2)", () => {
             // initManagementUsedThisEpoch / resetNoticeShown ABSENT
         })
         const r = createSessionState()
-        await restoreFromPersistence(r, "gates-legacy", noopLogger)
+        assert.ok(await restoreFromPersistence(r, "gates-legacy", noopLogger, []))
         assert.equal(r.initManagementUsedThisEpoch, false, "absent gate defaults false")
         assert.equal(r.resetNoticeShown, false, "absent gate defaults false")
         assert.equal(r.checkpointEpoch, 3, "partner still restored")
@@ -1087,7 +1091,7 @@ describe("paired one-shot gates (DD-3/B2)", () => {
             resetNoticeShown: true,
         })
         const r = createSessionState()
-        await restoreFromPersistence(r, "gates-orphan", noopLogger)
+        assert.ok(await restoreFromPersistence(r, "gates-orphan", noopLogger, []))
         assert.equal(
             r.initManagementUsedThisEpoch,
             false,
@@ -1123,7 +1127,7 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         })
 
         const r = createSessionState()
-        const persisted = await restoreFromPersistence(r, "v0-file", noopLogger)
+        const persisted = await restoreFromPersistence(r, "v0-file", noopLogger, toolMessages("t1"))
         assert.notEqual(persisted, null, "v0 file loads")
         // CM restored:
         assert.equal(r.contextAwareness.activated, true)
@@ -1140,7 +1144,7 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
             false,
             "pre-repair evidence must not become repaired authority",
         )
-        assert.equal(r.manage.toolIds.has("t1"), true)
+        assert.equal(r.outputAuthority.outputs.revisions.t1.revisions[0].representation.kind, "prune")
         // Legacy keys ignored:
         assert.equal(r.accumulationAnchor, undefined, "no anchor in v0 → undefined")
         assert.equal(r.accumulationNeedsDerive, false, "derive NOT flagged (anchor absent)")
@@ -1176,20 +1180,20 @@ describe("persistedVersion + v0→v1 migration (DD-4/B3)", () => {
         })
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "v0-migrate", noopLogger)
+        assert.ok(await restoreFromPersistence(r, "v0-migrate", noopLogger, []))
         // restoreFromPersistence does not set sessionId (the caller owns it, as in
         // ensureSessionInitialized / the compaction-restart hook) — mirror that here.
         r.sessionId = "v0-migrate"
         r.accumulationAnchor = 7_000 // as if the session-start step seeded it
-        assert.equal(await saveSessionState(r, noopLogger), true)
+        assert.equal(await saveSessionState(r, noopLogger, []), true)
 
         const raw = JSON.parse(await fs.readFile(join(ICM_DIR, "v0-migrate.json"), "utf-8"))
-        assert.equal(raw.persistedVersion, 3, "stamped v3")
-        assert.equal("accumulationCounter" in raw, false, "legacy accumulationCounter dropped")
-        assert.equal("messageRefs" in raw, false, "legacy messageRefs dropped")
-        assert.equal(raw.accumulationAnchor, 7_000, "anchor written")
-        assert.deepEqual(raw.overflowWithheldCallIds, [], "overflow call IDs initialized empty")
-        assert.deepEqual(raw.overflowWithheldOutputs, {}, "overflow metadata initialized empty")
+        assert.equal(raw.persistedVersion, PERSISTED_VERSION, "atomic migration stamps the complete current envelope")
+        assert.equal("accumulationCounter" in raw.session, false, "legacy accumulationCounter dropped")
+        assert.equal("messageRefs" in raw.session, false, "legacy messageRefs dropped")
+        assert.equal(raw.session.accumulationAnchor, 7_000, "anchor written")
+        assert.deepEqual(raw.session.overflowWithheldCallIds, [], "overflow call IDs initialized empty")
+        assert.deepEqual(raw.session.overflowWithheldOutputs, {}, "overflow metadata initialized empty")
     })
 })
 
@@ -1208,7 +1212,7 @@ describe("flush-flag race (F1)", () => {
         // synchronously up to saveSessionState's internal `await thisWrite`, so by the time
         // control returns here the snapshot (epoch=1) is captured and — with the optimistic
         // clear — persistPending has already been cleared.
-        const flushA = flushPendingPersistence(s, noopLogger)
+        const flushA = flushPendingPersistence(s, noopLogger, [])
 
         // Step N+1 lifecycle event mutates a persisted field and re-marks WHILE flush A is
         // still in flight (its queued write has not resolved yet).
@@ -1225,9 +1229,9 @@ describe("flush-flag race (F1)", () => {
 
         // Consequence: a follow-up flush persists the NEWER value. (Under clear-on-success the
         // flag is false here, so the follow-up no-ops and disk stays epoch=1.)
-        await flushPendingPersistence(s, noopLogger)
+        await flushPendingPersistence(s, noopLogger, [])
         const r = createSessionState()
-        await restoreFromPersistence(r, "flush-race", noopLogger)
+        await restoreFromPersistence(r, "flush-race", noopLogger, [])
         assert.equal(r.checkpointEpoch, 2, "newer lifecycle mutation reaches disk")
     })
 })
@@ -1249,10 +1253,10 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
             anchorCreatedAt: 12_345,
             overflowReasoningCarry: 18_500,
         }
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "pmb-roundtrip", noopLogger)
+        await restoreFromPersistence(r, "pmb-roundtrip", noopLogger, [])
         const b = r.contextAwareness.postManagementBaseline
         assert.ok(b, "baseline rehydrated")
         assert.equal(b.active, true)
@@ -1282,10 +1286,10 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
         const s = createSessionState()
         s.sessionId = "pmb-absent"
         s.contextAwareness.activated = true
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, []), true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "pmb-absent", noopLogger)
+        await restoreFromPersistence(r, "pmb-absent", noopLogger, [])
         assert.equal(r.contextAwareness.postManagementBaseline, null)
         assert.equal(r.postManagementBaselineNeedsValidation, false)
     })
@@ -1316,7 +1320,7 @@ describe("post-management baseline persistence (CP-ICM-sticky-baseline-accountin
         })
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "pmb-legacy-nocarry", noopLogger)
+        assert.ok(await restoreFromPersistence(r, "pmb-legacy-nocarry", noopLogger, []))
         assert.equal(
             r.contextAwareness.postManagementBaseline,
             null,
@@ -1361,11 +1365,11 @@ describe("post-management baseline atomicity + resume-mid-hold (HIGH-1 / HIGH-2)
             overflowReasoningCarry: 0,
         }
         // The tool's relocated direct save (now AFTER arming) — one snapshot of both.
-        assert.equal(await saveSessionState(s, noopLogger), true)
+        assert.equal(await saveSessionState(s, noopLogger, toolMessages("call-pruned")), true)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "pmb-atomic", noopLogger)
-        assert.equal(r.manage.toolIds.has("call-pruned"), true, "prune decision restored")
+        await restoreFromPersistence(r, "pmb-atomic", noopLogger, toolMessages("call-pruned"))
+        assert.equal(r.outputAuthority.outputs.revisions["call-pruned"].revisions.at(-1).representation.kind, "prune", "prune decision restored")
         assert.ok(
             r.contextAwareness.postManagementBaseline?.active,
             "baseline restored (atomic with it)",
@@ -1640,9 +1644,9 @@ describe("DD-6 durability — forced interleavings (F4)", () => {
         })
         try {
             s.checkpointEpoch = 1
-            const p1 = saveSessionState(s, noopLogger) // snapshot epoch 1
+            const p1 = saveSessionState(s, noopLogger, []) // metadata-only snapshot epoch 1
             s.checkpointEpoch = 2
-            const p2 = saveSessionState(s, noopLogger) // snapshot epoch 2
+            const p2 = saveSessionState(s, noopLogger, []) // metadata-only snapshot epoch 2
             const [r1, r2] = await Promise.all([p1, p2])
             assert.equal(r1 && r2, true, "both writes succeed")
             assert.equal(maxConcurrent, 1, "per-session queue serializes writes (no overlap)")
@@ -1650,7 +1654,7 @@ describe("DD-6 durability — forced interleavings (F4)", () => {
             setPhysicalWriteForTests(null)
         }
         const r = createSessionState()
-        await restoreFromPersistence(r, "dd6-order", noopLogger)
+        await restoreFromPersistence(r, "dd6-order", noopLogger, [])
         assert.equal(r.checkpointEpoch, 2, "newest submission lands last")
     })
 
@@ -1660,7 +1664,7 @@ describe("DD-6 durability — forced interleavings (F4)", () => {
         good.sessionId = sid
         good.contextAwareness.activated = true
         good.checkpointEpoch = 1
-        assert.equal(await saveSessionState(good, noopLogger), true) // valid file, epoch 1
+        assert.equal(await saveSessionState(good, noopLogger, []), true) // valid file, epoch 1
 
         setPhysicalWriteForTests(async (tmp: string, _file: string, content: string) => {
             await fs.writeFile(tmp, content, "utf-8") // temp written...
@@ -1669,14 +1673,14 @@ describe("DD-6 durability — forced interleavings (F4)", () => {
         let ok: boolean
         try {
             good.checkpointEpoch = 99
-            ok = await saveSessionState(good, noopLogger)
+            ok = await saveSessionState(good, noopLogger, [])
         } finally {
             setPhysicalWriteForTests(null)
         }
         assert.equal(ok, false, "failed write returns false")
 
         const r = createSessionState()
-        await restoreFromPersistence(r, sid, noopLogger)
+        await restoreFromPersistence(r, sid, noopLogger, [])
         assert.equal(
             r.checkpointEpoch,
             1,
@@ -1685,9 +1689,9 @@ describe("DD-6 durability — forced interleavings (F4)", () => {
 
         // The per-session queue still works after a failed write.
         good.checkpointEpoch = 7
-        assert.equal(await saveSessionState(good, noopLogger), true)
+        assert.equal(await saveSessionState(good, noopLogger, []), true)
         const r2 = createSessionState()
-        await restoreFromPersistence(r2, sid, noopLogger)
+        await restoreFromPersistence(r2, sid, noopLogger, [])
         assert.equal(r2.checkpointEpoch, 7, "later save still lands through the queue")
     })
 })
@@ -1713,9 +1717,9 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(state.accumulationAnchor, 800_000, "re-anchored at the zeroing count")
         assert.equal(state.persistPending, true, "checkpoint-fire armed the flush")
 
-        await flushPendingPersistence(state, noopLogger) // the handler's coalesced flush
+        await flushPendingPersistence(state, noopLogger, msgs(800_000)) // the handler's coalesced flush
         const r = createSessionState()
-        await restoreFromPersistence(r, "cp-integration", noopLogger)
+        await restoreFromPersistence(r, "cp-integration", noopLogger, msgs(800_000))
         assert.equal(
             r.contextAwareness.activated,
             true,
@@ -1741,9 +1745,9 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(state.accumulationAnchor, 950_000)
         assert.equal(state.persistPending, true, "capacity-entry armed the flush")
 
-        await flushPendingPersistence(state, noopLogger)
+        await flushPendingPersistence(state, noopLogger, msgs(950_000))
         const r = createSessionState()
-        await restoreFromPersistence(r, "cap-integration", noopLogger)
+        await restoreFromPersistence(r, "cap-integration", noopLogger, msgs(950_000))
         assert.equal(r.contextAwareness.activated, true)
         assert.equal(r.accumulationAnchor, 950_000)
         assert.equal(r.contextAwareness.managementPhaseActive, false, "PT not restored (S38)")
@@ -1817,14 +1821,14 @@ describe("save-side cadence integration (F5)", () => {
         )
 
         assert.equal(applied?.opCount, 1)
-        assert.equal(state.manage.toolIds.has("call-preflight"), true)
+        assert.equal(state.outputAuthority.outputs.revisions["call-preflight"].revisions.at(-1).representation.kind, "prune")
         assert.equal(state.persistPending, true, "preflight armed the flush")
         assert.equal(state.persistPendingReason, "overflow-queue-apply")
-        await flushPendingPersistence(state, noopLogger)
+        await flushPendingPersistence(state, noopLogger, messages)
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "overflow-queue-integration", noopLogger)
-        assert.equal(r.manage.toolIds.has("call-preflight"), true)
+        await restoreFromPersistence(r, "overflow-queue-integration", noopLogger, messages)
+        assert.equal(r.outputAuthority.outputs.revisions["call-preflight"].revisions.at(-1).representation.kind, "prune")
         assert.equal(r.stagedOps.length, 0, "queue remains process-local after restore")
     })
 
@@ -1856,7 +1860,7 @@ describe("save-side cadence integration (F5)", () => {
         }
 
         const r = createSessionState()
-        await restoreFromPersistence(r, "im-integration", noopLogger)
+        await restoreFromPersistence(r, "im-integration", noopLogger, cmdCtx(state, makeConfig()).messages)
         assert.equal(r.initManagementUsedThisEpoch, true, "epoch gate persisted by A2")
         assert.equal(r.contextAwareness.managementPhaseActive, false, "PT not restored")
     })
@@ -1879,9 +1883,9 @@ describe("save-side cadence integration (F5)", () => {
         assert.equal(state.resetNoticeShown, true, "E.12 fired")
         assert.equal(state.persistPending, true, "E.12 armed the flush")
 
-        await flushPendingPersistence(state, noopLogger)
+        await flushPendingPersistence(state, noopLogger, [])
         const r = createSessionState()
-        await restoreFromPersistence(r, "e12-integration", noopLogger)
+        await restoreFromPersistence(r, "e12-integration", noopLogger, [])
         assert.equal(r.resetNoticeShown, true, "resetNoticeShown persisted (partner present)")
     })
 })

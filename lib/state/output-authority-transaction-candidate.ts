@@ -1,4 +1,4 @@
-/** CP054 P4: candidate sidecar transaction, deliberately absent from live startup.
+/** CP054: sidecar transaction used by current startup, save and fork publication.
  * No default paths or I/O: the caller supplies storage for ONE sidecar. The per-session
  * persistence lane covers backup, last byte check, publication and a private single-pointer
  * install. External writers must be excluded by the owner; read+rename is not filesystem CAS.
@@ -8,12 +8,15 @@ import { createHash } from "node:crypto"
 import { buildRawMessageIndex } from "../messages/active-representation"
 import {
     assignLegacyBlockIds,
-    composeCompressionJournal,
+    composeLegacyCompressionJournal,
     convertUnmarkedFloor,
 } from "./compress-journal"
-import { validatePersistedV4, recomputeRecordIntegrity } from "./migration"
+import { validatePersistedV4, recomputeRecordIntegrity, migratePersistedStateToV4, type LegacyV3MigrationState } from "./migration"
+import { findLastCompactionTimestamp } from "./compaction-timestamp"
+import { Logger } from "../logger"
 import {
     normalizeLegacyPersisted,
+    decodeLegacySessionBytes,
     withSessionPersistenceQueue,
     fenceV6WritesAfterCandidatePublication,
     type PersistedSessionState,
@@ -197,7 +200,7 @@ function validateMetadata(s: Record<string, unknown>): void {
 /** Bytes are the boundary: parsing creates an independent plain-JSON tree. Defaults follow
  * loadSessionState + restoreFromPersistence, including summary bridge and high-water recovery.
  * No general old-version migration: this entry accepts v6 only. */
-export function normalizeCandidateV6Bytes(bytes: Uint8Array): PersistedSessionState {
+export function normalizeCandidateV6Bytes(bytes: Uint8Array, originBytes: Uint8Array = bytes): PersistedSessionState {
     const text = Buffer.from(bytes).toString("utf8")
     if (!Buffer.from(text, "utf8").equals(Buffer.from(bytes)))
         throw new Error("Invalid UTF-8 sidecar")
@@ -255,7 +258,7 @@ export function normalizeCandidateV6Bytes(bytes: Uint8Array): PersistedSessionSt
             .state as PersistedSessionState
     // composeCompressionJournal is the incumbent replay bridge for unjournaled summaries.
     const originalRecords = new Set(normalized.compressJournal ?? [])
-    normalized.compressJournal = composeCompressionJournal({
+    normalized.compressJournal = composeLegacyCompressionJournal({
         compressJournal: normalized.compressJournal ?? [],
         compressSummaries: normalized.compressSummaries,
     })
@@ -266,7 +269,7 @@ export function normalizeCandidateV6Bytes(bytes: Uint8Array): PersistedSessionSt
         if (!originalRecords.has(entry) && entry.kind === "legacy-compress") {
             entry.originProof = {
                 kind: "legacy-migration",
-                originMigrationFingerprint: createHash("sha256").update(bytes).digest("hex"),
+                originMigrationFingerprint: createHash("sha256").update(originBytes).digest("hex"),
             }
             entry.recordIntegrityFingerprint = recomputeRecordIntegrity(entry)
         }
@@ -281,6 +284,69 @@ export function normalizeCandidateV6Bytes(bytes: Uint8Array): PersistedSessionSt
         ),
     )
     return freeze(normalized)
+}
+
+/** Compose the incumbent pre-v4 conversion and v4/v5 loader semantics in memory.
+ * The transaction retains the ORIGINAL bytes separately for backup and publication checks;
+ * this normalized v6 value is never written to the canonical sidecar. */
+export class DuplicateHistoricalBlockIdsError extends Error {
+    constructor(readonly blockIds: number[]) {
+        super(`duplicate block IDs in historical summaries: ${blockIds.join(", ")}; canonical graph requires unique identity`)
+    }
+}
+
+export function normalizeHistoricalSidecarBytes(bytes: Uint8Array, raw: readonly WithParts[]): PersistedSessionState {
+    const text = Buffer.from(bytes).toString("utf8")
+    if (!Buffer.from(text, "utf8").equals(Buffer.from(bytes))) throw new Error("Invalid UTF-8 sidecar")
+    const parsed = record(JSON.parse(text))
+    const version = Object.hasOwn(parsed, "persistedVersion") ? parsed.persistedVersion : 0
+    if (!Number.isSafeInteger(version) || typeof version !== "number" || version < 0 || version > 6) throw new Error("Unsupported historical sidecar version")
+    if (version === 6) return normalizeCandidateV6Bytes(bytes)
+    if (["outputRepresentationAuthority", "graph", "session"].some((key) => Object.hasOwn(parsed, key))) throw new Error("Mixed historical/current authority")
+    const logger = new Logger(false)
+    const old = decodeLegacySessionBytes(bytes, "historical-upgrade", logger, "original-sidecar")
+    const seenBlocks = new Set<number>()
+    const duplicateBlocks = new Set<number>()
+    for (const summary of old.compressSummaries) {
+        if (seenBlocks.has(summary.blockId)) duplicateBlocks.add(summary.blockId)
+        seenBlocks.add(summary.blockId)
+    }
+    if (duplicateBlocks.size) throw new DuplicateHistoricalBlockIdsError([...duplicateBlocks])
+    const normalized = { ...old, manage: { ...old.manage } }
+    if (version < 4) {
+        const legacy = old as LegacyPersistedSessionState
+        const carrier: LegacyV3MigrationState = {
+            manage: { toolIds: new Set(old.manage.toolIds), revisions: {} },
+            extractDistillReplacements: new Map(Object.entries(old.extractDistillReplacements ?? {})),
+            overflowWithheldCallIds: new Set(old.overflowWithheldCallIds ?? []),
+            lastCompaction: findLastCompactionTimestamp([...raw]),
+            pendingLegacyManageMessageIds: legacy.manage.messageIds ?? [],
+            legacyPersistedMigrationPending: true,
+            compressSummaries: old.compressSummaries,
+            compressJournal: [], legacyCompressedMessageIds: [],
+            nextCompressBlockId: old.nextCompressBlockId ?? 1,
+        }
+        migratePersistedStateToV4(carrier, raw, logger)
+        normalized.manage.revisions = carrier.manage.revisions
+        normalized.compressJournal = carrier.compressJournal
+        normalized.legacyCompressedMessageIds = carrier.legacyCompressedMessageIds
+        normalized.nextCompressBlockId = carrier.nextCompressBlockId
+        normalized.compressionOmissionAuthority = "journal"
+        delete (normalized.manage as LegacyPersistedSessionState["manage"]).messageIds
+    }
+    // Version-specific restore semantics are resolved BEFORE stamping v6; provenance must
+    // not be inferred from the destination version on the later current-state restore.
+    if (version < 5) {
+        normalized.capacityManagementOccurred = false
+        normalized.resetNoticeShown = false
+    }
+    normalized.manage.regionRevisions = {}
+    normalized.manage.regionEvidence = {}
+    normalized.persistedVersion = 6
+    // The incumbent restore ignored retired top-level fields (for example messageRefs and
+    // accumulationCounter). Retain only its serialized projection, not arbitrary old baggage.
+    const projected = Object.fromEntries(Object.entries(normalized).filter(([key]) => oldKeys.includes(key)))
+    return normalizeCandidateV6Bytes(Buffer.from(JSON.stringify(projected), "utf8"), bytes)
 }
 
 function retainedSession(old: PersistedSessionState): Record<string, unknown> {
@@ -373,27 +439,37 @@ export class CandidateSidecarTransaction {
     #memory: { envelope: CandidateV7Envelope; persistencePending: boolean } | undefined
     #install: { envelope: CandidateV7Envelope; persistencePending: boolean }
     #started = false
+    #fullReplacement: boolean
 
     constructor(
         original: Uint8Array,
         raw: readonly WithParts[],
         completeNew?: CandidateV7Envelope,
+        mode: "derived" | "fork-full-replacement" = "derived",
     ) {
         this.#original = Buffer.from(original)
         this.#raw = freeze(structuredClone(raw)) as WithParts[]
-        const version = record(JSON.parse(this.#original.toString("utf8"))).persistedVersion
-        if (version === 7) this.#prepared = decodeCandidateV7(this.#original, this.#raw)
-        else {
-            this.#old = normalizeCandidateV6Bytes(this.#original)
-            const migrated = buildHistoricalV6AuthorityMigrationCandidate(this.#old, this.#raw)
-            this.#prepared = {
-                persistedVersion: 7,
-                outputRepresentationAuthority: "journal",
-                graph: migrated.graph,
-                session: retainedSession(this.#old),
+        this.#fullReplacement = mode === "fork-full-replacement"
+        if (mode === "fork-full-replacement") {
+            if (!completeNew) throw new Error("Full replacement requires a complete graph")
+            // Old target bytes are opaque backup/compare evidence, not an input to this graph.
+            this.#prepared = completeNew
+        } else {
+            const version = record(JSON.parse(this.#original.toString("utf8"))).persistedVersion
+            if (version === 7) this.#prepared = decodeCandidateV7(this.#original, this.#raw)
+            else {
+                this.#old = normalizeHistoricalSidecarBytes(this.#original, this.#raw)
+                const migrated = buildHistoricalV6AuthorityMigrationCandidate(this.#old, this.#raw)
+                this.#prepared = {
+                    persistedVersion: 7,
+                    outputRepresentationAuthority: "journal",
+                    graph: migrated.graph,
+                    session: retainedSession(this.#old),
+                }
             }
         }
-        // New operations/forks may supply a complete graph; this never skips source admission.
+        // Derived operations still admit the source; only explicit full fork replacement
+        // treats it as opaque backup evidence. Both validate the complete destination.
         if (completeNew)
             this.#prepared = decodeCandidateV7(
                 serializeCandidateV7(completeNew, this.#raw),
@@ -482,6 +558,7 @@ export class CandidateSidecarTransaction {
      * that swap; failure must remain pending. Migration/first-v7 publication cannot use it. */
     installOverflowCandidate(): void {
         if (
+            this.#fullReplacement ||
             record(JSON.parse(this.#original.toString("utf8"))).persistedVersion !== 7 ||
             this.#started
         )
