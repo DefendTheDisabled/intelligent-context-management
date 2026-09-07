@@ -392,6 +392,19 @@ export async function restoreFromPersistence(
     raw: readonly WithParts[],
 ): Promise<CandidateV7Envelope | null> {
     const state = { ...target, contextAwareness: { ...target.contextAwareness } }
+    // MERGE DEFECT, fixed here. This isolated projection executes CP-ctx-053 arithmetic below
+    // (`setContextCount` on the restored baseline), and `createSessionState` states the contract
+    // this must honour: the counter registry is deliberately non-enumerable, absent from snapshots
+    // and structuredClone, so "production projections that execute arithmetic copy it explicitly".
+    // A spread copies enumerable properties only, so without this the registry is silently dropped
+    // and the paired-legacy read throws on every cold restore carrying a baseline. Neither CP had
+    // the defect alone: CP-ctx-053's restore made no such copy, CP-ctx-054's ran no such arithmetic.
+    Object.defineProperty(state, "ordinaryCounters", {
+        value: target.ordinaryCounters,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+    })
     target.persistedStateUnreadable = "ICM saved-state restore is pending"
     let envelope: CandidateV7Envelope | null
     try {

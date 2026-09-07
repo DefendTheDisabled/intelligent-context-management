@@ -22,6 +22,14 @@ import {
     type PersistedSessionState,
     type LegacyPersistedSessionState,
 } from "./persistence"
+// CP-ctx-053 owns its currency grammar; this codec validates the two additive stats members
+// through those validators rather than restating their rules. Leaf import — `ordinary-counter-epoch`
+// reaches only types/accounting/registrations, so no cycle back into the persistence lane.
+import {
+    assertValidOrdinaryEpochTotals,
+    isValidOrdinaryCounterEpoch,
+    LEGACY_STATS_EPOCH,
+} from "./ordinary-counter-epoch"
 import { buildHistoricalV6AuthorityMigrationCandidate } from "./output-authority-historical-migration-candidate"
 import {
     validateOutputAuthorityCandidateGraph,
@@ -94,6 +102,19 @@ const sessionKeys = [
     "overflowWithheldOutputs",
     "overflowWithheldRegionKeys",
     "overflowWithheldRegions",
+    // CP-ctx-053 durable accounting identity, admitted into CP-ctx-054's closed non-output
+    // metadata (handoff §5.1 persistence row: "v7 transaction/graph, extended with CP-ctx-053
+    // durable metadata"). Both are presence-guarded by `snapshotPersistedSessionState`
+    // (`persistence.ts:547-552`); the per-epoch totals ride inside `stats`, already listed above,
+    // and the process-only counterpart is deliberately never persisted.
+    //
+    // MERGE DEFECT, fixed here: omitting these broke the combined build two ways. `closed(session,
+    // sessionKeys)` (decode) rejected every CP-ctx-053-written sidecar with "Unknown or mixed
+    // authority field", and — quieter and worse — `retainedSession` projects an old sidecar's
+    // metadata through this same list, so a conversion would have silently DROPPED the accepted
+    // reading binding and its epoch, losing the accounting identity with no error at all.
+    "ordinaryCounterEpoch",
+    "acceptedReadingBinding",
     "manage",
 ]
 const oldKeys = [
@@ -129,9 +150,30 @@ function validateMetadata(s: Record<string, unknown>): void {
         )
             throw new Error(`Malformed ${key}`)
     }
+    // MERGE DEFECT, fixed here: the incumbent rule was "every `stats` value is a finite number",
+    // which both validated the numeric leaves AND implicitly closed the shape. CP-ctx-053 adds two
+    // non-numeric members (`counterEpoch`, and the additive per-epoch `epochTotals` map), so that
+    // loop rejected every CP-ctx-053-written sidecar with "Malformed stats". This keeps the numeric
+    // strictness, keeps the shape closed, and delegates the two new members to CP-ctx-053's OWN
+    // validators rather than restating their rules here — accounting owns its currency grammar.
     const stats = record(s.stats)
-    for (const value of Object.values(stats))
+    closed(stats, ["manageTokenCounter", "totalManageTokens", "counterEpoch", "epochTotals"])
+    for (const key of ["manageTokenCounter", "totalManageTokens"]) {
+        const value = stats[key]
         if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("Malformed stats")
+    }
+    if (Object.hasOwn(stats, "counterEpoch")) {
+        const epoch = stats.counterEpoch
+        // Mirrors `loadAllSessionStats`: the legacy sentinel is admissible, anything else must be
+        // canonical. A non-canonical currency label is never silently carried.
+        if (
+            typeof epoch !== "string" ||
+            (epoch !== LEGACY_STATS_EPOCH && !isValidOrdinaryCounterEpoch(epoch))
+        ) {
+            throw new Error("Malformed stats")
+        }
+    }
+    if (Object.hasOwn(stats, "epochTotals")) assertValidOrdinaryEpochTotals(stats.epochTotals)
     if (Object.hasOwn(s, "contextAwareness")) {
         const ca = record(s.contextAwareness)
         closed(ca, [
