@@ -1418,25 +1418,41 @@ function computeQueueApplication(
                 manageToolIds.push(callID)
                 recordOrigin(callID, op.origins.get(callID))
             }
+            // Gate C re-audit 5 (C5-S1) — the row reports what APPLIED, from the same producer
+            // as the credit. Reading `op.plannedDelta`/`op.callIDs.length` reported the staged
+            // plan, so a prune spanning a same-batch compress printed its covered target's
+            // contribution too (`~704 → ~0` where 592 was counted and only `tailZZ` survived), and
+            // a fully subsumed prune printed `~112 → ~0` while applying nothing. This is the same
+            // applied-versus-staged distinction that closed C3-S1 for compress. No arithmetic is
+            // reversed here: `ordinaryDelta` IS the counted contribution, and every non-display
+            // consumer of this row (`bind.ts`, `buildDegradedRecords`) filters to compress rows and
+            // reads only `seq`/`blockId`.
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
-                plannedDelta: op.plannedDelta,
-                targetCount: op.callIDs.length,
-                beforeTokens: Math.max(0, op.plannedDelta),
+                plannedDelta: ordinaryDelta,
+                targetCount: contribution.survivingCallIds.length,
+                beforeTokens: Math.max(0, ordinaryDelta),
                 afterTokens: 0,
             })
         } else if (op.tool === "extract-distill") {
             extractDistillReplacements.push([op.callID, op.replacementText])
             manageToolIds.push(op.callID)
             recordOrigin(op.callID, op.origins.get(op.callID))
+            // C5-S1, same rule for the single-target tool. A subsumed distill installs no
+            // revision (C5-B1) and contributes no delta, so reporting `originalTokens →
+            // replacementTokens` advertised a replacement that never landed — the `~122 → ~25K`
+            // line the C5-B1 trace showed beside a body that had correctly become the induced
+            // stub. When it survives, its own before/after remain the truthful pair, including
+            // the growth case where `replacementTokens` exceeds `originalTokens`.
+            const distillApplied = !contribution.fullySubsumed
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
-                plannedDelta: op.plannedDelta,
-                targetCount: 1,
-                beforeTokens: op.originalTokens,
-                afterTokens: op.replacementTokens,
+                plannedDelta: ordinaryDelta,
+                targetCount: distillApplied ? 1 : 0,
+                beforeTokens: distillApplied ? op.originalTokens : 0,
+                afterTokens: distillApplied ? op.replacementTokens : 0,
             })
         } else {
             // CJ-2: allocate from the session high-water, NEVER `max(active)+1`. §2.15's
