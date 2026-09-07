@@ -1,6 +1,6 @@
 import { buildManagementActiveView } from "./target-classification"
 import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
-import type { ActiveRepresentationTable } from "../state/types"
+import type { ActiveOutput, ActiveRepresentationTable, CanonicalToolPart } from "../state/types"
 import {
     ensureEnrolledContextAwarenessPolicy,
     resolveReachBackstopPct,
@@ -375,6 +375,50 @@ Do not re-run this to recover it — it changed state or may duplicate completed
 The command ran and its full output is saved in your harness's session storage.
 Tool: ${entry.tool} · Call ID: ${callID} · Withheld: ${withheld} tokens
 Before re-running to recover it, read the command (shown above): unlike a file read, running it again may return a different result or change something. If in doubt, read its saved output from session storage instead, or keep working without it.`
+}
+
+/**
+ * Resolve the exact tool-result text request presentation will substitute for an already
+ * withheld output. The caller supplies the certified active form with withholding disabled —
+ * the same view `reapplyWithheldNotices` receives from `applyManagement` — so representation
+ * death/restoration and the withholding registry cannot be re-derived by a second predicate.
+ *
+ * `null` means the next request does not present a withholding notice for this occurrence.
+ * Callers that own stale-registry cleanup retain that mutation responsibility; this seam is pure.
+ */
+export function resolveOverflowPresentedToolOutput(
+    state: SessionState,
+    callID: string,
+    active: ActiveOutput | undefined,
+): string | null {
+    if (
+        !state.overflowWithheldCallIds.has(callID) ||
+        !active ||
+        !candidateOverflowRecoverable(active)
+    ) {
+        return null
+    }
+    const entry = state.overflowWithheldOutputs.get(callID)
+    return entry ? buildOverflowReplacementNotice(callID, entry) : null
+}
+
+/**
+ * The countable tool content of the NEXT provider presentation. Only a completed result body is
+ * substituted; `extractToolContent` still contributes the original input and preserves its
+ * established batching semantics. Non-withheld and non-presentable occurrences remain unchanged.
+ */
+export function extractOverflowPresentedToolContent(
+    state: SessionState,
+    part: CanonicalToolPart,
+    active: ActiveOutput | undefined,
+): string[] {
+    if (part.state?.status !== "completed" || typeof part.callID !== "string") {
+        return extractToolContent(part)
+    }
+    const output = resolveOverflowPresentedToolOutput(state, part.callID, active)
+    return output === null
+        ? extractToolContent(part)
+        : extractToolContent({ ...part, state: { ...part.state, output } })
 }
 
 /**
@@ -1069,12 +1113,12 @@ function collectToolOutputReapplyOperations(
                 markPersistPending(state, "overflow-withholding-cleared")
                 continue
             }
-            const entry = state.overflowWithheldOutputs.get(p.callID)
-            if (!entry) continue
+            const output = resolveOverflowPresentedToolOutput(state, p.callID, form)
+            if (output === null) continue
             operations.push({
                 kind: "replace-tool-output",
                 callID: p.callID,
-                text: buildOverflowReplacementNotice(p.callID, entry),
+                text: output,
                 reason: "overflow-withheld",
             })
         }

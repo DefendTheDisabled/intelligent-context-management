@@ -1,12 +1,19 @@
 import { tool } from "@opencode-ai/plugin"
 import type { CompressToolArgs, BoundaryReference } from "./compress-utils"
 import type { ManageToolContext } from "./types"
-import type { CompressSummary, SessionState, StagedRegionTarget, WithParts } from "../state"
+import type {
+    ActiveRepresentationTable,
+    CanonicalToolPart,
+    CompressSummary,
+    SessionState,
+    StagedRegionTarget,
+    WithParts,
+} from "../state"
 import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
-import { extractToolContent, getCurrentParams } from "../token-utils"
+import { getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { isMessageOutsideModelView } from "../shared-utils"
 import {
@@ -47,7 +54,10 @@ import {
     stageOperation,
 } from "../state/staged-queue"
 import { recomposeStagedPlan } from "../state/bind"
-import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
+import {
+    extractOverflowPresentedToolContent,
+    resolveQueueCurrencyIdentity,
+} from "../messages/overflow-protection"
 import {
     assertNoStaleQueuedCompressPreserve,
     buildQueuedProjectionLines,
@@ -963,7 +973,9 @@ const THINKING_OVERHEAD = 12 // per thinking block: content block wrapper
  * is the post-applyManagement() clone; only ids in `removedIds` are counted — any synthetic summary that
  * filterCompressedRanges injected into the clone has a different id and is skipped. Compacted /
  * already-removed messages contribute 0 (already gone). Content + per-view structural overhead
- * (DD-6) keeps the sum dimensionally consistent with lastTokens.
+ * (DD-6) keeps the sum dimensionally consistent with lastTokens. When `unwithheldActive` is
+ * supplied, tool content is valued at the next request's presentation: the certified active form
+ * determines whether current withholding can overlay the result body, while input stays intact.
  */
 export function sumRemovedMessages(
     state: SessionState,
@@ -971,6 +983,7 @@ export function sumRemovedMessages(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
+    unwithheldActive?: ActiveRepresentationTable,
 ): number {
     const contents: string[] = []
     let msgCount = 0
@@ -991,7 +1004,13 @@ export function sumRemovedMessages(
                 contents.push(p.text)
                 if (p.type === "reasoning") thinkingCount++
             } else if (p.type === "tool") {
-                contents.push(...extractToolContent(p))
+                contents.push(
+                    ...extractOverflowPresentedToolContent(
+                        state,
+                        p as CanonicalToolPart,
+                        typeof p.callID === "string" ? unwithheldActive?.get(p.callID) : undefined,
+                    ),
+                )
                 toolCount++
             }
         }
@@ -1088,6 +1107,7 @@ export function computeLiveRemoved(
     let removedCopy: WithParts[]
     let estimateState: SessionState
     let omittedMessageIds: ReadonlySet<string>
+    let unwithheldActive: ActiveRepresentationTable
     // WHICH blocks are creditable is representation, so it is decided inside the try below; WHAT
     // they weigh is currency, so it is counted after the catch with everything else. Splitting the
     // two keeps both invariants: a representation failure returns null, and a counter failure is
@@ -1132,6 +1152,10 @@ export function computeLiveRemoved(
             { speculative: true, speculativeOmissionOverlay: stagedEstimate.speculativeOmissionOverlay },
         )
         omittedMessageIds = estimateSnapshot.view.omittedMessageIds
+        // D2b: valuation consumes the same certified pre-presentation form that overflow's
+        // reapply walk consumes. The resolver disables withholding in the active algebra; the
+        // shared presentation seam then overlays the current withholding registry exactly once.
+        unwithheldActive = estimateSnapshot.resolveUnwithheldActive()
     } catch {
         return null
     }
@@ -1141,9 +1165,9 @@ export function computeLiveRemoved(
         ? consumedSummaryTokens : countBody(counters.legacy, consumedSummaries)
     const regionCredit = stagedRegionCreditWithin(state, removedIds)
     const liveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counters.ordinary) - regionCredit.ordinary) + consumedSummaryTokens
+        omittedMessageIds, counters.ordinary, unwithheldActive) - regionCredit.ordinary) + consumedSummaryTokens
     const legacyLiveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counters.legacy) - regionCredit.legacy) + legacyConsumedSummaryTokens
+        omittedMessageIds, counters.legacy, unwithheldActive) - regionCredit.legacy) + legacyConsumedSummaryTokens
     return { liveRemoved, consumedSummaryTokens, legacyLiveRemoved, legacyConsumedSummaryTokens }
 }
 

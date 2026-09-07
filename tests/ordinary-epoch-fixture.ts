@@ -62,7 +62,10 @@ export function establishTestOrdinaryEpoch<T extends SessionState>(
     state: T,
     identity: OrdinaryReadingIdentity = TEST_ORDINARY_READING,
 ): T {
-    const epoch = buildOrdinaryCounterEpoch(identity)
+    const epoch = buildOrdinaryCounterEpoch(
+        identity,
+        state.ordinaryCounters.resolvePreferred(identity),
+    )
     if (!epoch) throw new Error("Invalid test ordinary-reading identity")
     state.ordinaryReadingIdentity = identity
     state.ordinaryCounterEpoch = epoch

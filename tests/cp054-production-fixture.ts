@@ -13,8 +13,9 @@ import { buildManagementActiveView } from "../lib/messages/target-classification
 import { buildRawMessageIndex, getCanonicalBody } from "../lib/messages/active-representation.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { createSessionForkedHandler } from "../lib/fork.js"
+import type { OrdinaryCounterRegistry } from "../lib/accounting/ordinary-body-counter.js"
 import type { ManageToolContext } from "../lib/tools/types.js"
-import type { SessionState, WithParts } from "../lib/state/types.js"
+import type { OrdinaryReadingIdentity, SessionState, WithParts } from "../lib/state/types.js"
 
 // The v6 subprocess overlays the real pinned producer. CP-ctx-053's ordinary-currency helpers
 // did not exist at that pin and are not a dependency of the historical producer, so do not pull
@@ -45,14 +46,18 @@ export function message(id: string, created: number, parts: unknown[], role = "a
 export const text = (id: string, value: string) => ({ id, type: "text", text: value })
 export const RENDER_NOW = 1_800_000_000_000
 
-export function productionFixture() {
+export function productionFixture(options: {
+    identity?: OrdinaryReadingIdentity
+    ordinaryCounters?: OrdinaryCounterRegistry
+} = {}) {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
-    const state = createSessionState()
+    const identity = options.identity ?? TEST_EXACT_READING
+    const state = createSessionState(options.ordinaryCounters)
     // Owning-currency story (b), EXACT: this fixture drives execute-management, sweep and overflow
     // applies, so it models the production shape — a valid `apiModelId` plus a forward observation
-    // per owning request (recorded in `own()` below). Alias fields match the `providerID/modelID:
-    // "test"` transcripts authored here, so the owner corroborates.
-    epochFixture?.establishTestOrdinaryEpoch(state, TEST_EXACT_READING)
+    // per owning request (recorded in `own()` below). Every authored transcript alias is rewritten
+    // to `identity` below, so both the neutral default and modern-counter tests corroborate.
+    epochFixture?.establishTestOrdinaryEpoch(state, identity)
     state.sessionId = `cp054-proof-${randomUUID()}`
     state.agentName = "test"
     state.contextAwareness.managementPhaseActive = true
@@ -82,11 +87,17 @@ export function productionFixture() {
         message("execute-author", 9, [toolPart("execute-call", "execute-management", "")]),
     ]
     ;(raw.at(-1)!.info as any).tokens = { input: 10_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
-    for (const m of raw) (m.info as any).sessionID = state.sessionId
+    for (const m of raw) {
+        const info = m.info as any
+        info.sessionID = state.sessionId
+        info.providerID = identity.providerId
+        info.modelID = identity.modelId
+        info.model = { providerID: identity.providerId, modelID: identity.modelId }
+    }
     const accept = (messageID: string) => {
         const selected = raw.find((m) => m.info.id === messageID)
         assert.ok(selected, `raw reading ${messageID} exists`)
-        epochFixture?.establishExactAcceptedReading(state, selected, TEST_EXACT_READING)
+        epochFixture?.establishExactAcceptedReading(state, selected, identity)
     }
     accept("execute-author")
     const events: Array<{ level: string; message: string; fields: any }> = []
@@ -128,7 +139,7 @@ export function productionFixture() {
     // absent-executor case must keep its missing forward evidence or it discriminates nothing.
     const own = async (messageID: string) => {
         if (epochFixture && raw.some((m) => m.info.id === messageID)) {
-            await epochFixture.establishExactOwningCurrency(state, [messageID], TEST_EXACT_READING)
+            await epochFixture.establishExactOwningCurrency(state, [messageID], identity)
         }
     }
     return {
