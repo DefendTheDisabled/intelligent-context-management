@@ -18,6 +18,7 @@ import {
     getAssistantReasoningTokens,
     hasTokenizedAssistantUsage,
     DEFAULT_ANTHROPIC_TOKEN_FACTOR,
+    GPT_GENERATION_CLASS_PATTERN,
 } from "../lib/token-utils.js"
 // Import-time smoke test (§8.4 / T6): a missing/renamed subpath would throw HERE at load, failing
 // the whole suite loudly — the guard the encode-time try/catch structurally cannot provide.
@@ -229,8 +230,12 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
     })
 
     it("the non-letter o-series anchor prevents embedded oN aliases from preempting opus/sonnet", () => {
-        const anchored = /gpt-5|codex|(?:^|[^a-z])o[0-9]/
-        const anchorDropped = /gpt-5|codex|o[0-9]/
+        // Sourced from production rather than hand-copied, so this calibration cannot silently
+        // drift from the generation-class alternation it anchors (Gate C Guard 2). The mutant is
+        // derived from the SAME source by removing exactly the anchor construct under test, so a
+        // future change to the generation-class alternation moves both cases together.
+        const anchored = GPT_GENERATION_CLASS_PATTERN
+        const anchorDropped = new RegExp(anchored.source.replace("(?:^|[^a-z])o[0-9]", "o[0-9]"))
 
         for (const modelId of ["opuso5-thinking", "sonneto3-thinking"]) {
             assert.match(modelId, anchorDropped, `${modelId}: unanchored mutation would match o-series`)

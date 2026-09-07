@@ -259,6 +259,26 @@ const byteLength = (text: string): number => (text ? Buffer.byteLength(text, "ut
  * a PRESENT-but-unrecognized model over-projects (bytelen, §8.3/T5 safety); an ABSENT model keeps
  * Claude-2 parity (T4). No production impact (real sessions always have a model); flagged for review.
  */
+
+/**
+ * GPT-5+ / codex / o-series routing pattern. `o[0-9]` anchored to a non-letter boundary so it
+ * matches "o1"/"o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id
+ * collides). Exported so calibration probes (`tests/reasoning-token-overflow.test.ts`) import
+ * this exact pattern rather than hand-copying a snapshot that can silently drift from it.
+ *
+ * CP-055 26308a6. The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for
+ * two-digit successors), never a single-generation literal. The former `gpt-5` literal silently
+ * demoted the next model in an already-routed family to the bytelen fallback: `gpt-6-astra`
+ * matched nothing here and so over-projected, measured at ~4x o200k over incremental-tail
+ * session text — NOT over the whole provider-anchored projection — which tripped overflow
+ * protection below the true input ceiling: 38 withholding events and 8 autonomous queue
+ * applications in one session. Failing SAFE is not failing WELL: the fallback is for genuinely
+ * unknown families, not for the successor of a family we route. Routing here retains the
+ * available o200k basis; it does not establish GPT-6's exact server encoding.
+ * `gpt-3.5` / `gpt-4` stay excluded deliberately — cl100k-era, not o200k.
+ */
+export const GPT_GENERATION_CLASS_PATTERN = /gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/
+
 export function resolveOverflowTokenCounter(params: {
     providerId?: string
     modelId?: string
@@ -283,20 +303,7 @@ export function resolveOverflowTokenCounter(params: {
     if (model === "") {
         return { count: countTokens, countBatch: estimateTokensBatch, kind: "claude2" }
     }
-    // GPT-5+ / codex / o-series. `o[0-9]` anchored to a non-letter boundary so it matches "o1"/
-    // "o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id collides).
-    //
-    // CP-055 26308a6. The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for
-    // two-digit successors), never a single-generation literal. The former `gpt-5` literal silently
-    // demoted the next model in an already-routed family to the bytelen fallback: `gpt-6-astra`
-    // matched nothing here and so over-projected, measured at ~4x o200k over incremental-tail
-    // session text — NOT over the whole provider-anchored projection — which tripped overflow
-    // protection below the true input ceiling: 38 withholding events and 8 autonomous queue
-    // applications in one session. Failing SAFE is not failing WELL: the fallback is for genuinely
-    // unknown families, not for the successor of a family we route. Routing here retains the
-    // available o200k basis; it does not establish GPT-6's exact server encoding.
-    // `gpt-3.5` / `gpt-4` stay excluded deliberately — cl100k-era, not o200k.
-    if (/gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/.test(model)) {
+    if (GPT_GENERATION_CLASS_PATTERN.test(model)) {
         return {
             count: countO200k,
             countBatch: (texts) => (texts.length === 0 ? 0 : countO200k(texts.join(" "))),

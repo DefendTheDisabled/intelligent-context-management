@@ -1023,6 +1023,11 @@ describe("CP053 actual-map fork and lifecycle", () => {
             const mapped = remapCurrentForkedState(raw, sourceTranscript, input, [target, targetOwner])
             assert.equal(Boolean(meta(mapped).acceptedReadingBinding), withBinding && completeMap)
             assert.equal("retained" in mapped.graph.outputs.revisions, true)
+            assert.equal(
+                "ordinaryCounterpart" in mapped.session,
+                false,
+                "the process-only counterpart never crosses a fork",
+            )
             assert.equal(meta(mapped).accumulationAnchor, undefined, "fork keeps its existing fresh accumulation policy")
             if (meta(mapped).acceptedReadingBinding) {
                 assert.equal(meta(mapped).acceptedReadingBinding.sessionId, "child")

@@ -254,6 +254,11 @@ describe("§6.2 composition dispositions", () => {
 
         assert.equal(pruneIntent.disposition, "subsumed")
         assert.equal(plan.ordinaryEffects.perIntent["1"].credit, 0, "subsumed earns no credit")
+        assert.equal(
+            plan.legacyPathEffects.perIntent["1"].credit,
+            0,
+            "subsumed earns no credit on the legacy side either",
+        )
         // The output leaves with its parent, so no revision is committed for it.
         assert.equal(
             plan.commitDraft.outputRevisionDrafts.some((d: any) => d.callID === "c1"),

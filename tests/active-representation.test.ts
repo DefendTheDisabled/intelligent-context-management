@@ -237,6 +237,12 @@ describe("fingerprints", () => {
         ordinaryEffects: { d: 1 },
         overflowEffects: { d: 2 },
         legacyPathEffects: { d: 3 },
+        // Gate C B2a (402bf6d) sealed this as a non-optional `computeBoundFingerprint` input
+        // alongside `legacyPathEffects` above; every fixture built from this object needs it to
+        // typecheck. A placeholder in the same `{d: N}` style as its three siblings — this
+        // fixture only ever tests OTHER fields, never this one directly (see the discrimination
+        // probe below, which builds its own `legacyPathEffects` instead of relying on this).
+        stagedApplicationEffects: { d: 4 },
     }
 
     // A spread preserves insertion order, so `{...input}` proves nothing about ordering.
@@ -377,7 +383,15 @@ describe("fingerprints", () => {
                     ordinaryEffects: { d: 1 },
                     overflowEffects: { d: 2 },
                     legacyPathEffects: { d: 3 },
-                }),
+                    // Gate C B2a (402bf6d) sealed `stagedApplicationEffects` as a non-optional
+                    // input, deliberately OMITTED here rather than added: this vector pins a
+                    // PERSISTED byte contract, and `stableCanonicalJson` rejects `undefined`
+                    // outright (it cannot stand in for absence the way `JSON.stringify` would),
+                    // so any real value added here would move the pinned digest below — exactly
+                    // the "must stay untouched" this golden vector exists to guard against. `as
+                    // any` bypasses the missing-property check without adding a byte to what gets
+                    // hashed; the object, and therefore the digest, is unchanged.
+                } as any),
                 "6554966dd851a3bc036c22580586f4d0bd47d19cc0f554d1cb60fff07972b71e",
             )
         })
@@ -436,6 +450,31 @@ describe("fingerprints", () => {
         assert.notEqual(
             computeBoundFingerprint(boundInput),
             computeBoundFingerprint({ ...boundInput, managementActivityGeneration: 4 }),
+        )
+    })
+
+    // Gate C GAP-1 (review §3) — `legacyPathEffects` is hashed as an opaque `unknown` blob, so
+    // nothing enumerates its fields for the digest; a candidate that changed ONLY a currency tag
+    // (which counter epoch produced it, which representation it is) while its numeric totals
+    // stayed equal would be indistinguishable from the original unless the whole object — tags
+    // included — is what gets hashed. This is exactly the class G-01 fixed for record fields:
+    // the earlier defect was structural (four fields silently outside the digest); this is the
+    // same risk at the call site, where a future caller could build `legacyPathEffects` from only
+    // its numeric members and still compile, since the parameter type is `unknown`.
+    it("bound fingerprint separates equal numeric effects carrying a different counter epoch or representation tag", () => {
+        const effects = { counterEpoch: "E1", representation: "bound-real", finalSignedDelta: 100 }
+        assert.notEqual(
+            computeBoundFingerprint({ ...boundInput, legacyPathEffects: effects }),
+            computeBoundFingerprint({ ...boundInput, legacyPathEffects: { ...effects, counterEpoch: "E2" } }),
+            "equal totals with a different counter epoch must not seal identically",
+        )
+        assert.notEqual(
+            computeBoundFingerprint({ ...boundInput, legacyPathEffects: effects }),
+            computeBoundFingerprint({
+                ...boundInput,
+                legacyPathEffects: { ...effects, representation: "staged-placeholder" },
+            }),
+            "equal totals with a different representation tag must not seal identically",
         )
     })
 

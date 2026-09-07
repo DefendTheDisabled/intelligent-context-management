@@ -66,5 +66,14 @@ registerHooks({
 })
 process.on("exit", () => {
     if (!hits) { process.stderr.write(`CP054 overlay ${mode} never loaded its target\n`); process.exitCode = 90 }
+    else if (mode === "v6" && newAtPin.size > 0) {
+        // The v6 producer must reproduce ONLY historical bytes; a path landing in `newAtPin` means
+        // the tree inventory check at load() let something the pin never had silently pass through.
+        // Fail loudly and name every offending path rather than printing a count a reader could miss.
+        process.stderr.write(
+            `CP054 overlay v6: ${newAtPin.size} module(s) unexpectedly new-at-pin: ${[...newAtPin].join(", ")}\n`,
+        )
+        process.exitCode = 91
+    }
     else process.stderr.write(`CP054 overlay ${mode}: ${hits} source module(s), ${newAtPin.size} new-at-pin module(s), no on-disk changes\n`)
 })
