@@ -1192,10 +1192,23 @@ function computeQueueApplication(
  * violate that precondition and receive the assertion before any live mutation.
  */
 function installQueueApplication(state: SessionState, candidate: QueueApplicationCandidate, bound?: BoundCommit | null): void {
+    // Gate C B2b / CP-053 line 776 — "every application path records stats from bound
+    // modern/fallback ordinary credit". `candidate.creditedTokens` is the sum of every staged
+    // `max(0, plannedDelta)`, which diverges from the bound credit in two ways: it values each
+    // summary through the PLACEHOLDER block ID rather than the committed bytes, and it counts a
+    // SUBSUMED intent in full where the compiler's zero-credit rule gives it nothing — so a
+    // prune swallowed by a compress had its saving credited twice, once for itself and again
+    // inside the compress that removed its parent.
+    //
+    // The pre-bind estimate remains correct for the degrade path, which has no bound effects
+    // and whose candidate figures are the truthful account of what it applied.
+    const credit = bound
+        ? bound.ordinaryEffects.nonnegativeManagedCredit
+        : candidate.creditedTokens
     // FIRST statement, per this function's docblock: `prepareStatsForPositiveCredit` throws on a
     // null epoch before any of its own writes, so keeping it ahead of the scratch assignment below
     // is what preserves "no partial live-state write can precede the epoch assertion".
-    prepareStatsForPositiveCredit(state, candidate.creditedTokens)
+    prepareStatsForPositiveCredit(state, credit)
     // Write-only compatibility scratch, never an input to address, valuation, allocation or
     // graph construction. Keep the last queue result coherent without deriving authority here.
     //
@@ -1206,7 +1219,7 @@ function installQueueApplication(state: SessionState, candidate: QueueApplicatio
     const removed = new Set(bound?.removalRecords.flatMap((record) => record.consumedBlocks.map((edge) => edge.blockId)))
     state.compressSummaries = candidate.compressSummaries.filter((summary) => !removed.has(summary.blockId))
     // Block identity/high-water lives in the installed graph, independently of this token credit.
-    state.stats.manageTokenCounter += candidate.creditedTokens
+    state.stats.manageTokenCounter += credit
 }
 
 /**

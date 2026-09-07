@@ -1132,7 +1132,7 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
     // value — these cases commit no region work — but the fields must be PRESENT, because install
     // deliberately does not defend against a malformed candidate with `?? []`: a bound candidate
     // missing a collection is a bug to surface, not a shape to tolerate.
-    const boundWith = (state: any, removalRecords: any[]): any => ({
+    const boundWith = (state: any, removalRecords: any[], prepared: any): any => ({
         outputAuthority: { ...structuredClone(state.outputAuthority), records: [...structuredClone(state.outputAuthority.records), ...removalRecords] },
         outputRevisions: [],
         compressRecords: [],
@@ -1140,6 +1140,21 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
         regionRevisions: [],
         regionEvidence: [],
         materializedLegacyRecords: [],
+        // Bind always emits both currency arms, and install now reads them: statistics take
+        // the bound ordinary credit (Gate C B2b) and the reported aggregates come off the
+        // sealed staged arm (Gate C B2a). Mirror the prepared candidate's own figures so this
+        // stub stays the shape production really produces for this batch rather than a shape
+        // no binder emits.
+        ordinaryEffects: { nonnegativeManagedCredit: prepared.candidate.creditedTokens },
+        stagedApplicationEffects: {
+            representation: "staged-placeholder",
+            totalDelta: prepared.candidate.totalDelta,
+            preAnchorDelta: prepared.candidate.preAnchorDelta,
+            postAnchorDelta: prepared.candidate.postAnchorDelta,
+            legacyTotalDelta: prepared.candidate.legacyTotalDelta,
+            legacyPreAnchorDelta: prepared.candidate.legacyPreAnchorDelta,
+            legacyPostAnchorDelta: prepared.candidate.legacyPostAnchorDelta,
+        },
     })
 
     it("leaves the block rendered AND addressable — the two stores agree", () => {
@@ -1183,7 +1198,7 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
         const prepared = prepareStagedQueue(state, blockRaw(state), noopLogger as any)
         const removal = removalRecord(2, composeCompressionJournal(state)[0], "call_r")
 
-        const result = installStagedQueue(state, prepared, boundWith(state, [removal]))
+        const result = installStagedQueue(state, prepared, boundWith(state, [removal], prepared))
 
         assert.equal(addressable(state), false, "b1 no longer has canonical public reach")
         assert.equal(renders(state), false, "b1 no longer renders")
@@ -1199,7 +1214,7 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
         stageBlocks(state, [{ blockId: 1, anchorMessageId: "m_a" }])
         const prepared = prepareStagedQueue(state, blockRaw(state), noopLogger as any)
 
-        installStagedQueue(state, prepared, boundWith(state, []))
+        installStagedQueue(state, prepared, boundWith(state, [], prepared))
 
         assert.equal(addressable(state), true)
         assert.equal(renders(state), true)
