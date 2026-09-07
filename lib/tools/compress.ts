@@ -16,6 +16,7 @@ import { loadPrompt } from "../prompts"
 import { getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { isMessageOutsideModelView } from "../shared-utils"
+import { buildRawMessageIndex } from "../messages/active-representation"
 import {
     compoundRefFragmentKind,
     getInstructionBeingExecuted,
@@ -1121,8 +1122,12 @@ export function computeLiveRemoved(
         const unavailable = new Set(state.stagedOps.flatMap((op) =>
             isBlockPrune(op) ? op.blocks.map((block) => block.blockId) :
                 op.tool === "compress" ? op.consumedBlockIds : []))
+        // Gate C B1 — the authoritative transcript, indexed once. It is the survival domain for
+        // the subset render below (an operation's executor commonly sits outside the range being
+        // removed) and the block domain when a caller supplied no certified map.
+        const authoritativeRaw = buildRawMessageIndex(rawMessages)
         const blocks: ReadonlyMap<number, CompressSummary> = activeBlocks ?? (consumedBlockIds.length > 0
-            ? deriveCurrentCompressionSnapshot(state, rawMessages).view.activeBlocks : new Map<number, CompressSummary>())
+            ? deriveCurrentCompressionSnapshot(state, authoritativeRaw).view.activeBlocks : new Map<number, CompressSummary>())
         consumedSummaries = []
         for (const id of new Set(consumedBlockIds)) {
             const summary = blocks.get(id)
@@ -1144,12 +1149,22 @@ export function computeLiveRemoved(
         // outside it is out of scope rather than anchor loss (CJ-7 fires before model
         // conversion, and this is not that). CP-ctx-051 §4.6's overlay carries earlier staged
         // compress omissions only through this stack-scoped hypothetical render.
+        //
+        // `speculativeSurvivalSource` keeps the two domains apart: the subset is what gets
+        // rendered and counted, the authoritative transcript is what decides whether an
+        // existing operation's commit still stands. Without it, an exact prune/distill executed
+        // from a message outside this range read as dead and its already-replaced raw body was
+        // priced back into both M and L (Gate C B1).
         const estimateSnapshot = applyManagement(
             estimateState,
             new Logger(false),
             config,
             removedCopy,
-            { speculative: true, speculativeOmissionOverlay: stagedEstimate.speculativeOmissionOverlay },
+            {
+                speculative: true,
+                speculativeOmissionOverlay: stagedEstimate.speculativeOmissionOverlay,
+                speculativeSurvivalSource: authoritativeRaw,
+            },
         )
         omittedMessageIds = estimateSnapshot.view.omittedMessageIds
         // D2b: valuation consumes the same certified pre-presentation form that overflow's

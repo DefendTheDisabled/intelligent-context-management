@@ -17,14 +17,33 @@ export type CurrentCompressionSnapshot = CompressionSnapshot & {
 
 /** One invocation-local raw/graph snapshot for rendering, body/count visibility and preparation.
  * An existing raw index may be supplied only for that same authoritative transcript. No cache
- * of summaries, graph records without survival, or speculative subset certifies block reach. */
+ * of summaries, graph records without survival, or speculative subset certifies block reach.
+ *
+ * `survivalSource` separates the two domains a subset render conflates. Commit survival is a
+ * fact about the AUTHORITATIVE transcript — whether the message that executed an operation is
+ * still there — while `messages` is only the population being rendered and counted. A
+ * non-certifying subset pass therefore supplies the full transcript here; keying survival on its
+ * own subset instead declares every operation whose executor sits outside the subset dead, and
+ * resurrects the raw body it had already replaced (Gate C B1). It is rejected in certifying
+ * mode by construction: the authoritative render's population IS its survival domain, so a
+ * second domain there could only mean the two had drifted apart. */
 export function deriveCurrentCompressionSnapshot(
     state: CompressionAuthorityState,
     messages: WithParts[] | RawMessageIndex,
     mode: "certifying" | "non-certifying" = "certifying",
+    survivalSource?: WithParts[] | RawMessageIndex,
 ): CurrentCompressionSnapshot {
+    if (survivalSource !== undefined && mode === "certifying") {
+        throw new Error("A certifying compression snapshot renders its own survival domain")
+    }
     const raw = Array.isArray(messages) ? buildRawMessageIndex(messages) : messages
-    const survives = candidateCommitSurvival(raw, computeOrderedPartIdsFingerprint)
+    const survivalRaw =
+        survivalSource === undefined
+            ? raw
+            : Array.isArray(survivalSource)
+              ? buildRawMessageIndex(survivalSource)
+              : survivalSource
+    const survives = candidateCommitSurvival(survivalRaw, computeOrderedPartIdsFingerprint)
     const snapshot = deriveCompressionSnapshot({
         journal: candidateCompressionProjection(state.outputAuthority.records),
         legacyCompressedMessageIds: state.outputAuthority.legacyCompressedMessageIds,

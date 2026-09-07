@@ -542,6 +542,9 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
             applyManagement(state, fakeLogger(), config(), [modelMessage("present")], {
                 speculative: true,
                 speculativeOmissionOverlay: new Set<string>(),
+                // The transcript the subset was taken from — survival is a fact about it, not
+                // about the clone being valued (Gate C B1).
+                speculativeSurvivalSource: [modelMessage("present"), modelMessage("gone")],
             })
 
             assert.equal(state.overflowBoundEffects.suppressionCharge, 4242, "untouched by a valuation pass")

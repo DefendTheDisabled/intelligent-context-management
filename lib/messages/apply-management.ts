@@ -1,4 +1,10 @@
-import type { CompressSummary, DerivedCompressionView, SessionState, WithParts } from "../state"
+import type {
+    CompressSummary,
+    DerivedCompressionView,
+    RawMessageIndex,
+    SessionState,
+    WithParts,
+} from "../state"
 import {
     composeCompressionJournal,
     deriveCompressionView,
@@ -110,6 +116,7 @@ export const applyManagement = (
         state,
         messages,
         speculative ? "non-certifying" : "certifying",
+        options.speculative === true ? options.speculativeSurvivalSource : undefined,
     )
     const compressionSnapshot =
         speculative && options.speculativeOmissionOverlay.size > 0
@@ -208,11 +215,19 @@ type ApplyManagementOptions =
     | {
           speculative: true
           speculativeOmissionOverlay: ReadonlySet<string>
+          /**
+           * The authoritative transcript this subset was taken from, REQUIRED rather than
+           * optional so a speculative caller cannot silently key commit survival on its own
+           * subset (Gate C B1). Survival asks whether an operation's executor still exists;
+           * that question has no answer inside a clone of the messages being removed.
+           */
+          speculativeSurvivalSource: WithParts[] | RawMessageIndex
           preManagementClassifications?: AsyncCallbackClassificationMap
       }
     | {
           speculative?: false
           speculativeOmissionOverlay?: never
+          speculativeSurvivalSource?: never
           preManagementClassifications?: AsyncCallbackClassificationMap
       }
 
