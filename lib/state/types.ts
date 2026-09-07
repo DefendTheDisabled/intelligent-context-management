@@ -2099,6 +2099,31 @@ export interface LegacyPathEffects {
     perIntent: Record<string, { before: number; after: number; credit: number }>
 }
 
+/**
+ * V2 — the staged-placeholder application arithmetic the OVERFLOW-PREFLIGHT path applies, in
+ * both currencies, partitioned by the MANAGEMENT ANCHOR.
+ *
+ * A distinct arm rather than a reading of `legacyPathEffects`, because the three values are
+ * genuinely different questions. V3 (`legacyPathEffects`, `bound-real`) is `r - s` and answers
+ * "what did the committed bytes cost"; V2 is `r - p` and answers "what does the path that
+ * applies before a real summary exists report". Preflight consumes V2 by design (CP-053), and
+ * bind's provider-reading partition in `overflowEffects` answers a third question again.
+ *
+ * It is sealed because it is APPLIED. The bound digest previously covered V1, the overflow arm
+ * and V3 only, so perturbing the carried placeholder `p` moved the applied preflight legacy
+ * base while every hashed arm stayed put — two candidates with different applied arithmetic
+ * could share one bound identity (Gate C B2a).
+ */
+export interface StagedApplicationEffects {
+    readonly representation: "staged-placeholder"
+    readonly totalDelta: number
+    readonly preAnchorDelta: number
+    readonly postAnchorDelta: number
+    readonly legacyTotalDelta: number
+    readonly legacyPreAnchorDelta: number
+    readonly legacyPostAnchorDelta: number
+}
+
 /** No commit boundary; NO blockId — the draft type cannot carry either (F-67). */
 export interface BoundaryFreeCompressDraft {
     authoredKey: AuthoredMutationKey
@@ -2327,6 +2352,8 @@ export interface BoundCommitCandidate {
     overflowEffects: OverflowCurrencyEffects
     /** V3: incumbent BODY counter over exact bound-real bytes. */
     legacyPathEffects: LegacyPathEffects
+    /** V2: the staged-placeholder arithmetic overflow preflight applies, sealed because applied. */
+    stagedApplicationEffects: StagedApplicationEffects
     /** Over generation/raw identity/intents/real IDs/topology/bytes/effects (§2.15). */
     boundFingerprint: string
     /** Persisted BEFORE the live swap (§4.12, ML-3). */

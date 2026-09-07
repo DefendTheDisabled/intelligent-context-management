@@ -298,6 +298,21 @@ export function computeBoundFingerprint(input: {
     ordinaryEffects: unknown
     overflowEffects: unknown
     legacyPathEffects: unknown
+    /**
+     * Gate C B2a — V2, the staged-placeholder arithmetic the overflow-preflight path APPLIES.
+     *
+     * NON-OPTIONAL for the reason `removals` states above, and the omission it closes was live:
+     * the digest covered V1, the overflow arm and V3 only. For one counted pre-anchor compress
+     * with legacy removed mass `r`, placeholder summary `p` and real summary `s`, preflight
+     * applies `r - p` while bind hashed `(r - p) - (s - p) = r - s`. Perturbing `p` alone
+     * therefore moved the applied legacy base and left every hashed arm identical, so two
+     * candidates with different applied arithmetic shared one bound identity.
+     *
+     * Sealing it does not make V2 a second authority for what a commit COST — V3 remains that.
+     * It records what this candidate will actually apply, which is the property a digest proving
+     * candidate identity has to cover.
+     */
+    stagedApplicationEffects: unknown
 }): string {
     return tagged(BOUND_V6, input)
 }

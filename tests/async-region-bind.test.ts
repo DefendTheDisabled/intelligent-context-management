@@ -275,6 +275,17 @@ const preparedFor = (ops: StagedOperation[]): any => ({
         compressSummaries: [],
         nextCompressBlockId: 1,
         removalBlockIdBySeq: new Map(),
+        // Gate C B2a — bind seals the staged-placeholder aggregates this candidate would
+        // apply, and canonical serialization rejects `undefined` rather than encoding a hole.
+        // A region-only batch genuinely applies zero body delta, so these are the values
+        // `prepareApplicationCandidate` really emits for it — not padding to satisfy a hash.
+        totalDelta: 0,
+        preAnchorDelta: 0,
+        postAnchorDelta: 0,
+        legacyTotalDelta: 0,
+        legacyPreAnchorDelta: 0,
+        legacyPostAnchorDelta: 0,
+        creditedTokens: 0,
     },
 })
 

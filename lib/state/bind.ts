@@ -18,6 +18,7 @@ import type {
     LegacyCompressRecord,
     LegacyPathEffects,
     OrdinaryCurrencyEffects,
+    StagedApplicationEffects,
     OverflowCurrencyEffects,
     ProviderReadingIdentity,
     QueueCompileResult,
@@ -1050,6 +1051,24 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
     // batch also consumes fails CJ-4.4 here rather than at the next load.
     // Whole-graph validation runs below after every new record has its integrity seal.
 
+    // Gate C B2a — V2, carried onto the bound object so the values overflow preflight APPLIES
+    // are the values this candidate is sealed against. Read from `prepared.candidate`, which is
+    // the very object `installStagedQueue` consumes: `prepareDegradedCommitCandidate` spreads
+    // `prepared` unchanged when a commit exists, so the two cannot be different numbers.
+    //
+    // The management-anchor partition is what preflight uses, and it lives only here — bind's
+    // own `overflowEffects` partitions by the provider READING instead, which answers a
+    // different question and must not be substituted (CP-053's V2/V3 relationship).
+    const stagedApplicationEffects: StagedApplicationEffects = {
+        representation: "staged-placeholder",
+        totalDelta: prepared.candidate.totalDelta,
+        preAnchorDelta: prepared.candidate.preAnchorDelta,
+        postAnchorDelta: prepared.candidate.postAnchorDelta,
+        legacyTotalDelta: prepared.candidate.legacyTotalDelta,
+        legacyPreAnchorDelta: prepared.candidate.legacyPreAnchorDelta,
+        legacyPostAnchorDelta: prepared.candidate.legacyPostAnchorDelta,
+    }
+
     // --- (11) fingerprints + the shared commit ----------------------------
     const boundFingerprint = computeBoundFingerprint({
         managementActivityGeneration: state.managementActivityGeneration,
@@ -1110,6 +1129,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         ordinaryEffects,
         overflowEffects,
         legacyPathEffects,
+        stagedApplicationEffects,
     })
 
     // CP-033 §4.5 — removals seal here too. A record reaching `state.compressJournal` with the
@@ -1166,6 +1186,7 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         ordinaryEffects,
         overflowEffects,
         legacyPathEffects,
+        stagedApplicationEffects,
         boundFingerprint,
         materializedLegacyRecords,
     }

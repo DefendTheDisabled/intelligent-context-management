@@ -1795,6 +1795,19 @@ export function installStagedQueue(
 
     clearStagedOps(state)
 
+    // Gate C B2a — when a commit exists, the aggregates this application REPORTS are read back
+    // off the sealed arm rather than off the candidate. The two carry the same numbers today
+    // (`prepareDegradedCommitCandidate` spreads `prepared` unchanged when bound, so bind built
+    // this arm from the very object `candidate` aliases), and reading the bound one is what
+    // keeps that an invariant instead of a coincidence: overflow preflight applies
+    // `legacyPreAnchorDelta` directly, so a future edit that let the two diverge would apply
+    // arithmetic no digest covered.
+    //
+    // The degraded path keeps the candidate's own figures deliberately. They are the truthful
+    // account of what it applied — including the block-removal withholding above, which no
+    // bound arm can describe because a degraded batch never bound one.
+    const appliedAggregates = bound?.stagedApplicationEffects ?? candidate
+
     return {
         // The EFFECT, not the attempt (CP-037 B-1F). Every consumer of `opCount` asks what
         // this application actually did: `qualifiesForCapacityEvidence` and
@@ -1813,12 +1826,12 @@ export function installStagedQueue(
         // prunes must present ZERO here or it would record capacity evidence, complete a reset
         // and arm a baseline for work it did not do.
         opCount: effectiveOps.length - (withheld?.seqs.length ?? 0),
-        totalDelta: candidate.totalDelta,
-        preAnchorDelta: candidate.preAnchorDelta,
-        postAnchorDelta: candidate.postAnchorDelta,
-        legacyTotalDelta: candidate.legacyTotalDelta,
-        legacyPreAnchorDelta: candidate.legacyPreAnchorDelta,
-        legacyPostAnchorDelta: candidate.legacyPostAnchorDelta,
+        totalDelta: appliedAggregates.totalDelta,
+        preAnchorDelta: appliedAggregates.preAnchorDelta,
+        postAnchorDelta: appliedAggregates.postAnchorDelta,
+        legacyTotalDelta: appliedAggregates.legacyTotalDelta,
+        legacyPreAnchorDelta: appliedAggregates.legacyPreAnchorDelta,
+        legacyPostAnchorDelta: appliedAggregates.legacyPostAnchorDelta,
         perOpSummaries: candidate.perOpSummaries,
     }
 }
