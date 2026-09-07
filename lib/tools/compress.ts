@@ -1038,8 +1038,10 @@ export function sumRemovedMessages(
  * than offering a second opinion about what a message weighs. Full-model-view omission is honored
  * through the shared `state`, so an already-compacted message contributes 0 in both passes.
  *
- * Two callers — `execute.ts` and `hooks.ts` — and one definition, so the explicit and overflow
- * paths cannot drift about apply-time valuation.
+ * ZERO production callers. Production calls the dual-currency sibling `measureMessageTokenPairFor`
+ * below instead — `execute.ts` and `hooks.ts` both call THAT, and it is the one production
+ * implementation, so the explicit and overflow paths cannot drift about apply-time valuation.
+ * This single-currency form now serves only `tests/user-message-management.test.ts`.
  *
  * FIDELITY NOTE: stage time measured the message at its post-`applyManagement` representation,
  * while this reads it raw. The two agree for every message this can withhold, because only a
@@ -1276,8 +1278,10 @@ function buildStagedEstimateState(state: SessionState): {
             // certified map. No summary cache or invented durable record in this subset view.
         } else if (isRegionPrune(op) || isRegionExtractDistill(op)) {
             // CP-040 §3.5.2 — a staged region operation contributes to NEITHER collection, and
-            // that is correct rather than an omission: `manage.toolIds` and the stack-scoped
-            // `speculativeOmissionOverlay` record what the queue REMOVES, and a region operation
+            // that is correct rather than an omission: the local `outputAuthority` clone's
+            // revisions (written by `overlay()` above — CP-ctx-054's successor to the retired
+            // `manage.toolIds`) and the stack-scoped `speculativeOmissionOverlay` record what the
+            // queue REMOVES, and a region operation
             // removes nothing at either scale. The callback message survives, its part survives,
             // and only the interior of one tag changes (§4.5).
             //

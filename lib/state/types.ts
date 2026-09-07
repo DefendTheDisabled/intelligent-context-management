@@ -1574,10 +1574,13 @@ export interface UnresolvedLegacyOutputBaseline {
 }
 
 /**
- * Addendum §3.11 — candidate post-cutover replacement for the live flat trio (`manage.toolIds`,
+ * Addendum §3.11 — the post-cutover replacement for the RETIRED flat trio (`manage.toolIds`,
  * `manage.origins`, and top-level `extractDistillReplacements`) as output-visibility authority.
- * `outputRepresentationAuthority: "journal"` is the future capability marker; this type's mere
- * existence does not imply any live state carries it — nothing in Lane 2 constructs one.
+ * `outputRepresentationAuthority: "journal"` is no longer a future marker: the cutover has
+ * happened — `state.ts`'s SessionState initializer constructs `outputAuthority.outputs` with
+ * exactly this shape (`outputRepresentationAuthority: "journal"`, `revisions: {}`,
+ * `unresolvedLegacyOutputBaselines: []`) as the live default, and CP-ctx-053/054 assign it from
+ * `installBoundCommit`/migration on every commit and restore.
  */
 export interface OutputRepresentationState {
     outputRepresentationAuthority: "journal"

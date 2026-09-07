@@ -618,7 +618,7 @@ export interface CommitReadyQueueApplication extends PreparedQueueApplication {
  * route from here to a tokenizer closes a runtime cycle. (`state/post-management-baseline.ts`
  * imports `token-utils` safely precisely because the barrel does not re-export it.)
  *
- * `measureMessageTokensFor` in `tools/compress.ts` is the ONE production implementation, and
+ * `measureMessageTokenPairFor` in `tools/compress.ts` is the ONE production implementation, and
  * it is `sumRemovedMessages` over a single message — deliberately the very function whose sum
  * produced `liveRemoved` at stage time, so the subtraction below is dimensionally identical to
  * the addition it reverses rather than a second opinion about what a message weighs.

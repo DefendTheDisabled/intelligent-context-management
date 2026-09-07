@@ -467,12 +467,17 @@ export async function restoreFromPersistence(
     // The installed graph carries the validated namespace floor and output revision streams.
     // Dead/consumed blocks still own IDs; clearing last-queue scratch above changes no authority.
     //
-    // CP-ctx-053 restores accounting identity below. It is deliberately NOT accompanied by the
-    // v6 flat output restores CP-ctx-053 carried (`compressSummaries`, `compressJournal`,
-    // `legacyCompressedMessageIds`, `nextCompressBlockId`, `extractDistillReplacements`): under
-    // v7 those live inside the installed graph (`state.outputAuthority`, assigned above from the
-    // validated envelope) and are no longer SessionState fields. Representation is CP-ctx-054's;
-    // accounting identity is CP-ctx-053's; the two restore side by side.
+    // CP-ctx-053 restores accounting identity below. It is deliberately NOT accompanied by
+    // restoring the v6 flat-field AUTHORITY CP-ctx-053 carried (`compressSummaries`,
+    // `compressJournal`, `legacyCompressedMessageIds`, `nextCompressBlockId`,
+    // `extractDistillReplacements`): under v7 that authority lives inside the installed graph
+    // (`state.outputAuthority`, assigned above from the validated envelope). Existence is not
+    // uniform: `compressSummaries` remains a literal top-level SessionState field (cleared just
+    // below, since it is no longer authoritative); `nextCompressBlockId` and
+    // `legacyCompressedMessageIds` also still exist, nested inside `outputAuthority` itself;
+    // only `compressJournal` and `extractDistillReplacements` are genuinely gone as fields.
+    // Representation is CP-ctx-054's; accounting identity is CP-ctx-053's; the two restore side
+    // by side.
     const validatedBinding = validateAcceptedReadingBinding(
         persisted.acceptedReadingBinding,
         persisted.ordinaryCounterEpoch,

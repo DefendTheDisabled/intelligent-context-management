@@ -611,14 +611,16 @@ export function withBoundEffects(
  * `phaseHadManagementTool` and the retry flag are process-local (QF-3); they are cloned
  * only so this throwaway run cannot touch live state, not because they are persisted.
  *
- * The v4 journals (`manage.revisions`, `compressJournal`) are PERSISTED — §15 step 8 landed,
- * the journals persist from v4 onward, and `persistence.ts` serializes both — so they are cloned for
- * two reasons rather than one: isolation of this throwaway run, and candidate fidelity,
- * because what this clone holds is what the sidecar will be written from. (This block
- * formerly called them "process-local too while `PERSISTED_VERSION` is 3", which inverted
- * the contract it exists to state.) `installBoundCommit` appends to both IMMUTABLY, so a
- * shallow clone is sufficient: it assigns fresh arrays onto the clone and never mutates the
- * live arrays these were copied from.
+ * `manage.revisions`/`compressJournal` are RETIRED — migration-carrier shapes now, not live
+ * SessionState fields. Under v7 the persisted subset named above is `outputAuthority` itself,
+ * and `installBoundCommit` sets it by WHOLE-OBJECT ASSIGNMENT (`state.outputAuthority =
+ * bound.outputAuthority`), never by appending into the object this clone copied — so the clone
+ * remains faithful for the same reason a v4 append-only journal would have been: nothing here
+ * can write through to it. (This block formerly called the v4 pair "process-local too while
+ * `PERSISTED_VERSION` is 3", which inverted the contract it exists to state; that history no
+ * longer applies to a field that does not exist.) The still-live `manage.regionRevisions`/
+ * `manage.regionEvidence` region stores are separately appended to by the same function, under
+ * the same immutability contract.
  *
  * `now` is threaded in rather than read here so the persisted bytes and the live state
  * carry the same timestamp.

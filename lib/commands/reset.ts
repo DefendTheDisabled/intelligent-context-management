@@ -133,8 +133,10 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
 
     // §5.1 item 2 — rebuild the frozen manageable map under all-promote. Clearing the frozen
     // flag forces buildManageableIdMap to re-run on the next injection with allPromoted
-    // active, so formerly-protected items enter the list. The manage.toolIds skip stays
-    // intact, so managed/auto-removed content is correctly excluded.
+    // active, so formerly-protected items enter the list. The managed-content skip stays
+    // intact — `isManageableEligible` still gates on `bodyFormEligible`'s active-representation
+    // check (CP-ctx-054's successor to the retired `manage.toolIds` skip) — so managed/
+    // auto-removed content is correctly excluded.
     state.manageableIdMap.clear()
     state.manageableIdMapFrozen = false
     // CP-040 §4.2 — cleared with the grants below for the same reason `manageableIdMap` is

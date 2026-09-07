@@ -261,10 +261,10 @@ export const COMMIT_BOUNDARY_UNRESOLVED = "Commit boundary unresolved"
  * false for one operation class. The distinction the text must carry is real rather than
  * pedantic, and it runs along render authority:
  *
- *   · For TOOL OUTPUTS the management stores (`manage.toolIds`,
- *     `extractDistillReplacements`, and the compression journal/floor) ARE render authority, so
- *     a degraded tool prune or extract-distill genuinely applies — at reduced fidelity, because
- *     no exact record proves it.
+ *   · For TOOL OUTPUTS `state.outputAuthority`'s revision journal IS render authority (the v6
+ *     flat stores `manage.toolIds`/`extractDistillReplacements` are now process-local derived
+ *     caches of it, not independent authority — CP-ctx-054), so a degraded tool prune or
+ *     extract-distill genuinely applies — at reduced fidelity, because no exact record proves it.
  *   · For a COMPRESSED BLOCK the JOURNAL is render authority, so with no record there is
  *     nothing to apply. The block prune is withheld whole (see `installStagedQueue`).
  *

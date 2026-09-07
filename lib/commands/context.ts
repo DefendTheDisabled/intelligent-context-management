@@ -367,8 +367,10 @@ function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): 
     const lines: string[] = []
     const barWidth = 30
 
-    // CP-040 §4.8 bullet 7 — THIS SUBTRACTION IS WHY `manage.toolIds` HOLDS TOOL CALL IDS ONLY.
-    // `toolCount` counts distinct tool-part callIDs; `managedToolCount` is `manage.toolIds.size`.
+    // CP-040 §4.8 bullet 7 — THIS SUBTRACTION IS WHY THE SET BEHIND `managedToolCount` MUST HOLD
+    // TOOL CALL IDS ONLY. `toolCount` counts distinct tool-part callIDs; `managedToolCount` is
+    // `activeManagedCallIds(active).size` — CP-ctx-054's survival-filtered successor to the
+    // retired flat `manage.toolIds.size` this comment used to name.
     // The two are only commensurable while every member of that set is a callID the loop above
     // could have counted. Put a `msgNNNN`, a raw MessageID or a PartID in there and the
     // subtrahend grows against a minuend that cannot — the displayed count silently goes

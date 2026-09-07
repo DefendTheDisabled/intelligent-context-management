@@ -1580,13 +1580,17 @@ function collectCandidates(
  *   would be re-selected every step, double-counting its `netSaved` against a projection that
  *   already reflects the notice.
  *
- *   ordinarily managed — the sibling's `manage.toolIds` / `extractDistillReplacements` check.
- *   Management and withholding are mutually exclusive, and management wins. Keyed on the
- *   journal's DURABLE membership rather than on whether a revision currently survives, exactly
- *   as `manage.toolIds` is durable membership. The conservative direction is the safe one here:
- *   a region whose revisions no longer survive is merely not withheld, whereas withholding a
- *   region the agent has already refined would replace the agent's own body with a notice and
- *   then measure the saving against bytes the model was never shown.
+ *   ordinarily managed — for this region check, `state.manage.regionRevisions[regionKey]`, a
+ *   durable journal: once a region earns a revision entry it stays managed for this gate.
+ *   Management and withholding are mutually exclusive, and management wins. A region whose
+ *   revisions no longer survive is merely not withheld, whereas withholding a region the agent
+ *   has already refined would replace the agent's own body with a notice and then measure the
+ *   saving against bytes the model was never shown — so keying on durable membership here is
+ *   the safe direction. The CallID sibling no longer matches this durability: CP-ctx-054 moved
+ *   its check onto the active-representation table (`resolveActive().get(callID)` +
+ *   `candidateOverflowRecoverable`, `manage.toolIds`/`extractDistillReplacements` now being mere
+ *   derived caches of it), which is explicitly survival-filtered — record death restores
+ *   `raw-terminal` and makes the output overflow-recoverable again.
  *
  * THE PART IS FOUND BY THE WITNESS'S PartID, not by index 0. Admission fixes a callback's region
  * at the first part today, but addressing by identity is what keeps this correct if a co-located
