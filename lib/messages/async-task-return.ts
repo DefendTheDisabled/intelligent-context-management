@@ -1442,17 +1442,45 @@ export type AsyncRegionMaterializationInput = {
     readonly withholding: AsyncRegionWithholdingView
     readonly nativeCompactedMessageIds: ReadonlySet<string>
     readonly fingerprintOrderedPartIds: (partIds: readonly string[]) => string
+    /**
+     * The AUTHORITATIVE commit-survival closure, supplied when `raw` is only a SUBSET of the
+     * transcript survival is a fact about. See `selectSurvivingRegionRevision` for the domain
+     * split; omit it whenever `raw` IS the authoritative transcript, which every caller but the
+     * speculative valuation pass satisfies.
+     */
+    readonly commitSurvives?: (commit: CommitBoundary) => boolean
 }
 
-/** The latest region revision whose batch boundary survives post-cleanup raw; else `null`. */
+/**
+ * The latest region revision whose batch boundary survives post-cleanup raw; else `null`.
+ *
+ * `survives` separates the two domains a SUBSET render conflates, exactly as B1's
+ * `deriveCurrentCompressionSnapshot(…, survivalSource)` does for synchronous outputs and as
+ * `materializeCandidateActiveTable`'s own survival parameter does for the active table. Commit
+ * survival asks whether the message that EXECUTED an operation is still in the authoritative
+ * transcript; `raw` is only the population being rendered and counted. Keying survival on a
+ * removal subset declares every operation whose executor sits outside that subset dead and
+ * resurrects the raw body it had already replaced (Gate C re-audit R1).
+ *
+ * Defaulting to `raw` keeps every authoritative caller — whose population IS its survival domain
+ * — byte-identical; only a subset caller must supply the wider domain, and the one production
+ * subset caller (`applyManagement`'s speculative pass) receives it from a snapshot whose own
+ * `speculativeSurvivalSource` is REQUIRED, so the authoritative value is structurally guaranteed
+ * rather than remembered.
+ */
 export const selectSurvivingRegionRevision = (
     revisions: readonly AsyncRegionRevision[] | undefined,
     raw: RawMessageIndex,
     fingerprintOrderedPartIds: (partIds: readonly string[]) => string,
+    survives?: (commit: CommitBoundary) => boolean,
 ): AsyncRegionRevision | null => {
     if (!revisions?.length) return null
     for (let i = revisions.length - 1; i >= 0; i--) {
-        if (commitSurvives(revisions[i].commit, raw, fingerprintOrderedPartIds)) return revisions[i]
+        const commit = revisions[i].commit
+        const alive = survives
+            ? survives(commit)
+            : commitSurvives(commit, raw, fingerprintOrderedPartIds)
+        if (alive) return revisions[i]
     }
     return null
 }
@@ -1476,7 +1504,12 @@ export const materializeActiveAsyncRegion = (input: AsyncRegionMaterializationIn
         return { kind: "bodyless", target, reason: "native-compacted" }
     }
 
-    const revision = selectSurvivingRegionRevision(journal, raw, input.fingerprintOrderedPartIds)
+    const revision = selectSurvivingRegionRevision(
+        journal,
+        raw,
+        input.fingerprintOrderedPartIds,
+        input.commitSurvives,
+    )
     if (!revision) {
         return { kind: "raw", target, canonicalPartText: prefix + resolution.body + suffix, body: resolution.body }
     }
@@ -1590,6 +1623,8 @@ export type CanonicalRegionWriteInput = {
     readonly withholding: AsyncRegionWithholdingView
     readonly nativeCompactedMessageIds: ReadonlySet<string>
     readonly fingerprintOrderedPartIds: (partIds: readonly string[]) => string
+    /** Passed straight through to the materializer; see `AsyncRegionMaterializationInput`. */
+    readonly commitSurvives?: (commit: CommitBoundary) => boolean
 }
 
 /**
@@ -1659,6 +1694,7 @@ export const canonicalRegionWriteFor = (
         withholding: input.withholding,
         nativeCompactedMessageIds: input.nativeCompactedMessageIds,
         fingerprintOrderedPartIds: input.fingerprintOrderedPartIds,
+        commitSurvives: input.commitSurvives,
     })
 
     if (active.kind === "raw") return { kind: "skip", reason: "no-surviving-revision" }

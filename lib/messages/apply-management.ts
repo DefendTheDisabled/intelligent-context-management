@@ -1,4 +1,5 @@
 import type {
+    CommitBoundary,
     CompressSummary,
     DerivedCompressionView,
     RawMessageIndex,
@@ -222,6 +223,7 @@ export const applyManagement = (
             preFilterClassifications,
             preFilterCompactedMessageIds,
             regionRevisionKeys,
+            replaySnapshot.commitSurvives,
         )
     }
     return { ...compressionSnapshot, activeTable: active, resolveUnwithheldActive }
@@ -326,6 +328,19 @@ const writeCanonicalAsyncRegions = (
     classifications: AsyncCallbackClassificationMap,
     nativeCompactedMessageIds: ReadonlySet<string>,
     regionRevisionKeys: string[],
+    /**
+     * Gate C re-audit R1 — the AUTHORITATIVE commit-survival closure, from the same snapshot that
+     * already supplies it to the synchronous active table. On the speculative valuation pass
+     * `raw` is the clone of the messages a compress would REMOVE, so asking survival of it
+     * declares every operation whose executor sits outside that subset dead. The callback then
+     * materializes `raw` and `computeLiveRemoved` prices it at the host body an already-committed
+     * region revision had replaced — crediting a compress with mass the request no longer
+     * carries, in both currencies. B1 closed exactly this for synchronous outputs and this is its
+     * remaining consumer.
+     *
+     * The subset stays the population rendered and counted; only the survival QUESTION widens.
+     */
+    commitSurvives: (commit: CommitBoundary) => boolean,
 ): void => {
     // Indexed over the POST-filter array on purpose: a callback whose message the compression
     // view omitted is not in `messages` at all, so there is no part to write and the lookup
@@ -356,6 +371,7 @@ const writeCanonicalAsyncRegions = (
             withholding: asyncRegionWithholdingView(state.overflowWithheldRegionKeys),
             nativeCompactedMessageIds,
             fingerprintOrderedPartIds: computeOrderedPartIdsFingerprint,
+            commitSurvives,
         })
 
         if (result.kind === "skip") {
