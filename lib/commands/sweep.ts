@@ -197,6 +197,16 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     if (!Array.isArray(messages)) throw new Error("Sweep refused: fresh raw messages unavailable")
     const state = { ...ctx.state, outputAuthority: structuredClone(ctx.state.outputAuthority),
         stats: { ...ctx.state.stats }, contextAwareness: { ...ctx.state.contextAwareness } }
+    // CP-ctx-053/054 integration: this isolated candidate now executes paired-currency
+    // arithmetic (`currentLegacyPathCount` below). The registry is deliberately non-enumerable,
+    // so the spread above cannot carry it; copy the process capability explicitly, just as the
+    // restore projection does. It remains absent from persistence and structural comparisons.
+    Object.defineProperty(state, "ordinaryCounters", {
+        value: ctx.state.ordinaryCounters,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+    })
 
     const compression = deriveCurrentCompressionSnapshot(state, messages)
     const compressionOmittedMessageIds = compression.view.omittedMessageIds
