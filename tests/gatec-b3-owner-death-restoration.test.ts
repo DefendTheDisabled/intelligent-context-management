@@ -41,8 +41,19 @@ function totalCharge(r: {
     postReadingOutputGrowth: number
     postReadingRegionGrowth: number
     compressionUndoGrowth: number
+    restoredOutputGrowth: number
 }): number {
-    return r.postReadingOutputGrowth + r.postReadingRegionGrowth + r.compressionUndoGrowth
+    // Gate C re-audit S-B3 split the owner-death restoration out of `postReadingOutputGrowth`
+    // into its own `restoredOutputGrowth`, so the caller can scope it to a carried estimate the
+    // way it already scopes `compressionUndoGrowth`. The charge this test asserts is unchanged in
+    // magnitude and still produced by the same branch — only its field is now separable, which is
+    // what makes the scoping testable. Summing all four keeps this regression asserting the total.
+    return (
+        r.postReadingOutputGrowth +
+        r.postReadingRegionGrowth +
+        r.compressionUndoGrowth +
+        r.restoredOutputGrowth
+    )
 }
 
 describe("Gate C B3 — exact owner death must charge surviving-parent restoration", () => {

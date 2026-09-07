@@ -4,6 +4,7 @@ import type {
     CommitBoundary,
     ContextUsageTransition,
     DerivedCompressionView,
+    MigrationBarrierRevision,
     RawMessageIndex,
     SessionState,
     ToolRevision,
@@ -16,6 +17,7 @@ import {
     getCanonicalBody,
     MalformedJournalError,
     materializeActiveOutput,
+    REMOVED_TOOL_OUTPUT_REPLACEMENT,
     resolveTargetIdentity,
     selectSurvivingRevision,
 } from "./active-representation"
@@ -119,6 +121,26 @@ export interface JournalReconciliationResult {
      * only while the effective count is a CARRIED estimate; see `computeReconciliation`.
      */
     compressionUndoGrowth: number
+    /**
+     * Gate C re-audit R2/S-B3 — positive growth from OUTPUT revisions whose own commit no longer
+     * survives, i.e. the output half of "the skip IS the undo". A dead replacement means the body
+     * it stood for is live again, exactly as a dead compression record means its sources are.
+     *
+     * A SEPARATE FIELD rather than part of `postReadingOutputGrowth`, and the reason is the same
+     * one that separates `compressionUndoGrowth`: this term is NOT self-clearing. Its sibling
+     * clears itself because a revision classifies `included-in-reading` as soon as a newer reading
+     * exists — but a DEAD commit cannot be located in raw at all, so `classifyRelation` calls it
+     * `post-reading` forever and no number of genuine readings retires it. Summed unconditionally
+     * it became a permanent per-reading surcharge on honestly measured counts (S-B3: 164 tokens
+     * charged identically against three successive genuine readings, each of which already
+     * included the restored body).
+     *
+     * So the caller scopes it to a CARRIED estimate exactly as it scopes `compressionUndoGrowth`;
+     * see `computeReconciliation`. Keeping it separable is also what makes that scoping testable:
+     * a mutation that stops charging restoration drives this field to zero while leaving its
+     * self-clearing sibling untouched.
+     */
+    restoredOutputGrowth: number
 }
 
 const EMPTY_RESULT: JournalReconciliationResult = {
@@ -126,6 +148,7 @@ const EMPTY_RESULT: JournalReconciliationResult = {
     postReadingOutputGrowth: 0,
     postReadingRegionGrowth: 0,
     compressionUndoGrowth: 0,
+    restoredOutputGrowth: 0,
 }
 
 const EMPTY_CALL_IDS: ReadonlySet<string> = new Set<string>()
@@ -187,6 +210,36 @@ function bodySize(
     })
     const body = getCanonicalBody(active)
     return body === null ? 0 : counter.count(body)
+}
+
+/**
+ * Gate C re-audit R2 — what a DEAD revision's replacement cost the reading that was denominated
+ * against it, valued from the revision's own representation rather than through the materializer.
+ *
+ * The materializer is survival-aware by construction, so it renders a dead commit as raw under
+ * every slice of its own list — which is exactly why the both-null branch charges a whole body
+ * instead of a delta. A representation, though, is self-describing text: no survival question
+ * arises, so the displaced cost is directly readable here.
+ *
+ * `legacy-opaque` values at 0 DELIBERATELY. Its rendered form is a v3 baseline this pass has no
+ * faithful reconstruction of, and returning 0 charges the whole restored body — over-projection,
+ * which §9.4 prefers and the model input limit can absorb, where a guess could under-charge.
+ * `prune` is valued at the ordinary stub; a question/error-form prune retains host output and so
+ * cost the reading MORE than this, which again over-charges the difference rather than under.
+ */
+function displacedReplacementSize(
+    revision: ToolRevision | MigrationBarrierRevision,
+    counter: OverflowTokenCounter,
+): number {
+    const representation = revision.representation
+    switch (representation.kind) {
+        case "extract-distill":
+            return counter.count(representation.text)
+        case "prune":
+            return counter.count(REMOVED_TOOL_OUTPUT_REPLACEMENT)
+        default:
+            return 0
+    }
 }
 
 /**
@@ -371,6 +424,7 @@ export function computeJournalReconciliation(input: {
             postReadingOutputGrowth: 0,
             postReadingRegionGrowth: 0,
             compressionUndoGrowth,
+            restoredOutputGrowth: 0,
         }
     }
 
@@ -391,6 +445,7 @@ export function computeJournalReconciliation(input: {
             postReadingOutputGrowth: 0,
             postReadingRegionGrowth: 0,
             compressionUndoGrowth,
+            restoredOutputGrowth: 0,
         }
     }
 
@@ -411,6 +466,7 @@ export function computeJournalReconciliation(input: {
 
     const changes: SelectedRevisionChange[] = []
     let postReadingOutputGrowth = 0
+    let restoredOutputGrowth = 0
 
     for (const callID of callIDs) {
         const stream = state.outputAuthority.outputs.revisions[callID]
@@ -444,7 +500,59 @@ export function computeJournalReconciliation(input: {
             // model input limit, the one direction §9.4's prefer-overestimation stance cannot
             // absorb, because the carried baseline was denominated while the body was still a
             // replacement.
-            if (from !== null || to !== null) continue
+            if (from !== null || to !== null) {
+                // Gate C re-audit R2 — THE OTHER RESTORATION OUTCOME, and the both-null branch
+                // below cannot see it. A dead newer revision can reveal a surviving OLDER
+                // revision rather than raw: an extract-distill lands a large body, a later
+                // compress-induced prune stubs it, a reading is taken against that stub, and then
+                // the compress owner dies. RJ-2 now selects the older extract-distill, and the
+                // backward scan selects it too — because the prune's commit is unlocatable, so
+                // `classifyRelation` calls it `post-reading` and the scan walks straight past it.
+                // `from === to` non-null, and the equality skips a target whose rendered body
+                // just GREW from a stub back to the full distillation.
+                //
+                // The reading was denominated against the STUB; the next request carries the
+                // distillation. Charging the difference is the whole of the correction.
+                //
+                // WHY THE DISPLACED REPLACEMENT IS VALUABLE HERE and is not in the both-null
+                // branch: there the dead commit renders raw under every slice of its own list, so
+                // no `before` could be reconstructed. Here the dead revision's OWN representation
+                // is in hand, and a representation is self-describing text — no materializer, no
+                // survival question, no slice. A `legacy-opaque` arm values at 0 and so charges
+                // the whole restored body: over-projection, the direction §9.4 prefers and the
+                // model input limit can absorb.
+                let displaced: ToolRevision | MigrationBarrierRevision | null = null
+                for (let i = revisions.length - 1; i > fromIndex && i >= stream.renderFrom; i--) {
+                    if (revisions[i].representation.kind === "raw-baseline") continue
+                    if (survives(revisions[i].commit)) continue
+                    displaced = revisions[i]
+                    break
+                }
+                // No dead newer revision: the reading and the next request genuinely agree.
+                if (!displaced) continue
+                const restoredParentId = raw.toolsByCallId.get(callID)?.parentMessageId
+                if (restoredParentId === undefined) continue // absent from raw renders nothing
+                // Subsumed by parent removal, exactly as below: already charged whole.
+                if (restoredOmittedMessageIds.has(restoredParentId)) continue
+                try {
+                    const restored = bodySize(
+                        callID,
+                        stream,
+                        raw,
+                        compressionView,
+                        state.overflowWithheldCallIds,
+                        compactedCallIds,
+                        counter,
+                    )
+                    restoredOutputGrowth += Math.max(
+                        0,
+                        restored - displacedReplacementSize(displaced, counter),
+                    )
+                } catch (error) {
+                    if (!(error instanceof MalformedJournalError)) throw error
+                }
+                continue
+            }
             const parentMessageId = raw.toolsByCallId.get(callID)?.parentMessageId
             if (parentMessageId === undefined) continue // absent from raw renders nothing
             // Subsumed by parent removal: the restoration loop above already charged this
@@ -475,7 +583,7 @@ export function computeJournalReconciliation(input: {
                 // direction the model input limit cannot absorb. Reaching into render internals
                 // for the stub's own text would couple this valuation pass to them to recover
                 // roughly ten tokens, which is not a trade worth making.
-                postReadingOutputGrowth += bodySize(
+                restoredOutputGrowth += bodySize(
                     callID,
                     stream,
                     raw,
@@ -621,5 +729,11 @@ export function computeJournalReconciliation(input: {
         }
     }
 
-    return { changes, postReadingOutputGrowth, postReadingRegionGrowth, compressionUndoGrowth }
+    return {
+        changes,
+        postReadingOutputGrowth,
+        postReadingRegionGrowth,
+        compressionUndoGrowth,
+        restoredOutputGrowth,
+    }
 }

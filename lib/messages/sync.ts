@@ -654,6 +654,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
         postReadingOutputGrowth: 0,
         postReadingRegionGrowth: 0,
         compressionUndoGrowth: 0,
+        restoredOutputGrowth: 0,
     }
     // The compression term is charged ONLY while the effective count is a CARRIED estimate,
     // and the scoping is the whole reason the charge is safe to add unconditionally per
@@ -719,11 +720,30 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     // revision carries no such asymmetry — `relation` already scopes it, and the revision
     // classifies `included-in-reading` as soon as a newer reading exists, so the term returns to
     // zero on its own without anyone clearing it (CP-040 §3.5.3, audit F-1).
+    // Gate C re-audit S-B3 — the OUTPUT-RESTORATION term takes the compression term's scoping,
+    // for the compression term's reason, which the paragraphs above already state in full: a dead
+    // commit never revives, so charging it on top of a surviving MEASURED reading over-projects
+    // permanently rather than transiently. The output half was summed unconditionally, and
+    // `relation` does NOT scope it the way it scopes ordinary post-reading growth — an unlocatable
+    // commit classifies `post-reading` forever, so no number of genuine readings retires it.
+    // Measured: 164 tokens charged identically against three successive genuine readings, each of
+    // which had already measured the restored body. That is lost usable capacity on an honest
+    // count, not a transport-safety margin.
+    //
+    // RESIDUAL, stated rather than implied: this makes the charge baseline-RELATIVE only in the
+    // sense that a carried estimate gates it. It does NOT tie a restoration to the particular
+    // baseline that could have predated it, so the second overlap described at length above —
+    // a LATER unrelated management operation arming a fresh derived baseline from a view that
+    // already reflects an old undo — still double-charges that old restoration. The
+    // snapshot-at-arm discriminator sketched above remains the fix for both terms, and remains
+    // unimplemented; it is owed before §15 step 9, not by this repair.
     const growthCharge = Math.max(
         0,
         journal.postReadingOutputGrowth +
             journal.postReadingRegionGrowth +
-            (provenance === "derived" ? journal.compressionUndoGrowth : 0),
+            (provenance === "derived"
+                ? journal.compressionUndoGrowth + journal.restoredOutputGrowth
+                : 0),
     )
 
     const transition: ContextUsageTransition = {
