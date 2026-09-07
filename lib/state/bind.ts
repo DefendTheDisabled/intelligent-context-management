@@ -733,7 +733,12 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
         // its parent (§6.2 "subsumed"), so a revision would claim a transition nothing sees.
         if (!op || op.tool !== "compress") throw new UnboundDraftError("Missing compress intent")
         const derived = deriveOutputAuthorityCandidate(raw, op)
-        if (!derived.valid) throw new UnboundDraftError("Compress output topology no longer resolves")
+        // Surface the constructed diagnostic rather than discarding it. `derived.error.message`
+        // is already built through `describeCandidateTopologyFailureReason` — the single
+        // reason-to-prose mapping shared by every caller that explains such a failure — so a
+        // field-time refusal NAMES the target that stopped it (the preserve or output call ID)
+        // instead of reporting only that some topology no longer resolves.
+        if (!derived.valid) throw new UnboundDraftError(derived.error.message)
         const exactTopology = derived.topology
         for (const effect of exactTopology.outputEffects) {
             if (effect.disposition === "surviving-revision") {

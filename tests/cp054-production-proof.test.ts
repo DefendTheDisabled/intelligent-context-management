@@ -411,7 +411,7 @@ for (const path of ["execute", "overflow"] as const) test(`A-T10/11/12 F7/CB3: $
             f.state.contextAwareness.lastTokenCount = 19_999
             const applied = applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set())
             assert.equal(applied !== null, fault !== "missing-output")
-        } else if (fault === "missing-output") await assert.rejects(f.execute(), /Compress output topology no longer resolves/)
+        } else if (fault === "missing-output") await assert.rejects(f.execute(), /no longer resolves against current context: absent-output/)
         else await f.execute()
         if (fault === "missing-output") {
             assert.deepEqual(f.state.outputAuthority, before)
