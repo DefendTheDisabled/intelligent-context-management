@@ -524,6 +524,57 @@ export function clearStagedOps(state: SessionState, tool?: StagedManagementTool)
  * property those depend on and DD-61's `required` half names: computation completes
  * before any live mutation, so a throw leaves live state untouched.
  */
+/**
+ * The accounting an operation class contributes, held separable from the candidate totals so a
+ * route that cannot honestly apply that class can withhold it whole. One shape for both
+ * withholdable classes (block removals, region applications) rather than two that must be kept
+ * in agreement: `withheldStagedEffectsOf` sums them and `applyStagedQueue` subtracts the sum
+ * once, so adding a third class cannot half-land.
+ */
+export interface WithheldStagedEffects {
+    seqs: number[]
+    totalDelta: number
+    preAnchorDelta: number
+    postAnchorDelta: number
+    legacyTotalDelta: number
+    legacyPreAnchorDelta: number
+    legacyPostAnchorDelta: number
+    creditedTokens: number
+}
+
+/**
+ * Sum the withholdable classes into the one aggregate `applyStagedQueue` subtracts. Summing
+ * rather than subtracting each in turn keeps the arithmetic single-pass and, more importantly,
+ * keeps `seqs` a single list — the `perOpSummaries` filter and the `opCount` reduction both read
+ * it, so two lists would be two chances to filter one and not the other.
+ *
+ * The classes are disjoint by construction: `computeQueueApplication` accumulates into exactly
+ * one branch per operation, so no `seq` can appear twice and no delta is double-subtracted.
+ */
+function withheldStagedEffectsOf(...classes: WithheldStagedEffects[]): WithheldStagedEffects {
+    const total: WithheldStagedEffects = {
+        seqs: [],
+        totalDelta: 0,
+        preAnchorDelta: 0,
+        postAnchorDelta: 0,
+        legacyTotalDelta: 0,
+        legacyPreAnchorDelta: 0,
+        legacyPostAnchorDelta: 0,
+        creditedTokens: 0,
+    }
+    for (const part of classes) {
+        total.seqs.push(...part.seqs)
+        total.totalDelta += part.totalDelta
+        total.preAnchorDelta += part.preAnchorDelta
+        total.postAnchorDelta += part.postAnchorDelta
+        total.legacyTotalDelta += part.legacyTotalDelta
+        total.legacyPreAnchorDelta += part.legacyPreAnchorDelta
+        total.legacyPostAnchorDelta += part.legacyPostAnchorDelta
+        total.creditedTokens += part.creditedTokens
+    }
+    return total
+}
+
 export interface QueueApplicationCandidate {
     perOpSummaries: AppliedStagedOperationSummary[]
     totalDelta: number
@@ -557,17 +608,25 @@ export interface QueueApplicationCandidate {
      * form. Withhold its accounting and visible result as well as its graph effect when no bound
      * commit exists. Addressing and rendering both derive from that graph, never queue scratch.
      */
-    blockRemovals: {
-        seqs: number[]
-        blockIds: number[]
-        totalDelta: number
-        preAnchorDelta: number
-        postAnchorDelta: number
-        legacyTotalDelta: number
-        legacyPreAnchorDelta: number
-        legacyPostAnchorDelta: number
-        creditedTokens: number
-    }
+    blockRemovals: WithheldStagedEffects & { blockIds: number[] }
+    /**
+     * Gate C re-audit R3 — every effect a REGION operation contributes, held separable for the
+     * same reason and by the same rule as `blockRemovals` above.
+     *
+     * A region's canonical text is written by the sibling materializer from the region journal,
+     * and ONLY `installBoundCommit` installs that journal (`regionRevisions`/`regionEvidence`).
+     * `buildDegradedCommitCandidate` has no region arm and cannot honestly grow one: CB-3 carries
+     * no commit boundary, and a region revision needs the re-derived witness a bound commit
+     * verifies. So on the unbound route the replacement is never installed and the callback stays
+     * byte-identical to raw — while the candidate still reported the operation applied, credited
+     * its full saving in both currencies, counted it, cleared the queue and armed a baseline. A
+     * phantom saving, durable across restart because persistence faithfully records it.
+     *
+     * Withholding is the disposition already chosen for an operation that cannot honestly apply.
+     * Fabricating unanchored region evidence is the alternative and is refused: it would invent a
+     * survival claim no commit backs.
+     */
+    regionApplications: WithheldStagedEffects & { regionKeys: string[] }
     extractDistillReplacements: Array<[string, string]>
     manageToolIds: string[]
     manageMessageIds: string[]
@@ -952,6 +1011,36 @@ function computeQueueApplication(
         legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
+    const regionApplications: QueueApplicationCandidate["regionApplications"] = {
+        seqs: [],
+        regionKeys: [],
+        totalDelta: 0,
+        preAnchorDelta: 0,
+        postAnchorDelta: 0,
+        legacyTotalDelta: 0,
+        legacyPreAnchorDelta: 0,
+        legacyPostAnchorDelta: 0,
+        creditedTokens: 0,
+    }
+    /** One accumulation rule for both withholdable classes, so they cannot drift apart. */
+    const accumulateWithholdable = (
+        into: WithheldStagedEffects,
+        op: StagedOperation,
+        preAnchor: boolean,
+        legacyDelta: number,
+    ): void => {
+        into.seqs.push(op.seq)
+        into.totalDelta += op.plannedDelta
+        into.legacyTotalDelta += legacyDelta
+        if (preAnchor) {
+            into.preAnchorDelta += op.plannedDelta
+            into.legacyPreAnchorDelta += legacyDelta
+        } else {
+            into.postAnchorDelta += op.plannedDelta
+            into.legacyPostAnchorDelta += legacyDelta
+        }
+        into.creditedTokens += Math.max(0, op.plannedDelta)
+    }
     let compressSummaries = [...activeBlocks.values()]
 
     // CJ-2 whole-batch preflight. The high-water is a validated integer in
@@ -1039,15 +1128,8 @@ function computeQueueApplication(
             // message, `manage.toolIds` or extract-distill overlay,
             // because a block is a synthetic user message under no tool_call/tool_result
             // pairing constraint — it simply goes.
-            blockRemovals.seqs.push(op.seq)
             for (const block of op.blocks) blockRemovals.blockIds.push(block.blockId)
-            blockRemovals.totalDelta += op.plannedDelta
-            blockRemovals.legacyTotalDelta += legacyDelta
-            if (preAnchor) blockRemovals.preAnchorDelta += op.plannedDelta
-            else blockRemovals.postAnchorDelta += op.plannedDelta
-            if (preAnchor) blockRemovals.legacyPreAnchorDelta += legacyDelta
-            else blockRemovals.legacyPostAnchorDelta += legacyDelta
-            blockRemovals.creditedTokens += Math.max(0, op.plannedDelta)
+            accumulateWithholdable(blockRemovals, op, preAnchor, legacyDelta)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1067,6 +1149,13 @@ function computeQueueApplication(
             //
             // Origins are likewise skipped: `ManageOrigin` is keyed by callID and a region has
             // none. Empty rather than fabricated, matching the block prune's own ruling.
+            //
+            // Gate C re-audit R3 — the effects are also recorded SEPARABLY, because only a bound
+            // commit installs the region journal this operation's rendering depends on. On the
+            // unbound route `applyStagedQueue` withholds them whole rather than crediting a
+            // replacement that was never written. See `regionApplications`' own docblock.
+            for (const target of regionTargetsOf(op)) regionApplications.regionKeys.push(target.regionKey)
+            accumulateWithholdable(regionApplications, op, preAnchor, legacyDelta)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1177,6 +1266,7 @@ function computeQueueApplication(
         nextCompressBlockId: nextBlockId,
         removalBlockIdBySeq,
         blockRemovals,
+        regionApplications,
         extractDistillReplacements,
         manageToolIds,
         manageMessageIds,
@@ -1758,7 +1848,16 @@ export function installStagedQueue(
     // RETENTION IS DELIBERATELY NOT ADDED. Under this fix the block stays addressable, so the
     // agent can simply re-issue the prune; retention machinery would be scope the defect does
     // not need.
-    const withheld = bound ? null : computed.blockRemovals
+    //
+    // Gate C re-audit R3 — REGION operations join it, on identical reasoning and with identical
+    // consequences. `installBoundCommit` is the only installer of the region journal the sibling
+    // materializer renders from, so an unbound region operation changes no byte while its
+    // candidate still claimed the saving. Both classes are withheld through ONE subtraction, so
+    // `opCount`, both currencies' anchor split, credit and the applied line items stay consistent
+    // with each other by construction rather than by two parallel edits agreeing.
+    const withheld = bound
+        ? null
+        : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
     const candidate: QueueApplicationCandidate =
         withheld === null || withheld.seqs.length === 0
             ? computed
