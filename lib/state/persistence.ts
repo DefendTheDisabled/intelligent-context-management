@@ -894,6 +894,11 @@ export function normalizeLegacyPersisted(parsed: any): any {
         if (stats.totalPruneTokens !== undefined && stats.totalManageTokens === undefined) {
             stats.totalManageTokens = stats.totalPruneTokens
         }
+        // The aliases are an input grammar, not a second in-memory schema. CP-ctx-054's
+        // historical transaction closes the normalized stats object before publishing v7;
+        // retaining these keys there makes an otherwise valid pre-rename sidecar unreadable.
+        delete stats.pruneTokenCounter
+        delete stats.totalPruneTokens
     }
     return parsed
 }
