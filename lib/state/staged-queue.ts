@@ -826,6 +826,15 @@ export interface QueueApplicationCandidate {
     origins: Array<[string, ManageOrigin]>
     /** Sum of nonnegative planned deltas, folded into stats on install. */
     creditedTokens: number
+    // Gate C re-audit 5 (C5-B1) — the SURVIVOR decision, carried for the degraded writer.
+    // `countedContributions` already answers "does this direct target survive its same-batch
+    // compress?" per target, and the bound compiler drafts from it (`survivingCallIds`). The CB-3
+    // writer could not: it received only `candidate`, so it re-derived coverage from removed
+    // parents alone and appended a CB-3 revision for a target whose parent merely SURVIVED —
+    // rendering a replacement the accounting had already subsumed to zero. Carrying the decision
+    // here is the same discipline `manageMessageIds` already serves (see `directIds`): one
+    // derivation, read by both writers, rather than a second loop free to diverge.
+    survivingDirectCallIds: string[]
 }
 
 /**
@@ -1306,6 +1315,27 @@ function computeQueueApplication(
     // anything but the counted contribution is what let a covered synchronous prune be counted
     // twice in overflow's pre-anchor deltas and persisted twice as lifetime credit.
     const contributions = countedContributions(ops, messages)
+    // Derived from the SAME producer the numeric aggregates above use, so the bytes a degraded
+    // batch writes and the tokens every consumer counts cannot disagree. A fully subsumed
+    // operation contributes an empty list and therefore drafts nothing; a partially subsumed one
+    // contributes exactly its surviving targets. Union order follows `ops`, keeping the array
+    // deterministic for the persisted candidate.
+    //
+    // THE GUARD IS LOAD-BEARING, and it is the producer's own (`:677`). `survivingCallIds` means
+    // "surviving DIRECT target" only for a synchronous operation; the producer never runs coverage
+    // for a compress, so a compress's entry still carries `targetsOf(op)` — its own
+    // `manageableToolIds` enumeration, i.e. precisely the targets it SWALLOWS. Unioning across all
+    // contributions therefore re-admits from the compress exactly the target the direct
+    // operation's own entry had correctly subsumed, and the CB-3 replacement renders after all.
+    // The bound compiler never met this because it reads the field only inside its synchronous
+    // drafting branch. Two fields of the same name, two meanings — filter by op class, not by name.
+    const survivingDirectCallIds = [
+        ...new Set(
+            ops
+                .filter((op) => !isBlockPrune(op) && op.tool !== "compress")
+                .flatMap((op) => [...(contributions.get(op.seq)?.survivingCallIds ?? [])]),
+        ),
+    ]
 
     for (const op of ops) {
         // Hoisted so the block-removal branch can record its OWN share of the split without
@@ -1489,6 +1519,7 @@ function computeQueueApplication(
         manageMessageIds,
         origins,
         creditedTokens,
+        survivingDirectCallIds,
     }
 }
 
@@ -1700,6 +1731,20 @@ function buildDegradedCommitCandidate(
         else graph.outputs.revisions[callId] = { renderFrom: 0, revisions: [revision] }
     }
     const removedParents = new Set(legacyCompressedMessageIds)
+    // Gate C re-audit 5 (C5-B1) — the survivor decision is READ, never re-derived here.
+    // A direct target covered by a same-batch compress is subsumed to zero credit and zero count
+    // effect. While this writer filtered on removed parents alone, a target whose parent merely
+    // SURVIVED (listed in `manageableToolIds`, its parent retained by a compound preserve) still
+    // received its CB-3 revision — so the degraded route RENDERED a replacement the accounting had
+    // already excluded (90,037 characters where the bound route installs the 49-character induced
+    // stub), leaving that growth uncharged through persistence and cold restore.
+    //
+    // Skipping a subsumed target here leaves exactly the disposition the exact route produces: the
+    // compress arm's induced prune revision when the parent is retained, nothing when the parent is
+    // removed. No target can then receive two same-batch revisions. `removedParents` remains the
+    // whole-message guard for the compress arm above; a removed parent's targets are necessarily
+    // non-surviving, so the two predicates cannot disagree.
+    const survivingDirect = new Set(prepared.candidate.survivingDirectCallIds)
     for (const op of prepared.effectiveOps) {
         if (op.tool === "compress") {
             const result = deriveOutputAuthorityCandidate(prepared.raw, op)
@@ -1710,13 +1755,13 @@ function buildDegradedCommitCandidate(
             }
         } else if (op.tool === "extract-distill" && "callID" in op) {
             const parent = prepared.raw.toolsByCallId.get(op.callID)?.parentMessageId
-            if (parent && !removedParents.has(parent)) append(op.callID, buildDirectCB3RevisionCandidate({
+            if (parent && survivingDirect.has(op.callID)) append(op.callID, buildDirectCB3RevisionCandidate({
                 callId: op.callID, tool: "extract-distill", representation: { kind: "extract-distill", text: op.replacementText }, origin: op.origins.get(op.callID),
             }))
         } else if (op.tool === "prune" && "callIDs" in op) {
             for (const callId of op.callIDs) {
                 const parent = prepared.raw.toolsByCallId.get(callId)?.parentMessageId
-                if (parent && !removedParents.has(parent)) append(callId, buildDirectCB3RevisionCandidate({ callId, tool: "prune", representation: { kind: "prune" }, origin: op.origins.get(callId) }))
+                if (parent && survivingDirect.has(callId)) append(callId, buildDirectCB3RevisionCandidate({ callId, tool: "prune", representation: { kind: "prune" }, origin: op.origins.get(callId) }))
             }
         }
     }
