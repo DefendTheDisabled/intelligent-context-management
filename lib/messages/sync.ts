@@ -259,6 +259,9 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
     let nextCarry: number
     let ranCleanTotal = false
     let diagBaseline: ReconciliationDiagnostics["baseline"] = null
+    // Did the ORDINARY baseline itself get folded this step (R2)? Only then may the paired
+    // baseline be re-set from the current pair — see the counterpart disposition below.
+    let baselineReconciled = false
 
     if (baseline && baseline.active) {
         const ordinaryCounter = resolveEpochBodyCounter(state, ordinaryCurrency.epoch)
@@ -266,14 +269,23 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             throw new Error("Accepted ordinary epoch has no initialized body counter")
         }
         const baselinePair = state.ordinaryCounterpart.baseline
+        // Lineage AND numeric scope. Anchor + epoch alone proved insufficient: a pair whose
+        // ordinary member has drifted from `baseline.baselineCount` is describing a DIFFERENT
+        // view than the sticky baseline it is paired with, and consuming its legacy member as
+        // the L base re-adds post-anchor growth that the ordinary side never folded. Checking
+        // the ordinary member is what makes "same baseline" mean the same numbers, not merely
+        // the same anchor — and it fails closed rather than silently over-projecting.
         const matchingPair =
             baselinePair?.anchorMessageId === baseline.anchorMessageId &&
             baselinePair.anchorCreatedAt === baseline.anchorCreatedAt &&
-            baselinePair.epoch === state.ordinaryCounterEpoch
+            baselinePair.epoch === state.ordinaryCounterEpoch &&
+            baselinePair.ordinaryCount === baseline.baselineCount
                 ? baselinePair
                 : null
         if (!matchingPair && !hasLegacyOrdinaryArithmetic(ordinaryCurrency.epoch)) {
-            throw new Error("Modern sticky baseline has no same-lineage legacy counterpart")
+            throw new Error(
+                "Modern sticky baseline has no same-lineage, same-scope legacy counterpart",
+            )
         }
         const growth = estimatePostAnchorGrowth(
             state,
@@ -336,6 +348,7 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
             // % is supplied here. CANDIDATE CONSTRUCTION, not a post-resolve mutation —
             // the producer writes nothing, including the resolver's own return value.
             nextBaseline = { ...resolved.newBaseline, baselineUsagePct: displayPct }
+            baselineReconciled = true
             durableReasons.push("baseline-turn-end-reconcile")
         } else if (resolved.released) {
             durableReasons.push("baseline-released")
@@ -790,11 +803,20 @@ export function computeReconciliation(input: ReconciliationInput): Reconciliatio
                               kind: "paired",
                               legacyCount,
                               source: "hold",
-                              baseline: {
-                                  kind: "set",
-                                  anchorMessageId: nextBaseline.anchorMessageId,
-                                  anchorCreatedAt: nextBaseline.anchorCreatedAt,
-                              },
+                              // The baseline PAIR follows the ordinary baseline's own fate.
+                              // `setContextCount` builds a `set` baseline by spreading the
+                              // CURRENT pair, so setting it on a plain HOLD stored `L + growth`
+                              // as the legacy BASELINE while the ordinary baseline stayed at B
+                              // — and the next HOLD then added the same post-anchor growth to L
+                              // a second time. Only R2, which folds the ordinary baseline, may
+                              // re-scope the pair; a plain HOLD retains it unchanged.
+                              baseline: baselineReconciled
+                                  ? {
+                                        kind: "set",
+                                        anchorMessageId: nextBaseline.anchorMessageId,
+                                        anchorCreatedAt: nextBaseline.anchorCreatedAt,
+                                    }
+                                  : { kind: "retain" },
                           }
                         : { kind: "common", source: "provider", baseline: { kind: "clear" } },
             },
