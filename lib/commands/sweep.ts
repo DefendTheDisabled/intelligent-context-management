@@ -17,15 +17,33 @@ import type { SessionState, WithParts, ToolParameterEntry } from "../state"
 import type { PluginConfig } from "../config"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatManagedItemsList } from "../ui/utils"
-import { getCurrentParams, calculateTokensSaved } from "../token-utils"
+import { getCurrentParams, calculateToolTokenReductions } from "../token-utils"
 import { buildToolIdList, isIcmTurnBoundaryMessage } from "../messages/utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
-import { armPostManagementBaseline } from "../state/post-management-baseline"
+import {
+    armPostManagementBaseline,
+    findLastAssistantMessage,
+} from "../state/post-management-baseline"
 import { isMessageOutsideModelView, getLastUserMessage, getDisplayCeiling } from "../shared-utils"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { syncToolCache } from "../state/tool-cache"
 import { isStepProtected } from "../state/utils"
+import { selectProviderReading } from "../messages/sync"
+import {
+    rekeyOrdinaryEpochState,
+    prepareStatsForPositiveCredit,
+    logOrdinaryEpochObservation,
+} from "../state/ordinary-counter-epoch"
+import {
+    observeReadingCurrency,
+    owningRequestMatchesReading,
+    sameAcceptedReadingBinding,
+} from "../state/reading-provenance"
+import { setContextCount } from "../state/context-count"
+import { recomposeStagedPlan } from "../state/bind"
+import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
+import { currentLegacyPathCount } from "../state/ordinary-accounting"
 
 export interface SweepCommandContext {
     client: any
@@ -298,19 +316,126 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
         return
     }
 
-    // Add to manage list and record origins
-    const originMessageId = getLastUserMessage(messages)?.info.id || ""
-    const prepared = prepareSweepCandidateAtBoundary(() => messages, newToolIds)
-    if (prepared.status === "refused") throw new Error(`Sweep refused: ${prepared.reason}`)
+    const selected = selectProviderReading(messages)
+    const currency = selected ? observeReadingCurrency(state, messages, selected) : null
+    const identity = currency?.identity
+    const owner = findLastAssistantMessage(messages)
+    const latestUser = getLastUserMessage(messages)
+    const userAfterOwner =
+        latestUser &&
+        owner &&
+        (latestUser.info.time.created > owner.info.time.created ||
+            (latestUser.info.time.created === owner.info.time.created &&
+                latestUser.info.id > owner.info.id))
+    if (
+        !selected ||
+        !currency ||
+        !identity ||
+        !owner ||
+        // A new request can be admitted before its processor/params exists. The older
+        // completed assistant is not the owner of that request, even if its observation survives.
+        userAfterOwner ||
+        // Sweep can precede params, unlike an invoking tool. Without forward evidence a
+        // newer unmeasured anchor could later become exact and invalidate this in-response apply.
+        (!state.ordinaryRequestObservations.has(owner.info.id) &&
+            owner.info.id !== selected.info.id) ||
+        !owningRequestMatchesReading(state, owner.info.id, owner, identity)
+    ) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            "Nothing swept: the current request has no accepted provider reading in the same ordinary counter epoch.",
+            params,
+            logger,
+        )
+        logger.info("Sweep command declined during ordinary model mismatch")
+        return
+    }
 
-    // Calculate tokens managed
-    const tokensSaved = calculateTokensSaved(
+    const { epoch: nextEpoch, relation, preserveLegacyBaseline } = currency
+    const previousEpoch = state.ordinaryCounterEpoch
+    if (relation === "refinement" && previousEpoch !== null) {
+        rekeyOrdinaryEpochState(state, previousEpoch, nextEpoch)
+    } else {
+        state.ordinaryCounterEpoch = nextEpoch
+    }
+    state.ordinaryReadingIdentity = identity
+    const bindingChanged = !sameAcceptedReadingBinding(
+        state.acceptedReadingBinding,
+        currency.binding,
+    )
+    state.acceptedReadingBinding = currency.binding
+    if (relation === "transition" || (relation === "unestablished" && !preserveLegacyBaseline)) {
+        const tokens = selected.info.tokens
+        const rawCount =
+            (tokens?.input ?? 0) +
+            (tokens?.cache?.read ?? 0) +
+            (tokens?.cache?.write ?? 0) +
+            (tokens?.output ?? 0)
+        const displayCeiling = getDisplayCeiling(state)
+        setContextCount(state, {
+            count: rawCount,
+            usagePct: displayCeiling > 0 ? Math.round((rawCount / displayCeiling) * 100) : 0,
+            provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        })
+        state.contextAwareness.postManagementBaseline = null
+        state.postManagementBaselineNeedsValidation = false
+        state.contextAwareness.overflowReasoningCarry = tokens?.reasoning ?? 0
+        state.accumulationCounter = 0
+        state.accumulationAnchor = rawCount
+        state.accumulationNeedsDerive = false
+        state.accumulationAnchorNeedsReset = false
+    } else if (relation === "unestablished") {
+        // Matching legacy baselines remain valid, but their accumulation anchor has no proved
+        // epoch. Preserve the held estimate and arm a clean-reading capture exactly as ordinary
+        // reconciliation does; the sweep below may then replace the baseline atomically.
+        state.postManagementBaselineNeedsValidation = false
+        state.accumulationCounter = 0
+        state.accumulationAnchor = undefined
+        state.accumulationNeedsDerive = false
+        state.accumulationAnchorNeedsReset = true
+    }
+    if (relation !== "same" || bindingChanged) {
+        markPersistPending(state, `ordinary-counter-epoch-${relation}`)
+    }
+    if (relation !== "same") {
+        recomposeStagedPlan(
+            state,
+            messages,
+            resolveQueueCurrencyIdentity(state, config, messages),
+        )
+    }
+    logOrdinaryEpochObservation(logger, {
+        source: "sweep",
+        relation,
+        requestMismatch: false,
+        identity,
+        counterEpoch: nextEpoch,
+    })
+
+    // Count every target in both BODY currencies before any representation/stat mutation.
+    // The certified before-view is handed over (CP-ctx-054): one snapshot per invocation, so the
+    // valued body is the same population the manageable list and active stats were built from.
+    const reductions = calculateToolTokenReductions(
         state,
         messages,
         newToolIds,
         compressionOmittedMessageIds,
         { compression, active },
     )
+    const tokensSaved = Object.values(reductions).reduce((sum, value) => sum + value.ordinary, 0)
+    const legacyTokensSaved = Object.values(reductions).reduce((sum, value) => sum + value.legacy, 0)
+    const legacyBase = currentLegacyPathCount(state)
+
+    // Add to manage list and record origins
+    const originMessageId = getLastUserMessage(messages)?.info.id || ""
+    const prepared = prepareSweepCandidateAtBoundary(() => messages, newToolIds)
+    if (prepared.status === "refused") throw new Error(`Sweep refused: ${prepared.reason}`)
+
+    // `tokensSaved`/`legacyTokensSaved` are already computed above from the SAME certified
+    // before-view, so CP-ctx-054's separate single-currency `calculateTokensSaved` call is not
+    // repeated here: one valuation pass, two currencies.
     for (const [id, revision] of prepared.revisions) {
         const stream = state.outputAuthority.outputs.revisions[id]
         if (stream) stream.revisions.push(revision)
@@ -318,6 +443,8 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     }
     validateOutputAuthorityCandidateGraph(state.outputAuthority, buildRawMessageIndex(messages), { rawMode: "historical" })
     logger.debug("Sweep boundary captured", { boundary: prepared.boundary, lastUserOriginMessageId: originMessageId })
+    // Credit the selected ordinary path only; the sibling count is a process witness.
+    prepareStatsForPositiveCredit(state, tokensSaved)
     state.stats.manageTokenCounter += tokensSaved
     state.stats.totalManageTokens += state.stats.manageTokenCounter
     state.stats.manageTokenCounter = 0
@@ -342,7 +469,15 @@ export async function handleSweepCommand(ctx: SweepCommandContext): Promise<void
     if (lastTokens !== null && ctxLimit && ctxLimit > 0) {
         const approxNewTokens = Math.max(0, lastTokens - tokensSaved)
         const approxNewPct = Math.round((approxNewTokens / getDisplayCeiling(state)) * 100)
-        armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
+        if (legacyBase === null) throw new Error("Sweep has no legacy-path base")
+        armPostManagementBaseline(
+            state,
+            messages,
+            approxNewTokens,
+            approxNewPct,
+            Math.max(0, legacyBase - legacyTokensSaved),
+            "sweep",
+        )
     }
 
     // Persist state. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): sweep is a

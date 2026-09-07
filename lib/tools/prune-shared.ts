@@ -9,7 +9,6 @@ import type {
 } from "../state"
 import type { SupersededTarget } from "../state/staged-queue"
 import { blockGrantKey, isBlockRef, parseBlockRef } from "../messages/utils"
-import { estimateTokensBatch } from "../token-utils"
 import type { ManageToolContext } from "./types"
 import { syncToolCache } from "../state/tool-cache"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
@@ -17,7 +16,8 @@ import { PruneReason, sendPruneNotification } from "../ui/notification"
 import { ensureSessionInitialized } from "../state"
 import { getLastUserMessage } from "../shared-utils"
 import { markPersistPending, saveSessionState } from "../state/persistence"
-import { calculateTokensSaved, getCurrentParams } from "../token-utils"
+import { calculateToolTokenReductions, getCurrentParams } from "../token-utils"
+import { pairedBodyCounter } from "../state/ordinary-accounting"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { formatTokenCount } from "../messages/inject"
 import { isBlockPrune, resolveAuthoredKey, stageOperation } from "../state/staged-queue"
@@ -51,9 +51,7 @@ import {
     userMessageReject,
 } from "./manage-rejects"
 import { compoundRefFragmentKind, parseCompoundRef, regionGrantKey } from "../messages/utils"
-import { getActiveRegionPartText } from "../messages/async-task-return"
 import { REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../messages/active-representation"
-import { countTokens } from "../token-utils"
 import type { StagedRegionTarget } from "../state/types"
 import { asyncRegionTargets } from "./queue-result"
 
@@ -376,15 +374,18 @@ export async function executePruneOperation(
     let regionPlanned = 0
 
     if (pruneToolIds.length > 0) {
-        tokensSaved = calculateTokensSaved(
+        const targetDeltas = calculateToolTokenReductions(
             state,
             messages,
             pruneToolIds,
             compressionOmittedMessageIds,
             { compression, active: activeView },
         )
+        tokensSaved = Object.values(targetDeltas).reduce((sum, value) => sum + value.ordinary, 0)
         const staged = stageOperation(state, {
             tool: "prune",
+            targetDeltas,
+            legacyBasis: pairedBodyCounter(state).legacyBasis,
             callIDs: pruneToolIds,
             plannedDelta: tokensSaved,
             origins,
@@ -410,6 +411,7 @@ export async function executePruneOperation(
         )
         const stagedRegions = stageOperation(state, {
             tool: "prune",
+            legacyBasis: pairedBodyCounter(state).legacyBasis,
             regions,
             plannedDelta: regionPlanned,
             // A region has no callID and `ManageOrigin` is keyed by one. Empty rather than
@@ -616,16 +618,18 @@ function resolveRegionPruneTargets(
         // COMPLETE-PART before/after (§3.5.3). Not the body in isolation: the prefix and suffix
         // stay, so the tokenizer boundaries at each end are part of the real delta, and pricing
         // the interior alone would over-report the saving.
+        const counters = pairedBodyCounter(state)
+        const before = counters.count(active.canonicalPartText)
+        const after = counters.count(resolution.prefix + REMOVED_TOOL_OUTPUT_REPLACEMENT + resolution.suffix)
         targets.push({
             regionKey: resolution.key,
             parentMessageId: target.parentMessageId,
             partId: target.partId,
             region: target.region,
             ref,
-            beforeTokens: countTokens(active.canonicalPartText),
-            afterTokens: countTokens(
-                resolution.prefix + REMOVED_TOOL_OUTPUT_REPLACEMENT + resolution.suffix,
-            ),
+            beforeTokens: before.ordinary,
+            afterTokens: after.ordinary,
+            legacyTokens: Object.freeze({ before: before.legacy, after: after.legacy }),
         })
     }
 
@@ -663,6 +667,7 @@ async function stageBlockPrune(
     const blocks: PrunedBlockTarget[] = []
     const skipped: Array<{ ref: string; message: string }> = []
     let plannedTokens = 0
+    const counters = pairedBodyCounter(state)
 
     for (const ref of blockRefs) {
         const blockId = parseBlockRef(ref)
@@ -724,8 +729,9 @@ async function stageBlockPrune(
             continue
         }
 
-        blocks.push({ blockId, anchorMessageId: summary.anchorMessageId })
-        plannedTokens += estimateTokensBatch([summary.summary])
+        const tokens = counters.count([summary.summary])
+        blocks.push({ blockId, anchorMessageId: summary.anchorMessageId, tokens })
+        plannedTokens += tokens.ordinary
     }
 
     if (blocks.length === 0) {
@@ -743,6 +749,7 @@ async function stageBlockPrune(
     const staged = stageOperation(state, {
         tool: "prune",
         blocks,
+        legacyBasis: counters.legacyBasis,
         plannedDelta: plannedTokens,
         // A block has no callID, and `ManageOrigin` is keyed by one. Empty rather than
         // fabricated: origins record where a TOOL OUTPUT's management came from.

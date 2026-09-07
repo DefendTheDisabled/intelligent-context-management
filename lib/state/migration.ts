@@ -26,6 +26,11 @@ import {
 } from "../messages/async-task-return"
 import type { AsyncRegionTargetEvidence } from "../messages/async-task-return"
 import { isNativelyCompacted } from "../shared-utils"
+import {
+    LEGACY_STATS_EPOCH,
+    assertValidOrdinaryEpochTotals,
+    isValidOrdinaryCounterEpoch,
+} from "./ordinary-counter-epoch"
 
 /**
  * CP-038 §16 — the v3→v4 persisted-state migration, and §4.12's strict v4 load.
@@ -567,6 +572,25 @@ export function validatePersistedV4(
         )
     }
     try {
+        if (
+            state.ordinaryCounterEpoch !== undefined &&
+            !isValidOrdinaryCounterEpoch(state.ordinaryCounterEpoch)
+        ) {
+            throw new Error("ordinaryCounterEpoch is not canonical")
+        }
+        const statsEpoch = state.stats?.counterEpoch
+        if (
+            statsEpoch !== undefined &&
+            statsEpoch !== LEGACY_STATS_EPOCH &&
+            !isValidOrdinaryCounterEpoch(statsEpoch)
+        ) {
+            throw new Error("stats.counterEpoch is not canonical")
+        }
+        const epochTotals = state.stats?.epochTotals
+        if (epochTotals !== undefined) {
+            assertValidOrdinaryEpochTotals(epochTotals)
+        }
+
         // CP-ctx-051 §7.5 — the capability marker, not the numeric schema version, selects the
         // omission-authority era. This check deliberately precedes the v4 journal gate: flat
         // bytes in a v0-v3 sidecar are migration input too and must fail closed before they can

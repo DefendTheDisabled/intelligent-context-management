@@ -92,7 +92,8 @@ import type {
 //     instrument that reports "no recompute" for the bound digest is answering, not silent.
 // A stored bound fingerprint remains write-once provenance: a v4-derived string and a v5-derived
 // one never meet. `PERSISTED_VERSION` is again UNCHANGED by this hop.
-const BOUND_V5 = "icm-cp040-bound-v5"
+// Phase C seals the paired V3 legacy-path effects into every new bound candidate.
+const BOUND_V6 = "icm-cp053-bound-v6"
 const RECORD_V1 = "icm-cp038-record-v1"
 const MIGRATION_ORIGIN_V1 = "icm-cp038-migration-origin-v1"
 const FORK_MAP_V1 = "icm-cp038-fork-map-v1"
@@ -296,8 +297,9 @@ export function computeBoundFingerprint(input: {
     regionEvidence: ReadonlyArray<{ key: string; witness: CooperativePluginWitness }>
     ordinaryEffects: unknown
     overflowEffects: unknown
+    legacyPathEffects: unknown
 }): string {
-    return tagged(BOUND_V5, input)
+    return tagged(BOUND_V6, input)
 }
 
 /**

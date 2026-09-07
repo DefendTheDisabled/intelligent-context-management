@@ -203,9 +203,18 @@ export function deriveExactCandidateTopology(input: ExactCandidateTopologyInput)
  * Compile-time candidate capture adapts a real
  * `StagedCompressOperation`'s required fields into `deriveExactCandidateTopology`'s input.
  */
+/**
+ * A compress operation's TOPOLOGY inputs, before or after `stageOperation` stamps the accounting
+ * epoch. CP-ctx-053's `counterEpoch` is a currency fact and takes no part in topology derivation,
+ * so the pre-stage overlap guard can run over a not-yet-staged draft without fabricating an
+ * accounting identity for a throwaway object. Narrowing rather than widening: every real
+ * `StagedCompressOperation` still satisfies this, and no caller gains reach it did not have.
+ */
+export type CompressTopologyInput = Omit<StagedCompressOperation, "counterEpoch">
+
 export function deriveExactCandidateTopologyFromStagedOperation(
     raw: RawMessageIndex,
-    op: StagedCompressOperation,
+    op: CompressTopologyInput,
 ): ExactCandidateTopologyResult {
     return deriveExactCandidateTopology({
         raw,
@@ -271,7 +280,7 @@ export function describeCandidateTopologyFailureReason(
 
 export function deriveOutputAuthorityCandidate(
     raw: RawMessageIndex,
-    op: StagedCompressOperation,
+    op: CompressTopologyInput,
 ): CompressOutputAuthorityCandidate {
     const result = deriveExactCandidateTopologyFromStagedOperation(raw, op)
     if (result.valid) {

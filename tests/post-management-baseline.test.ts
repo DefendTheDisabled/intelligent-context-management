@@ -9,10 +9,15 @@ import {
     type ResolvePostManagementInput,
 } from "../lib/state/post-management-baseline.js"
 import { updateContextUsage } from "../lib/hooks.js"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import {
+    createTestSessionState as createRawSessionState,
+    establishTestOrdinaryEpoch,
+    observeTestReadingRequest,
+} from "./ordinary-epoch-fixture.js"
 import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
 import type { PostManagementBaseline } from "../lib/state/types.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 const createSessionState = (): any => {
     const state = createRawSessionState()
@@ -789,7 +794,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
         tools: { settings: { protectedTools: [] } },
     }
 
-    const toolPart = (callID: string): any => ({
+    const toolPart = (callID: string, output = "some swept output content"): any => ({
         id: `part-${callID}`,
         type: "tool",
         callID,
@@ -797,17 +802,27 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
         state: {
             status: "completed",
             input: { filePath: "x" },
-            output: "some swept output content",
+            output,
         },
     })
 
     it("arms the baseline (active, anchor=latest assistant) using getDisplayCeiling — not raw contextLimit", async () => {
         const state = createSessionState()
         state.sessionId = "ses_sweep"
+        establishTestOrdinaryEpoch(state, {
+            providerId: "anthropic",
+            modelId: "claude",
+            apiModelId: "claude",
+        })
         state.modelContextLimit = 1_000_000
         state.modelInputLimit = 258_400 // input-limited → getDisplayCeiling diverges from contextLimit
         state.contextAwareness.usableCapacity = 238_400
         state.contextAwareness.lastTokenCount = 200_000
+        state.modelLimitsFor = {
+            providerId: "anthropic",
+            modelId: "claude",
+            apiModelId: "claude",
+        }
         const messages: any[] = [
             {
                 info: {
@@ -820,7 +835,19 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
                 parts: [{ type: "text", text: "go" }],
             },
             {
-                info: { id: "A_sweep", role: "assistant", time: { created: 200 } },
+                info: {
+                    id: "A_sweep",
+                    role: "assistant",
+                    providerID: "anthropic",
+                    modelID: "claude",
+                    time: { created: 200 },
+                    tokens: {
+                        input: 199_900,
+                        output: 100,
+                        reasoning: 0,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
                 parts: [toolPart("t1"), toolPart("t2")],
             },
         ]
@@ -851,5 +878,242 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
             Math.round((b!.baselineCount / state.modelContextLimit!) * 100),
             "self-arm uses getDisplayCeiling, not contextLimit",
         )
+    })
+
+    it("declines request-B/reading-A before representation, stats, baseline, or persistence mutation", async () => {
+        const modelA = {
+            providerId: "anthropic",
+            modelId: "alias-a",
+            apiModelId: "claude-opus-5",
+        }
+        const state = createSessionState()
+        establishTestOrdinaryEpoch(state, modelA)
+        state.modelLimitsFor = {
+            providerId: "anthropic",
+            modelId: "alias-b",
+            apiModelId: "claude-sonnet-5",
+        }
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 200_000
+        state.stats.totalManageTokens = 91
+        const messages: any[] = [
+            {
+                info: {
+                    id: "u-b",
+                    sessionID: "ses_sweep_mismatch", // Actual prompt identity, not an ambient user-role fragment.
+                    role: "user",
+                    time: { created: 100 },
+                    model: { providerID: "anthropic", modelID: "alias-b" },
+                    agent: "build",
+                },
+                parts: [{ type: "text", text: "switch" }],
+            },
+            {
+                info: {
+                    id: "a-old",
+                    role: "assistant",
+                    providerID: "anthropic",
+                    modelID: "alias-a",
+                    time: { created: 90 },
+                    tokens: {
+                        input: 199_900,
+                        output: 100,
+                        reasoning: 0,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [toolPart("t1")],
+            },
+        ]
+        const prompts: string[] = []
+        const client: any = {
+            session: { prompt: async (request: any) => prompts.push(request.body.parts[0].text) },
+        }
+        const before = {
+            epoch: state.ordinaryCounterEpoch,
+            reading: structuredClone(state.ordinaryReadingIdentity),
+            manage: [...state.manage.toolIds],
+            stats: structuredClone(state.stats),
+            baseline: structuredClone(state.contextAwareness.postManagementBaseline),
+            persistPending: state.persistPending,
+        }
+
+        await handleSweepCommand({
+            client,
+            state,
+            config: sweepConfig,
+            logger: sweepLogger,
+            sessionId: "ses_sweep_mismatch",
+            messages,
+            args: ["1"],
+            workingDirectory: "",
+        } as any)
+
+        assert.match(prompts.join("\n"), /Nothing swept: the current request has no accepted provider reading/)
+        assert.deepEqual(
+            {
+                epoch: state.ordinaryCounterEpoch,
+                reading: state.ordinaryReadingIdentity,
+                manage: [...state.manage.toolIds],
+                stats: state.stats,
+                baseline: state.contextAwareness.postManagementBaseline,
+                persistPending: state.persistPending,
+            },
+            before,
+        )
+    })
+
+    it("preserves a matching legacy held baseline while sweep establishes its exact epoch", async () => {
+        const modelA = {
+            providerId: "anthropic",
+            modelId: "alias-a",
+            apiModelId: "claude-opus-5",
+        }
+        const state = createSessionState()
+        state.sessionId = "ses_sweep_legacy"
+        await observeTestReadingRequest(state, "a-legacy", modelA)
+        state.ordinaryCounterEpoch = null
+        state.ordinaryReadingIdentity = null
+        state.stats.counterEpoch = "legacy-unscoped"
+        state.modelLimitsFor = modelA
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 220_000
+        state.contextAwareness.lastTokenCountProvenance = "derived"
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 220_000,
+            baselineUsagePct: 22,
+            anchorMessageId: "a-legacy",
+            anchorCreatedAt: 200,
+            overflowReasoningCarry: 17,
+        }
+        state.contextAwareness.overflowReasoningCarry = 17
+        state.postManagementBaselineNeedsValidation = true
+        state.accumulationCounter = 999
+        state.accumulationAnchor = 180_000
+        state.accumulationNeedsDerive = true
+        const messages: any[] = [
+            {
+                info: {
+                    id: "u-a",
+                    role: "user",
+                    time: { created: 100 },
+                    model: { providerID: "anthropic", modelID: "alias-a" },
+                    agent: "build",
+                },
+                parts: [{ type: "text", text: "continue" }],
+            },
+            {
+                info: {
+                    id: "a-legacy",
+                    role: "assistant",
+                    providerID: "anthropic",
+                    modelID: "alias-a",
+                    time: { created: 200 },
+                    tokens: {
+                        input: 199_900,
+                        output: 100,
+                        reasoning: 17,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [toolPart("t1", "legacy held sweep output ".repeat(200))],
+            },
+        ]
+
+        await handleSweepCommand({
+            client: sweepClient,
+            state,
+            config: sweepConfig,
+            logger: sweepLogger,
+            sessionId: "ses_sweep_legacy",
+            messages,
+            args: ["1"],
+            workingDirectory: "",
+        } as any)
+
+        assert.equal(state.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelA))
+        assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
+        assert.equal(
+            state.contextAwareness.postManagementBaseline?.baselineCount,
+            220_000 - state.stats.totalManageTokens,
+            "sweep subtracts from the preserved held estimate rather than the lower raw reading",
+        )
+        assert.equal(state.contextAwareness.overflowReasoningCarry, 17)
+        assert.equal(state.postManagementBaselineNeedsValidation, false)
+        assert.equal(state.accumulationCounter, 0)
+        assert.equal(state.accumulationAnchor, undefined)
+        assert.equal(state.accumulationAnchorNeedsReset, true)
+    })
+
+    it("synchronizes a completed B reading before sweep and resets the old stats group", async () => {
+        const modelA = {
+            providerId: "anthropic",
+            modelId: "alias-a",
+            apiModelId: "claude-opus-5",
+        }
+        const modelB = {
+            providerId: "anthropic",
+            modelId: "alias-b",
+            apiModelId: "claude-sonnet-5",
+        }
+        const state = createSessionState()
+        state.sessionId = "ses_sweep_transition"
+        await observeTestReadingRequest(state, "b-done", modelB)
+        establishTestOrdinaryEpoch(state, modelA)
+        state.modelLimitsFor = modelB
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.contextAwareness.lastTokenCount = 200_000
+        state.stats.totalManageTokens = 10_000
+        const messages: any[] = [
+            {
+                info: {
+                    id: "u-b",
+                    role: "user",
+                    time: { created: 100 },
+                    model: { providerID: "anthropic", modelID: "alias-b" },
+                    agent: "build",
+                },
+                parts: [{ type: "text", text: "switch" }],
+            },
+            {
+                info: {
+                    id: "b-done",
+                    role: "assistant",
+                    providerID: "anthropic",
+                    modelID: "alias-b",
+                    time: { created: 200 },
+                    tokens: {
+                        input: 199_900,
+                        output: 100,
+                        reasoning: 13,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [toolPart("t1", "substantial swept output ".repeat(200))],
+            },
+        ]
+
+        await handleSweepCommand({
+            client: sweepClient,
+            state,
+            config: sweepConfig,
+            logger: sweepLogger,
+            sessionId: "ses_sweep_transition",
+            messages,
+            args: ["1"],
+            workingDirectory: "",
+        } as any)
+
+        assert.equal(state.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelB))
+        assert.deepEqual(state.ordinaryReadingIdentity, modelB)
+        assert.equal(state.contextAwareness.overflowReasoningCarry, 13)
+        assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
+        assert.ok(state.stats.totalManageTokens > 0)
+        assert.ok(state.stats.totalManageTokens < 10_000, "old stats group was reset before credit")
+        assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "b-done")
     })
 })

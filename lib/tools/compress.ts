@@ -6,7 +6,7 @@ import type { PluginConfig } from "../config"
 import { ensureSessionInitialized } from "../state"
 import { markPersistPending, saveSessionState } from "../state/persistence"
 import { loadPrompt } from "../prompts"
-import { countTokens, estimateTokensBatch, extractToolContent, getCurrentParams } from "../token-utils"
+import { extractToolContent, getCurrentParams } from "../token-utils"
 import { formatTokenCount } from "../messages/inject"
 import { isMessageOutsideModelView } from "../shared-utils"
 import {
@@ -31,6 +31,13 @@ import { Logger } from "../logger"
 import type { MeasureMessageTokens } from "../state/staged-queue"
 import { isStepProtected, stepChronology } from "../state/utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
+import {
+    activeOrdinaryCounter,
+    countBody,
+    pairedBodyCounter,
+    type BodyCountPair,
+} from "../state/ordinary-accounting"
+import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
 import {
     invocationCallId,
     isBlockPrune,
@@ -744,12 +751,14 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // execution allocates the real blockId and header/footer. Queue-time telemetry uses a
             // placeholder blockId solely to approximate header/footer token overhead (D3).
             const lastTokens = state.contextAwareness.lastTokenCount
-            const newSummaryTokens = countTokens(
+            const counters = pairedBodyCounter(state)
+            const summaryPair = counters.count(
                 addCompressedBlockHeader(
                     PLACEHOLDER_BLOCK_ID_FOR_STAGED_TOKEN_ESTIMATE,
                     injected.expandedSummary,
                 ),
             )
+            const newSummaryTokens = summaryPair.ordinary
             const estimate = computeLiveRemoved(
                 state,
                 ctx.config,
@@ -785,7 +794,12 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 manageableToolIds,
                 preserveCallIds,
             )
-            const stagedInput: Omit<import("../state/types").StagedCompressOperation, "seq"> = {
+            // `counterEpoch` is stamped by `stageOperation` (CP-ctx-053), not by call sites —
+            // the same omission the block/region staging inputs use in `staged-queue.ts`.
+            const stagedInput: Omit<
+                import("../state/types").StagedCompressOperation,
+                "seq" | "counterEpoch"
+            > = {
                 tool: "compress",
                 anchorMessageId,
                 expandedSummary: injected.expandedSummary,
@@ -806,6 +820,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                     ) ?? undefined,
                 newSummaryTokens,
                 liveRemoved,
+                legacyTokens: {
+                    removed: estimate === null ? null : estimate.legacyLiveRemoved,
+                    summary: summaryPair.legacy,
+                },
+                legacyBasis: counters.legacyBasis,
                 plannedDelta,
                 // CP-037 B-1 — carry the guard REGIME to application. C-4 above validated the
                 // current turn as it stood at STAGE time; the current turn can change before
@@ -951,6 +970,7 @@ export function sumRemovedMessages(
     removedIds: Set<string>,
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
+    counter: OrdinaryBodyCounter = activeOrdinaryCounter(state),
 ): number {
     const contents: string[] = []
     let msgCount = 0
@@ -977,7 +997,7 @@ export function sumRemovedMessages(
         }
     }
     return (
-        estimateTokensBatch(contents) +
+        countBody(counter, contents) +
         msgCount * MSG_OVERHEAD +
         toolCount * TOOL_OVERHEAD +
         thinkingCount * THINKING_OVERHEAD
@@ -1011,7 +1031,7 @@ export function sumRemovedMessages(
 export function measureMessageTokensFor(
     state: SessionState,
     compressionOmittedMessageIds: ReadonlySet<string>,
-): MeasureMessageTokens {
+): (message: WithParts) => number {
     return (message: WithParts) =>
         sumRemovedMessages(
             state,
@@ -1019,6 +1039,30 @@ export function measureMessageTokensFor(
             [message],
             compressionOmittedMessageIds,
         )
+}
+
+/** V1/V2 sibling valuation for production queue application. */
+export function measureMessageTokenPairFor(
+    state: SessionState,
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): MeasureMessageTokens {
+    const counters = pairedBodyCounter(state)
+    return (message: WithParts): BodyCountPair => ({
+        ordinary: sumRemovedMessages(
+            state,
+            new Set([message.info.id]),
+            [message],
+            compressionOmittedMessageIds,
+            counters.ordinary,
+        ),
+        legacy: sumRemovedMessages(
+            state,
+            new Set([message.info.id]),
+            [message],
+            compressionOmittedMessageIds,
+            counters.legacy,
+        ),
+    })
 }
 
 /**
@@ -1039,7 +1083,16 @@ export function computeLiveRemoved(
     manageableMessageIds: string[],
     consumedBlockIds: number[],
     activeBlocks?: ReadonlyMap<number, CompressSummary>,
-): { liveRemoved: number; consumedSummaryTokens: number } | null {
+): { liveRemoved: number; consumedSummaryTokens: number; legacyLiveRemoved: number; legacyConsumedSummaryTokens: number } | null {
+    const counters = pairedBodyCounter(state)
+    let removedCopy: WithParts[]
+    let estimateState: SessionState
+    let omittedMessageIds: ReadonlySet<string>
+    // WHICH blocks are creditable is representation, so it is decided inside the try below; WHAT
+    // they weigh is currency, so it is counted after the catch with everything else. Splitting the
+    // two keeps both invariants: a representation failure returns null, and a counter failure is
+    // never reported as a successful zero.
+    let consumedSummaries: string[]
     try {
         const removedIds = new Set(manageableMessageIds)
         // Value the same certified blocks the public address resolves. The full-raw snapshot
@@ -1050,23 +1103,23 @@ export function computeLiveRemoved(
                 op.tool === "compress" ? op.consumedBlockIds : []))
         const blocks: ReadonlyMap<number, CompressSummary> = activeBlocks ?? (consumedBlockIds.length > 0
             ? deriveCurrentCompressionSnapshot(state, rawMessages).view.activeBlocks : new Map<number, CompressSummary>())
-        let consumedSummaryTokens = 0
+        consumedSummaries = []
         for (const id of new Set(consumedBlockIds)) {
             const summary = blocks.get(id)
-            if (summary && !unavailable.has(id)) consumedSummaryTokens += countTokens(summary.summary)
+            if (summary && !unavailable.has(id)) consumedSummaries.push(summary.summary)
         }
         // (2) Removed messages at CURRENT representation: clone just those messages and run the
         //     real applyManagement() once with a disabled logger (no log pollution of the session daily file).
         const onlyRemoved = rawMessages.filter((mm) => removedIds.has(mm.info.id))
-        let removedCopy: WithParts[]
         try {
             removedCopy = structuredClone(onlyRemoved)
         } catch {
             // Fallback: JSON round-trip (drops functions/undefined — fine for token counting).
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
-        const { state: estimateState, speculativeOmissionOverlay } =
+        const stagedEstimate =
             buildStagedEstimateState(state)
+        estimateState = stagedEstimate.state
         // Speculative: `removedCopy` is a SUBSET of the conversation, so a block anchored
         // outside it is out of scope rather than anchor loss (CJ-7 fires before model
         // conversion, and this is not that). CP-ctx-051 §4.6's overlay carries earlier staged
@@ -1076,23 +1129,22 @@ export function computeLiveRemoved(
             new Logger(false),
             config,
             removedCopy,
-            { speculative: true, speculativeOmissionOverlay },
+            { speculative: true, speculativeOmissionOverlay: stagedEstimate.speculativeOmissionOverlay },
         )
-        const liveRemoved =
-            Math.max(
-                0,
-                sumRemovedMessages(
-                    estimateState,
-                    removedIds,
-                    removedCopy,
-                    estimateSnapshot.view.omittedMessageIds,
-                ) -
-                    stagedRegionCreditWithin(state, removedIds),
-            ) + consumedSummaryTokens
-        return { liveRemoved, consumedSummaryTokens }
+        omittedMessageIds = estimateSnapshot.view.omittedMessageIds
     } catch {
         return null
     }
+    const removedIds = new Set(manageableMessageIds)
+    const consumedSummaryTokens = countBody(counters.ordinary, consumedSummaries)
+    const legacyConsumedSummaryTokens = counters.ordinary === counters.legacy
+        ? consumedSummaryTokens : countBody(counters.legacy, consumedSummaries)
+    const regionCredit = stagedRegionCreditWithin(state, removedIds)
+    const liveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
+        omittedMessageIds, counters.ordinary) - regionCredit.ordinary) + consumedSummaryTokens
+    const legacyLiveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
+        omittedMessageIds, counters.legacy) - regionCredit.legacy) + legacyConsumedSummaryTokens
+    return { liveRemoved, consumedSummaryTokens, legacyLiveRemoved, legacyConsumedSummaryTokens }
 }
 
 /**
@@ -1134,17 +1186,20 @@ export function computeLiveRemoved(
  * SCOPED BY `parentMessageId`. A staged region whose callback is NOT in this compress's removal
  * set is not double counted by it and must keep its full delta.
  */
-function stagedRegionCreditWithin(state: SessionState, removedIds: Set<string>): number {
-    let credit = 0
+function stagedRegionCreditWithin(state: SessionState, removedIds: Set<string>): BodyCountPair {
+    let ordinary = 0
+    let legacy = 0
     const add = (target: StagedRegionTarget): void => {
         if (!removedIds.has(target.parentMessageId)) return
-        credit += target.beforeTokens - target.afterTokens
+        ordinary += target.beforeTokens - target.afterTokens
+        legacy += (target.legacyTokens?.before ?? target.beforeTokens) -
+            (target.legacyTokens?.after ?? target.afterTokens)
     }
     for (const op of state.stagedOps) {
         if (isRegionPrune(op)) op.regions.forEach(add)
         else if (isRegionExtractDistill(op)) add(op.region)
     }
-    return credit
+    return { ordinary, legacy }
 }
 
 function buildStagedEstimateState(state: SessionState): {

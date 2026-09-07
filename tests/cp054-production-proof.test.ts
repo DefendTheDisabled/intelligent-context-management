@@ -12,7 +12,8 @@ import type { ExactCompressCommitRecordCandidate } from "../lib/state/types.js"
 import { classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import { messageGrantKey, regionGrantKey } from "../lib/messages/utils.js"
 import { candidateIntegrity } from "../lib/state/output-authority-candidate-graph.js"
-import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
+import { restoreFromPersistence } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"
 
 for (const path of ["execute", "overflow"] as const) for (const prior of [false, true]) {

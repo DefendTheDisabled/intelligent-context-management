@@ -7,7 +7,7 @@ import {
     deriveExactCandidateTopology,
     deriveOutputAuthorityCandidate,
 } from "../lib/state/exact-candidate-topology.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import {
     PreserveApplicationError,
     prepareStagedQueue,

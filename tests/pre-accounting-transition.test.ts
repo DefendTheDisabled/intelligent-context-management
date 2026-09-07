@@ -2,7 +2,7 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createSessionState as createRawSessionState } from "../lib/state/state.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
-import { computeReconciliation } from "../lib/messages/sync.js"
+import { computeReconciliation, type ReconciliationInput } from "../lib/messages/sync.js"
 import {
     applyContextUsageTransition,
     preflightOverflowAccounting,
@@ -15,6 +15,17 @@ import {
 } from "../lib/messages/overflow-protection.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import type { ContextUsageTransition } from "../lib/state/types.js"
+import {
+    buildOrdinaryCounterEpoch,
+    requestMatchesOrdinaryReading,
+} from "../lib/state/ordinary-counter-epoch.js"
+import {
+    establishTestOrdinaryEpoch,
+    observeTestReadingRequest,
+    TEST_ORDINARY_CURRENCY,
+    TEST_ORDINARY_EPOCH,
+    TEST_ORDINARY_READING,
+} from "./ordinary-epoch-fixture.js"
 
 /**
  * CP-038 §2.8 (PA-1/PA-2/PA-3) — the pre-accounting transition and its checked applier.
@@ -50,6 +61,7 @@ const cfg = (managementPhase = 90, hardFloor = false): any => ({
  *  side-effect (`ensureEnrolledContextAwarenessPolicy` writes `enrolledContextAwareness`). */
 function makeState(config: any = cfg()): any {
     const state = createRawSessionState() as any
+    establishTestOrdinaryEpoch(state)
     state.agentName = "test-agent"
     state.modelContextLimit = 1_000_000
     state.contextAwareness.usableCapacity = 1_000_000
@@ -101,6 +113,7 @@ function reconcile(state: any, config: any = cfg(), messages: any[] = msgs(500_0
         messages,
         compressionOmittedMessageIds: new Set<string>(),
         isNewTurn,
+        ordinaryCurrency: TEST_ORDINARY_CURRENCY,
     })
 }
 
@@ -121,6 +134,18 @@ function deepFreezePlain(value: any, seen = new Set<any>()): any {
 }
 
 describe("CP-038 PA-1 — computeReconciliation is pure", () => {
+    it("requires a deliberate nullable binding in every ordinary-currency input", () => {
+        const currency: ReconciliationInput["ordinaryCurrency"] = {
+            ...TEST_ORDINARY_CURRENCY,
+            binding: null,
+        }
+        const { binding, ...withoutBinding } = currency
+        // @ts-expect-error Absent evidence must be explicit null, never an omitted input field.
+        const incomplete: ReconciliationInput["ordinaryCurrency"] = withoutBinding
+        void incomplete
+        assert.equal(binding, null)
+    })
+
     it("writes nothing, on the clean path and the sticky-baseline path", () => {
         for (const withBaseline of [false, true]) {
             const state = makeState()
@@ -147,6 +172,7 @@ describe("CP-038 PA-1 — computeReconciliation is pure", () => {
                 messages: msgs(500_000, { created: 9_000 }),
                 compressionOmittedMessageIds: new Set<string>(),
                 isNewTurn: true,
+                ordinaryCurrency: TEST_ORDINARY_CURRENCY,
             })
 
             assert.equal(outcome.readingUsable, true, `reading usable (baseline=${withBaseline})`)
@@ -210,6 +236,11 @@ function changedFields(before: Record<string, string>, after: Record<string, str
  *  `updateContextUsage` carries. Anything outside this set escaping the transition is the
  *  regression §14 names. */
 const APPLIER_OWNED = new Set([
+    "ordinaryCounterpart",
+    "ordinaryCounterEpoch",
+    "ordinaryReadingIdentity",
+    "acceptedReadingBinding",
+    "planGeneration",
     "contextAwareness.lastTokenCount",
     "contextAwareness.lastTokenCountProvenance",
     "contextAwareness.lastUsagePct",
@@ -344,7 +375,12 @@ describe("CP-038 §14 — full resulting-state equality", () => {
 
         // count = (500_000 - 100) + 100 = 500_000; ceiling and usable are both 1M.
         assert.deepEqual(t.resultingContextAwareness, {
-            count: { count: 500_000, usagePct: 50, provenance: "measured" },
+            count: {
+                count: 500_000,
+                usagePct: 50,
+                provenance: "measured",
+                counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+            },
             overflowReasoningCarry: 0,
             activated: true,
             criticalActive: false,
@@ -380,6 +416,11 @@ describe("CP-038 §14 — full resulting-state equality", () => {
         })
         assert.deepEqual(t.ordinary, {
             counterId: "provider-usage",
+            counterEpoch: TEST_ORDINARY_EPOCH,
+            readingIdentity: TEST_ORDINARY_READING,
+            acceptedReadingBinding: null,
+            epochRelation: "same",
+            requestMismatch: false,
             affectedViewDelta: 0,
             effectiveCount: 500_000,
         })
@@ -449,6 +490,7 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             messages: userOnlyMsgs(),
             compressionOmittedMessageIds: new Set<string>(),
             isNewTurn: false,
+            ordinaryCurrency: TEST_ORDINARY_CURRENCY,
         })
 
         assert.equal(outcome.readingUsable, false)
@@ -465,6 +507,286 @@ describe("CP-038 §14 — full resulting-state equality", () => {
             "PA-3 conservative-unknown must write no accounting or phase state",
         )
         assert.equal(state.overflowBoundEffects.fullProjectionRequired, true)
+    })
+})
+
+describe("CP-ctx-053 Phase A — accepted-reading currency boundary", () => {
+    const modelA = { providerId: "anthropic", modelId: "alias-a", apiModelId: "claude-opus-5" }
+    const modelB = {
+        providerId: "anthropic",
+        modelId: "alias-b",
+        apiModelId: "claude-sonnet-5",
+    }
+
+    function identifiedReading(identity: typeof modelA, total: number, id: string, reasoning = 0): any[] {
+        return [
+            {
+                info: {
+                    id,
+                    role: "assistant",
+                    providerID: identity.providerId,
+                    modelID: identity.modelId,
+                    time: { created: 100 },
+                    tokens: {
+                        input: total - 100,
+                        output: 100,
+                        reasoning,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [],
+            },
+        ]
+    }
+
+    it("preserves the A estimate and freezes ordinary decisions during request-B/reading-A", () => {
+        const state = makeState(cfg(90))
+        establishTestOrdinaryEpoch(state, modelA)
+        state.modelLimitsFor = modelB
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.lastTokenCount = 400_000
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 400_000,
+            baselineUsagePct: 40,
+            anchorMessageId: "a-old",
+            anchorCreatedAt: 100,
+            overflowReasoningCarry: 9,
+        }
+        state.accumulationCounter = 149_999
+        state.accumulationAnchor = 200_000
+        state.stepsSinceManagement = 5
+        state.turnBoundaryExit = true
+        state.turnBoundaryGeneration = 3
+        state.turnBoundaryVoluntary = true
+        state.managementActivityGeneration = 3
+        state.executeCompletedPendingExit = true
+        state.cliManagementOccurredLastStep = true
+
+        const epochA = buildOrdinaryCounterEpoch(modelA)!
+        const outcome = computeReconciliation({
+            state,
+            config: cfg(90),
+            policy: policyOf(state),
+            messages: identifiedReading(modelA, 950_000, "a-old"),
+            compressionOmittedMessageIds: new Set<string>(),
+            isNewTurn: false,
+            ordinaryCurrency: {
+                identity: modelA,
+                epoch: epochA,
+                relation: "same",
+                requestMismatch: true,
+                preserveLegacyBaseline: false,
+                binding: null,
+            },
+        }) as any
+
+        assert.equal(outcome.transition.ordinary.requestMismatch, true)
+        assert.equal(outcome.transition.resultingContextAwareness.count.provenance, "derived")
+        assert.equal(outcome.transition.resultingContextAwareness.postManagementBaseline?.active, true)
+        assert.deepEqual(outcome.transition.resultingAccumulation, {
+            counter: 149_999,
+            anchor: 200_000,
+            needsDerive: false,
+            anchorNeedsReset: false,
+        })
+        assert.equal(outcome.transition.resultingPhaseState.stepsSinceManagement, 5)
+        assert.equal(outcome.transition.resultingPhaseState.turnBoundaryExit, true)
+        assert.equal(outcome.transition.resultingPhaseState.turnBoundaryGeneration, 3)
+        assert.equal(outcome.transition.resultingPhaseState.turnBoundaryVoluntary, true)
+        assert.equal(outcome.transition.resultingPhaseState.executeCompletedPendingExit, true)
+        assert.equal(outcome.transition.resultingPhaseState.cliManagementOccurredLastStep, true)
+        assert.equal(outcome.transition.resultingPhaseState.cooldownPending, false)
+        assert.equal(outcome.transition.resultingPhaseState.lastExitTier, null)
+    })
+
+    it("takes the first genuine B reading raw before HOLD and re-arms without a same-step checkpoint", () => {
+        const state = makeState()
+        establishTestOrdinaryEpoch(state, modelA)
+        state.modelLimitsFor = modelB
+        state.contextAwareness.lastTokenCount = 400_000
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 700_000,
+            baselineUsagePct: 70,
+            anchorMessageId: "a-old",
+            anchorCreatedAt: 50,
+            overflowReasoningCarry: 99,
+        }
+        state.accumulationCounter = 200_000
+        state.accumulationAnchor = 100_000
+
+        const epochB = buildOrdinaryCounterEpoch(modelB)!
+        const outcome = computeReconciliation({
+            state,
+            config: cfg(),
+            policy: policyOf(state),
+            messages: identifiedReading(modelB, 80_000, "b-first", 17),
+            compressionOmittedMessageIds: new Set<string>(),
+            isNewTurn: false,
+            ordinaryCurrency: {
+                identity: modelB,
+                epoch: epochB,
+                relation: "transition",
+                requestMismatch: false,
+                preserveLegacyBaseline: false,
+                binding: null,
+            },
+        }) as any
+
+        assert.deepEqual(outcome.transition.resultingContextAwareness.count, {
+            count: 80_000,
+            usagePct: 8,
+            provenance: "measured",
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
+        })
+        assert.equal(outcome.transition.resultingContextAwareness.postManagementBaseline, null)
+        assert.equal(outcome.transition.resultingContextAwareness.overflowReasoningCarry, 17)
+        assert.deepEqual(outcome.transition.resultingAccumulation, {
+            counter: 0,
+            anchor: 80_000,
+            needsDerive: false,
+            anchorNeedsReset: false,
+        })
+        assert.equal(outcome.transition.resultingPhaseState.assessmentCheckpointActive, false)
+
+        applyContextUsageTransition(state, outcome.transition)
+        assert.equal(state.ordinaryCounterEpoch, epochB)
+        assert.deepEqual(state.ordinaryReadingIdentity, modelB)
+        assert.equal(requestMatchesOrdinaryReading(state.modelLimitsFor, state.ordinaryReadingIdentity), true)
+    })
+
+    it("keeps mismatch active after an aborted B request and ends it on a proved return to A", () => {
+        const state = makeState()
+        establishTestOrdinaryEpoch(state, modelA)
+        state.modelLimitsFor = modelB
+        const before = snapshotFields(state)
+
+        updateContextUsage(state, cfg(), noopLogger, userOnlyMsgs(), new Set<string>(), false)
+
+        assert.equal(requestMatchesOrdinaryReading(state.modelLimitsFor, state.ordinaryReadingIdentity), false)
+        assert.deepEqual(changedFields(before, snapshotFields(state)), ["overflowBoundEffects"])
+        state.modelLimitsFor = { ...modelA, modelId: "different-alias-same-api" }
+        assert.equal(requestMatchesOrdinaryReading(state.modelLimitsFor, state.ordinaryReadingIdentity), true)
+    })
+
+    it("rekeys an equivalent unresolved-to-exact refinement without disturbing held numeric state", async () => {
+        const unresolvedA = { providerId: "anthropic", modelId: "alias-a", apiModelId: null }
+        const exactA = { ...unresolvedA, apiModelId: "claude-opus-5" }
+        const state = makeState()
+        establishTestOrdinaryEpoch(state, unresolvedA)
+        state.sessionId = "ses_refinement"
+        state.acceptedReadingBinding = { sessionId: state.sessionId,
+            reading: { messageId: "a1", timeCreated: 1 }, identity: unresolvedA }
+        await observeTestReadingRequest(state, "a1", exactA)
+        state.modelLimitsFor = exactA
+        state.stats.totalManageTokens = 77
+        state.contextAwareness.lastTokenCount = 1_000
+        state.contextAwareness.lastTokenCountProvenance = "derived"
+        state.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 1_000,
+            baselineUsagePct: 0,
+            anchorMessageId: "a1",
+            anchorCreatedAt: 1,
+            overflowReasoningCarry: 9,
+        }
+        state.accumulationCounter = 12
+        state.accumulationAnchor = 988
+        const warnings: Array<{ message: string; details: any }> = []
+        const debugs: Array<{ message: string; details: any }> = []
+        const logger: any = {
+            info() {},
+            error() {},
+            warn(message: string, details: any) {
+                warnings.push({ message, details })
+            },
+            debug(message: string, details: any) {
+                debugs.push({ message, details })
+            },
+        }
+        const messages: any[] = [
+            {
+                info: {
+                    id: "a1",
+                    role: "assistant",
+                    providerID: "anthropic",
+                    modelID: "alias-a",
+                    time: { created: 1 },
+                    tokens: {
+                        input: 1_900,
+                        output: 100,
+                        reasoning: 9,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [],
+            },
+        ]
+
+        updateContextUsage(state, cfg(), logger, messages, new Set<string>(), false)
+
+        const exactEpoch = buildOrdinaryCounterEpoch(exactA)
+        assert.equal(state.ordinaryCounterEpoch, exactEpoch)
+        assert.equal(state.stats.counterEpoch, exactEpoch)
+        assert.equal(state.stats.totalManageTokens, 77)
+        assert.equal(state.contextAwareness.lastTokenCount, 1_000)
+        assert.equal(state.contextAwareness.postManagementBaseline?.anchorMessageId, "a1")
+        assert.equal(state.accumulationCounter, 12)
+        assert.equal(state.accumulationAnchor, 988)
+        assert.equal(warnings.length, 0, "validated exact Opus no longer emits a provisional warning")
+        const usage = debugs.find((entry) => entry.message === "Context usage updated")
+        assert.equal(usage?.details.ordinaryEpochRelation, "refinement")
+        assert.equal(usage?.details.ordinaryProviderId, "anthropic")
+        assert.equal(usage?.details.ordinaryApiModelId, "claude-opus-5")
+    })
+
+    it("logs non-Anthropic establishment as structured debug data without a Claude warning", async () => {
+        const identity = { providerId: "openai", modelId: "gpt-alias", apiModelId: "gpt-5.6" }
+        const state = makeState()
+        await observeTestReadingRequest(state, "g1", identity)
+        state.ordinaryCounterEpoch = null
+        state.ordinaryReadingIdentity = null
+        state.stats.counterEpoch = undefined
+        state.modelLimitsFor = identity
+        const warnings: string[] = []
+        const debugs: Array<{ message: string; details: any }> = []
+        const logger: any = {
+            info() {},
+            error() {},
+            warn(message: string) {
+                warnings.push(message)
+            },
+            debug(message: string, details: any) {
+                debugs.push({ message, details })
+            },
+        }
+        const messages: any[] = [
+            {
+                info: {
+                    id: "g1",
+                    role: "assistant",
+                    providerID: "openai",
+                    modelID: "gpt-alias",
+                    time: { created: 1 },
+                    tokens: {
+                        input: 900,
+                        output: 100,
+                        reasoning: 0,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [],
+            },
+        ]
+
+        updateContextUsage(state, cfg(), logger, messages, new Set<string>(), false)
+
+        assert.deepEqual(warnings, [])
+        const usage = debugs.find((entry) => entry.message === "Context usage updated")
+        assert.equal(usage?.details.ordinaryEpochRelation, "unestablished")
+        assert.equal(usage?.details.ordinaryProviderId, "openai")
+        assert.equal(usage?.details.ordinaryApiModelId, "gpt-5.6")
     })
 })
 
@@ -542,7 +864,16 @@ describe("CP-038 PA-2 — applyContextUsageTransition writes verbatim", () => {
             providerReading: null,
             readingUsable: true,
             selectedRevisionChanges: [],
-            ordinary: { counterId: "provider-usage", affectedViewDelta: 0, effectiveCount: 7 },
+            ordinary: {
+                counterId: "provider-usage",
+                counterEpoch: TEST_ORDINARY_EPOCH,
+                readingIdentity: TEST_ORDINARY_READING,
+                acceptedReadingBinding: null,
+                epochRelation: "same",
+                requestMismatch: false,
+                affectedViewDelta: 0,
+                effectiveCount: 7,
+            },
             overflow: { fullProjectionRequired: false, growthCharge: 0 },
             resultingContextAwareness: {
                 count: { count: 123, usagePct: 45, provenance: "derived" },

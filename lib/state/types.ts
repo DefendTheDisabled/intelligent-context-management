@@ -1,7 +1,7 @@
 import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 // Type-only, therefore erased — `context-count.ts` imports this module back, and a
 // type-only edge carries no runtime cycle.
-import type { ContextCountUpdate } from "./context-count"
+import type { ContextCountUpdateWithCounterpart } from "./context-count"
 import type { OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 // CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
 // single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
@@ -33,6 +33,18 @@ export interface ModelLimitIdentity {
     providerId: string
     modelId: string
 }
+
+/** Tuple-bound current-request observation. API identity is metadata, not ordinary authority. */
+export interface RequestModelObservation extends ModelLimitIdentity {
+    apiModelId: string | null
+}
+
+/** Provider reading whose count/estimate currently authorizes ordinary local accounting. */
+export interface OrdinaryReadingIdentity extends ModelLimitIdentity {
+    apiModelId: string | null
+}
+
+export type OrdinaryEpochRelation = "same" | "refinement" | "transition" | "unestablished"
 
 /** Process-local context policy selected once when an ICM session enrolls. */
 export interface EnrolledContextAwarenessPolicy {
@@ -69,6 +81,10 @@ export interface ToolParameterEntry {
 export interface SessionStats {
     manageTokenCounter: number
     totalManageTokens: number
+    /** Currency of the numeric totals. Absent means a pre-CP-053 sidecar. */
+    counterEpoch?: string
+    /** Additive per-epoch totals. Old readers ignore this and see modern numeric keys as zero. */
+    epochTotals?: Record<string, { manageTokenCounter: number; totalManageTokens: number }>
 }
 
 export interface CompressSummary {
@@ -133,6 +149,8 @@ export interface Manage {
 export type StagedManagementTool = "prune" | "extract-distill" | "compress"
 
 export interface StagedOperationBase {
+    /** V2 uses incumbent BODY arithmetic over the staged-placeholder representation. */
+    legacyBasis?: import("./ordinary-accounting").CountBasis<"staged-placeholder">
     /** Queue order, monotonic within a management-phase staging queue. */
     seq: number
     tool: StagedManagementTool
@@ -140,6 +158,8 @@ export interface StagedOperationBase {
     plannedDelta: number
     /** Manage-origin records captured at queue time, keyed by affected callID. */
     origins: Map<string, ManageOrigin>
+    /** Ordinary delta currency captured centrally by stageOperation. */
+    counterEpoch: string
     /**
      * §2.14 authored position, captured at stage time from authoritative raw part order.
      *
@@ -158,6 +178,7 @@ export interface StagedPruneOperation extends StagedOperationBase {
     tool: "prune"
     /** Target call IDs. Editable by last-write-wins supersession. */
     callIDs: string[]
+    targetDeltas?: Readonly<Record<string, import("./ordinary-accounting").BodyCountPair>>
 }
 
 /** A block a `prune bN` removes, with the raw message that positions it. */
@@ -165,6 +186,7 @@ export interface PrunedBlockTarget {
     blockId: number
     /** The block's own `anchorMessageId` — its position in raw order. See below for why. */
     anchorMessageId: string
+    tokens?: import("./ordinary-accounting").BodyCountPair
 }
 
 /**
@@ -245,6 +267,7 @@ export interface StagedRegionTarget {
     beforeTokens: number
     /** Complete canonical part tokens after it. Non-zero — the envelope survives (§4.5). */
     afterTokens: number
+    legacyTokens?: { readonly before: number; readonly after: number }
 }
 
 /**
@@ -274,6 +297,7 @@ export interface StagedExtractDistillOperation extends StagedOperationBase {
     replacementText: string
     originalTokens: number
     replacementTokens: number
+    legacyTokens?: { readonly before: number; readonly after: number }
 }
 
 /**
@@ -324,6 +348,7 @@ export interface StagedCompressOperation extends StagedOperationBase {
     outputAuthorityEvidence: StagedCompressOutputAuthorityEvidence
     newSummaryTokens: number
     liveRemoved: number | null
+    legacyTokens?: { readonly removed: number | null; readonly summary: number }
     /**
      * CP-037 B-1 — was `protectedUserMessages` in force when this operation was staged?
      *
@@ -398,13 +423,11 @@ export type StagedOperation =
     | StagedRegionExtractDistillOperation
     | StagedCompressOperation
 
-export type StagedOperationDraft =
-    | Omit<StagedPruneOperation, "seq">
-    | Omit<StagedBlockPruneOperation, "seq">
-    | Omit<StagedRegionPruneOperation, "seq">
-    | Omit<StagedExtractDistillOperation, "seq">
-    | Omit<StagedRegionExtractDistillOperation, "seq">
-    | Omit<StagedCompressOperation, "seq">
+type StripStageOwnedFields<T> = T extends StagedOperation
+    ? Omit<T, "seq" | "counterEpoch">
+    : never
+
+export type StagedOperationDraft = StripStageOwnedFields<StagedOperation>
 
 /**
  * Sticky post-management baseline for honest cross-turn context accounting
@@ -589,6 +612,16 @@ export interface ContextAwareness {
 }
 
 export interface SessionState {
+    /** Immutable, initialized process capability; never persisted or inherited by a fork. */
+    ordinaryCounters: import("../accounting/ordinary-body-counter").OrdinaryCounterRegistry
+    /** Process-only V1/V2/V3 witness; never persisted or transferred by fork. */
+    ordinaryCounterpart: {
+        current: OrdinaryCounterpartValue | null
+        baseline: (OrdinaryCounterpartValue & {
+            anchorMessageId: string
+            anchorCreatedAt: number
+        }) | null
+    }
     sessionId: string | null
     isSubAgent: boolean
     /** Cached agent name from chat.message hook — used for enablement checks */
@@ -693,7 +726,15 @@ export interface SessionState {
     modelInputLimit: number | undefined
     /** Exact request tuple that produced modelContextLimit/modelInputLimit/usableCapacity.
      *  Process-local only: enrollment identity remains in modelId and is never overwritten. */
-    modelLimitsFor: ModelLimitIdentity | null
+    modelLimitsFor: RequestModelObservation | null
+    /** Latest accepted provider reading/local-estimate identity. Process-local reconstruction. */
+    ordinaryReadingIdentity: OrdinaryReadingIdentity | null
+    /** Forward chat.params evidence for explicit processor-owned message IDs. null = conflict. */
+    ordinaryRequestObservations: Map<string, RequestModelObservation | null>
+    /** The one accepted reading; persisted atomically with ordinaryCounterEpoch. */
+    acceptedReadingBinding: AcceptedReadingBinding | null
+    /** Durable ordinary-accounting currency; null until a usable reading establishes it. */
+    ordinaryCounterEpoch: string | null
     contextAwareness: ContextAwareness
     // === ICM v2.0 State Fields ===
     /** True during assessment checkpoint (mutually exclusive with managementPhaseActive) */
@@ -1835,6 +1876,25 @@ export interface ProviderReadingIdentity {
     timeCreated: number
 }
 
+export interface OrdinaryCounterpartValue {
+    epoch: string | null
+    ordinaryCounterId: string
+    ordinaryCount: number
+    legacyCounterId: string
+    legacyCount: number
+    source: "provider" | "explicit-v3" | "preflight-v2" | "sweep" | "hold" | "overflow"
+}
+
+/** Message-level provenance does not fabricate the journal's required step-finish ID. */
+export interface AcceptedReadingBinding {
+    readonly sessionId: string
+    readonly reading: Readonly<
+        Omit<ProviderReadingIdentity, "stepFinishPartId"> & { stepFinishPartId?: string }
+    >
+    readonly identity: Readonly<OrdinaryReadingIdentity>
+    readonly conflicted?: true
+}
+
 /**
  * §9.1 C-4 — the resolved INPUT to `resolveOverflowTokenCounter`, carried so one transform
  * denominates every charge and the projection those charges adjust in a single currency.
@@ -1928,7 +1988,16 @@ export interface ContextUsageTransition {
         to: ToolRepresentation | null
         relation: "included-in-reading" | "same-assistant-post-reading" | "post-reading"
     }>
-    ordinary: { counterId: string; affectedViewDelta: number; effectiveCount: number | "unknown" }
+    ordinary: {
+        counterId: string
+        counterEpoch: string
+        readingIdentity: OrdinaryReadingIdentity
+        acceptedReadingBinding: AcceptedReadingBinding | null
+        epochRelation: OrdinaryEpochRelation
+        requestMismatch: boolean
+        affectedViewDelta: number
+        effectiveCount: number | "unknown"
+    }
     overflow: { fullProjectionRequired: boolean; growthCharge: number }
     resultingContextAwareness: {
         /**
@@ -1940,7 +2009,7 @@ export interface ContextUsageTransition {
          * The triple therefore travels as one `ContextCountUpdate`, which the applier hands
          * straight to the sole setter. Pinned by `tests/context-count-provenance.test.ts`.
          */
-        count: ContextCountUpdate
+        count: ContextCountUpdateWithCounterpart
     } & Pick<
         ContextAwareness,
         | "overflowReasoningCarry"
@@ -2000,6 +2069,7 @@ export type ProjectionBaseIdentity =
 
 export interface OrdinaryCurrencyEffects {
     counterId: string
+    counterEpoch: string
     reading: ProviderReadingIdentity
     finalSignedDelta: number
     baselineDelta: number
@@ -2019,6 +2089,14 @@ export interface OverflowCurrencyEffects {
     conservativeGrowthCharge: number
     provenRemovalCredit: number
     perIntent: Record<string, { preReading: number; postReading: number; provenCredit: number }>
+}
+
+export interface LegacyPathEffects {
+    counterId: string
+    representation: "staged-placeholder" | "bound-real"
+    finalSignedDelta: number
+    nonnegativeManagedCredit: number
+    perIntent: Record<string, { before: number; after: number; credit: number }>
 }
 
 /** No commit boundary; NO blockId — the draft type cannot carry either (F-67). */
@@ -2141,6 +2219,8 @@ export interface UnboundComposedQueuePlan {
     intents: IntentDisposition[]
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
+    /** V2: incumbent BODY counter over the exact staged-placeholder populations. */
+    legacyPathEffects: LegacyPathEffects
     displaySummaries: string[]
     commitDraft: BoundaryFreeCommitDraft
 }
@@ -2245,6 +2325,8 @@ export interface BoundCommitCandidate {
     regionEvidence: Array<{ key: AsyncRegionKey; evidence: AsyncRegionTargetEvidence }>
     ordinaryEffects: OrdinaryCurrencyEffects
     overflowEffects: OverflowCurrencyEffects
+    /** V3: incumbent BODY counter over exact bound-real bytes. */
+    legacyPathEffects: LegacyPathEffects
     /** Over generation/raw identity/intents/real IDs/topology/bytes/effects (§2.15). */
     boundFingerprint: string
     /** Persisted BEFORE the live swap (§4.12, ML-3). */

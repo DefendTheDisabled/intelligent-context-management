@@ -1,7 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { createSessionState } from "../lib/state/state.js"
 import { isNativelyCompacted } from "../lib/shared-utils.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { computeReconciliation } from "../lib/messages/sync.js"
@@ -18,6 +17,10 @@ import { stageOperation } from "../lib/state/staged-queue.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
 import type { WithParts } from "../lib/state/types.js"
+import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_CURRENCY,
+} from "./ordinary-epoch-fixture.js"
 
 /**
  * CP-ctx-051 §11.5/§11.6 — consumer-discrimination coverage.
@@ -131,6 +134,7 @@ describe("FAMILY accounting — computeReconciliation", () => {
                 messages,
                 compressionOmittedMessageIds,
                 isNewTurn: false,
+                ordinaryCurrency: TEST_ORDINARY_CURRENCY,
             }) as any
 
         const withWrongEmptySet = run(new Set<string>())

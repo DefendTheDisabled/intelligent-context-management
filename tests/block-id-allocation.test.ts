@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { applyStagedQueue, stageOperation, prepareStagedQueue, compileQueue, installStagedQueue } from "../lib/state/staged-queue.js"
 import { bindCommitCandidate } from "../lib/state/bind.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
@@ -83,7 +83,7 @@ describe("CJ-2: the high-water never reuses an ID after undo", () => {
         stageCompress(state)
         const raw = messages()
         const prepared = prepareStagedQueue(state, raw, noopLogger)
-        const compiled = compileQueue(raw, new Map(), prepared.ops, { ordinaryCounterId: "test", reading: { messageId: "a1", stepFinishPartId: "sf1", timeCreated: 200 }, overflowCounterId: "test", provider: "test", model: "test", tokenizer: "test" })
+        const compiled = compileQueue(raw, new Map(), prepared.ops, { ordinaryCounterId: "test", ordinaryCounterEpoch: state.ordinaryCounterEpoch, legacyCounterId: "test-legacy", reading: { messageId: "a1", stepFinishPartId: "sf1", timeCreated: 200 }, overflowCounterId: "test", provider: "test", model: "test", tokenizer: "test" })
         assert.ok(compiled.valid && !compiled.empty)
         if (!compiled.valid || compiled.empty) throw new Error("fixture must compile")
         const bound = bindCommitCandidate({ state, raw: buildRawMessageIndex(raw), prepared, plan: compiled.plan,

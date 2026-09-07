@@ -10,6 +10,7 @@ import {
     resolveOverflowTokenCounter,
 } from "../lib/token-utils.js"
 import { legacyOmitFloor } from "../lib/state/compress-journal.js"
+import { TEST_ORDINARY_CURRENCY } from "./ordinary-epoch-fixture.js"
 
 /**
  * CP-038 §2.8 PA-1 + §9.4 — the pre-accounting JOURNAL reconciliation.
@@ -478,6 +479,7 @@ describe("CP-038 §9.4 — growthCharge in the pre-accounting transition", () =>
             messages,
             compressionOmittedMessageIds: currentOmittedIds(state),
             isNewTurn: false,
+            ordinaryCurrency: TEST_ORDINARY_CURRENCY,
             journalReconciliation: (cutoff) =>
                 computeJournalReconciliation({ state, messages, counter: gptCounter, cutoff }),
         }) as any

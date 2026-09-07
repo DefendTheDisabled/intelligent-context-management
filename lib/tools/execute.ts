@@ -5,6 +5,7 @@ import type { CommitReadyQueueApplication } from "../state/staged-queue"
 import {
     installStagedQueue,
     intentDispositions,
+    legacyDeltaOfStagedOperation,
     invocationCallId,
     logQueueExecuted,
     prepareDegradedCommitCandidate,
@@ -16,8 +17,12 @@ import {
 import type { BoundCommit } from "../state/bind"
 import { bindPreparedQueue, noteCommitDegraded, toolCallBoundaryFromKey } from "../state/bind"
 import { resolveQueueCurrencyIdentity } from "../messages/overflow-protection"
-import { countTokens } from "../token-utils"
-import { measureMessageTokensFor } from "./compress"
+import { measureMessageTokenPairFor } from "./compress"
+import {
+    activeOrdinaryCounter,
+    countBody,
+    currentLegacyPathCount,
+} from "../state/ordinary-accounting"
 import { saveSessionState } from "../state/persistence"
 import { runDurableMutation } from "../state/mutation-lane"
 import { ensureEnrolledContextAwarenessPolicy } from "../config"
@@ -29,7 +34,6 @@ import {
     type PreApplyEvidenceCapture,
 } from "../state/reset-eligibility"
 import { completeAppliedReset, settleAppliedReset } from "../state/phase-lifecycle"
-import type { Logger } from "../logger"
 import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
@@ -39,6 +43,11 @@ import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { formatGroupedExecutionLines } from "./queue-result"
 import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { hasStaleOrdinaryEpochOperation } from "../state/ordinary-counter-epoch"
+import {
+    hasKnownOwningRequestMismatch,
+    owningRequestMatchesReading,
+} from "../state/reading-provenance"
 
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
 
@@ -65,6 +74,25 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
 
             if (state.stagedOps.length === 0) {
                 return "Queue is empty — nothing to execute."
+            }
+
+            if (state.ordinaryCounterEpoch === null) {
+                throw new Error("Ordinary counter epoch is not established; queue retained.")
+            }
+            if (state.ordinaryReadingIdentity === null) {
+                throw new Error(
+                    "Accepted ordinary reading identity is not validated in this process; queue retained.",
+                )
+            }
+            if (hasKnownOwningRequestMismatch(state, toolCtx.messageID)) {
+                throw new Error(
+                    "Current request and accepted ordinary reading use different model identities; queue retained.",
+                )
+            }
+            if (hasStaleOrdinaryEpochOperation(state)) {
+                throw new Error(
+                    "Queued management was staged under a different ordinary counter epoch; queue retained.",
+                )
             }
 
             state.lastManagementSucceeded = false
@@ -103,6 +131,21 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     path: { id: sessionId },
                 })
                 const messages: WithParts[] = messagesResponse.data || messagesResponse
+                const owner =
+                    messages.find((message) => message.info.id === toolCtx.messageID) ?? null
+                const requireOwningCurrency = (): void => {
+                    if (!owningRequestMatchesReading(state, toolCtx.messageID, owner)) {
+                        throw new Error(
+                            "Current request and accepted ordinary reading use different model identities; queue retained.",
+                        )
+                    }
+                    if (hasStaleOrdinaryEpochOperation(state)) {
+                        throw new Error(
+                            "Queued management was staged under a different ordinary counter epoch; queue retained.",
+                        )
+                    }
+                }
+                requireOwningCurrency()
                 const beforeTokens = state.contextAwareness.lastTokenCount
                 const beforePct =
                     beforeTokens !== null && getDisplayCeiling(state) > 0
@@ -156,6 +199,9 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
 
                 const durableMutation = {
                     prepare: (): ExplicitQueueCandidate => {
+                        // The lane/fetch awaits may admit auxiliary hooks or a new reading. Recheck
+                        // the SAME invocation's evidence before allocating/preparing any candidate.
+                        requireOwningCurrency()
                         const now = Date.now()
                         const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
                             state,
@@ -168,7 +214,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             state,
                             messages,
                             logger,
-                            measureMessageTokensFor(state, compressionOmittedMessageIds),
+                            measureMessageTokenPairFor(state, compressionOmittedMessageIds),
                         )
                         // RULING 2 — every bind-stage throw settles §4.7 obligation 3 before
                         // it propagates. The sources are `resolveAuthoredKey`,
@@ -253,7 +299,10 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                                           messages,
                                       ),
                                       commitBoundary: toolCallBoundaryFromKey(authoredKey),
-                                      countSummaryTokens: countTokens,
+                                      countSummaryTokens: (summary) =>
+                                          countBody(activeOrdinaryCounter(state), summary),
+                                      countLegacySummaryTokens: (summary) =>
+                                          countBody(state.ordinaryCounters.legacy, summary),
                                       path: "execute-management",
                                       logger,
                                   })
@@ -324,7 +373,11 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             bound,
                             prepared.effectiveOps,
                         )
-                        logQueueExecuted(logger, applied)
+                        logQueueExecuted(
+                            logger,
+                            applied,
+                            bound ? "V3-bound-real" : "V2-staged-placeholder",
+                        )
                         // Preserve Tier-3's pre-CP caller semantics: explicit execute is the only
                         // queue application path that records a successful management-tool result
                         // here. Overflow application supplies A and resolves R, but is not agent
@@ -379,7 +432,13 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // candidate and the live install must not disagree about the baseline.
                         const approx =
                             applied.opCount > 0
-                                ? armCumulativeBaseline(state, config, messages, applied.totalDelta)
+                                ? armCumulativeBaseline(
+                                      state,
+                                      config,
+                                      messages,
+                                      applied.totalDelta,
+                                      applied.legacyTotalDelta,
+                                  )
                                 : null
                         // §6.3 — never set for a completed reset. `exitManagementPhase` would
                         // clear it a moment later anyway; the gate states the contract at the
@@ -505,14 +564,26 @@ export function withBoundEffects(
             (sum, op) => (subsumed.get(op.seq) === "subsumed" ? sum + op.plannedDelta : sum),
             0,
         )
-        return subsumedDelta === 0
+        const subsumedLegacyDelta = ops.reduce(
+            (sum, op) =>
+                subsumed.get(op.seq) === "subsumed"
+                    ? sum + legacyDeltaOfStagedOperation(op)
+                    : sum,
+            0,
+        )
+        return subsumedDelta === 0 && subsumedLegacyDelta === 0
             ? applied
-            : { ...applied, totalDelta: applied.totalDelta - subsumedDelta }
+            : {
+                  ...applied,
+                  totalDelta: applied.totalDelta - subsumedDelta,
+                  legacyTotalDelta: applied.legacyTotalDelta - subsumedLegacyDelta,
+              }
     }
     const perIntent = bound.ordinaryEffects.perIntent
     return {
         ...applied,
         totalDelta: bound.ordinaryEffects.finalSignedDelta,
+        legacyTotalDelta: bound.legacyPathEffects.finalSignedDelta,
         perOpSummaries: applied.perOpSummaries.map((summary) => {
             if (summary.tool !== "compress") return summary
             const entry = perIntent[String(summary.seq)]
@@ -566,6 +637,7 @@ export function projectPostInstallState(
 ): SessionState {
     const projected: SessionState = {
         ...state,
+        ordinaryCounters: state.ordinaryCounters,
         manage: {
             ...state.manage,
             // CP-040 §3.5.2 — cloned for ISOLATION only, not for candidate fidelity, and the
@@ -580,6 +652,14 @@ export function projectPostInstallState(
         outputAuthority: structuredClone(state.outputAuthority),
         stats: { ...state.stats },
         contextAwareness: { ...state.contextAwareness },
+        ordinaryCounterpart: {
+            current: state.ordinaryCounterpart.current
+                ? { ...state.ordinaryCounterpart.current }
+                : null,
+            baseline: state.ordinaryCounterpart.baseline
+                ? { ...state.ordinaryCounterpart.baseline }
+                : null,
+        },
         stagedOps: [...state.stagedOps],
         stagedPrimaryTargets: new Set(state.stagedPrimaryTargets),
     }
@@ -624,7 +704,13 @@ export function projectPostInstallState(
     // never armed (or omit one it did), which is precisely the divergence persist-before-install
     // exists to prevent.
     if (applied.opCount > 0) {
-        armCumulativeBaseline(projected, config, messages, applied.totalDelta)
+        armCumulativeBaseline(
+            projected,
+            config,
+            messages,
+            applied.totalDelta,
+            applied.legacyTotalDelta,
+        )
     }
     if (!completesReset) {
         projected.executeCompletedPendingExit = true
@@ -663,6 +749,7 @@ function armCumulativeBaseline(
     config: ManageToolContext["config"],
     messages: WithParts[],
     totalDelta: number,
+    legacyTotalDelta: number,
 ): { approxNewPct: number; remaining: number } | null {
     const approxNewTokens = postApplyTokenEstimate(state, totalDelta)
     const displayCeiling = getDisplayCeiling(state)
@@ -671,7 +758,19 @@ function armCumulativeBaseline(
     }
 
     const approxNewPct = Math.round((approxNewTokens / displayCeiling) * 100)
-    armPostManagementBaseline(state, messages, approxNewTokens, approxNewPct)
+    const legacyBase = currentLegacyPathCount(state)
+    if (legacyBase === null) {
+        throw new Error("Management baseline has no legacy-path base")
+    }
+    const legacyNewTokens = Math.max(0, legacyBase - legacyTotalDelta)
+    armPostManagementBaseline(
+        state,
+        messages,
+        approxNewTokens,
+        approxNewPct,
+        legacyNewTokens,
+        "explicit-v3",
+    )
 
     const boundary = getEffectiveInputBoundary(state, config) ?? state.modelContextLimit ?? displayCeiling
     return { approxNewPct, remaining: Math.max(0, boundary - approxNewTokens) }

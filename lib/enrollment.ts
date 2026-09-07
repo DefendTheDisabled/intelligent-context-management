@@ -106,6 +106,7 @@ export function createChatMessageEnrollmentHandler(
     logger: Logger,
     contextAwareness: ContextAwarenessConfig,
     configuredDisabledAgents: unknown,
+    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
 ): (input: ChatEnrollmentInput, output: ChatEnrollmentOutput) => Promise<void> {
     const disabledAgents = normalizeDisabledAgentNames(configuredDisabledAgents)
 
@@ -151,7 +152,7 @@ export function createChatMessageEnrollmentHandler(
 
         // Restore process-persistent state before current hook identity becomes authoritative.
         // The policy is materialized before Map insertion, so consumers never see partial state.
-        const state = createSessionState()
+        const state = createSessionState(ordinaryCounters)
         state.sessionId = sessionID
         const raw = await readHostMessages(client, sessionID)
         await restoreFromPersistence(state, sessionID, slog, raw)

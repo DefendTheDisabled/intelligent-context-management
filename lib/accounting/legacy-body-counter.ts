@@ -1,0 +1,31 @@
+import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
+import { createOrdinaryBodyCounter, ordinaryBodyCounterDescriptorsEqual, type OrdinaryCounterRegistry, type OrdinaryBodyCounterDescriptor } from "./ordinary-body-counter.js"
+
+export const LEGACY_BODY_PROFILE_ID = "legacy-claude2"
+export const LEGACY_ALGORITHM_REVISION = "0.0.4"
+export const LEGACY_ASSET_ID =
+    "lock-closure-sha256:f1c647718889aebfa9d138e34ac055f746702565b1c366e98115cacfbae87cc0"
+
+/** Incumbent primitive, including its incumbent fallback; rough and overflow users retain it. */
+export function countLegacyBody(text: string): number {
+    if (!text) return 0
+    try {
+        return anthropicCountTokens(text)
+    } catch {
+        return Math.round(text.length / 4)
+    }
+}
+
+export const LEGACY_BODY_COUNTER = createOrdinaryBodyCounter({
+    profileId: LEGACY_BODY_PROFILE_ID,
+    algorithmRevision: LEGACY_ALGORITHM_REVISION,
+    assetId: LEGACY_ASSET_ID,
+}, countLegacyBody)
+
+/** Explicit default for standalone legacy consumers; production supplies its initialized registry. */
+export const LEGACY_ONLY_REGISTRY: OrdinaryCounterRegistry = Object.freeze({
+    legacy: LEGACY_BODY_COUNTER,
+    resolvePreferred: () => LEGACY_BODY_COUNTER,
+    resolveDescriptor: (descriptor: OrdinaryBodyCounterDescriptor) => ordinaryBodyCounterDescriptorsEqual(descriptor, LEGACY_BODY_COUNTER)
+        ? LEGACY_BODY_COUNTER : null,
+})

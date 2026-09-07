@@ -1,4 +1,4 @@
-import { candidateTopologiesOverlap, deriveOutputAuthorityCandidate } from "../state/exact-candidate-topology"
+import { candidateTopologiesOverlap, deriveOutputAuthorityCandidate, type CompressTopologyInput } from "../state/exact-candidate-topology"
 import type { StagedCompressOperation } from "../state/types"
 import type { PluginConfig } from "../config"
 import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry } from "../state"
@@ -231,7 +231,9 @@ export function hasStagedUnitOverlap(
 export function validateNoStagedCompressOverlap(
     state: SessionState,
     raw: RawMessageIndex,
-    proposed: StagedCompressOperation,
+    // Accepts a pre-stage draft: the caller runs this guard BEFORE `stageOperation` stamps
+    // `seq`/`counterEpoch`, and topology comparison needs neither.
+    proposed: CompressTopologyInput,
 ): void {
     const current = deriveOutputAuthorityCandidate(raw, proposed)
     if (!current.valid) throw new Error(current.error.message)

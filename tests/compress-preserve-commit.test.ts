@@ -20,7 +20,7 @@
  */
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { applyManagement } from "../lib/messages/apply-management.js"

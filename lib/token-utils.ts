@@ -6,7 +6,8 @@ import type { ActiveOutput, ActiveRepresentationTable, ToolRevisionStreamJournal
 import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
-import { countTokens as anthropicCountTokens } from "@anthropic-ai/tokenizer"
+import { countLegacyBody } from "./accounting/legacy-body-counter"
+import { pairedBodyCounter, type BodyCountPair } from "./state/ordinary-accounting"
 // CP-ICM-reasoning-token-overflow-accounting §8: o200k (GPT-4o/4.1/5.x + codex) tokenizer, used
 // ONLY on the overflow path (never in the shared countTokens/estimateTokensBatch). Static subpath
 // import; an import-time failure of this subpath is covered by a build + runtime smoke test (§8.4),
@@ -190,12 +191,7 @@ export function getCurrentParams(
 }
 
 export function countTokens(text: string): number {
-    if (!text) return 0
-    try {
-        return anthropicCountTokens(text)
-    } catch {
-        return Math.round(text.length / 4)
-    }
+    return countLegacyBody(text)
 }
 
 export function estimateTokensBatch(texts: string[]): number {
@@ -290,13 +286,15 @@ export function resolveOverflowTokenCounter(params: {
     // GPT-5+ / codex / o-series. `o[0-9]` anchored to a non-letter boundary so it matches "o1"/
     // "o3-mini" but never an 'o' inside "opus"/"sonnet" (verified: no current Claude id collides).
     //
-    // The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for two-digit successors),
-    // never a single-generation literal. The former `gpt-5` literal silently demoted the next model
-    // in an already-routed family to the bytelen fallback: `gpt-6-astra` matched nothing here and so
-    // over-projected every overflow check by ~4x (measured, o200k vs Buffer.byteLength over real
-    // session text), tripping overflow protection far below the true input ceiling — 38 withholding
-    // events and 8 autonomous queue applications in one session. Failing SAFE is not failing WELL:
-    // the fallback is for genuinely unknown families, not for the successor of a family we route.
+    // CP-055 26308a6. The GPT arm matches a generation CLASS (`gpt-[5-9]`, plus `gpt-\d\d` for
+    // two-digit successors), never a single-generation literal. The former `gpt-5` literal silently
+    // demoted the next model in an already-routed family to the bytelen fallback: `gpt-6-astra`
+    // matched nothing here and so over-projected, measured at ~4x o200k over incremental-tail
+    // session text — NOT over the whole provider-anchored projection — which tripped overflow
+    // protection below the true input ceiling: 38 withholding events and 8 autonomous queue
+    // applications in one session. Failing SAFE is not failing WELL: the fallback is for genuinely
+    // unknown families, not for the successor of a family we route. Routing here retains the
+    // available o200k basis; it does not establish GPT-6's exact server encoding.
     // `gpt-3.5` / `gpt-4` stay excluded deliberately — cl100k-era, not o200k.
     if (/gpt-[5-9]|gpt-\d\d|codex|(?:^|[^a-z])o[0-9]/.test(model)) {
         return {
@@ -387,13 +385,28 @@ export function countToolTokens(part: any): number {
  * valued from its current replacement; retained input/envelope bytes receive no removal credit.
  * This is a non-installed successor calculation, not cumulative accounting or current visibility.
  */
-export const calculateTokensSaved = (
+export const calculateToolTokenReductions = (
     state: SessionState,
     messages: WithParts[],
     managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     current?: { compression: CurrentCompressionSnapshot; active: ActiveRepresentationTable },
-): number => {
+): Readonly<Record<string, BodyCountPair>> => {
+    // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and content
+    // block markers not in text content. Recovered only where the successor view holds no
+    // canonical part at all — the certified form of "the whole part is removed".
+    const TOOL_OVERHEAD = 65
+    type Term = {
+        before: string | readonly string[]
+        after?: string | readonly string[]
+        structure?: number
+    }
+    // Representation is resolved inside the try; CURRENCY is applied after the catch, so a counter
+    // failure cannot masquerade as a zero-valued successful operation (CP-ctx-053), while a
+    // representation failure still returns the frozen-empty disposition (CP-ctx-054).
+    const terms = new Map<string, Term[]>()
+    const bodyOf = (active: ActiveOutput | undefined): readonly string[] | undefined =>
+        active && "canonicalPart" in active ? extractToolContent(active.canonicalPart) : undefined
     try {
         // Production prune/sweep hand over their certified before-view. The hypothetical
         // successor still materializes separately, over the same raw index and survival memo.
@@ -421,12 +434,41 @@ export const calculateTokensSaved = (
             revisions[id] = { renderFrom: 0, revisions: [{ source: "prune", representation: { kind: "prune" }, commit: { kind: "legacy-unanchored" } }] }
         }
         const after = materializeCandidateActiveTable({ ...snapshot, targetCallIds: applicable, state: { ...state.outputAuthority.outputs, revisions } }, computeOrderedPartIdsFingerprint, compression?.commitSurvives)
-        const cost = (active: ActiveOutput): number =>
-            "canonicalPart" in active ? estimateTokensBatch(extractToolContent(active.canonicalPart)) + 65 : 0
-        let saved = 0
-        for (const id of applicable) saved += Math.max(0, cost(before.get(id)!) - cost(after.get(id)!))
-        return saved
+        for (const id of applicable) {
+            const beforeBody = bodyOf(before.get(id))
+            // Defensive: `classifyOperation(..., "prune")` already rejects every bodyless form, so
+            // an applicable target without a canonical before-body is unreachable — and worth zero
+            // if it ever arrives, exactly as the incumbent single-currency cost difference gave.
+            if (beforeBody === undefined) continue
+            const afterBody = bodyOf(after.get(id))
+            terms.set(id, [
+                afterBody === undefined
+                    ? { before: beforeBody, structure: TOOL_OVERHEAD }
+                    : { before: beforeBody, after: afterBody },
+            ])
+        }
     } catch {
-        return 0
+        // Retain the incumbent representation-failure disposition. Counting is OUTSIDE this
+        // catch: a counter failure must not masquerade as a zero-valued successful operation.
+        return Object.freeze({})
     }
+    const counters = pairedBodyCounter(state)
+    const result: Record<string, BodyCountPair> = Object.create(null)
+    for (const id of new Set(managedToolIds)) {
+        let ordinary = 0, legacy = 0
+        for (const term of terms.get(id) ?? []) {
+            const before = counters.count(term.before)
+            const after = term.after === undefined ? { ordinary: 0, legacy: 0 } : counters.count(term.after)
+            ordinary += Math.max(0, before.ordinary - after.ordinary) + (term.structure ?? 0)
+            legacy += Math.max(0, before.legacy - after.legacy) + (term.structure ?? 0)
+        }
+        result[id] = Object.freeze({ ordinary, legacy })
+    }
+    return Object.freeze(result)
 }
+
+export const calculateTokensSaved = (
+    state: SessionState, messages: WithParts[], managedToolIds: string[],
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): number => Object.values(calculateToolTokenReductions(state, messages, managedToolIds, compressionOmittedMessageIds))
+    .reduce((sum, value) => sum + value.ordinary, 0)

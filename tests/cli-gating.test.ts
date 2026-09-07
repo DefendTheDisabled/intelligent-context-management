@@ -1,7 +1,7 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import { handleInitManagement } from "../lib/commands/init-management.js"
 import { handleReset } from "../lib/commands/reset.js"

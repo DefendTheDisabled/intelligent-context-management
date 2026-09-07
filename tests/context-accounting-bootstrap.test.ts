@@ -14,6 +14,12 @@ import {
     MODEL_LIMIT_CATALOG_TIMEOUT_MS,
 } from "../lib/hooks.js"
 import { createSessionState } from "../lib/state/state.js"
+import {
+    buildOrdinaryCounterEpoch,
+    parseOrdinaryCounterEpoch,
+} from "../lib/state/ordinary-counter-epoch.js"
+import { establishTestOrdinaryEpoch, observeTestReadingRequest } from "./ordinary-epoch-fixture.js"
+import { loadSessionState } from "../lib/state/persistence.js"
 
 // STORAGE ISOLATION — this suite reaches ICM persistence, and before this block it wrote
 // `ses_bootstrap.json` into the operator's live deployed corpus on every run. Rationale and the
@@ -25,7 +31,7 @@ const TEST_XDG = join(tmpdir(), `icm-ctxboot-${process.pid}-${Date.now()}`)
 // anyway; that is measured, and it is how the first form of this fix failed.
 process.env.XDG_DATA_HOME = TEST_XDG
 after(async () => {
-    await rm(TEST_XDG, { recursive: true, force: true })
+    await rm(TEST_XDG, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -114,6 +120,8 @@ function messages(
                 id: "a1",
                 sessionID: "ses_bootstrap",
                 role: "assistant",
+                providerID,
+                modelID,
                 time: { created: 2, completed: 3 },
                 finish: "stop",
                 tokens: {
@@ -194,7 +202,13 @@ function catalogState(value: any): any {
 
 function body(
     limit: { context: number; input?: number; output: number },
-    options: { providerID?: string; modelID?: string; embeddedProviderID?: string; embeddedModelID?: string } = {},
+    options: {
+        providerID?: string
+        modelID?: string
+        embeddedProviderID?: string
+        embeddedModelID?: string
+        apiModelID?: unknown
+    } = {},
 ): any {
     const providerID = options.providerID ?? "provider-a"
     const modelID = options.modelID ?? "model-a"
@@ -208,6 +222,12 @@ function body(
                     [modelID]: {
                         id: options.embeddedModelID ?? modelID,
                         providerID: options.embeddedProviderID ?? providerID,
+                        api: {
+                            id:
+                                options.apiModelID === undefined
+                                    ? modelID
+                                    : options.apiModelID,
+                        },
                         limit,
                         options: { secret: "must-not-escape" },
                     },
@@ -244,6 +264,51 @@ function captureLogger(): any {
 }
 
 describe("CP-046 catalog model-limit prerequisite", () => {
+    it("retains accepted identity through an actual compaction/no-reading transform and then moves A1 to A2", async () => {
+        const current = state("optimize")
+        const cfg = config("optimize")
+        const logger = captureLogger()
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 1_000_000, output: 32_000 })),
+            new Map([[current.sessionId, current]]),
+            logger,
+            cfg,
+        )
+        const identity = { providerId: "provider-a", modelId: "model-a", apiModelId: "exact-a" }
+        await observeTestReadingRequest(current, "a1", identity)
+        await handler({}, { messages: messages("provider-a", "model-a", 80_000) })
+        const accepted = current.acceptedReadingBinding
+        const epoch = current.ordinaryCounterEpoch
+        assert.equal(accepted?.reading.messageId, "a1", "enrolled transform actually accepted A1")
+        assert.equal(accepted?.identity.apiModelId, identity.apiModelId)
+
+        const summary = assistantMessage("compacted", 4, undefined, [
+            { type: "text", id: "summary-part", text: "Compacted fixture." },
+        ])
+        summary.info.summary = true
+        const compacted = [summary, userMessage("provider-a", "model-a", "u2", 5)]
+        await handler({}, { messages: compacted })
+        assert.equal(current.lastCompaction, 4, "real checkSession/reset path ran")
+        assert.ok(logger.entries.some((entry: any) => entry.message === "Detected compaction - reset stale state"))
+        assert.equal(current.ordinaryRequestObservations.size, 0)
+        assert.deepEqual(current.acceptedReadingBinding, accepted)
+        assert.equal(current.ordinaryCounterEpoch, epoch)
+        assert.equal(current.contextAwareness.lastTokenCount, 80_000)
+        assert.equal(current.overflowBoundEffects?.fullProjectionRequired, true)
+        assert.equal(current.overflowBoundEffects?.reading, null)
+
+        await observeTestReadingRequest(current, "a2", identity)
+        const next = assistantMessage("a2", 6, 90_000, [
+            { type: "step-finish", id: "a2-finish" },
+        ])
+        Object.assign(next.info, { providerID: identity.providerId, modelID: identity.modelId })
+        await handler({}, { messages: [...compacted, next] })
+        assert.equal(current.acceptedReadingBinding?.reading.messageId, "a2")
+        assert.equal(current.acceptedReadingBinding?.reading.stepFinishPartId, "a2-finish")
+        assert.equal(current.ordinaryCounterEpoch, epoch)
+        assert.equal(current.contextAwareness.lastTokenCount, 90_000)
+    })
+
     it("hydrates the exact tuple from the fields envelope and resolves auto before accounting", async () => {
         const current = state("auto")
         const logger = captureLogger()
@@ -259,11 +324,251 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.modelContextLimit, 400_000)
         assert.equal(current.modelInputLimit, 258_400)
         assert.equal(current.contextAwareness.usableCapacity, 238_400)
-        assert.deepEqual(current.modelLimitsFor, { providerId: "provider-a", modelId: "model-a" })
+        assert.deepEqual(current.modelLimitsFor, {
+            providerId: "provider-a",
+            modelId: "model-a",
+            apiModelId: "model-a",
+        })
         assert.equal(current.resolvedMode, "optimize")
         assert.equal(current.modelId, "enrollment-model", "enrollment identity is immutable")
         assert.equal("modelOutputLimit" in current, false)
         assert.doesNotMatch(JSON.stringify(logger.entries), /must-not-escape/)
+    })
+
+    it("resolves all current aliases exactly and keeps API-equal aliases in one epoch", async () => {
+        for (const [alias, apiModelId] of [
+            ["opus-5-thinking", "claude-opus-5"],
+            ["sonnet-5-thinking", "claude-sonnet-5"],
+            ["fable-5-1-thinking", "claude-fable-5-1"],
+        ] as const) {
+            const current = state("optimize")
+            await hydrateCurrentModelLimits(
+                clientWith(
+                    body(
+                        { context: 400_000, output: 32_000 },
+                        { providerID: "anthropic", modelID: alias, apiModelID: apiModelId },
+                    ),
+                ),
+                current,
+                config("optimize"),
+                captureLogger(),
+                messages("anthropic", alias),
+            )
+            assert.deepEqual(current.modelLimitsFor, {
+                providerId: "anthropic",
+                modelId: alias,
+                apiModelId,
+            })
+        }
+
+        const first = state("optimize")
+        const second = state("optimize")
+        for (const [current, alias, context] of [
+            [first, "opus-alias", 200_000],
+            [second, "opus-alias-max", 1_000_000],
+        ] as const) {
+            await hydrateCurrentModelLimits(
+                clientWith(
+                    body(
+                        { context, output: 32_000 },
+                        {
+                            providerID: "anthropic",
+                            modelID: alias,
+                            apiModelID: "claude-opus-5",
+                        },
+                    ),
+                ),
+                current,
+                config("optimize"),
+                captureLogger(),
+                messages("anthropic", alias),
+            )
+        }
+        assert.notEqual(first.modelContextLimit, second.modelContextLimit)
+        assert.equal(
+            buildOrdinaryCounterEpoch(first.modelLimitsFor!),
+            buildOrdinaryCounterEpoch(second.modelLimitsFor!),
+        )
+    })
+
+    it("keeps valid limits live when API metadata is absent or malformed", async () => {
+        for (const apiModelID of [null, "", { not: "an id" }]) {
+            const current = state("optimize")
+            const logger = captureLogger()
+            const handler = createChatMessageTransformHandler(
+                clientWith(body({ context: 400_000, output: 32_000 }, { apiModelID })),
+                new Map([["ses_bootstrap", current]]),
+                logger,
+                config("optimize"),
+            )
+
+            await handler({}, { messages: messages("provider-a", "model-a", 50_000) })
+
+            assert.equal(current.modelContextLimit, 400_000)
+            assert.equal(current.modelLimitsFor?.apiModelId, null)
+            assert.equal(
+                parseOrdinaryCounterEpoch(current.ordinaryCounterEpoch)?.modelIdentity,
+                "alias:model-a",
+            )
+            assert.doesNotMatch(JSON.stringify(logger.entries), /must-not-escape/)
+        }
+    })
+
+    it("overflow-only mode accepts and persists forward-bound readings without ordinary phase decisions", { timeout: 5_000 }, async () => {
+        const current = state("optimize")
+        const cfg = config("optimize")
+        cfg.contextAwareness.enabled = false
+        const logger = captureLogger()
+        // The real transform flush is intentionally fire-and-forget. Observe both completed
+        // writes rather than adding a save that could conceal a missing same-epoch dirty mark.
+        let completeWrites!: () => void
+        const writesCompleted = new Promise<void>((resolve) => { completeWrites = resolve })
+        let writes = 0
+        const logInfo = logger.info
+        logger.info = (name: string, detail: unknown) => {
+            logInfo(name, detail)
+            if (name === "Saved session state to disk" && ++writes === 2) completeWrites()
+        }
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 1_000_000, output: 32_000 })),
+            new Map([[current.sessionId, current]]),
+            logger,
+            cfg,
+        )
+        const identity = { providerId: "provider-a", modelId: "model-a", apiModelId: "exact-model-a" }
+        await observeTestReadingRequest(current, "a1", identity)
+        current.accumulationCounter = 149_999
+        current.accumulationAnchor = 1
+        await handler({}, { messages: messages("provider-a", "model-a", 950_000) })
+        assert.equal(current.ordinaryReadingIdentity.apiModelId, identity.apiModelId)
+        assert.equal(current.accumulationCounter, 0)
+        assert.equal(current.accumulationAnchor, undefined)
+        assert.equal(current.contextAwareness.managementPhaseActive, false)
+        assert.equal(current.assessmentCheckpointActive, false)
+        assert.equal(current.checkpointEpoch, 0)
+        const epoch = current.ordinaryCounterEpoch
+
+        const next = messages("provider-a", "model-a", 960_000)
+        next[1].info.id = "a2"
+        next[1].info.time.created = 4
+        await observeTestReadingRequest(current, "a2", identity)
+        await handler({}, { messages: next })
+        assert.equal(current.ordinaryCounterEpoch, epoch)
+        await writesCompleted
+        // v7: `loadSessionState` decodes against raw messages and returns an envelope whose
+        // non-output metadata lives on `.session`. Same assertion, new access path.
+        assert.equal(
+            (
+                (await loadSessionState(current.sessionId, logger, next))?.session as {
+                    acceptedReadingBinding?: { reading: { messageId: string } }
+                } | undefined
+            )?.acceptedReadingBinding?.reading.messageId,
+            "a2",
+        )
+        assert.equal(current.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("overflow-only legacy baseline retention never restores its unverified accumulation", async () => {
+        const current = state("optimize")
+        const cfg = config("optimize")
+        cfg.contextAwareness.enabled = false
+        current.contextAwareness.postManagementBaseline = {
+            active: true, baselineCount: 40_000, baselineUsagePct: 4,
+            anchorMessageId: "a1", anchorCreatedAt: 2, overflowReasoningCarry: 17,
+        }
+        current.accumulationCounter = 149_999
+        current.accumulationAnchor = 1
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 1_000_000, output: 32_000 })),
+            new Map([[current.sessionId, current]]),
+            captureLogger(),
+            cfg,
+        )
+        await handler({}, { messages: messages("provider-a", "model-a", 80_000) })
+        assert.equal(current.ordinaryReadingIdentity.apiModelId, null, "old-host/catalog is not forward evidence")
+        assert.equal(current.contextAwareness.postManagementBaseline?.active, true)
+        assert.equal(current.accumulationCounter, 0)
+        assert.equal(current.accumulationAnchor, undefined)
+        assert.equal(current.accumulationAnchorNeedsReset, true)
+        assert.equal(current.contextAwareness.managementPhaseActive, false)
+    })
+
+    it("binds conservative overflow effects when ordinary identity exceeds epoch bounds", async () => {
+        const overBoundProvider = "p".repeat(513)
+        const current = state("optimize")
+        current.modelContextLimit = 400_000
+        current.contextAwareness.usableCapacity = 400_000
+        current.modelLimitsFor = {
+            providerId: overBoundProvider,
+            modelId: "model-a",
+            apiModelId: null,
+        }
+        const transcript = messages(overBoundProvider, "model-a", 50_000)
+        transcript[1].info.providerID = overBoundProvider
+        transcript[1].info.modelID = "model-a"
+        const handler = createChatMessageTransformHandler(
+            clientWith(body({ context: 400_000, output: 32_000 })),
+            new Map([["ses_bootstrap", current]]),
+            captureLogger(),
+            config("optimize"),
+        )
+
+        await handler({}, { messages: transcript })
+
+        assert.equal(current.overflowBoundEffects.fullProjectionRequired, true)
+        assert.equal(current.overflowBoundEffects.reading, null)
+        assert.deepEqual(current.overflowBoundEffects.counter, {
+            providerId: overBoundProvider,
+            modelId: "model-a",
+            anthropicTokenFactor: undefined,
+        })
+    })
+
+    it("does not add recurring catalog cost for unresolved same-tuple API metadata", async () => {
+        const current = state("optimize")
+        current.currentStep = 1
+        const initialCalls = { calls: 0 }
+        await hydrateCurrentModelLimits(
+            clientWith(body({ context: 400_000, output: 32_000 }, { apiModelID: null }), initialCalls),
+            current,
+            config("optimize"),
+            captureLogger(),
+            messages(),
+        )
+        assert.equal(initialCalls.calls, 1)
+        assert.equal(current.modelLimitsFor?.apiModelId, null)
+
+        const repeatedCalls = { calls: 0 }
+        const laterExactCatalog = clientWith(
+            body({ context: 400_000, output: 32_000 }, { apiModelID: "exact-model-a" }),
+            repeatedCalls,
+        )
+        current.currentStep = 2
+        assert.equal(
+            await hydrateCurrentModelLimits(
+                laterExactCatalog,
+                current,
+                config("optimize"),
+                captureLogger(),
+                messages(),
+            ),
+            "current",
+        )
+        assert.equal(repeatedCalls.calls, 0, "ordinary same-tuple steps avoid another full fetch")
+
+        current.currentStep = 8
+        assert.equal(
+            await hydrateCurrentModelLimits(
+                laterExactCatalog,
+                current,
+                config("optimize"),
+                captureLogger(),
+                messages(),
+            ),
+            "current",
+        )
+        assert.equal(repeatedCalls.calls, 0, "step count does not create a hidden repair cadence")
+        assert.equal(current.modelLimitsFor?.apiModelId, null)
     })
 
     it("treats an absent input limit as valid and performs no same-tuple steady-state fetch", async () => {
@@ -439,7 +744,11 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         current.modelContextLimit = 400_000
         current.modelInputLimit = 258_400
         current.contextAwareness.usableCapacity = 238_400
-        current.modelLimitsFor = { providerId: "provider-a", modelId: "old-model" }
+        current.modelLimitsFor = {
+            providerId: "provider-a",
+            modelId: "old-model",
+            apiModelId: null,
+        }
 
         assert.equal(
             await hydrateCurrentModelLimits(
@@ -452,11 +761,23 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             "hydrated",
         )
         assert.equal(current.modelInputLimit, undefined)
-        assert.deepEqual(current.modelLimitsFor, { providerId: "provider-a", modelId: "new-model" })
+        assert.deepEqual(current.modelLimitsFor, {
+            providerId: "provider-a",
+            modelId: "new-model",
+            apiModelId: "new-model",
+        })
     })
 
     it("runs existing accounting on the first ordinary resumed transform after hydration", async () => {
         const current = state("optimize")
+        await observeTestReadingRequest(current, "a1", {
+            providerId: "provider-a", modelId: "model-a", apiModelId: "model-a",
+        })
+        establishTestOrdinaryEpoch(current, {
+            providerId: "provider-a",
+            modelId: "model-a",
+            apiModelId: "model-a",
+        })
         current.contextAwareness.activated = true
         current.accumulationAnchor = 10_000
         current.accumulationNeedsDerive = true
@@ -515,7 +836,11 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         current.modelContextLimit = 100_000
         current.modelInputLimit = 100_000
         current.contextAwareness.usableCapacity = 80_000
-        current.modelLimitsFor = { providerId: "provider-a", modelId: "old-model" }
+        current.modelLimitsFor = {
+            providerId: "provider-a",
+            modelId: "old-model",
+            apiModelId: null,
+        }
         current.resolvedMode = "optimize"
         current.lastUserMessageId = "u-old"
         const enrolled = current.enrolledContextAwareness
@@ -541,7 +866,11 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.contextAwareness.lastTokenCount, 80_000, "numerator is the prior model reading")
         assert.equal(current.modelInputLimit, 1_000_000, "denominator follows the current request")
         assert.equal(current.contextAwareness.lastUsagePct, 8, "mixed pair is explicit and direction-pinned")
-        assert.deepEqual(current.modelLimitsFor, { providerId: "provider-a", modelId: "new-model" })
+        assert.deepEqual(current.modelLimitsFor, {
+            providerId: "provider-a",
+            modelId: "new-model",
+            apiModelId: "new-model",
+        })
         assert.equal(current.modelId, "enrollment-model")
         assert.equal(current.enrolledContextAwareness, enrolled)
         assert.equal(current.resolvedMode, "optimize", "explicit enrolled mode remains pinned")
@@ -553,7 +882,11 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         current.modelContextLimit = 100_000
         current.modelInputLimit = 100_000
         current.contextAwareness.usableCapacity = 80_000
-        current.modelLimitsFor = { providerId: "provider-a", modelId: "old-model" }
+        current.modelLimitsFor = {
+            providerId: "provider-a",
+            modelId: "old-model",
+            apiModelId: null,
+        }
         current.resolvedMode = "optimize"
         current.lastUserMessageId = "u-old"
         const enrolled = current.enrolledContextAwareness
@@ -643,7 +976,11 @@ describe("CP-046 accepted system observation preservation", () => {
         current.modelContextLimit = 400_000
         current.modelInputLimit = 258_400
         current.contextAwareness.usableCapacity = 238_400
-        current.modelLimitsFor = { providerId: "provider-a", modelId: "model-a" }
+        current.modelLimitsFor = {
+            providerId: "provider-a",
+            modelId: "model-a",
+            apiModelId: "model-a",
+        }
         const sessions = new Map([["ses_bootstrap", current]])
         const handler = createSystemPromptHandler(sessions, captureLogger(), config("auto"), hostSessionClient([]))
 
@@ -653,21 +990,89 @@ describe("CP-046 accepted system observation preservation", () => {
                 model: {
                     id: "model-b",
                     providerID: "provider-b",
+                    api: { id: "api-model-b" },
                     limit: { context: 200_000, output: 16_000 },
                 },
             },
             { system: ["ordinary system"] },
         )
         assert.equal(current.modelContextLimit, 200_000)
-        assert.deepEqual(current.modelLimitsFor, { providerId: "provider-b", modelId: "model-b" })
+        assert.deepEqual(current.modelLimitsFor, {
+            providerId: "provider-b",
+            modelId: "model-b",
+            apiModelId: "api-model-b",
+        })
         assert.equal(current.resolvedMode, "cyclic")
+    })
+
+    it("updates request observation only; even a later transform cannot label an old reading from it", async () => {
+        const current = state("optimize")
+        const messagesForStep = messages("provider-a", "model-a", 50_000)
+        const chat = createChatMessageTransformHandler(
+            clientWith(body({ context: 400_000, output: 32_000 }, { apiModelID: null })),
+            new Map([["ses_bootstrap", current]]),
+            captureLogger(),
+            config("optimize"),
+        )
+        await chat({}, { messages: messagesForStep })
+        const before = structuredClone({
+            epoch: current.ordinaryCounterEpoch,
+            reading: current.ordinaryReadingIdentity,
+            baseline: current.contextAwareness.postManagementBaseline,
+            accumulationCounter: current.accumulationCounter,
+            accumulationAnchor: current.accumulationAnchor,
+            stats: current.stats,
+        })
+        assert.equal(parseOrdinaryCounterEpoch(before.epoch)?.modelIdentity, "alias:model-a")
+
+        const system = createSystemPromptHandler(
+            new Map([["ses_bootstrap", current]]),
+            captureLogger(),
+            config("optimize"),
+            hostSessionClient([]),
+        )
+        await system(
+            {
+                sessionID: "ses_bootstrap",
+                model: {
+                    id: "model-a",
+                    providerID: "provider-a",
+                    api: { id: "exact-model-a" },
+                    limit: { context: 400_000, output: 32_000 },
+                },
+            },
+            { system: ["ordinary system"] },
+        )
+
+        assert.deepEqual(current.modelLimitsFor, {
+            providerId: "provider-a",
+            modelId: "model-a",
+            apiModelId: "exact-model-a",
+        })
+        assert.deepEqual(
+            {
+                epoch: current.ordinaryCounterEpoch,
+                reading: current.ordinaryReadingIdentity,
+                baseline: current.contextAwareness.postManagementBaseline,
+                accumulationCounter: current.accumulationCounter,
+                accumulationAnchor: current.accumulationAnchor,
+                stats: current.stats,
+            },
+            before,
+        )
+        await chat({}, { messages: messagesForStep })
+        assert.equal(parseOrdinaryCounterEpoch(current.ordinaryCounterEpoch)?.modelIdentity, "alias:model-a")
     })
 
     it("preserves the internal-agent veto before all system-path writes", async () => {
         const current = state("optimize")
         current.modelContextLimit = 400_000
         current.contextAwareness.usableCapacity = 368_000
-        current.modelLimitsFor = { providerId: "provider-a", modelId: "model-a" }
+        current.modelLimitsFor = {
+            providerId: "provider-a",
+            modelId: "model-a",
+            apiModelId: "model-a",
+        }
         current.resolvedMode = "optimize"
         const before = structuredClone({
             context: current.modelContextLimit,
@@ -687,6 +1092,7 @@ describe("CP-046 accepted system observation preservation", () => {
                 model: {
                     id: "tiny",
                     providerID: "internal",
+                    api: { id: "tiny" },
                     limit: { context: 8_000, output: 0 },
                 },
             },
@@ -717,6 +1123,7 @@ describe("CP-046 accepted system observation preservation", () => {
                 model: {
                     id: "tiny",
                     providerID: "provider-tiny",
+                    api: { id: "tiny-api" },
                     limit: { context: 10_000, output: 0 },
                 },
             },
@@ -724,7 +1131,11 @@ describe("CP-046 accepted system observation preservation", () => {
         )
         assert.equal(small.modelContextLimit, 10_000)
         assert.equal(small.contextAwareness.usableCapacity, -22_000)
-        assert.deepEqual(small.modelLimitsFor, { providerId: "provider-tiny", modelId: "tiny" })
+        assert.deepEqual(small.modelLimitsFor, {
+            providerId: "provider-tiny",
+            modelId: "tiny",
+            apiModelId: "tiny-api",
+        })
         assert.equal(small.resolvedMode, "cyclic")
 
         const absent = state("auto")

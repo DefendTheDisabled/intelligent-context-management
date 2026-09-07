@@ -5,6 +5,7 @@ import type {
     ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
     ModelLimitIdentity,
+    OrdinaryReadingIdentity,
     OverflowWarning,
     SessionState,
     WithParts,
@@ -35,9 +36,19 @@ import { computeJournalReconciliation } from "./messages/journal-reconciliation"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import {
     computeReconciliation,
+    selectProviderReading,
     type ReconciliationDiagnostics,
 } from "./messages/sync"
 import { checkSession, setContextCount } from "./state"
+import {
+    buildOrdinaryCounterEpoch,
+    hasStaleOrdinaryEpochOperation,
+    logOrdinaryEpochObservation,
+    parseOrdinaryCounterEpoch,
+    rekeyOrdinaryEpochState,
+} from "./state/ordinary-counter-epoch"
+import { observeReadingCurrency, sameAcceptedReadingBinding } from "./state/reading-provenance"
+import { recomposeStagedPlan } from "./state/bind"
 import { reconcileInitControlRecord } from "./state/init-control"
 import { renderSystemPrompt, renderResetPrompt } from "./prompts"
 import { handleStatsCommand } from "./commands/stats"
@@ -79,7 +90,12 @@ import {
     resolveRequestTailBoundary,
 } from "./state/bind"
 import { buildUnrenderableBlocksWarning } from "./state/compress-journal"
-import { measureMessageTokensFor } from "./tools/compress"
+import { measureMessageTokenPairFor } from "./tools/compress"
+import {
+    activeOrdinaryCounter,
+    countBody,
+    currentLegacyPathCount,
+} from "./state/ordinary-accounting"
 import { countTokens } from "./token-utils"
 import { evaluateExitCondition } from "./state/phase-transitions"
 import { clearTurnBoundary, completeAppliedReset } from "./state/phase-lifecycle"
@@ -324,6 +340,15 @@ export function applyQueueOnOverflowPreflight(
         return null
     }
 
+    if (hasStaleOrdinaryEpochOperation(state)) {
+        logger.warn("Overflow queue auto-apply skipped — stale ordinary counter epoch; withholding instead", {
+            disposition: "retained-and-withheld",
+            opCount: state.stagedOps.length,
+            ordinaryCounterEpoch: state.ordinaryCounterEpoch,
+        })
+        return null
+    }
+
     // CB-4 — the exact raw request-tail boundary, resolved BEFORE anything is prepared.
     //
     // `null` means the tail sequence cannot be proven, and CJ-5/§2.4/§4.2/§9 rule 2 all give
@@ -368,9 +393,9 @@ export function applyQueueOnOverflowPreflight(
     // branch; `candidateState` and persist-before-install remain the explicit path's alone.
     // RULING 2 — this whole region runs inside the message-transform hook, which has NO
     // top-level try/catch (`createChatMessageTransformHandler`). An escaping throw is
-    // therefore not a failed operation but a failed PROVIDER REQUEST, and because overflow
-    // re-triggers on every step it fails again identically: a hard session lock rather than
-    // a recoverable error, on a state the agent has no way to act on.
+    // therefore not a failed operation but a failed PROVIDER REQUEST. OpenCode prevents that
+    // request's dispatch and returns the session to idle; a future request may retry after the
+    // exceptional state is repaired. Avoiding a repeated request failure remains worthwhile.
     //
     // Overflow already owns a correct answer to "the queue cannot be applied" — withhold
     // instead, which is its native, always transport-safe recovery and exactly what the
@@ -393,6 +418,11 @@ export function applyQueueOnOverflowPreflight(
         evidencePolicy?.thresholds.managementPhase ?? 0,
         "overflow",
     )
+    // Capture both pre-apply values before installation changes the representation. Keep the
+    // same-lineage legacy lookup outside the queue-failure fallback: an invalid modern pair
+    // must propagate as a transform failure, not become a retained-queue retry case.
+    const baseTokensBeforeApply = state.contextAwareness.lastTokenCount
+    const legacyBaseBeforeApply = currentLegacyPathCount(state)
 
     let applied: ApplyStagedQueueResult
     try {
@@ -405,7 +435,7 @@ export function applyQueueOnOverflowPreflight(
             state,
             messages,
             logger,
-            measureMessageTokensFor(state, compressionOmittedMessageIds),
+            measureMessageTokenPairFor(state, compressionOmittedMessageIds),
         )
         const bound = bindPreparedQueue({
             state,
@@ -413,7 +443,10 @@ export function applyQueueOnOverflowPreflight(
             prepared,
             currency: resolveQueueCurrencyIdentity(state, config, messages),
             commitBoundary,
-            countSummaryTokens: countTokens,
+            countSummaryTokens: (summary) =>
+                countBody(activeOrdinaryCounter(state), summary),
+            countLegacySummaryTokens: (summary) =>
+                countBody(state.ordinaryCounters.legacy, summary),
             path: "overflow-preflight",
             logger,
         })
@@ -435,13 +468,17 @@ export function applyQueueOnOverflowPreflight(
     // below and the completion test. `opCount > 0` is what makes it an APPLY rather than an
     // attempt.
     const isResetApply = evidenceCapture.wasResetActive && applied.opCount > 0
-    const baseTokens = state.contextAwareness.lastTokenCount
+    const baseTokens = baseTokensBeforeApply
     // §6.4's "post-apply projection". `preAnchorDelta`, not `totalDelta`: this path already
     // corrects its own count by the pre-anchor half, and the completion test must measure the
     // figure this path actually reports rather than the explicit path's arithmetic.
     let postApplyTokens: number | null = null
     if (baseTokens !== null) {
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
+        const legacyAdjusted = Math.max(
+            0,
+            (legacyBaseBeforeApply ?? baseTokens) - applied.legacyPreAnchorDelta,
+        )
         postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
         const adjustedPct =
@@ -459,10 +496,17 @@ export function applyQueueOnOverflowPreflight(
             // recaptures the LIVE `overflowReasoningCarry` into it, so the carry is carried
             // through untouched. Zeroing it — which every baseline-NULLING path correctly does
             // — would destroy the only provenance for R_prev, and this path is where that
-            // does its damage: the overflow projection base is
-            // `lastTokenCount + overflowReasoningCarry`, so a lost carry UNDER-projects the
+            // does its damage: the legacy-path count and reasoning carry are separate summed
+            // contributions to the overflow projection, so a lost carry UNDER-projects the
             // next request, the one error direction the transport floor cannot absorb.
-            armPostManagementBaseline(state, messages, adjusted, adjustedPct)
+            armPostManagementBaseline(
+                state,
+                messages,
+                adjusted,
+                adjustedPct,
+                legacyAdjusted,
+                "preflight-v2",
+            )
             // §6.3's second half — the held baseline's validation flag goes with it. A fresh
             // baseline is not a restored one, so a pending "validate the restored baseline"
             // check has nothing left to mean.
@@ -472,6 +516,12 @@ export function applyQueueOnOverflowPreflight(
                 count: adjusted,
                 usagePct: adjustedPct,
                 provenance: "derived",
+                counterpart: {
+                    kind: "paired",
+                    legacyCount: legacyAdjusted,
+                    source: "preflight-v2",
+                    baseline: { kind: "retain" },
+                },
             })
         }
     }
@@ -604,10 +654,16 @@ export function updateContextUsage(
     // never ran is exactly the value that would silently misdenominate the projection.
     state.overflowBoundEffects.counter = null
 
+    // Currency observation is shared with overflow-only operation. It establishes no ordinary
+    // phase decision by itself; the enabled path below hands the same selected reading to the
+    // pure reconciliation.
+    const ordinary = observeOrdinaryCurrency(state, messages)
+
     // --- guards / preconditions (CP-038 §2.8 PA-1: these STAY here) --------
     // `ensureEnrolledContextAwarenessPolicy` has an ensure side-effect, so it cannot move
     // into the pure producer.
     if (!config.contextAwareness.enabled) {
+        applyCurrencyMetadataOnly(state, config, logger, messages, ordinary)
         return
     }
 
@@ -645,6 +701,33 @@ export function updateContextUsage(
     // same record.
     const overflowCounterIdentity = resolveOverflowCounterIdentity(config, messages)
     const overflowCounter = resolveOverflowTokenCounter(overflowCounterIdentity)
+    const bindConservativeOverflowEffects = () => {
+        state.overflowBoundEffects = {
+            fullProjectionRequired: true,
+            growthCharge: 0,
+            reading: null,
+            counter: overflowCounterIdentity,
+        }
+    }
+    if (ordinary.selected && !ordinary.currency) {
+        logger.warn("Ordinary counter epoch could not be established", {
+            providerId: ordinary.selected.info.providerID,
+            modelId: ordinary.selected.info.modelID,
+        })
+        bindConservativeOverflowEffects()
+        return
+    }
+    const fallbackIdentity: OrdinaryReadingIdentity = {
+        providerId: state.modelLimitsFor?.providerId ?? "unknown-provider",
+        modelId: state.modelLimitsFor?.modelId ?? "unknown-model",
+        apiModelId: state.modelLimitsFor?.apiModelId ?? null,
+    }
+    const fallbackEpoch =
+        state.ordinaryCounterEpoch ?? buildOrdinaryCounterEpoch(fallbackIdentity)
+    if (!fallbackEpoch) {
+        bindConservativeOverflowEffects()
+        return
+    }
     const outcome = computeReconciliation({
         state,
         config,
@@ -652,6 +735,16 @@ export function updateContextUsage(
         messages,
         compressionOmittedMessageIds,
         isNewTurn,
+        selectedReading: ordinary.selected,
+        ordinaryCurrency: ordinary.currency ?? {
+            identity: fallbackIdentity,
+            epoch: fallbackEpoch,
+            relation: state.ordinaryCounterEpoch === null ? "unestablished" : "same",
+            requestMismatch: false,
+            preserveLegacyBaseline: false,
+            // No usable reading is not loss of retained evidence; PA-3 creates no transition.
+            binding: state.acceptedReadingBinding,
+        },
         journalReconciliation: (cutoff) =>
             computeJournalReconciliation({ state, messages, counter: overflowCounter, cutoff }),
     })
@@ -694,6 +787,21 @@ export function updateContextUsage(
     // --- applier (the ONLY writer of accounting-mutated fields) ------------
     applyContextUsageTransition(state, outcome.transition)
 
+    if (outcome.transition.ordinary.epochRelation !== "same") {
+        recomposeStagedPlan(
+            state,
+            messages,
+            resolveQueueCurrencyIdentity(state, config, messages),
+        )
+    }
+    logOrdinaryEpochObservation(logger, {
+        source: "ordinary-accounting",
+        relation: outcome.transition.ordinary.epochRelation,
+        requestMismatch: outcome.transition.ordinary.requestMismatch,
+        identity: outcome.transition.ordinary.readingIdentity,
+        counterEpoch: outcome.transition.ordinary.counterEpoch,
+    })
+
     // --- observability (fed from the transition, never a rescan) -----------
     logContextUsage(state, logger, enrolledPolicy, outcome.transition, outcome.diagnostics)
 }
@@ -730,6 +838,23 @@ export function applyContextUsageTransition(
     state: SessionState,
     transition: ContextUsageTransition,
 ): void {
+    const ordinary = transition.ordinary
+    const previousEpoch = state.ordinaryCounterEpoch
+    if (ordinary.epochRelation === "refinement" && previousEpoch !== null) {
+        rekeyOrdinaryEpochState(state, previousEpoch, ordinary.counterEpoch)
+    } else {
+        state.ordinaryCounterEpoch = ordinary.counterEpoch
+    }
+    state.ordinaryReadingIdentity = ordinary.readingIdentity
+    const bindingChanged = !sameAcceptedReadingBinding(
+        state.acceptedReadingBinding,
+        ordinary.acceptedReadingBinding,
+    )
+    state.acceptedReadingBinding = ordinary.acceptedReadingBinding
+    if (ordinary.epochRelation !== "same" || bindingChanged) {
+        markPersistPending(state, `ordinary-counter-epoch-${ordinary.epochRelation}`)
+    }
+
     const ca = transition.resultingContextAwareness
     // CP-046: the count/usagePct/provenance triple arrives as ONE discriminated datum and
     // is handed straight to the sole setter — the applier never destructures the pair.
@@ -907,6 +1032,17 @@ function logContextUsage(
         // adds back — logged together for verifiability. reasoningInclusiveTokens = O = D + R.
         overflowReasoningCarry: ca.overflowReasoningCarry,
         reasoningInclusiveTokens: count + ca.overflowReasoningCarry,
+        ordinaryCounterEpoch: transition.ordinary.counterEpoch,
+        ordinaryEpochRelation: transition.ordinary.epochRelation,
+        ordinaryRequestMismatch: transition.ordinary.requestMismatch,
+        ordinaryProviderId: transition.ordinary.readingIdentity.providerId,
+        ordinaryModelId: transition.ordinary.readingIdentity.modelId,
+        ordinaryApiModelId: transition.ordinary.readingIdentity.apiModelId,
+        ordinaryBodyProfileId: parseOrdinaryCounterEpoch(transition.ordinary.counterEpoch)
+            ?.bodyProfileId,
+        legacyPathCurrentSource: state.ordinaryCounterpart.current?.source,
+        legacyPathCurrentCount: state.ordinaryCounterpart.current?.legacyCount,
+        legacyPathBaselineCount: state.ordinaryCounterpart.baseline?.legacyCount,
     })
 }
 
@@ -965,6 +1101,9 @@ export function preflightOverflowAccounting(
             count,
             usagePct: displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
             provenance: "measured",
+            // Overflow-only mode has no ordinary HOLD path; do not retain an unusable baseline
+            // witness merely because its display metadata remains available for diagnostics.
+            counterpart: { kind: "common", source: "provider", baseline: { kind: "clear" } },
         })
         state.contextAwareness.overflowReasoningCarry = reasoning
         if (state.contextAwareness.usableCapacity == null) {
@@ -1050,12 +1189,14 @@ type CatalogClient = Partial<Pick<PluginInput["client"], "config">>
 
 interface CatalogLimitObservation {
     identity: CatalogLimitIdentity
+    apiModelId: string | null
     limit: CatalogModelLimit
 }
 
 type SystemObservedModel = Pick<Model, "id" | "providerID" | "limit"> & {
     /** Legacy host compatibility: some OpenCode hook payloads expose modelID beside id. */
     modelID?: string
+    api?: { id?: string }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1123,6 +1264,12 @@ function narrowCatalogLimit(
     }
     return {
         identity: { ...identity },
+        apiModelId:
+            isRecord(selected.api) &&
+            typeof selected.api.id === "string" &&
+            selected.api.id.length > 0
+                ? selected.api.id
+                : null,
         limit,
     }
 }
@@ -1170,7 +1317,12 @@ export async function hydrateCurrentModelLimits(
         providerId: params.providerId,
         modelId: params.modelId,
     }
-    if (hasCurrentModelLimits(state, identity)) return "current"
+    if (hasCurrentModelLimits(state, identity)) {
+        // A null API identity keeps valid limits live without recurring pre-request catalog cost.
+        // Exact settlement arrives from a later system-hook observation, tuple change, or cold
+        // hydration; model-tuple changes bypass this branch and fetch immediately.
+        return "current"
+    }
 
     if (!client.config || typeof client.config.providers !== "function") {
         logger.debug("Model-limit catalog hydration unavailable", {
@@ -1257,11 +1409,15 @@ export async function hydrateCurrentModelLimits(
     state.modelContextLimit = observation.limit.context
     state.modelInputLimit = observation.limit.input
     state.contextAwareness.usableCapacity = usableCapacity
-    state.modelLimitsFor = { ...observation.identity }
+    state.modelLimitsFor = {
+        ...observation.identity,
+        apiModelId: observation.apiModelId,
+    }
     state.resolvedMode = resolvedMode
     logger.debug("Hydrated current-request model limits", {
         providerId: identity.providerId,
         modelId: identity.modelId,
+        apiModelId: observation.apiModelId,
         source: "provider-catalog",
         contextLimit: observation.limit.context,
         inputLimit: observation.limit.input,
@@ -1272,11 +1428,85 @@ export async function hydrateCurrentModelLimits(
     return "hydrated"
 }
 
+function observeOrdinaryCurrency(
+    state: SessionState,
+    messages: WithParts[],
+): {
+    selected: ReturnType<typeof selectProviderReading>
+    currency: ReturnType<typeof observeReadingCurrency>
+} {
+    const selected = selectProviderReading(messages)
+    if (!selected) return { selected, currency: null }
+    return { selected, currency: observeReadingCurrency(state, messages, selected) }
+}
+
+function applyCurrencyMetadataOnly(
+    state: SessionState,
+    config: PluginConfig,
+    logger: Logger,
+    messages: WithParts[],
+    observation: ReturnType<typeof observeOrdinaryCurrency>,
+): void {
+    const currency = observation.currency
+    if (!currency) return
+    const previousEpoch = state.ordinaryCounterEpoch
+    if (currency.relation === "refinement" && previousEpoch !== null) {
+        rekeyOrdinaryEpochState(state, previousEpoch, currency.epoch)
+    } else {
+        state.ordinaryCounterEpoch = currency.epoch
+    }
+    state.ordinaryReadingIdentity = currency.identity
+    const bindingChanged = !sameAcceptedReadingBinding(
+        state.acceptedReadingBinding,
+        currency.binding,
+    )
+    state.acceptedReadingBinding = currency.binding
+    // Currency observation remains live when ordinary awareness is disabled because the
+    // overflow-preflight queue still needs a truthful epoch. A non-equivalent accepted reading
+    // cannot, however, leave durable A-denominated local state underneath a B epoch. Retire that
+    // state without running thresholds, accumulation deltas, checkpoints, or phase transitions;
+    // the next enabled clean reading will establish a fresh accumulation anchor normally.
+    if (
+        currency.relation === "transition" ||
+        (currency.relation === "unestablished" && !currency.preserveLegacyBaseline)
+    ) {
+        state.contextAwareness.postManagementBaseline = null
+        state.contextAwareness.overflowReasoningCarry =
+            observation.selected?.info.tokens?.reasoning ?? 0
+        state.postManagementBaselineNeedsValidation = false
+    }
+    if (currency.relation === "transition" || currency.relation === "unestablished") {
+        // A preserved legacy sticky baseline proves no accumulation anchor, even with awareness off.
+        state.accumulationCounter = 0
+        state.accumulationAnchor = undefined
+        state.accumulationNeedsDerive = false
+        state.accumulationAnchorNeedsReset = true
+    }
+    if (currency.relation !== "same" || bindingChanged) {
+        markPersistPending(state, `ordinary-counter-epoch-${currency.relation}`)
+    }
+    if (currency.relation !== "same") {
+        recomposeStagedPlan(
+            state,
+            messages,
+            resolveQueueCurrencyIdentity(state, config, messages),
+        )
+    }
+    logOrdinaryEpochObservation(logger, {
+        source: "overflow-only",
+        relation: currency.relation,
+        requestMismatch: currency.requestMismatch,
+        identity: currency.identity,
+        counterEpoch: currency.epoch,
+    })
+}
+
 export function createSystemPromptHandler(
     sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
     client: Pick<OpencodeClient, "session">,
+    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
 ) {
     return async (
         input: {
@@ -1311,7 +1541,7 @@ export function createSystemPromptHandler(
         // but that handler returns when the Map entry is absent; this system hook remains the
         // second-chance recovery path rather than the only hook that fires.
         if (!state) {
-            const recovered = createSessionState()
+            const recovered = createSessionState(ordinaryCounters)
             recovered.sessionId = input.sessionID
             const raw = await readHostMessages(client, input.sessionID)
             const persisted = await restoreFromPersistence(recovered, input.sessionID, slog, raw)
@@ -1374,9 +1604,13 @@ export function createSystemPromptHandler(
             const usable = computeUsableCapacity(input.model, config.compactionReserved)
             state.contextAwareness.usableCapacity = usable
             const observedModelId = input.model.modelID ?? input.model.id
+            const apiModelId =
+                typeof input.model.api?.id === "string" && input.model.api.id.length > 0
+                    ? input.model.api.id
+                    : null
             state.modelLimitsFor =
                 input.model.providerID && observedModelId
-                    ? { providerId: input.model.providerID, modelId: observedModelId }
+                    ? { providerId: input.model.providerID, modelId: observedModelId, apiModelId }
                     : null
             slog.debug("Cached model limits", {
                 contextLimit: state.modelContextLimit,
@@ -1716,9 +1950,8 @@ export function createChatMessageTransformHandler(
                 state.contextAwareness.activated)
 
         if (isNewTurn) {
-            // Existing within-turn sunset semantics reset on a new user turn. This does not arm
-            // Tier 2; observeTerminalAssistant owns completion evidence.
-            state.stepsSinceManagement = 0
+            // The ordinary transition owns the reset now: during request/reading mismatch the
+            // sunset state is frozen with every other ordinary decision field.
             slog.debug("New user turn detected", {
                 previousUserMsgId: state.lastUserMessageId,
                 newUserMsgId: currentUserMsgId,
@@ -2031,6 +2264,7 @@ export function createCommandExecuteHandler(
     logger: Logger,
     config: PluginConfig,
     workingDirectory: string,
+    ordinaryCounters?: import("./accounting/ordinary-body-counter").OrdinaryCounterRegistry,
 ) {
     return async (
         input: { command: string; sessionID: string; arguments: string },
@@ -2057,7 +2291,7 @@ export function createCommandExecuteHandler(
             const realState = sessions.get(input.sessionID)
             let state = realState
             if (!state) {
-                state = createSessionState()
+                state = createSessionState(ordinaryCounters)
                 state.sessionId = input.sessionID
                 // Don't add to sessions Map — this is a temporary state for commands only
                 await restoreFromPersistence(state, input.sessionID, slog, messages)
@@ -2105,6 +2339,14 @@ export function createCommandExecuteHandler(
             }
 
             if (subcommand === "sweep") {
+                await hydrateCurrentModelLimits(
+                    client,
+                    state,
+                    config,
+                    slog,
+                    messages,
+                    MODEL_LIMIT_CATALOG_TIMEOUT_MS,
+                )
                 await handleSweepCommand({
                     client,
                     state,

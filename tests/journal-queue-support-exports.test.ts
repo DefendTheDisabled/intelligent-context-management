@@ -11,7 +11,7 @@ import {
     settleFailedManagementAttempt,
     stageOperation,
 } from "../lib/state/staged-queue.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import type {
     CompressJournal,
     CompressSummary,

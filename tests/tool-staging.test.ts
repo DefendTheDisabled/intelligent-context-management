@@ -1,6 +1,10 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import {
+    createTestSessionState as createSessionState,
+    observeTestReadingRequest,
+    TEST_ORDINARY_READING,
+} from "./ordinary-epoch-fixture.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createPruneTool } from "../lib/tools/prune.js"
 import { createDistillTool } from "../lib/tools/distill.js"
@@ -19,6 +23,7 @@ import { blockGrantKey } from "../lib/messages/utils.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { deriveOutputAuthorityCandidate } from "../lib/state/exact-candidate-topology.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 const noopLogger: any = {
     info() {},
@@ -96,6 +101,8 @@ function assistantMessage(parts: any[], id = "a1", created = 200): any {
             id,
             sessionID: "ses_tool_staging",
             role: "assistant",
+            providerID: TEST_ORDINARY_READING.providerId,
+            modelID: TEST_ORDINARY_READING.modelId,
             time: { created },
         },
         parts,
@@ -242,12 +249,10 @@ async function runExecute(state: any, messages: any[], config = makeConfig()) {
     const capture = { prompts: [] as string[] }
     const client = makeClient(messages, capture)
     const tool = createExecuteTool(context(state, client, config)) as any
-    const result = await tool.execute({}, // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" })
+    // Actual owner metadata establishes alias-scoped currency. Missing part IDs still exercise
+    // the intended CB-3 attribution degrade, independently of that model-currency prerequisite.
+    const owner = [...messages].reverse().find((message) => message.info.role === "assistant")
+    const result = await tool.execute({}, { sessionID: null as any, messageID: owner?.info.id ?? "" })
     return { result, capture }
 }
 
@@ -877,6 +882,131 @@ describe("execute-management tool", () => {
         assert.match(capture.prompts[0], /total ~370 recovered; session total ~382 tokens managed\./)
     })
 
+    it("allows A-currency staging during request-B mismatch but rejects execute before fetch or mutation", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.modelLimitsFor = {
+            providerId: "provider-b",
+            modelId: "model-b",
+            apiModelId: "api-b",
+        }
+        state.sessionId = "ses_tool_staging"
+        await observeTestReadingRequest(state, "execute-step", state.modelLimitsFor)
+        const before = {
+            stagedOps: structuredClone(state.stagedOps),
+            stats: structuredClone(state.stats),
+            baseline: structuredClone(state.contextAwareness.postManagementBaseline),
+            persistPending: state.persistPending,
+            generation: state.managementActivityGeneration,
+            managedTools: [...state.manage.toolIds],
+        }
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /different model identities; queue retained/,
+        )
+
+        assert.equal(fetches, 0, "mismatch fence precedes raw fetch")
+        assert.deepEqual(state.stagedOps, before.stagedOps)
+        assert.deepEqual(state.stats, before.stats)
+        assert.deepEqual(state.contextAwareness.postManagementBaseline, before.baseline)
+        assert.equal(state.persistPending, before.persistPending)
+        assert.equal(state.managementActivityGeneration, before.generation)
+        assert.deepEqual([...state.manage.toolIds], before.managedTools)
+    })
+
+    it("rejects an unestablished currency before fetch and retains the queue", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.ordinaryCounterEpoch = null
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /epoch is not established; queue retained/,
+        )
+        assert.equal(fetches, 0)
+        assert.equal(state.stagedOps.length, 3)
+    })
+
+    it("rejects a persisted epoch that has no process-validated accepted reading", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.ordinaryReadingIdentity = null
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /not validated in this process; queue retained/,
+        )
+        assert.equal(fetches, 0)
+        assert.equal(state.stagedOps.length, 3)
+    })
+
+    it("retains a stale-epoch queue before fetch instead of degrading and applying it", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        const modelB = {
+            providerId: "provider-b",
+            modelId: "model-b",
+            apiModelId: "api-b",
+        }
+        const epochB = buildOrdinaryCounterEpoch(modelB)
+        assert.ok(epochB)
+        state.ordinaryCounterEpoch = epochB
+        state.ordinaryReadingIdentity = modelB
+        state.modelLimitsFor = modelB
+        state.sessionId = "ses_tool_staging"
+        await observeTestReadingRequest(state, "execute-step", modelB)
+        const before = structuredClone(state.stagedOps)
+        let fetches = 0
+        const client = makeClient(messages, { prompts: [] })
+        client.session.messages = async () => {
+            fetches++
+            return { data: messages }
+        }
+        const execute = createExecuteTool(context(state, client, config)) as any
+
+        await assert.rejects(
+            execute.execute({}, { sessionID: "ses_tool_staging", messageID: "execute-step" }),
+            /different ordinary counter epoch; queue retained/,
+        )
+
+        assert.equal(fetches, 0, "stale-epoch fence precedes raw fetch")
+        assert.deepEqual(state.stagedOps, before)
+        assert.equal(state.pendingDegradeWarnings, 0)
+        assert.equal(state.manage.toolIds.size, 0)
+        assert.equal(state.lastManagementSucceeded, false)
+    })
+
+    it("resets a legacy stats group before the first positive queued credit", async () => {
+        const { state, messages, config } = stagedExecuteFixture()
+        state.stats.counterEpoch = "legacy-unscoped"
+        state.stats.manageTokenCounter = 7
+        state.stats.totalManageTokens = 500
+
+        await runExecute(state, messages, config)
+
+        assert.equal(state.stats.counterEpoch, state.ordinaryCounterEpoch)
+        assert.equal(state.stats.manageTokenCounter, 0)
+        assert.equal(state.stats.totalManageTokens, 370, "old-group values were reset, not appended")
+    })
+
     it("empty queue is a no-op with no flags, baseline, notification, or record changes", async () => {
         const state = makeState()
         const messages = [userMessage(), assistantMessage([toolPart("call-execute", "execute-management", "")], "execute-step", 400)]
@@ -1106,12 +1236,7 @@ describe("CP-042 observable retry state", () => {
         const execute = createExecuteTool(context(state, client, makeConfig())) as any
 
         await assert.rejects(
-            () => execute.execute({}, // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" }),
+            () => execute.execute({}, { sessionID: null as any, messageID: "execute-step" }),
             /fetch failed/,
         )
         assert.equal(state.managementActivityGeneration, 1, "stage only; replay was never attempted")
@@ -1177,6 +1302,8 @@ describe("RULING 2 — bind-stage failures settle obligation 3 on the execute pa
     }
 
     async function runExecuteFrom(state: any, messages: any[]) {
+        // Persistence controls use a distinct test session; their fetched records belong to it.
+        if (state.sessionId) for (const message of messages) message.info.sessionID = state.sessionId
         const client = makeClient(messages, { prompts: [] as string[] })
         const execute = createExecuteTool(context(state, client, makeConfig())) as any
         // A messageID that RESOLVES — `resolveAuthoredKey` must find a unique
@@ -2363,6 +2490,7 @@ async function runCp055ConcurrentExecuteFixture(): Promise<{
         ),
     ]
     const bothFetched = cp055Deferred()
+    for (const message of messages) message.info.sessionID = state.sessionId
     const persistEntered = cp055Deferred()
     const releasePersist = cp055Deferred()
     let fetchCount = 0

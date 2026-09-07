@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { establishTestOrdinaryEpoch, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture.js"
 
 // ================================================================
 // CP-036 — REAL-CALLER reset integration.
@@ -26,7 +27,8 @@ let createSystemPromptHandler: any
 let computeUsableCapacity: any
 
 before(async () => {
-    ;({ createSessionState } = await import("../lib/state/state.js"))
+    const stateModule = await import("../lib/state/state.js")
+    createSessionState = () => establishTestOrdinaryEpoch(stateModule.createSessionState())
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
     ;({ applyQueueOnOverflowPreflight, createSystemPromptHandler } = await import(
         "../lib/hooks.js"
@@ -469,7 +471,8 @@ function anchoredMessages(): any[] {
             ],
         },
         {
-            info: { id: "a2", sessionID: "ses_ri", role: "assistant", time: { created: 300 } },
+            info: { id: "a2", sessionID: "ses_ri", role: "assistant", time: { created: 300 },
+                providerID: TEST_ORDINARY_READING.providerId, modelID: TEST_ORDINARY_READING.modelId },
             parts: [
                 toolPart("c2"),
                 {

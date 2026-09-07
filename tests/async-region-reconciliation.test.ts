@@ -40,6 +40,7 @@ import { computeReconciliation } from "../lib/messages/sync.js"
 import { createSessionState } from "../lib/state/state.js"
 import { ensureEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { resolveOverflowTokenCounter } from "../lib/token-utils.js"
+import { TEST_ORDINARY_CURRENCY } from "./ordinary-epoch-fixture.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = JSON.parse(
@@ -398,6 +399,7 @@ describe("CP-040 F-1 — the region charge reaches growthCharge", () => {
             // system from `state.manage.regionRevisions`) — no compression omissions to model.
             compressionOmittedMessageIds: new Set<string>(),
             isNewTurn: false,
+            ordinaryCurrency: TEST_ORDINARY_CURRENCY,
             journalReconciliation: (cutoff: any) =>
                 computeJournalReconciliation({
                     state: s.state,

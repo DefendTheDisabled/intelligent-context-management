@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { updateContextUsage, preflightOverflowAccounting } from "../lib/hooks.js"
 import {
     applyOverflowProtection,
@@ -305,10 +305,12 @@ describe("§8 resolveOverflowTokenCounter routing", () => {
     })
 
     it("a GPT generation successor routes to o200k, never the bytelen fallback", () => {
-        // Regression: the GPT arm was the literal `gpt-5`, so `gpt-6-astra` matched nothing and fell
-        // through to bytelen. That over-projects ~4x, which fired overflow protection far below the
-        // real input ceiling (38 withholding events / 8 autonomous queue applications in one live
-        // session). The arm must match the generation CLASS, not one generation.
+        // CP-055 26308a6 regression: the GPT arm was the literal `gpt-5`, so `gpt-6-astra` matched
+        // nothing and fell through to bytelen. The measured ~4x byte/token ratio concerns GPT-6's
+        // incremental tail text — not the whole provider-anchored projection, and not proof of
+        // GPT-6's exact server encoding — and it fired overflow protection below the real input
+        // ceiling (38 withholding events / 8 autonomous queue applications in one live session).
+        // The arm must match the generation CLASS, not one generation.
         const txt = tabular(30)
         for (const modelId of ["gpt-6-astra", "gpt-6", "gpt-7-preview", "gpt-10-x", "gpt-5.6-sol"]) {
             const c = resolveOverflowTokenCounter({ modelId })

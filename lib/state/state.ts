@@ -24,6 +24,15 @@ import {
 import { getLastUserMessage } from "../shared-utils"
 import { setContextCount } from "./context-count"
 import { restComposedPlan } from "./composed-plan"
+import {
+    LEGACY_STATS_EPOCH,
+    buildOrdinaryCounterEpoch,
+    hasLegacyOrdinaryArithmetic,
+} from "./ordinary-counter-epoch"
+import { validateAcceptedReadingBinding } from "./reading-provenance"
+import type { OrdinaryCounterRegistry } from "../accounting/ordinary-body-counter"
+import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
+import { resolveEpochBodyCounter } from "./ordinary-accounting"
 
 /**
  * Check session state for compaction events and update turn count.
@@ -56,8 +65,9 @@ export const checkSession = async (
     }
 }
 
-export function createSessionState(): SessionState {
-    return {
+export function createSessionState(ordinaryCounters: OrdinaryCounterRegistry = LEGACY_ONLY_REGISTRY): SessionState {
+    const state = {
+        ordinaryCounterpart: { current: null, baseline: null },
         sessionId: null,
         isSubAgent: false,
         agentName: undefined,
@@ -110,6 +120,10 @@ export function createSessionState(): SessionState {
         modelContextLimit: undefined,
         modelInputLimit: undefined,
         modelLimitsFor: null,
+        ordinaryReadingIdentity: null,
+        ordinaryRequestObservations: new Map(),
+        acceptedReadingBinding: null,
+        ordinaryCounterEpoch: null,
         contextAwareness: {
             lastTokenCount: null,
             lastTokenCountProvenance: null,
@@ -184,10 +198,21 @@ export function createSessionState(): SessionState {
         managementPhaseEntryThisStep: false,
         managementPhaseActiveLastStep: false,
         managementStatusDueThisStep: false,
-    }
+    } as unknown as SessionState
+    // Process capability is deliberately absent from snapshots, JSON, equality/census tools,
+    // and structuredClone. Production projections that execute arithmetic copy it explicitly.
+    Object.defineProperty(state, "ordinaryCounters", {
+        value: ordinaryCounters,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+    })
+    return state
 }
 
 export function resetSessionState(state: SessionState): void {
+    // Process capability survives reset; its per-session witness does not.
+    state.ordinaryCounterpart = { current: null, baseline: null }
     state.sessionId = null
     state.isSubAgent = false
     state.agentName = undefined
@@ -237,6 +262,10 @@ export function resetSessionState(state: SessionState): void {
     state.modelContextLimit = undefined
     state.modelInputLimit = undefined
     state.modelLimitsFor = null
+    state.ordinaryReadingIdentity = null
+    state.ordinaryRequestObservations.clear()
+    state.acceptedReadingBinding = null
+    state.ordinaryCounterEpoch = null
     state.contextAwareness = {
         lastTokenCount: null,
         lastTokenCountProvenance: null,
@@ -424,10 +453,56 @@ export async function restoreFromPersistence(
     state.compressSummaries = []
     // The installed graph carries the validated namespace floor and output revision streams.
     // Dead/consumed blocks still own IDs; clearing last-queue scratch above changes no authority.
+    //
+    // CP-ctx-053 restores accounting identity below. It is deliberately NOT accompanied by the
+    // v6 flat output restores CP-ctx-053 carried (`compressSummaries`, `compressJournal`,
+    // `legacyCompressedMessageIds`, `nextCompressBlockId`, `extractDistillReplacements`): under
+    // v7 those live inside the installed graph (`state.outputAuthority`, assigned above from the
+    // validated envelope) and are no longer SessionState fields. Representation is CP-ctx-054's;
+    // accounting identity is CP-ctx-053's; the two restore side by side.
+    const validatedBinding = validateAcceptedReadingBinding(
+        persisted.acceptedReadingBinding,
+        persisted.ordinaryCounterEpoch,
+        sessionId,
+    )
+    const restoredCounter = validatedBinding
+        ? resolveEpochBodyCounter(state, persisted.ordinaryCounterEpoch)
+        : null
+    const bindingArithmeticMatches =
+        validatedBinding !== null &&
+        restoredCounter !== null &&
+        buildOrdinaryCounterEpoch(validatedBinding.identity, restoredCounter) ===
+            persisted.ordinaryCounterEpoch
+    // Identity evidence and arithmetic availability are independent. A valid old-profile binding
+    // may identify the same historical reading, but its unavailable BODY descriptor cannot restore
+    // an active epoch or numeric continuity.
+    state.acceptedReadingBinding = validatedBinding
+    state.ordinaryCounterEpoch = bindingArithmeticMatches ? persisted.ordinaryCounterEpoch! : null
+    state.ordinaryReadingIdentity = null
+    state.ordinaryRequestObservations.clear()
+    // Bare pre-binding v6 may carry ONLY incumbent legacy arithmetic. A malformed evidence
+    // record or an old modern descriptor is not a legacy migration witness.
+    const boundCurrentArithmetic = bindingArithmeticMatches
+    const epochTotals =
+        persisted.stats?.epochTotals && typeof persisted.stats.epochTotals === "object"
+            ? persisted.stats.epochTotals
+            : {}
+    const resumedModern =
+        state.ordinaryCounterEpoch !== null &&
+        !hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch)
+            ? epochTotals[state.ordinaryCounterEpoch]
+            : undefined
     state.stats = {
-        manageTokenCounter: persisted.stats?.manageTokenCounter || 0,
-        totalManageTokens: persisted.stats?.totalManageTokens || 0,
+        manageTokenCounter: resumedModern?.manageTokenCounter ?? persisted.stats?.manageTokenCounter ?? 0,
+        totalManageTokens: resumedModern?.totalManageTokens ?? persisted.stats?.totalManageTokens ?? 0,
+        counterEpoch: resumedModern ? state.ordinaryCounterEpoch! : persisted.stats?.counterEpoch ?? LEGACY_STATS_EPOCH,
+        ...(Object.keys(epochTotals).length > 0 ? { epochTotals: { ...epochTotals } } : {}),
     }
+    const mayRestoreBaseline =
+        (boundCurrentArithmetic && hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch)) ||
+        (persisted.acceptedReadingBinding === undefined &&
+            (persisted.ordinaryCounterEpoch === undefined ||
+                hasLegacyOrdinaryArithmetic(persisted.ordinaryCounterEpoch)))
     if (persisted.contextAwareness?.usableCapacity != null) {
         state.contextAwareness.usableCapacity = persisted.contextAwareness.usableCapacity
     }
@@ -482,7 +557,7 @@ export async function restoreFromPersistence(
     // scan before the discriminator runs. managementPhaseActive is NOT restored from it (§2.6 —
     // accounting continuity, not phase license). Anchor presence is validated on the first
     // transform (MED-2 flag) since restore has no message array here.
-    if (persisted.contextAwareness?.postManagementBaseline?.active) {
+    if (mayRestoreBaseline && persisted.contextAwareness?.postManagementBaseline?.active) {
         const pb = persisted.contextAwareness.postManagementBaseline
         // CP-ICM-reasoning-token-overflow-accounting (§2.3 / C10): the baseline's
         // overflowReasoningCarry is the ONLY provenance for R_prev (the reasoning absent from the
@@ -511,6 +586,16 @@ export async function restoreFromPersistence(
                 count: pb.baselineCount,
                 usagePct: pb.baselineUsagePct,
                 provenance: "derived",
+                counterpart: {
+                    kind: "paired",
+                    legacyCount: pb.baselineCount,
+                    source: "hold",
+                    baseline: {
+                        kind: "set",
+                        anchorMessageId: pb.anchorMessageId,
+                        anchorCreatedAt: pb.anchorCreatedAt,
+                    },
+                },
             })
             // Seed the live carry from the baseline's field (present — including a 0 written by
             // this build), rehydrating the normal regime (lastTokenCount + carry = overflow base).
@@ -569,9 +654,19 @@ export async function restoreFromPersistence(
     // max(0, count - accumulationAnchor). Anchor-absent (legacy/never-flushed file) → do
     // NOT derive (leaves the counter at its 0 default, anchor re-seeded at session-start) —
     // this is the guard that prevents max(0, count - undefined) → NaN.
-    if (persisted.accumulationAnchor != null) {
+    if (
+        boundCurrentArithmetic &&
+        hasLegacyOrdinaryArithmetic(state.ordinaryCounterEpoch) &&
+        persisted.accumulationAnchor != null
+    ) {
         state.accumulationAnchor = persisted.accumulationAnchor
         state.accumulationNeedsDerive = true
+    } else if (persisted.accumulationAnchor != null) {
+        // An old-v6 anchor has no proved currency. Preserve no numeric derivation from it.
+        state.accumulationCounter = 0
+        state.accumulationAnchor = undefined
+        state.accumulationNeedsDerive = false
+        state.accumulationAnchorNeedsReset = true
     }
     // CP-036 §8.1 — the two reset fields restore ONLY from a snapshot written at the repaired
     // semantics version. A pre-repair value carries the old exit-time meaning (R-3/R-15): it

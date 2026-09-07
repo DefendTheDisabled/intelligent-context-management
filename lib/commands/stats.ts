@@ -14,6 +14,7 @@ import { formatTokenCount } from "../ui/utils"
 import { loadAllSessionStats, type AggregatedStats } from "../state/persistence"
 import { getCurrentParams } from "../token-utils"
 import { deriveCommandCompressionView } from "./message-counts"
+import { LEGACY_STATS_EPOCH } from "../state/ordinary-counter-epoch"
 
 export interface StatsCommandContext {
     client: any
@@ -29,6 +30,7 @@ function formatStatsMessage(
     sessionMessages: number | null,
     allTime: AggregatedStats,
     lastManagementTimestamp: number | null,
+    ordinaryCounterEpoch: string | null,
 ): string {
     const lines: string[] = []
 
@@ -55,6 +57,11 @@ function formatStatsMessage(
     )
     lines.push(`  Sessions included: ${allTime.sessionCount}`)
     lines.push(`  Sessions excluded: ${allTime.unavailableSessionCount ?? 0} (raw evidence or saved state unavailable; excluded from all totals)`)
+    lines.push(`  Numeric epoch:    ${allTime.selectedEpoch}`)
+    lines.push(`  Other-epoch sidecars omitted: ${allTime.omittedEpochSidecars}`)
+    if (ordinaryCounterEpoch !== null && ordinaryCounterEpoch !== allTime.selectedEpoch) {
+        lines.push("  Current ordinary epoch is pending the next positive-credit stats reset.")
+    }
 
     return lines.join("\n")
 }
@@ -70,7 +77,8 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
     const sessionMessages = deriveCommandCompressionView(state, messages, compression).messagesOmittedNow
 
     // All-time stats from storage files
-    const allTime = await loadAllSessionStats(logger, (id) => readHostMessages(client, id))
+    const selectedEpoch = state.stats.counterEpoch ?? LEGACY_STATS_EPOCH
+    const allTime = await loadAllSessionStats(logger, (id) => readHostMessages(client, id), selectedEpoch)
 
     const message = formatStatsMessage(
         sessionTokens,
@@ -78,6 +86,7 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
         sessionMessages,
         allTime,
         state.contextAwareness.lastManagementTimestamp,
+        state.ordinaryCounterEpoch,
     )
 
     const params = getCurrentParams(state, messages, logger)
@@ -90,5 +99,7 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
         allTimeTokens: allTime.totalTokens,
         allTimeTools: allTime.totalTools,
         allTimeMessages: allTime.totalMessages,
+        selectedEpoch,
+        omittedEpochSidecars: allTime.omittedEpochSidecars,
     })
 }

@@ -6,7 +6,7 @@ import { buildManagementActiveView } from "../lib/messages/target-classification
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join } from "node:path"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { COMMIT_BOUNDARY_UNRESOLVED } from "../lib/state/bind.js"

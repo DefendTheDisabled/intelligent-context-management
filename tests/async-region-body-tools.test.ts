@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import { createDistillTool } from "../lib/tools/distill.js"
 import { createCompressTool } from "../lib/tools/compress.js"

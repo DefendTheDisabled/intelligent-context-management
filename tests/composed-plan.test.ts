@@ -1,6 +1,9 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
+import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_EPOCH,
+} from "./ordinary-epoch-fixture.js"
 import { clearStagedOps, stageOperation } from "../lib/state/staged-queue.js"
 import { recomposeStagedPlan } from "../lib/state/bind.js"
 import { restComposedPlan, storeComposedPlan } from "../lib/state/composed-plan.js"
@@ -13,6 +16,8 @@ import { exitManagementPhase, stayOpenManagementPhase } from "../lib/state/phase
 
 const CURRENCY: any = {
     ordinaryCounterId: "c",
+    legacyCounterId: "legacy-test",
+    ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { messageId: "a1", stepPartId: "sf1", createdAt: 200 },
     overflowCounterId: "o",
     provider: "p",

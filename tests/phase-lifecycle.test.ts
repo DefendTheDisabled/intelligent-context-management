@@ -1,11 +1,14 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState } from "../lib/state/state.js"
 import {
     cancelUnappliedReset,
     exitManagementPhase,
     stayOpenManagementPhase,
 } from "../lib/state/phase-lifecycle.js"
+import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_EPOCH,
+} from "./ordinary-epoch-fixture.js"
 
 // Phase-local fields exitManagementPhase canonicalizes.
 function readPhaseFields(state: any) {
@@ -87,7 +90,14 @@ function dirtyState(): any {
     state.capacitySurfaceCounter = 7
     state.capacityRearmCount = 2
     state.stagedOps = [
-        { tool: "prune", seq: 1, callIDs: ["toolu_x"], plannedDelta: 10, origins: new Map() },
+        {
+            tool: "prune",
+            seq: 1,
+            counterEpoch: TEST_ORDINARY_EPOCH,
+            callIDs: ["toolu_x"],
+            plannedDelta: 10,
+            origins: new Map(),
+        },
     ]
     state.stagedPrimaryTargets.add("toolu_x")
     state.executeCompletedPendingExit = true

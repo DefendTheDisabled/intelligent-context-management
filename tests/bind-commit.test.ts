@@ -1,6 +1,10 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_EPOCH,
+} from "./ordinary-epoch-fixture.js"
+import {
     bindCommitCandidate,
     resolveRequestTailBoundary,
     UnboundDraftError,
@@ -14,7 +18,6 @@ import {
     stageOperation,
     installStagedQueue,
 } from "../lib/state/staged-queue.js"
-import { createSessionState } from "../lib/state/state.js"
 import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { CompressionGraphError } from "../lib/state/compress-journal.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
@@ -102,6 +105,8 @@ function activeView(entries: Array<[string, string]>): ActiveRepresentationTable
 
 const currency = {
     ordinaryCounterId: "provider-usage",
+    legacyCounterId: "legacy-test",
+    ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: { messageId: "m1", stepFinishPartId: "sf1", timeCreated: 200 } as ProviderReadingIdentity,
     overflowCounterId: "overflow-o200k",
     provider: "openai",

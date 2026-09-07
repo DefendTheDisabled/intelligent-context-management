@@ -9,6 +9,7 @@ import { CandidateSidecarTransaction } from "../lib/state/output-authority-trans
 import { remapCurrentForkedState } from "../lib/fork.js"
 import { validateOutputAuthorityCandidateGraph } from "../lib/state/output-authority-candidate-graph.js"
 import { makePreCutoverOutputSidecar, seedCurrentOutputRepresentation, seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 const TEST_XDG = join(tmpdir(), `icm-fork-${process.pid}-${Date.now()}`)
 const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
@@ -313,6 +314,37 @@ describe("ICM fork state remapping", () => {
         invoker,
         preCommandInitManagementUsedThisEpoch: false,
         checkpointEpoch: 1,
+    })
+
+    it("drops a bare unbound epoch while preserving its dormant stats group and omitting transient identity", () => {
+        const epoch = buildOrdinaryCounterEpoch({
+            providerId: "anthropic",
+            modelId: "source-alias",
+            apiModelId: "claude-opus-5",
+        })!
+        const source: any = {
+            ...sourceState(),
+            ordinaryCounterEpoch: epoch,
+            stats: { manageTokenCounter: 1, totalManageTokens: 2, counterEpoch: epoch },
+            modelLimitsFor: {
+                providerId: "anthropic",
+                modelId: "request-alias",
+                apiModelId: "claude-sonnet-5",
+            },
+            ordinaryReadingIdentity: {
+                providerId: "anthropic",
+                modelId: "source-alias",
+                apiModelId: "claude-opus-5",
+            },
+        }
+
+        const remapped: any = remapForkedState(source, payload, targetMessages)
+
+        assert.equal(remapped.ordinaryCounterEpoch, undefined)
+        assert.equal(remapped.acceptedReadingBinding, undefined)
+        assert.equal(remapped.stats.counterEpoch, epoch)
+        assert.equal("modelLimitsFor" in remapped, false)
+        assert.equal("ordinaryReadingIdentity" in remapped, false)
     })
 
     it("remaps the init control record when its invoker was copied", () => {

@@ -38,6 +38,11 @@ import type {
     AsyncRegionTargetEvidenceStore,
 } from "./messages/async-task-return"
 import { inheritedReadingCutoffFor } from "./token-utils"
+import { bindingMatchesMessage, validateAcceptedReadingBinding } from "./state/reading-provenance"
+import {
+    buildOrdinaryCounterEpoch,
+    hasLegacyOrdinaryArithmetic,
+} from "./state/ordinary-counter-epoch"
 import { computeForkMappingFingerprint, computeOrderedPartIdsFingerprint } from "./state/fingerprints"
 import type {
     AuthoredMutationKey,
@@ -366,9 +371,21 @@ export function remapForkedState(
 function remapForkedMetadata(source: CurrentSessionMetadata, input: SessionForkInfo, targetMessages: WithParts[]): CurrentSessionMetadata {
     const copiedCallIDs = new Set(input.copiedCallIDs)
     const target = buildForkTargetIndex(targetMessages)
-    const postManagementBaseline = source.contextAwareness?.postManagementBaseline?.active
-        ? remapPostManagementBaseline(source.contextAwareness.postManagementBaseline, input, target.createdById)
-        : undefined
+    const acceptedReadingBinding = remapAcceptedReadingBinding(source, input, targetMessages)
+    const baselineMayTransfer =
+        (acceptedReadingBinding !== null &&
+            buildOrdinaryCounterEpoch(acceptedReadingBinding.identity) === source.ordinaryCounterEpoch) ||
+        (source.acceptedReadingBinding === undefined &&
+            (source.ordinaryCounterEpoch === undefined ||
+                hasLegacyOrdinaryArithmetic(source.ordinaryCounterEpoch)))
+    const postManagementBaseline =
+        baselineMayTransfer && source.contextAwareness?.postManagementBaseline?.active
+            ? remapPostManagementBaseline(
+                  source.contextAwareness.postManagementBaseline,
+                  input,
+                  target.createdById,
+              )
+            : undefined
 
     // CP-ctx-050 C-1/DD-5 — these four are REPLAY PRODUCTS, never independently mapped caches.
     //
@@ -410,6 +427,9 @@ function remapForkedMetadata(source: CurrentSessionMetadata, input: SessionForkI
         overflowWithheldRegionKeys,
         overflowWithheldRegions,
         stats: { ...source.stats },
+        ...(acceptedReadingBinding
+            ? { ordinaryCounterEpoch: source.ordinaryCounterEpoch, acceptedReadingBinding }
+            : {}),
         contextAwareness: source.contextAwareness
             ? {
                   usableCapacity: source.contextAwareness.usableCapacity,
@@ -499,6 +519,46 @@ function remapForkedMetadata(source: CurrentSessionMetadata, input: SessionForkI
         resetNoticeShown: false,
         lastUpdated: new Date().toISOString(),
     }
+}
+
+/** A baseline map is not a reading map. Each actual reading coordinate must transfer. */
+function remapAcceptedReadingBinding(
+    // Narrowed to the two fields actually read (CP-ctx-053 accounting identity), so this accepts
+    // CP-ctx-054's `CurrentSessionMetadata` — which deliberately Omits the historical output
+    // authorities — as well as any wider persisted shape. Narrowing rather than widening the
+    // caller keeps a metadata remap structurally unable to reach output-representation fields.
+    source: Pick<
+        JournalAuthorityPersistedSessionState,
+        "acceptedReadingBinding" | "ordinaryCounterEpoch"
+    >,
+    input: SessionForkInfo,
+    targetMessages: WithParts[],
+) {
+    const binding = validateAcceptedReadingBinding(
+        source.acceptedReadingBinding,
+        source.ordinaryCounterEpoch,
+        input.sourceSessionID,
+    )
+    if (!binding) return null
+    const messageId = input.messageIDMap[binding.reading.messageId]
+    const partId = binding.reading.stepFinishPartId
+    const stepFinishPartId = partId ? input.partIDMap[partId] : undefined
+    if (!messageId || (partId && !stepFinishPartId)) return null
+    const mapped = validateAcceptedReadingBinding(
+        {
+            ...binding,
+            sessionId: input.targetSessionID,
+            reading: {
+                ...binding.reading,
+                messageId,
+                ...(stepFinishPartId ? { stepFinishPartId } : {}),
+            },
+        },
+        source.ordinaryCounterEpoch,
+        input.targetSessionID,
+    )
+    const message = targetMessages.find((message) => message.info.id === messageId)
+    return mapped && message && bindingMatchesMessage(mapped, message) ? mapped : null
 }
 
 /**

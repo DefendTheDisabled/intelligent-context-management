@@ -22,9 +22,15 @@ const ICM_DIR = join(TEST_XDG, "opencode", "storage", "plugin", "icm")
 
 let saveSessionState: any
 let loadSessionState: any
+let loadAllSessionStats: any
 let snapshotPersistedSessionState: any
 let restoreFromPersistence: any
 let createSessionState: any
+let createLegacySessionState: any
+let establishTestOrdinaryEpoch: any
+let observeTestReadingRequest: any
+let buildOrdinaryCounterEpoch: any
+let LEGACY_STATS_EPOCH: string
 let updateContextUsage: any
 let applyQueueOnOverflowPreflight: any
 let markPersistPending: any
@@ -91,6 +97,7 @@ before(async () => {
     ;({
         saveSessionState,
         loadSessionState,
+        loadAllSessionStats,
         snapshotPersistedSessionState,
         markPersistPending,
         flushPendingPersistence,
@@ -103,11 +110,18 @@ before(async () => {
     ;({ asyncRegionKey, asyncRegionTargetFor } = await import(
         "../lib/messages/async-task-return.js"
     ))
-    createSessionState = () => {
+    const epochFixture = await import("./ordinary-epoch-fixture.js")
+    const epochModule = await import("../lib/state/ordinary-counter-epoch.js")
+    establishTestOrdinaryEpoch = epochFixture.establishTestOrdinaryEpoch
+    observeTestReadingRequest = epochFixture.observeTestReadingRequest
+    buildOrdinaryCounterEpoch = epochModule.buildOrdinaryCounterEpoch
+    LEGACY_STATS_EPOCH = epochModule.LEGACY_STATS_EPOCH
+    createLegacySessionState = () => {
         const state = stateModule.createSessionState()
         state.agentName = "test-agent"
         return state
     }
+    createSessionState = () => epochFixture.establishTestOrdinaryEpoch(createLegacySessionState())
     ;({ resetOnCompaction } = await import("../lib/state/utils.js"))
     ;({ updateContextUsage, applyQueueOnOverflowPreflight } = await import("../lib/hooks.js"))
     ;({ stageOperation } = await import("../lib/state/staged-queue.js"))
@@ -239,6 +253,9 @@ describe("save/restore round-trip + S38 invariant", () => {
     it("restores cumulative-maturity fields but NOT the per-phase tuple or lastTokenCount", async () => {
         const s = createSessionState()
         s.sessionId = "s38"
+        // Numeric continuity now needs a saved accepted reading, not merely a bare epoch.
+        s.acceptedReadingBinding = { sessionId: s.sessionId,
+            reading: { messageId: "s38-reading", timeCreated: 100 }, identity: s.ordinaryReadingIdentity }
         s.contextAwareness.activated = true
         s.contextAwareness.managementCycleCount = 4
         s.checkpointEpoch = 7
@@ -248,7 +265,11 @@ describe("save/restore round-trip + S38 invariant", () => {
         s.contextAwareness.usableCapacity = 777_777
         s.modelContextLimit = 1_000_000
         s.modelInputLimit = 900_000
-        s.modelLimitsFor = { providerId: "provider-a", modelId: "model-a" }
+        s.modelLimitsFor = {
+            providerId: "provider-a",
+            modelId: "model-a",
+            apiModelId: null,
+        }
         ;(s as any).modelOutputLimit = 64_000
         // PT / load-bearing fields that MUST NOT survive restore (Session-38):
         s.contextAwareness.managementPhaseActive = true
@@ -1700,6 +1721,13 @@ describe("DD-6 durability — forced interleavings (F4)", () => {
 // F5 (audit SHOULD) — save-side cadence integration (drive the REAL set-sites + coalesced flush)
 // ================================================================
 describe("save-side cadence integration (F5)", () => {
+    function reusableReading(state: any, total: number): any[] {
+        const reading = msgs(total)
+        Object.assign(reading[0].info, { id: "cadence-reading", time: { created: 100 },
+            providerID: state.ordinaryReadingIdentity.providerId,
+            modelID: state.ordinaryReadingIdentity.modelId })
+        return reading
+    }
     it("checkpoint-fire arms the flush; the coalesced flush persists activated/epoch/anchor", async () => {
         const state = createSessionState()
         state.sessionId = "cp-integration"
@@ -1711,7 +1739,7 @@ describe("save-side cadence integration (F5)", () => {
         state.accumulationCounter = 150_000 // at the interval
         state.contextAwareness.lastTokenCount = 800_000 // previous → zero delta this step
 
-        updateContextUsage(state, cfg(0), noopLogger, msgs(800_000), new Set<string>(), false)
+        updateContextUsage(state, cfg(0), noopLogger, reusableReading(state, 800_000), new Set<string>(), false)
         assert.equal(state.contextAwareness.activated, true, "checkpoint activated ICM")
         assert.equal(state.checkpointEpoch, 1)
         assert.equal(state.accumulationAnchor, 800_000, "re-anchored at the zeroing count")
@@ -1739,7 +1767,7 @@ describe("save-side cadence integration (F5)", () => {
         state.contextAwareness.activated = false
         state.accumulationAnchor = 100_000
 
-        updateContextUsage(state, cfg(90), noopLogger, msgs(950_000), new Set<string>(), false) // thresholdPct 95 >= 90
+        updateContextUsage(state, cfg(90), noopLogger, reusableReading(state, 950_000), new Set<string>(), false) // thresholdPct 95 >= 90
         assert.equal(state.contextAwareness.activated, true, "capacity threshold activated ICM")
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.accumulationAnchor, 950_000)
@@ -1887,5 +1915,250 @@ describe("save-side cadence integration (F5)", () => {
         const r = createSessionState()
         await restoreFromPersistence(r, "e12-integration", noopLogger, [])
         assert.equal(r.resetNoticeShown, true, "resetNoticeShown persisted (partner present)")
+    })
+})
+
+describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
+    const modelA = { providerId: "anthropic", modelId: "alias-a", apiModelId: "claude-opus-5" }
+    const modelB = {
+        providerId: "anthropic",
+        modelId: "alias-b",
+        apiModelId: "claude-sonnet-5",
+    }
+
+    function reading(identity: typeof modelA, total: number, id: string): any[] {
+        return [
+            {
+                info: {
+                    id,
+                    role: "assistant",
+                    providerID: identity.providerId,
+                    modelID: identity.modelId,
+                    time: { created: 100 },
+                    tokens: {
+                        input: total - 100,
+                        output: 100,
+                        reasoning: 7,
+                        cache: { read: 0, write: 0 },
+                    },
+                },
+                parts: [],
+            },
+        ]
+    }
+
+    function readyForAccounting(state: any): void {
+        state.modelContextLimit = 1_000_000
+        state.contextAwareness.usableCapacity = 1_000_000
+        state.resolvedMode = "optimize"
+    }
+
+    it("preserves a matching legacy baseline but clears and safely re-arms unproven accumulation", async () => {
+        const source = createLegacySessionState()
+        source.sessionId = "cp053-legacy-match"
+        source.stats.manageTokenCounter = 5
+        source.stats.totalManageTokens = 90
+        source.accumulationAnchor = 10_000
+        source.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 40_000,
+            baselineUsagePct: 4,
+            anchorMessageId: "a-legacy",
+            anchorCreatedAt: 100,
+            overflowReasoningCarry: 3,
+        }
+        assert.equal(await saveSessionState(source, noopLogger), true)
+
+        const restored = createLegacySessionState()
+        await restoreFromPersistence(restored, source.sessionId, noopLogger)
+        assert.equal(restored.ordinaryCounterEpoch, null)
+        assert.equal(restored.stats.counterEpoch, LEGACY_STATS_EPOCH)
+        assert.equal(restored.stats.totalManageTokens, 90)
+        assert.equal(restored.accumulationAnchor, undefined)
+        assert.equal(restored.accumulationAnchorNeedsReset, true)
+        readyForAccounting(restored)
+
+        updateContextUsage(
+            restored,
+            cfg(0),
+            noopLogger,
+            reading(modelA, 900_000, "a-legacy"),
+            new Set<string>(),
+            false,
+        )
+
+        assert.equal(restored.contextAwareness.postManagementBaseline?.active, true)
+        assert.equal(restored.ordinaryCounterEpoch, buildOrdinaryCounterEpoch({ ...modelA, apiModelId: null }))
+        assert.equal(restored.accumulationCounter, 0)
+        assert.equal(restored.accumulationAnchor, undefined)
+        assert.equal(restored.accumulationAnchorNeedsReset, true)
+    })
+
+    it("restores a same-reading accepted binding without catalog (baseline is not identity evidence)", async () => {
+        const source = createLegacySessionState()
+        establishTestOrdinaryEpoch(source, modelA)
+        source.sessionId = "cp053-same-exact"
+        readyForAccounting(source)
+        await observeTestReadingRequest(source, "a-exact", modelA)
+        updateContextUsage(source, cfg(0), noopLogger, reading(modelA, 900_000, "a-exact"), new Set(), false)
+        source.accumulationAnchor = 12_000
+        source.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 40_000,
+            baselineUsagePct: 4,
+            anchorMessageId: "a-exact",
+            anchorCreatedAt: 100,
+            overflowReasoningCarry: 3,
+        }
+        assert.equal(await saveSessionState(source, noopLogger), true)
+
+        const restored = createLegacySessionState()
+        await restoreFromPersistence(restored, source.sessionId, noopLogger)
+        readyForAccounting(restored)
+        restored.sessionId = source.sessionId
+        assert.equal(restored.modelLimitsFor, null, "catalog/request observation is not persisted")
+
+        updateContextUsage(
+            restored,
+            cfg(0),
+            noopLogger,
+            reading(modelA, 900_000, "a-exact"),
+            new Set<string>(),
+            false,
+        )
+
+        assert.equal(restored.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelA))
+        assert.deepEqual(restored.ordinaryReadingIdentity, modelA)
+        assert.equal(restored.contextAwareness.postManagementBaseline?.active, true)
+        assert.equal(restored.accumulationAnchor, 12_000)
+        assert.equal(restored.accumulationNeedsDerive, true, "derive waits for a clean reading")
+    })
+
+    it("takes a different accepted reading raw and stamps the new epoch", async () => {
+        const source = createLegacySessionState()
+        establishTestOrdinaryEpoch(source, modelA)
+        source.sessionId = "cp053-different-reading"
+        source.contextAwareness.postManagementBaseline = {
+            active: true,
+            baselineCount: 700_000,
+            baselineUsagePct: 70,
+            anchorMessageId: "a-old",
+            anchorCreatedAt: 50,
+            overflowReasoningCarry: 99,
+        }
+        await saveSessionState(source, noopLogger)
+
+        const restored = createLegacySessionState()
+        await restoreFromPersistence(restored, source.sessionId, noopLogger)
+        readyForAccounting(restored)
+        restored.modelLimitsFor = modelB
+        restored.sessionId = source.sessionId
+        await observeTestReadingRequest(restored, "b-new", modelB)
+        updateContextUsage(
+            restored,
+            cfg(0),
+            noopLogger,
+            reading(modelB, 80_000, "b-new"),
+            new Set<string>(),
+            false,
+        )
+
+        assert.equal(restored.contextAwareness.lastTokenCount, 80_000)
+        assert.equal(restored.contextAwareness.postManagementBaseline, null)
+        assert.equal(restored.ordinaryCounterEpoch, buildOrdinaryCounterEpoch(modelB))
+        assert.equal(restored.accumulationAnchor, 80_000)
+    })
+
+    it("rejects malformed epoch fields independently of the CP-051 marker", async () => {
+        for (const field of ["ordinaryCounterEpoch", "stats.counterEpoch"] as const) {
+            const state = createSessionState()
+            const raw: any = snapshotPersistedSessionState(state)
+            if (field === "ordinaryCounterEpoch") raw.ordinaryCounterEpoch = "not-canonical"
+            else raw.stats.counterEpoch = "not-canonical"
+            const id = `cp053-invalid-${field.replace(".", "-")}`
+            await fs.mkdir(ICM_DIR, { recursive: true })
+            await fs.writeFile(join(ICM_DIR, `${id}.json`), JSON.stringify(raw), "utf8")
+
+            await assert.rejects(loadSessionState(id, noopLogger), PersistedStateError)
+            assert.equal(raw.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
+            assert.equal(raw.persistedVersion, PERSISTED_VERSION)
+        }
+    })
+})
+
+describe("CP-ctx-053 Phase A — epoch-scoped stats aggregation", () => {
+    it("scopes numeric totals but keeps evidenced current counts all-era", async () => {
+        const originalXdg = process.env.XDG_DATA_HOME
+        const root = join(tmpdir(), `icm-cp053-stats-${process.pid}-${Date.now()}`)
+        const currentDir = join(root, "opencode", "storage", "plugin", "icm")
+        const legacyDir = join(root, "opencode", "storage", "plugin", "dcp")
+        const epochA = buildOrdinaryCounterEpoch({
+            providerId: "anthropic",
+            modelId: "alias-a",
+            apiModelId: "claude-opus-5",
+        })
+        const epochB = buildOrdinaryCounterEpoch({
+            providerId: "anthropic",
+            modelId: "alias-b",
+            apiModelId: "claude-sonnet-5",
+        })
+        process.env.XDG_DATA_HOME = root
+        try {
+            const save = async (id: string, configure: (state: any) => void) => {
+                const state = createLegacySessionState()
+                state.sessionId = id
+                configure(state)
+                assert.equal(await saveSessionState(state, noopLogger), true)
+            }
+            await save("a-current", (state) => {
+                state.ordinaryCounterEpoch = epochA
+                state.stats.counterEpoch = epochA
+                state.stats.totalManageTokens = 10
+                state.manage.toolIds.add("tool-a")
+            })
+            await save("b-current", (state) => {
+                state.ordinaryCounterEpoch = epochB
+                state.stats.counterEpoch = epochB
+                state.stats.totalManageTokens = 20
+            })
+            await save("a-zero-managed", (state) => {
+                state.ordinaryCounterEpoch = epochA
+                state.stats.counterEpoch = epochA
+                state.manage.toolIds.add("tool-zero")
+            })
+            await save("a-pending", (state) => {
+                state.ordinaryCounterEpoch = epochA
+                state.stats.counterEpoch = epochA
+                state.stats.manageTokenCounter = 2
+            })
+            await save("empty", (state) => {
+                state.ordinaryCounterEpoch = epochA
+                state.stats.counterEpoch = epochA
+            })
+
+            await fs.mkdir(legacyDir, { recursive: true })
+            const duplicate = createLegacySessionState()
+            duplicate.stats.counterEpoch = LEGACY_STATS_EPOCH
+            duplicate.stats.totalManageTokens = 999
+            await fs.writeFile(
+                join(legacyDir, "a-current.json"),
+                JSON.stringify(snapshotPersistedSessionState(duplicate)),
+                "utf8",
+            )
+
+            const result = await loadAllSessionStats(noopLogger, epochA)
+            assert.deepEqual(result, {
+                totalTokens: 10,
+                totalTools: 2,
+                totalMessages: 0,
+                sessionCount: 4,
+                selectedEpoch: epochA,
+                omittedEpochSidecars: 1,
+            })
+            assert.equal(existsSync(join(currentDir, "a-current.json")), true)
+        } finally {
+            process.env.XDG_DATA_HOME = originalXdg
+            await fs.rm(root, { recursive: true, force: true })
+        }
     })
 })

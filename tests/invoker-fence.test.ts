@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test"
 import assert from "node:assert/strict"
-import { createSessionState as createRawSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
 import { resolveInvokerBoundary } from "../lib/state/invoker-boundary.js"
 import { runExclusive, __resetLanesForTests } from "../lib/state/mutation-lane.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"

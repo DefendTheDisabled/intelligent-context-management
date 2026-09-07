@@ -1,5 +1,9 @@
 import { after, describe, it } from "node:test"
 import assert from "node:assert/strict"
+import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_EPOCH,
+} from "./ordinary-epoch-fixture.js"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -11,7 +15,7 @@ import {
     replayCompressionJournal,
 } from "../lib/state/compress-journal.js"
 import { computeOriginMigrationFingerprint } from "../lib/state/fingerprints.js"
-import { restoreFromPersistence, createSessionState } from "../lib/state/state.js"
+import { restoreFromPersistence } from "../lib/state/state.js"
 import {
     compileQueue,
     installStagedQueue,
@@ -107,6 +111,8 @@ const messages = (): WithParts[] =>
 
 const currency = {
     ordinaryCounterId: "provider-usage",
+    legacyCounterId: "legacy-test",
+    ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
     reading: {
         messageId: "m1",
         stepFinishPartId: "sf1",

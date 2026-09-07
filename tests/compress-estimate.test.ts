@@ -9,7 +9,7 @@ import {
 import { calculateTokensSaved, countTokens } from "../lib/token-utils.js"
 import { sendCompressNotification, sendDistillNotification } from "../lib/ui/notification.js"
 import { formatTokenCount, truncateMiddle } from "../lib/ui/utils.js"
-import { createSessionState } from "../lib/state/state.js"
+import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
 import { Logger } from "../lib/logger.js"
 import { stageOperation } from "../lib/state/staged-queue.js"
 import { seedCurrentOutputRepresentation, seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"

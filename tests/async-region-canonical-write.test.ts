@@ -1,10 +1,13 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import {
+    createTestSessionState as createSessionState,
+    TEST_ORDINARY_EPOCH,
+} from "./ordinary-epoch-fixture.js"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
-import { createSessionState } from "../lib/state/state.js"
 import { applyManagement, REMOVED_TOOL_OUTPUT_REPLACEMENT } from "../lib/messages/apply-management.js"
 import {
     asyncRegionKey,
@@ -671,6 +674,8 @@ describe("CP-040 B5 — END TO END: agent ref → real tool → real compile →
             prepared,
             currency: {
                 ordinaryCounterId: "provider-usage",
+                legacyCounterId: "legacy-test",
+                ordinaryCounterEpoch: TEST_ORDINARY_EPOCH,
                 reading: { kind: "provider-reading" },
                 overflowCounterId: "overflow-o200k",
                 provider: "openai",

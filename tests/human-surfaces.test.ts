@@ -10,6 +10,7 @@ import { buildUnrenderableBlocksWarning } from "../lib/state/compress-journal.js
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { saveSessionState } from "../lib/state/persistence.js"
 import { seedCurrentLegacyBlocks, seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 
 const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
 
@@ -148,6 +149,23 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         assert.match(stats, /Cumulative tokens managed:/)
         assert.match(stats, /Sessions excluded:.*raw evidence or saved state unavailable/)
         assert.doesNotMatch(stats, /retained compression history|All-time:/)
+    })
+
+    it("stats names the selected numeric epoch and discloses a pending positive-credit reset", async () => {
+        const state = createSessionState()
+        state.ordinaryCounterEpoch = buildOrdinaryCounterEpoch({
+            providerId: "anthropic",
+            modelId: "opus-alias",
+            apiModelId: "claude-opus-5",
+        })
+
+        const text = await capture((client) =>
+            handleStatsCommand({ client, state, logger, sessionId: "session", messages: [] }),
+        )
+
+        assert.match(text, /Numeric epoch:\s+legacy-unscoped/)
+        assert.match(text, /Other-epoch sidecars omitted: 0/)
+        assert.match(text, /Current ordinary epoch is pending the next positive-credit stats reset\./)
     })
 
     it("help states the grade-accurate undo consequence byte-exactly", async () => {

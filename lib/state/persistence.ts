@@ -43,6 +43,12 @@ import {
     type CandidateV7Envelope, type CandidateSidecarStorage,
 } from "./output-authority-transaction-candidate"
 import type { WithParts } from "./types"
+import {
+    assertValidOrdinaryEpochTotals,
+    LEGACY_STATS_EPOCH,
+    hasLegacyOrdinaryArithmetic,
+    isValidOrdinaryCounterEpoch,
+} from "./ordinary-counter-epoch"
 
 /**
  * Manage state as stored on disk (arrays for JSON compatibility).
@@ -198,6 +204,9 @@ export interface PersistedSessionState {
     overflowWithheldRegionKeys?: string[]
     overflowWithheldRegions?: Record<string, OverflowWithheldRegionEntry>
     stats: SessionStats
+    /** CP-ctx-053 Phase A: ordinary accounting currency; absent in old-v6 sidecars. */
+    ordinaryCounterEpoch?: string
+    acceptedReadingBinding?: import("./types").AcceptedReadingBinding
     contextAwareness?: PersistedContextAwareness
     // messageRefs is NOT persisted (DD-5/B6) — rebuilt by assignMessageRefs from the
     // current messages each transform; nothing persisted references the msgNNNN labels.
@@ -493,6 +502,31 @@ export function snapshotPersistedSessionState(
         regionRevisions: sessionState.manage.regionRevisions,
         regionEvidence: sessionState.manage.regionEvidence,
     }
+    const modernArithmetic =
+        sessionState.ordinaryCounterEpoch !== null &&
+        !hasLegacyOrdinaryArithmetic(sessionState.ordinaryCounterEpoch)
+    const epochTotals = { ...sessionState.stats.epochTotals }
+    if (
+        sessionState.stats.counterEpoch &&
+        isValidOrdinaryCounterEpoch(sessionState.stats.counterEpoch) &&
+        !hasLegacyOrdinaryArithmetic(sessionState.stats.counterEpoch)
+    ) {
+        epochTotals[sessionState.stats.counterEpoch] = {
+            manageTokenCounter: sessionState.stats.manageTokenCounter,
+            totalManageTokens: sessionState.stats.totalManageTokens,
+        }
+    }
+    const persistedStats = modernArithmetic
+        ? {
+              manageTokenCounter: 0,
+              totalManageTokens: 0,
+              counterEpoch: sessionState.ordinaryCounterEpoch!,
+              ...(Object.keys(epochTotals).length > 0 ? { epochTotals } : {}),
+          }
+        : {
+              ...sessionState.stats,
+              ...(Object.keys(epochTotals).length > 0 ? { epochTotals } : {}),
+          }
     const common = {
         sessionName: sessionName,
         isSubAgent: sessionState.isSubAgent,
@@ -509,7 +543,13 @@ export function snapshotPersistedSessionState(
         // for: the region would silently revert to raw with no record that it had been withheld.
         overflowWithheldRegionKeys: [...sessionState.overflowWithheldRegionKeys],
         overflowWithheldRegions: Object.fromEntries(sessionState.overflowWithheldRegions),
-        stats: sessionState.stats,
+        stats: persistedStats,
+        ...(sessionState.ordinaryCounterEpoch !== null
+            ? { ordinaryCounterEpoch: sessionState.ordinaryCounterEpoch }
+            : {}),
+        ...(sessionState.acceptedReadingBinding !== null
+            ? { acceptedReadingBinding: structuredClone(sessionState.acceptedReadingBinding) }
+            : {}),
         contextAwareness: {
             usableCapacity: sessionState.contextAwareness.usableCapacity,
             activated: sessionState.contextAwareness.activated,
@@ -527,7 +567,7 @@ export function snapshotPersistedSessionState(
             ...(sessionState.contextAwareness.inheritedReadingCutoff !== undefined
                 ? { inheritedReadingCutoff: sessionState.contextAwareness.inheritedReadingCutoff }
                 : {}),
-            ...(sessionState.contextAwareness.postManagementBaseline?.active
+            ...(!modernArithmetic && sessionState.contextAwareness.postManagementBaseline?.active
                 ? {
                       postManagementBaseline: {
                           active: true,
@@ -553,7 +593,9 @@ export function snapshotPersistedSessionState(
         checkpointEpoch: sessionState.checkpointEpoch,
         resetCount: sessionState.resetCount,
         // accumulationCounter is DERIVED on resume — persist the anchor, not the counter.
-        accumulationAnchor: sessionState.accumulationAnchor,
+        ...(!modernArithmetic && sessionState.accumulationAnchor !== undefined
+            ? { accumulationAnchor: sessionState.accumulationAnchor }
+            : {}),
         capacityManagementOccurred: sessionState.capacityManagementOccurred,
         // One-shot gates travel with their partner latch (restore is paired).
         initManagementUsedThisEpoch: sessionState.initManagementUsedThisEpoch,
@@ -1063,7 +1105,13 @@ export interface AggregatedStats {
     totalTools: number
     totalMessages: number
     sessionCount: number
+    /** CP-ctx-054: sidecars scanned but not certifiable. With `sessionCount` this partitions
+     *  every scanned file, which is why no activity filter sits in front of the counter. */
     unavailableSessionCount?: number
+    /** CP-ctx-053: the currency the NUMERIC totals are scoped to. The evidenced current
+     *  counts (`totalTools`, `totalMessages`) stay all-era by design. */
+    selectedEpoch: string
+    omittedEpochSidecars: number
 }
 
 /** CP-ctx-051 §7.6 — the era-aware, retained-history message population for one sidecar. */
@@ -1095,12 +1143,18 @@ export function countDistinctManagedMessages(state: any): number {
     return ids.size
 }
 
-export async function loadAllSessionStats(logger: Logger, readRaw: (sessionId: string) => Promise<WithParts[]>): Promise<AggregatedStats> {
+export async function loadAllSessionStats(
+    logger: Logger,
+    readRaw: (sessionId: string) => Promise<WithParts[]>,
+    selectedEpoch = LEGACY_STATS_EPOCH,
+): Promise<AggregatedStats> {
     const result: AggregatedStats = {
         totalTokens: 0,
         totalTools: 0,
         totalMessages: 0,
         sessionCount: 0,
+        selectedEpoch,
+        omittedEpochSidecars: 0,
     }
 
     // Scan both ICM and legacy DCP storage directories
@@ -1147,10 +1201,44 @@ export async function loadAllSessionStats(logger: Logger, readRaw: (sessionId: s
                         withholdingView: { withheldCallIds: new Set(metadata.overflowWithheldCallIds ?? []), storageOnlyCallIds: new Set() },
                         nativeCompactionView: { compactedCallIds },
                     }, computeOrderedPartIdsFingerprint, compression.commitSurvives)
-                    result.totalTokens += metadata.stats.totalManageTokens
+                    // CP-ctx-053: the NUMERIC totals carry a currency, so they are read through
+                    // the epoch that produced them rather than summed blind. `stats` is not an
+                    // output-authority field, so this is the same `stats` record CP-ctx-053 read
+                    // off the flat sidecar — only the accessor moved onto the certified envelope.
+                    // A non-canonical epoch or malformed tagged map throws into the catch below,
+                    // where it is reported as evidence unavailable/invalid rather than silently
+                    // contributing a value of unknown currency.
+                    const tokens = Number(metadata.stats.totalManageTokens) || 0
+                    const pendingTokens = Number(metadata.stats.manageTokenCounter) || 0
+                    const epoch = metadata.stats.counterEpoch ?? LEGACY_STATS_EPOCH
+                    if (epoch !== LEGACY_STATS_EPOCH && !isValidOrdinaryCounterEpoch(epoch)) {
+                        throw new Error("stats.counterEpoch is not canonical")
+                    }
+                    if (metadata.stats.epochTotals !== undefined) {
+                        assertValidOrdinaryEpochTotals(metadata.stats.epochTotals)
+                    }
+                    const epochTotals = metadata.stats.epochTotals ?? {}
+                    const selectedTagged = epochTotals[selectedEpoch]
+                    const selectedTokens = selectedTagged
+                        ? Number(selectedTagged.totalManageTokens) || 0
+                        : epoch === selectedEpoch
+                          ? tokens
+                          : 0
+                    result.totalTokens += selectedTokens
+                    // The evidenced counts stay all-era and come from the certified graph, never
+                    // from a retired flat store (`manage.toolIds`) or a graph-cardinality proxy.
                     result.totalTools += activeManagedCallIds(table).size
                     result.totalMessages += [...compression.view.omittedMessageIds].filter((id) => raw.messagesById.has(id)).length
                     result.sessionCount++
+                    const hasOtherEpochActivity =
+                        (epoch !== selectedEpoch && (tokens !== 0 || pendingTokens !== 0)) ||
+                        Object.entries(epochTotals).some(
+                            ([key, totals]) =>
+                                key !== selectedEpoch &&
+                                ((Number(totals?.totalManageTokens) || 0) !== 0 ||
+                                    (Number(totals?.manageTokenCounter) || 0) !== 0),
+                        )
+                    if (hasOtherEpochActivity) result.omittedEpochSidecars++
                 } catch (error) {
                     result.unavailableSessionCount = (result.unavailableSessionCount ?? 0) + 1
                     logger.warn("Session excluded from replayed statistics: evidence unavailable or invalid", { file, error: error instanceof Error ? error.message : String(error) })
