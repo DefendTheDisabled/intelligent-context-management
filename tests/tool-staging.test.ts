@@ -533,7 +533,7 @@ describe("compress tool staging", () => {
         assert.doesNotMatch(capture.prompts[0], /Compressing|saved total|tokens saved|condensed/)
     })
 
-    it("uses staged-aware estimates for staged distill in range without mutating live state", async () => {
+    it("values a staged distill IN RANGE at the committed form, without mutating live state", async () => {
         const state = makeState()
         const config = makeConfig()
         const rawOutput = "ORIGINAL OUTPUT ".repeat(200)
@@ -553,9 +553,12 @@ describe("compress tool staging", () => {
 
         const compressOp = state.stagedOps.find((op: any) => op.tool === "compress") as any
         assert.ok(compressOp)
+        // Gate C re-audit 3 INVERTED THIS ASSERTION. `call-read`'s parent is inside the compress
+        // range, so its staged replacement can never render — the message leaves whole. Pricing
+        // that stub was the C3-B2 defect; the compress now prices the committed raw output.
         assert.ok(
-            compressOp.liveRemoved < countTokens(rawOutput),
-            "staged distill replacement valued below raw output weight",
+            compressOp.liveRemoved >= countTokens(rawOutput),
+            "the raw output is valued, not a stub that will never exist",
         )
         assert.equal(state.outputAuthority.outputs.revisions["call-read"], undefined, "estimate does not create authority")
         assert.equal(

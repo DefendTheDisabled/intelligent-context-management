@@ -203,11 +203,19 @@ async function run(opts: { text: string; exact: boolean; withPrune?: boolean }) 
 }
 
 describe("Gate C3 R3-D — a refused region does not leave its expansion inside a covering compress", () => {
+    // Gate C re-audit 3 REPLACED THIS FILE'S FIXTURE PREMISE. These tests used to guard on
+    // `compressRemoved > realM + 10_000` (growing) and `< realM` (shrinking) — i.e. they asserted
+    // that the compress PRICED the same-batch staged replacement. That was the staging-time model,
+    // and it is exactly what cycle 4 removes: a compress now prices the COMMITTED representation
+    // of what it removes, so its figure no longer moves when the queue does. The new premise is
+    // therefore the stronger invariant — `compressRemoved === realM` — and it is what makes late
+    // insertion, last-write-wins replacement and partial supersession correct by construction
+    // rather than by an apply-time reversal. The accounting assertions below are unchanged.
+
     it("CONTROL bound route, growing region: both operations apply and net correctly", async () => {
         const r = await run({ text: GROWN, exact: true })
-        // FIXTURE GUARD — vacuous unless the compress really priced the staged expansion.
         assert.ok(r.regionDelta < -10_000, `fixture: the region expands substantially (${r.regionDelta})`)
-        assert.ok(r.compressRemoved > r.realM + 10_000, "fixture: the compress prices that expansion")
+        assert.equal(r.compressRemoved, r.realM, "the compress prices the committed form, not the staged expansion")
         assert.equal(r.actualM, r.correctM, "the bound route nets exactly")
         assert.equal(r.actualL, r.correctL)
     })
@@ -215,7 +223,7 @@ describe("Gate C3 R3-D — a refused region does not leave its expansion inside 
     it("degraded route, GROWING region: the never-installed expansion is not credited", async () => {
         const r = await run({ text: GROWN, exact: false })
         assert.ok(r.regionDelta < -10_000, "fixture: the region expands substantially")
-        assert.ok(r.compressRemoved > r.realM + 10_000, "fixture: the compress priced the expansion")
+        assert.equal(r.compressRemoved, r.realM, "the compress prices the committed form")
         assert.equal(r.actualM, r.correctM, "M must value the RAW callback the request actually carries")
         assert.equal(r.actualL, r.correctL, "L likewise")
         assert.equal(r.projectedBase, r.correctL, "the overflow base carries no phantom expansion")
@@ -225,7 +233,7 @@ describe("Gate C3 R3-D — a refused region does not leave its expansion inside 
     it("degraded route, SHRINKING region: the other sign is corrected too", async () => {
         const r = await run({ text: SMALL, exact: false })
         assert.ok(r.regionDelta > 0, `fixture: the region shrinks (${r.regionDelta})`)
-        assert.ok(r.compressRemoved < r.realM, "fixture: the compress priced the staged shrinkage")
+        assert.equal(r.compressRemoved, r.realM, "the compress prices the committed form, not the staged shrinkage")
         assert.equal(r.actualM, r.correctM, "the compress removes the RAW callback, not the shrunken one")
         assert.equal(r.actualL, r.correctL)
         assert.ok(r.actualM >= r.correctM && r.actualL >= r.correctL, "and never under-states")

@@ -552,34 +552,52 @@ export interface WithheldStagedEffects {
  * one branch per operation, so no `seq` can appear twice and no delta is double-subtracted.
  */
 /**
- * Gate C re-audit R3-D — the staged region credit a compress over `removedIds` already absorbed.
+ * Gate C re-audit 3 — §6.2's subsumption rule for the REGION domain, derived at compile from the
+ * surviving effective set.
  *
- * Deliberately the same arithmetic as `compress.ts#stagedRegionCreditWithin`, over the same
- * carried `beforeTokens`/`afterTokens` pair and scoped the same way by `parentMessageId`: this
- * REVERSES that subtraction, so re-measuring instead of mirroring is how the two would come to
- * disagree about what a region weighs.
+ * A region whose callback message a same-batch compress removes can never render its refinement:
+ * the message leaves the request whole. Its saving is therefore already inside that compress's
+ * removed mass — which, since re-audit 3, is the COMMITTED representation of everything the
+ * compress removes — so counting the region's delta as well counts the same bytes twice.
  *
- * Read from THIS BATCH's operations rather than `state.stagedOps`, because the question is what
- * will actually apply. A region op superseded or dropped between staging and application is not
- * here, and the compress it once adjusted is not corrected for it — which is correct: the
- * correction exists only to undo an adjustment whose region is being refused right now.
+ * PER TARGET, NOT PER OPERATION, and the granularity is a correctness requirement rather than a
+ * refinement. `intentDispositions`' `subsumed` verdict makes `compileQueue` `continue` before it
+ * drafts any record, which is right for a synchronous target that leaves with its parent. A
+ * region PRUNE can carry several targets across several callbacks, so a compress covering only
+ * some of them would, under a per-operation verdict, silently drop the SURVIVING targets'
+ * refinements — a representation change smuggled in by an accounting rule. Returning a signed
+ * portion instead keeps record drafting untouched and zeroes exactly the covered part: an op
+ * whose targets are all covered contributes nothing, and a mixed op contributes only its
+ * survivors. That closes the partial case by construction rather than by refusing it.
+ *
+ * Derived from THIS BATCH's surviving operations every time it is asked, never captured at
+ * staging. That is the whole point of re-audit 3: late insertion, last-write-wins replacement and
+ * partial supersession change the answer, and an answer computed here always reflects the change.
  */
-function absorbedRegionCreditWithin(
+export function regionSubsumedPortion(
     ops: readonly StagedOperation[],
-    removedIds: ReadonlySet<string>,
-): { ordinary: number; legacy: number } {
-    let ordinary = 0
-    let legacy = 0
+): Map<number, { ordinary: number; legacy: number }> {
+    const removedMessageIds = new Set<string>()
     for (const op of ops) {
+        if (op.tool !== "compress") continue
+        for (const messageId of op.manageableMessageIds) removedMessageIds.add(messageId)
+    }
+
+    const portions = new Map<number, { ordinary: number; legacy: number }>()
+    if (removedMessageIds.size === 0) return portions
+    for (const op of ops) {
+        let ordinary = 0
+        let legacy = 0
         for (const target of regionTargetsOf(op)) {
-            if (!removedIds.has(target.parentMessageId)) continue
+            if (!removedMessageIds.has(target.parentMessageId)) continue
             ordinary += target.beforeTokens - target.afterTokens
             legacy +=
                 (target.legacyTokens?.before ?? target.beforeTokens) -
                 (target.legacyTokens?.after ?? target.afterTokens)
         }
+        if (ordinary !== 0 || legacy !== 0) portions.set(op.seq, { ordinary, legacy })
     }
-    return { ordinary, legacy }
+    return portions
 }
 
 function withheldStagedEffectsOf(...classes: WithheldStagedEffects[]): WithheldStagedEffects {
@@ -658,28 +676,13 @@ export interface QueueApplicationCandidate {
      * survival claim no commit backs.
      */
     regionApplications: WithheldStagedEffects & { regionKeys: string[] }
-    /**
-     * Gate C re-audit R3-D — the correction that must accompany a refused region operation,
-     * because the two operations' EFFECTS are disjoint while their VALUATIONS are not.
-     *
-     * A compress whose range covers a staged region's callback is valued at the queue's
-     * post-staged-op representation: `computeLiveRemoved` subtracts that region's carried
-     * `beforeTokens − afterTokens` pair (`compress.ts#stagedRegionCreditWithin`) so the same bytes
-     * are not claimed twice. For a GROWING refinement that pair is negative, so the subtraction
-     * INCREASES the compress's valued removed mass by the expansion the region op promises to
-     * install. Correct while both operations apply — and false the moment one of them does not.
-     *
-     * Withholding the region's own effects is therefore not enough: it removes the region's
-     * negative delta while leaving its never-installed body inside the compress's reduction, so
-     * the batch removes more than the request will. Measured at 20,013 tokens of UNDER-projection,
-     * durable across restart because the detached projection runs the same arithmetic.
-     *
-     * This aggregate carries the reversal, and deliberately carries NO `seqs`: the compress still
-     * applies and must keep its line item and its place in `opCount`. Only its valuation changes.
-     * Summed with the withheld classes it nets a fully-covered region to zero — which is exactly
-     * right, since the compress alone then removes the region's raw body.
-     */
-    regionDependencyAdjustment: WithheldStagedEffects
+    // `regionDependencyAdjustment` was REMOVED by Gate C re-audit 3. It reversed, at application,
+    // what a compress had absorbed from a staged region at STAGING — correct only while the two
+    // queues matched. Late insertion (`a₀ = 0`), last-write-wins replacement (`a₀ ≠ a₁`) and
+    // partial supersession each falsify that, and the absorbed value cannot be recovered from the
+    // surviving array. The dependency is now removed at its source instead: a compress prices the
+    // committed representation, and a covered region is subsumed per target
+    // (`regionSubsumedPortion`), so there is nothing left to reverse.
     extractDistillReplacements: Array<[string, string]>
     manageToolIds: string[]
     manageMessageIds: string[]
@@ -1075,34 +1078,33 @@ function computeQueueApplication(
         legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
-    const regionDependencyAdjustment: QueueApplicationCandidate["regionDependencyAdjustment"] = {
-        seqs: [],
-        totalDelta: 0,
-        preAnchorDelta: 0,
-        postAnchorDelta: 0,
-        legacyTotalDelta: 0,
-        legacyPreAnchorDelta: 0,
-        legacyPostAnchorDelta: 0,
-        creditedTokens: 0,
-    }
-    /** One accumulation rule for both withholdable classes, so they cannot drift apart. */
+
+    /**
+     * One accumulation rule for both withholdable classes, so they cannot drift apart.
+     *
+     * Takes the COUNTED deltas explicitly rather than reading `op.plannedDelta`: since re-audit 3
+     * a region operation's counted delta is its staged delta less any subsumed portion, and a
+     * withheld class that re-derived the raw staged figure here would withhold more than the
+     * totals ever contained.
+     */
     const accumulateWithholdable = (
         into: WithheldStagedEffects,
-        op: StagedOperation,
-        preAnchor: boolean,
+        seq: number,
+        ordinaryDelta: number,
         legacyDelta: number,
+        preAnchor: boolean,
     ): void => {
-        into.seqs.push(op.seq)
-        into.totalDelta += op.plannedDelta
+        into.seqs.push(seq)
+        into.totalDelta += ordinaryDelta
         into.legacyTotalDelta += legacyDelta
         if (preAnchor) {
-            into.preAnchorDelta += op.plannedDelta
+            into.preAnchorDelta += ordinaryDelta
             into.legacyPreAnchorDelta += legacyDelta
         } else {
-            into.postAnchorDelta += op.plannedDelta
+            into.postAnchorDelta += ordinaryDelta
             into.legacyPostAnchorDelta += legacyDelta
         }
-        into.creditedTokens += Math.max(0, op.plannedDelta)
+        into.creditedTokens += Math.max(0, ordinaryDelta)
     }
     let compressSummaries = [...activeBlocks.values()]
 
@@ -1160,18 +1162,27 @@ function computeQueueApplication(
         }
     }
 
+    // Gate C re-audit 3 — §6.2 subsumption for the region domain, derived from the surviving set.
+    const regionPortions = regionSubsumedPortion(ops)
+
     for (const op of ops) {
         // Hoisted so the block-removal branch can record its OWN share of the split without
         // asking the same question twice and risking two different answers.
         const preAnchor = isPreAnchorOperation(op, messages, anchorIndex)
-        const legacyDelta = stagedDeltasOf(op, op.counterEpoch).legacy
-        totalDelta += op.plannedDelta
+        // The COUNTED deltas: a region target whose callback a same-batch compress removes is
+        // subsumed, so its carried pair is taken out here rather than adjusted for later. A
+        // synchronous target's subsumption is applied by `compileQueue`/`withBoundEffects` from
+        // the same `intentDispositions` rule, so it must NOT be applied a second time here.
+        const portion = regionPortions.get(op.seq)
+        const ordinaryDelta = op.plannedDelta - (portion?.ordinary ?? 0)
+        const legacyDelta = stagedDeltasOf(op, op.counterEpoch).legacy - (portion?.legacy ?? 0)
+        totalDelta += ordinaryDelta
         legacyTotalDelta += legacyDelta
         if (preAnchor) {
-            preAnchorDelta += op.plannedDelta
+            preAnchorDelta += ordinaryDelta
             legacyPreAnchorDelta += legacyDelta
         } else {
-            postAnchorDelta += op.plannedDelta
+            postAnchorDelta += ordinaryDelta
             legacyPostAnchorDelta += legacyDelta
         }
 
@@ -1192,7 +1203,7 @@ function computeQueueApplication(
             // because a block is a synthetic user message under no tool_call/tool_result
             // pairing constraint — it simply goes.
             for (const block of op.blocks) blockRemovals.blockIds.push(block.blockId)
-            accumulateWithholdable(blockRemovals, op, preAnchor, legacyDelta)
+            accumulateWithholdable(blockRemovals, op.seq, ordinaryDelta, legacyDelta, preAnchor)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1218,7 +1229,10 @@ function computeQueueApplication(
             // unbound route `applyStagedQueue` withholds them whole rather than crediting a
             // replacement that was never written. See `regionApplications`' own docblock.
             for (const target of regionTargetsOf(op)) regionApplications.regionKeys.push(target.regionKey)
-            accumulateWithholdable(regionApplications, op, preAnchor, legacyDelta)
+            // The COUNTED delta, so a fully subsumed region withholds nothing: it already
+            // contributes nothing to the totals, and withholding it again would subtract a
+            // saving the batch never claimed.
+            accumulateWithholdable(regionApplications, op.seq, ordinaryDelta, legacyDelta, preAnchor)
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1303,30 +1317,6 @@ function computeQueueApplication(
             for (const messageId of op.manageableMessageIds) {
                 manageMessageIds.push(messageId)
             }
-            // Gate C re-audit R3-D — record the reversal this compress would need if the region
-            // operations it was valued against are refused. Computed HERE, in the compress's own
-            // branch, because the anchor split belongs to the COMPRESS: its removed mass is what
-            // moves, so a correction filed under the region's anchor could land on the wrong side
-            // of the reading. Accumulated unconditionally and consumed only on the unbound path,
-            // exactly like the withheld classes beside it.
-            const absorbed = absorbedRegionCreditWithin(ops, new Set(op.manageableMessageIds))
-            if (absorbed.ordinary !== 0 || absorbed.legacy !== 0) {
-                regionDependencyAdjustment.totalDelta -= absorbed.ordinary
-                regionDependencyAdjustment.legacyTotalDelta -= absorbed.legacy
-                if (preAnchor) {
-                    regionDependencyAdjustment.preAnchorDelta -= absorbed.ordinary
-                    regionDependencyAdjustment.legacyPreAnchorDelta -= absorbed.legacy
-                } else {
-                    regionDependencyAdjustment.postAnchorDelta -= absorbed.ordinary
-                    regionDependencyAdjustment.legacyPostAnchorDelta -= absorbed.legacy
-                }
-                // Credit is `max(0, delta)` per intent, so the correction is the difference
-                // between the credit this compress claimed and the credit it earns once the
-                // absorbed region term is put back — never a raw subtraction of the term itself,
-                // which would go wrong wherever either side clamps at zero.
-                regionDependencyAdjustment.creditedTokens +=
-                    Math.max(0, op.plannedDelta) - Math.max(0, op.plannedDelta + absorbed.ordinary)
-            }
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1338,7 +1328,9 @@ function computeQueueApplication(
             })
         }
 
-        creditedTokens += Math.max(0, op.plannedDelta)
+        // The COUNTED delta, so a subsumed region earns no credit — the same rule
+        // `compileQueue` applies to a subsumed synchronous intent.
+        creditedTokens += Math.max(0, ordinaryDelta)
     }
 
     return {
@@ -1354,7 +1346,6 @@ function computeQueueApplication(
         removalBlockIdBySeq,
         blockRemovals,
         regionApplications,
-        regionDependencyAdjustment,
         extractDistillReplacements,
         manageToolIds,
         manageMessageIds,
@@ -1943,19 +1934,13 @@ export function installStagedQueue(
     // candidate still claimed the saving. Both classes are withheld through ONE subtraction, so
     // `opCount`, both currencies' anchor split, credit and the applied line items stay consistent
     // with each other by construction rather than by two parallel edits agreeing.
-    // Gate C re-audit R3-D — the dependency reversal joins the two withheld classes in the SAME
-    // sum, so a refused region and the compress it was valued against move together or not at
-    // all. It contributes no `seqs`, so the compress keeps its line item and its place in
-    // `opCount`; only the arithmetic it is credited with changes. For a fully covered region the
-    // two terms cancel exactly, which is the correct answer: the compress alone then removes that
-    // callback's raw body, which is precisely what the request will carry.
+    // Gate C re-audit 3 — the dependency reversal that used to join this sum is gone with the
+    // staging-time model that needed it. `regionApplications` now carries each region's COUNTED
+    // delta, which is already net of anything a same-batch compress subsumes, so withholding it
+    // on the unbound route removes exactly what the totals contained and nothing more.
     const withheld = bound
         ? null
-        : withheldStagedEffectsOf(
-              computed.blockRemovals,
-              computed.regionApplications,
-              computed.regionDependencyAdjustment,
-          )
+        : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
     const candidate: QueueApplicationCandidate =
         withheld === null || withheld.seqs.length === 0
             ? computed
@@ -2148,6 +2133,8 @@ export function compileQueue(
 
         // §6.2 dispositions, from the ONE definition the degrade path also reads (F-25).
         const dispositions = intentDispositions(ops)
+        // Its region-domain sibling, from the ONE definition `computeQueueApplication` also reads.
+        const regionPortions = regionSubsumedPortion(ops)
 
         const intents: IntentDisposition[] = []
         const outputRevisionDrafts: BoundaryFreeCommitDraft["outputRevisionDrafts"] = []
@@ -2176,7 +2163,19 @@ export function compileQueue(
             intents.push({ seq: op.seq, tool: op.tool, disposition, targets })
 
             const counted = disposition !== "subsumed"
-            const deltas = stagedDeltasOf(op, op.counterEpoch)
+            // Gate C re-audit 3 — the region domain's half of §6.2, applied on the bound route
+            // exactly as `computeQueueApplication` applies it on the candidate/degraded one. A
+            // synchronous target leaves through `disposition`; a region target leaves through this
+            // signed portion, because a region prune can span callbacks that a single compress
+            // covers only partly and `disposition` has no way to say "partly".
+            const regionPortion = regionPortions.get(op.seq)
+            const staged = stagedDeltasOf(op, op.counterEpoch)
+            const deltas = regionPortion
+                ? {
+                      ordinary: staged.ordinary - regionPortion.ordinary,
+                      legacy: staged.legacy - regionPortion.legacy,
+                  }
+                : staged
             const credit = counted ? Math.max(0, deltas.ordinary) : 0
             const legacyCredit = counted ? Math.max(0, deltas.legacy) : 0
             if (counted) {

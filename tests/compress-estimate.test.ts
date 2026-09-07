@@ -107,15 +107,24 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         )
     })
 
-    it("staged distill in range is valued through the staged overlay without mutating live state", () => {
+    it("staged distill IN RANGE is valued at the committed form, without mutating live state", () => {
+        // Gate C re-audit 3 INVERTED THIS ASSERTION, deliberately. It used to require that the
+        // compress price the staged replacement (`liveRemoved < raw`). That is the C3-B2 defect:
+        // the target's parent is inside the removal set, so the stub can never exist — the message
+        // carrying it is about to leave the request whole. Pricing it made a compress earn a
+        // temporary form's mass, in whichever direction the stub happened to differ from the body
+        // (smaller for a large output, LARGER for a short one). The compress now prices the
+        // COMMITTED representation, which also makes its figure independent of the queue.
         const state = createSessionState()
         const bigOutput = "ORIGINAL OUTPUT CONTENT ".repeat(80)
         const replacement = "[extract-distill output]\n\nDistilled:\nshort"
-        const msgs = [
+        const scene = () => [
             msg("m1", "assistant", 1000, [
                 toolPart("t1", "read", "completed", { filePath: "x" }, bigOutput),
             ]),
         ]
+        const bare = computeLiveRemoved(createSessionState(), noConfig, scene() as any, ["m1"], [])
+
         stageOperation(state, {
             tool: "extract-distill",
             callID: "t1",
@@ -126,12 +135,17 @@ describe("computeLiveRemoved (§1.3.2)", () => {
             origins: new Map(),
         })
 
-        const r = computeLiveRemoved(state, noConfig, msgs as any, ["m1"], [])
+        const r = computeLiveRemoved(state, noConfig, scene() as any, ["m1"], [])
 
-        assert.ok(r)
+        assert.ok(r && bare)
         assert.ok(
-            r!.liveRemoved < countTokens(bigOutput),
-            "staged replacement is counted instead of raw output",
+            r!.liveRemoved >= countTokens(bigOutput),
+            "the raw output is counted, not the stub that will never exist",
+        )
+        assert.equal(
+            r!.liveRemoved,
+            bare!.liveRemoved,
+            "and the valuation is queue-INDEPENDENT: staging the operation changed nothing",
         )
         assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "estimate writes no live revision")
         assert.deepEqual(state.outputAuthority.records, [], "estimate writes no compression record")
@@ -267,7 +281,16 @@ describe("computeLiveRemoved (§1.3.2)", () => {
                 `full weight (${target.beforeTokens}), or the zero floor decides the result`,
         )
 
-    it("a staged region PRUNE inside the range is credited exactly once", () => {
+    it("a staged region PRUNE inside the range does not move the compress valuation", () => {
+        // Gate C re-audit 3 INVERTED THIS ASSERTION. It used to require that staging the region
+        // reduce the compress's estimate by exactly the carried pair — `stagedRegionCreditWithin`,
+        // now deleted. That subtraction froze a dependency at staging time, and the reversal it
+        // needed at application was only correct while the queue had not changed since: a region
+        // inserted LATER was never absorbed, and a SUPERSEDED region's old value could not be
+        // recovered from the surviving array. The compress now prices the committed
+        // representation and the covered region is subsumed at compile instead, so the estimate
+        // must not move at all — which is what makes late insertion and replacement correct by
+        // construction.
         const target = regionTarget()
 
         const bare = createSessionState()
@@ -283,16 +306,18 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         const withOp = computeLiveRemoved(staged, noConfig, callbackScene() as any, ["cb1"], [])
 
         assert.ok(bare && staged && withoutOp && withOp)
+        // Premise retained: the estimate must carry the region's full weight, or an equality at
+        // zero could be produced by the floor rather than by queue-independence.
         assertCreditIsNotFloored(withoutOp!.liveRemoved, target)
         assert.equal(
-            withoutOp!.liveRemoved - withOp!.liveRemoved,
-            target.beforeTokens - target.afterTokens,
-            "the compress no longer counts bytes the staged region op already claims",
+            withoutOp!.liveRemoved,
+            withOp!.liveRemoved,
+            "the compress valuation is independent of what else is staged",
         )
         assert.equal(staged.stagedOps.length, 1, "the estimate did not disturb the queue")
     })
 
-    it("a staged region EXTRACT-DISTILL is credited identically — verified, not assumed", () => {
+    it("a staged region EXTRACT-DISTILL is treated identically — verified, not assumed", () => {
         // The Principal's open question. `StagedRegionExtractDistillOperation` carries ONE
         // `StagedRegionTarget` where the prune variant carries an array, and the before/after
         // pair is defined on that shared target type — so this is the same carried measurement
@@ -316,9 +341,9 @@ describe("computeLiveRemoved (§1.3.2)", () => {
         assert.ok(withoutOp && withOp)
         assertCreditIsNotFloored(withoutOp!.liveRemoved, target)
         assert.equal(
-            withoutOp!.liveRemoved - withOp!.liveRemoved,
-            target.beforeTokens - target.afterTokens,
-            "both region variants are credited through the same carried pair",
+            withoutOp!.liveRemoved,
+            withOp!.liveRemoved,
+            "both region variants leave the compress valuation untouched — see the prune sibling",
         )
     })
 

@@ -5,8 +5,8 @@ import type {
     ActiveRepresentationTable,
     CanonicalToolPart,
     CompressSummary,
+    RawMessageIndex,
     SessionState,
-    StagedRegionTarget,
     WithParts,
 } from "../state"
 import type { PluginConfig } from "../config"
@@ -1158,7 +1158,7 @@ export function computeLiveRemoved(
             removedCopy = JSON.parse(JSON.stringify(onlyRemoved))
         }
         const stagedEstimate =
-            buildStagedEstimateState(state)
+            buildStagedEstimateState(state, removedIds, authoritativeRaw)
         estimateState = stagedEstimate.state
         // Speculative: `removedCopy` is a SUBSET of the conversation, so a block anchored
         // outside it is out of scope rather than anchor loss (CJ-7 fires before model
@@ -1216,11 +1216,19 @@ export function computeLiveRemoved(
     const consumedSummaryTokens = countBody(counters.ordinary, consumedSummaries)
     const legacyConsumedSummaryTokens = counters.ordinary === counters.legacy
         ? consumedSummaryTokens : countBody(counters.legacy, consumedSummaries)
-    const regionCredit = stagedRegionCreditWithin(state, removedIds)
+    // Gate C re-audit 3 — NO same-batch region subtraction. The compress is valued at the
+    // COMMITTED representation of everything it removes; a same-batch region operation on a
+    // callback inside the range is disposed of by subsumption at compile, not by adjusting this
+    // figure. Subtracting the operation's carried pair here made this stored value depend on
+    // queue membership at staging time, which later insertion (`a₀ = 0`), last-write-wins
+    // replacement (`a₀ ≠ a₁`) and partial supersession all falsify — and no apply-time scan of
+    // current membership can recover what was absorbed, because the old value is not observable
+    // from the surviving array. Removing the dependency is what makes the figure queue-independent
+    // and therefore correct under every one of those transitions.
     const liveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counters.ordinary, unwithheldActive) - regionCredit.ordinary) + consumedSummaryTokens
+        omittedMessageIds, counters.ordinary, unwithheldActive)) + consumedSummaryTokens
     const legacyLiveRemoved = Math.max(0, sumRemovedMessages(estimateState, removedIds, removedCopy,
-        omittedMessageIds, counters.legacy, unwithheldActive) - regionCredit.legacy) + legacyConsumedSummaryTokens
+        omittedMessageIds, counters.legacy, unwithheldActive)) + legacyConsumedSummaryTokens
     return { liveRemoved, consumedSummaryTokens, legacyLiveRemoved, legacyConsumedSummaryTokens }
 }
 
@@ -1271,26 +1279,44 @@ export function computeLiveRemoved(
  * SCOPED BY `parentMessageId`. A staged region whose callback is NOT in this compress's removal
  * set is not double counted by it and must keep its full delta.
  */
-function stagedRegionCreditWithin(state: SessionState, removedIds: Set<string>): BodyCountPair {
-    let ordinary = 0
-    let legacy = 0
-    const add = (target: StagedRegionTarget): void => {
-        if (!removedIds.has(target.parentMessageId)) return
-        ordinary += target.beforeTokens - target.afterTokens
-        legacy += (target.legacyTokens?.before ?? target.beforeTokens) -
-            (target.legacyTokens?.after ?? target.afterTokens)
-    }
-    for (const op of state.stagedOps) {
-        if (isRegionPrune(op)) op.regions.forEach(add)
-        else if (isRegionExtractDistill(op)) add(op.region)
-    }
-    return { ordinary, legacy }
-}
+// `stagedRegionCreditWithin` was DELETED by Gate C re-audit 3. It reversed a staged region's
+// carried pair out of a covering compress's valuation, which was correct only while the queue
+// present at application matched the queue present at staging. Late insertion, last-write-wins
+// replacement, and partial supersession all break that premise, and the absorbed value is not
+// recoverable from the surviving array — so the dependency is removed rather than tracked. A
+// same-batch region inside the range is now disposed of by subsumption at compile.
 
-function buildStagedEstimateState(state: SessionState): {
+/**
+ * Gate C re-audit 3 (C3-B1/C3-B2) — the staged overlay is scoped to what SURVIVES this compress.
+ *
+ * `removedIds` are the messages this compress removes, and `raw` locates each staged target's
+ * parent. A staged prune or extract-distill on an output INSIDE that set is deliberately NOT
+ * overlaid: its replacement can never exist, because the message carrying it is about to leave
+ * the request entirely. Overlaying it made the compress price a temporary form — the defect that
+ * produced BOTH signs of the subsumed-prune residual (+112 for a large output, −8 for a short one
+ * whose stub exceeds its body, −384 across 48 short outputs) — and made the compress's stored
+ * valuation depend on queue membership at staging time, which later insertion, last-write-wins
+ * replacement, and partial supersession all falsify.
+ *
+ * With the overlay scoped this way the compress's removed mass is a function of the COMMITTED
+ * representation alone. It no longer changes when the queue changes, so nothing has to be frozen
+ * at staging and no absorbed-value provenance has to be carried: the same-batch operation is
+ * disposed of by `intentDispositions`' subsumption rule instead, which is derived from the
+ * surviving effective set at compile.
+ */
+function buildStagedEstimateState(
+    state: SessionState,
+    removedIds: ReadonlySet<string>,
+    raw: RawMessageIndex,
+): {
     state: SessionState
     speculativeOmissionOverlay: ReadonlySet<string>
 } {
+    /** True when this target leaves with its parent, so no staged form of it can ever render. */
+    const removedWithParent = (callId: string): boolean => {
+        const parent = raw.toolsByCallId.get(callId)?.parentMessageId
+        return parent !== undefined && removedIds.has(parent)
+    }
     const manage = {
         ...state.manage,
         // Speculative valuation must see the SAME output representations the real path
@@ -1329,26 +1355,28 @@ function buildStagedEstimateState(state: SessionState): {
             // removes nothing at either scale. The callback message survives, its part survives,
             // and only the interior of one tag changes (§4.5).
             //
-            // THE VALUATION GAP THIS BLOCK USED TO DECLARE OPEN IS CLOSED — ELSEWHERE, and the
-            // "elsewhere" is the point. The `extractDistillReplacements` seed one line below
-            // prices a staged tool output at its POST-operation size by rendering it. A region
-            // cannot be priced that way from here: rendering it requires the canonical writer to
-            // CLASSIFY the callback, and `computeLiveRemoved` clones only the messages the
-            // compress removes, so a correlated Task-start stub outside that subset would make
-            // the seed silently inert. `computeLiveRemoved` therefore subtracts the operation's
-            // own carried `beforeTokens − afterTokens` instead — see `stagedRegionCreditWithin`,
-            // which needs no correlation and cannot disagree with the operation's `plannedDelta`.
+            // AND THERE IS NO LONGER A VALUATION GAP TO CLOSE HERE (Gate C re-audit 3). This
+            // block used to explain that `computeLiveRemoved` subtracted the operation's own
+            // carried `beforeTokens − afterTokens` instead, via `stagedRegionCreditWithin`. That
+            // helper is deleted: reversing a staged pair out of a covering compress is correct
+            // only while the queue at application matches the queue at staging, and late
+            // insertion, last-write-wins replacement and partial supersession each falsify that.
             //
-            // So this branch's first paragraph still stands exactly as written: a region
-            // operation belongs in NEITHER collection, because neither records anything a region
-            // op does. What is gone is the claim that its absence leaves the compress valuation
-            // over-stated.
+            // The rule now is simply that a compress prices the COMMITTED representation of what
+            // it removes. A same-batch region on a callback inside the range needs no adjustment
+            // to that figure at all, because subsumption at compile gives the region zero count
+            // effect and zero credit in both currencies. A region OUTSIDE every compress range is
+            // unaffected and keeps its full delta. Either way this branch's first paragraph still
+            // stands: a region operation belongs in neither collection.
         } else if (op.tool === "prune") {
             for (const callID of op.callIDs) {
+                if (removedWithParent(callID)) continue
                 overlay(callID, { kind: "prune" })
             }
         } else if (op.tool === "extract-distill") {
-            overlay(op.callID, { kind: "extract-distill", text: op.replacementText })
+            if (!removedWithParent(op.callID)) {
+                overlay(op.callID, { kind: "extract-distill", text: op.replacementText })
+            }
         } else {
             for (const callID of op.manageableToolIds) {
                 overlay(callID, { kind: "prune" })
