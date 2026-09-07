@@ -1299,6 +1299,39 @@ export interface CounterAggregatedStats {
     omittedEpochSidecars: number
 }
 
+/**
+ * The ONE strict reading of a durable flat counter, shared by every counter the aggregate reads.
+ *
+ * `Number(value) || 0` was wrong in four distinct directions and the aggregate inherited all of
+ * them: it accepted numeric STRINGS, passed NEGATIVES straight through (`|| 0` only rescues the
+ * falsy `0`/`NaN`), admitted `Infinity`, accepted non-integers, and — worst — converted a MISSING
+ * or malformed counter into a silent `0` while still incrementing `sessionCount`. A sidecar whose
+ * counter cannot be read is not a session that managed nothing; it is a session whose contribution
+ * is unknown, and reporting it as included overstates the coverage of the total.
+ *
+ * `Number.isSafeInteger` is deliberately the same predicate CP053 already uses for epoch totals
+ * (`assertValidOrdinaryEpochTotals`, `ordinary-counter-epoch.ts:150-159`) rather than a parallel
+ * rule: it rejects strings, `undefined`, `null`, `NaN`, both infinities, fractions and anything
+ * beyond 2^53-1 in one test, and the explicit `< 0` adds the sign.
+ *
+ * VERSION-AWARENESS is positional, not per-era branching: this runs AFTER the v7-vs-flat split and
+ * AFTER `normalizeLegacyPersisted`, so a v2/v3 sidecar's `pruneTokenCounter`/`totalPruneTokens`
+ * have already become `manageTokenCounter`/`totalManageTokens` and meet the identical rule. One
+ * rule, one vocabulary, every era.
+ *
+ * Throwing is the point: the caller's catch is what moves the session to
+ * `unavailableSessionCount`, so an unreadable counter can never be silently counted as zero.
+ */
+function readDurableCounter(stats: any, field: "totalManageTokens" | "manageTokenCounter"): number {
+    const value = stats?.[field]
+    if (!Number.isSafeInteger(value) || value < 0) {
+        throw new Error(
+            `stats.${field} is not a nonnegative safe integer (${JSON.stringify(value)})`,
+        )
+    }
+    return value as number
+}
+
 export async function loadAllSessionStatsFromCounters(
     logger: Logger,
     selectedEpoch = LEGACY_STATS_EPOCH,
@@ -1335,17 +1368,23 @@ export async function loadAllSessionStatsFromCounters(
                     const stats = metadata?.stats
                     if (!stats || typeof stats !== "object") throw new Error("stats missing")
 
-                    const tokens = Number(stats.totalManageTokens) || 0
-                    const pendingTokens = Number(stats.manageTokenCounter) || 0
+                    // Both flat counters are REQUIRED and strictly typed. `createSessionState`
+                    // initializes each to 0 (`state.ts:91-92`), so a well-formed sidecar of any
+                    // era carries both; absence is corruption, not a legitimately idle session.
+                    const tokens = readDurableCounter(stats, "totalManageTokens")
+                    const pendingTokens = readDurableCounter(stats, "manageTokenCounter")
                     const epoch = stats.counterEpoch ?? LEGACY_STATS_EPOCH
                     if (epoch !== LEGACY_STATS_EPOCH && !isValidOrdinaryCounterEpoch(epoch)) {
                         throw new Error("stats.counterEpoch is not canonical")
                     }
+                    // CP053's own validator is the authority for the tagged map — canonical modern
+                    // keys plus nonnegative safe-integer pairs. Reused rather than re-checked, so
+                    // the leaves below are already proven and need no second coercion.
                     if (stats.epochTotals !== undefined) assertValidOrdinaryEpochTotals(stats.epochTotals)
                     const epochTotals = stats.epochTotals ?? {}
                     const selectedTagged = epochTotals[selectedEpoch]
                     result.totalTokens += selectedTagged
-                        ? Number(selectedTagged.totalManageTokens) || 0
+                        ? selectedTagged.totalManageTokens
                         : epoch === selectedEpoch
                           ? tokens
                           : 0
@@ -1356,13 +1395,12 @@ export async function loadAllSessionStatsFromCounters(
                         Object.entries(epochTotals).some(
                             ([key, totals]: [string, any]) =>
                                 key !== selectedEpoch &&
-                                ((Number(totals?.totalManageTokens) || 0) !== 0 ||
-                                    (Number(totals?.manageTokenCounter) || 0) !== 0),
+                                (totals.totalManageTokens !== 0 || totals.manageTokenCounter !== 0),
                         )
                     if (hasOtherEpochActivity) result.omittedEpochSidecars++
                 } catch (error) {
                     result.unavailableSessionCount++
-                    logger.warn("Session excluded from counter statistics: saved state unreadable or invalid", {
+                    logger.warn("Session excluded from counter statistics: counter metadata unreadable or invalid", {
                         file,
                         error: error instanceof Error ? error.message : String(error),
                     })

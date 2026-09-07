@@ -88,7 +88,7 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
             messages: async ({ path }: any) => { if (path.id !== saved.sessionId) throw Error("raw unavailable"); return { data: raw } },
             prompt: async ({ body }: any) => { report = body.parts[0].text; return {} },
         } } })
-        const aggregate = report.split("Saved sessions (durable counters):")[1]
+        const aggregate = report.split("Saved sessions")[1]
         // SEMANTIC CHANGE, pinned deliberately rather than quietly re-baselined.
         //
         // The certified path excluded `stats-unavailable` because its raw messages could not be
@@ -154,14 +154,14 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         )
         assert.match(context, /Messages omitted now: 0/)
         assert.match(stats, /Messages omitted now: 0/)
-        assert.match(stats, /Saved sessions \(durable counters\):/)
+        assert.match(stats, /Saved sessions \(summed from durable counters, not replay-certified\):/)
         // The SESSION block still carries the certified active population — it is in memory here,
         // so it costs nothing. The all-time block no longer claims it.
         assert.match(stats, /Active managed tool outputs:/)
         assert.doesNotMatch(stats, /Present messages omitted now:/)
         assert.match(stats, /Cumulative tokens managed:/)
         // Wording follows the actual gate: nothing reads raw evidence on this path any more.
-        assert.match(stats, /Sessions excluded:.*saved state unreadable or invalid/)
+        assert.match(stats, /Sessions excluded:.*counter metadata unreadable or invalid/)
         assert.doesNotMatch(stats, /retained compression history|All-time:/)
     })
 

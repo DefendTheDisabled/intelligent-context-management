@@ -53,11 +53,15 @@ function formatStatsMessage(
     // not counters: each required reading every session's raw messages back from the host and
     // re-certifying its graph, which is what made this command scale with the whole corpus. They
     // remain exact for THIS session above, where the state is already in memory.
-    lines.push("Saved sessions (durable counters):")
+    lines.push("Saved sessions (summed from durable counters, not replay-certified):")
     lines.push("─".repeat(60))
     lines.push(`  Cumulative tokens managed: ~${formatTokenCount(allTime.totalTokens)}`)
     lines.push(`  Sessions included: ${allTime.sessionCount}`)
-    lines.push(`  Sessions excluded: ${allTime.unavailableSessionCount} (saved state unreadable or invalid; excluded from the total)`)
+    // The exclusion gate is COUNTER METADATA only. Saying "saved state unreadable or invalid"
+    // overclaimed: a session whose graph would fail certification, or whose transcript is gone
+    // entirely, is deliberately INCLUDED here — its counters are still readable and still record
+    // work it really did. Only a sidecar whose counters cannot be read is dropped.
+    lines.push(`  Sessions excluded: ${allTime.unavailableSessionCount} (counter metadata unreadable or invalid)`)
     lines.push(`  Numeric epoch:    ${allTime.selectedEpoch}`)
     lines.push(`  Other-epoch sidecars omitted: ${allTime.omittedEpochSidecars}`)
     if (ordinaryCounterEpoch !== null && ordinaryCounterEpoch !== allTime.selectedEpoch) {
