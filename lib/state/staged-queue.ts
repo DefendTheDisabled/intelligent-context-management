@@ -551,6 +551,37 @@ export interface WithheldStagedEffects {
  * The classes are disjoint by construction: `computeQueueApplication` accumulates into exactly
  * one branch per operation, so no `seq` can appear twice and no delta is double-subtracted.
  */
+/**
+ * Gate C re-audit R3-D — the staged region credit a compress over `removedIds` already absorbed.
+ *
+ * Deliberately the same arithmetic as `compress.ts#stagedRegionCreditWithin`, over the same
+ * carried `beforeTokens`/`afterTokens` pair and scoped the same way by `parentMessageId`: this
+ * REVERSES that subtraction, so re-measuring instead of mirroring is how the two would come to
+ * disagree about what a region weighs.
+ *
+ * Read from THIS BATCH's operations rather than `state.stagedOps`, because the question is what
+ * will actually apply. A region op superseded or dropped between staging and application is not
+ * here, and the compress it once adjusted is not corrected for it — which is correct: the
+ * correction exists only to undo an adjustment whose region is being refused right now.
+ */
+function absorbedRegionCreditWithin(
+    ops: readonly StagedOperation[],
+    removedIds: ReadonlySet<string>,
+): { ordinary: number; legacy: number } {
+    let ordinary = 0
+    let legacy = 0
+    for (const op of ops) {
+        for (const target of regionTargetsOf(op)) {
+            if (!removedIds.has(target.parentMessageId)) continue
+            ordinary += target.beforeTokens - target.afterTokens
+            legacy +=
+                (target.legacyTokens?.before ?? target.beforeTokens) -
+                (target.legacyTokens?.after ?? target.afterTokens)
+        }
+    }
+    return { ordinary, legacy }
+}
+
 function withheldStagedEffectsOf(...classes: WithheldStagedEffects[]): WithheldStagedEffects {
     const total: WithheldStagedEffects = {
         seqs: [],
@@ -627,6 +658,28 @@ export interface QueueApplicationCandidate {
      * survival claim no commit backs.
      */
     regionApplications: WithheldStagedEffects & { regionKeys: string[] }
+    /**
+     * Gate C re-audit R3-D — the correction that must accompany a refused region operation,
+     * because the two operations' EFFECTS are disjoint while their VALUATIONS are not.
+     *
+     * A compress whose range covers a staged region's callback is valued at the queue's
+     * post-staged-op representation: `computeLiveRemoved` subtracts that region's carried
+     * `beforeTokens − afterTokens` pair (`compress.ts#stagedRegionCreditWithin`) so the same bytes
+     * are not claimed twice. For a GROWING refinement that pair is negative, so the subtraction
+     * INCREASES the compress's valued removed mass by the expansion the region op promises to
+     * install. Correct while both operations apply — and false the moment one of them does not.
+     *
+     * Withholding the region's own effects is therefore not enough: it removes the region's
+     * negative delta while leaving its never-installed body inside the compress's reduction, so
+     * the batch removes more than the request will. Measured at 20,013 tokens of UNDER-projection,
+     * durable across restart because the detached projection runs the same arithmetic.
+     *
+     * This aggregate carries the reversal, and deliberately carries NO `seqs`: the compress still
+     * applies and must keep its line item and its place in `opCount`. Only its valuation changes.
+     * Summed with the withheld classes it nets a fully-covered region to zero — which is exactly
+     * right, since the compress alone then removes the region's raw body.
+     */
+    regionDependencyAdjustment: WithheldStagedEffects
     extractDistillReplacements: Array<[string, string]>
     manageToolIds: string[]
     manageMessageIds: string[]
@@ -1022,6 +1075,16 @@ function computeQueueApplication(
         legacyPostAnchorDelta: 0,
         creditedTokens: 0,
     }
+    const regionDependencyAdjustment: QueueApplicationCandidate["regionDependencyAdjustment"] = {
+        seqs: [],
+        totalDelta: 0,
+        preAnchorDelta: 0,
+        postAnchorDelta: 0,
+        legacyTotalDelta: 0,
+        legacyPreAnchorDelta: 0,
+        legacyPostAnchorDelta: 0,
+        creditedTokens: 0,
+    }
     /** One accumulation rule for both withholdable classes, so they cannot drift apart. */
     const accumulateWithholdable = (
         into: WithheldStagedEffects,
@@ -1240,6 +1303,30 @@ function computeQueueApplication(
             for (const messageId of op.manageableMessageIds) {
                 manageMessageIds.push(messageId)
             }
+            // Gate C re-audit R3-D — record the reversal this compress would need if the region
+            // operations it was valued against are refused. Computed HERE, in the compress's own
+            // branch, because the anchor split belongs to the COMPRESS: its removed mass is what
+            // moves, so a correction filed under the region's anchor could land on the wrong side
+            // of the reading. Accumulated unconditionally and consumed only on the unbound path,
+            // exactly like the withheld classes beside it.
+            const absorbed = absorbedRegionCreditWithin(ops, new Set(op.manageableMessageIds))
+            if (absorbed.ordinary !== 0 || absorbed.legacy !== 0) {
+                regionDependencyAdjustment.totalDelta -= absorbed.ordinary
+                regionDependencyAdjustment.legacyTotalDelta -= absorbed.legacy
+                if (preAnchor) {
+                    regionDependencyAdjustment.preAnchorDelta -= absorbed.ordinary
+                    regionDependencyAdjustment.legacyPreAnchorDelta -= absorbed.legacy
+                } else {
+                    regionDependencyAdjustment.postAnchorDelta -= absorbed.ordinary
+                    regionDependencyAdjustment.legacyPostAnchorDelta -= absorbed.legacy
+                }
+                // Credit is `max(0, delta)` per intent, so the correction is the difference
+                // between the credit this compress claimed and the credit it earns once the
+                // absorbed region term is put back — never a raw subtraction of the term itself,
+                // which would go wrong wherever either side clamps at zero.
+                regionDependencyAdjustment.creditedTokens +=
+                    Math.max(0, op.plannedDelta) - Math.max(0, op.plannedDelta + absorbed.ordinary)
+            }
             perOpSummaries.push({
                 seq: op.seq,
                 tool: op.tool,
@@ -1267,6 +1354,7 @@ function computeQueueApplication(
         removalBlockIdBySeq,
         blockRemovals,
         regionApplications,
+        regionDependencyAdjustment,
         extractDistillReplacements,
         manageToolIds,
         manageMessageIds,
@@ -1855,9 +1943,19 @@ export function installStagedQueue(
     // candidate still claimed the saving. Both classes are withheld through ONE subtraction, so
     // `opCount`, both currencies' anchor split, credit and the applied line items stay consistent
     // with each other by construction rather than by two parallel edits agreeing.
+    // Gate C re-audit R3-D — the dependency reversal joins the two withheld classes in the SAME
+    // sum, so a refused region and the compress it was valued against move together or not at
+    // all. It contributes no `seqs`, so the compress keeps its line item and its place in
+    // `opCount`; only the arithmetic it is credited with changes. For a fully covered region the
+    // two terms cancel exactly, which is the correct answer: the compress alone then removes that
+    // callback's raw body, which is precisely what the request will carry.
     const withheld = bound
         ? null
-        : withheldStagedEffectsOf(computed.blockRemovals, computed.regionApplications)
+        : withheldStagedEffectsOf(
+              computed.blockRemovals,
+              computed.regionApplications,
+              computed.regionDependencyAdjustment,
+          )
     const candidate: QueueApplicationCandidate =
         withheld === null || withheld.seqs.length === 0
             ? computed
