@@ -292,6 +292,10 @@ export function computeJournalReconciliation(input: {
     })
 
     let compressionUndoGrowth = 0
+    // Parents whose ENTIRE content the restoration loop below charges via
+    // `collectMessageContents`. The output half must not charge a body inside one of them a
+    // second time — that is the subsumed-by-parent-removal case, already covered here.
+    const restoredOmittedMessageIds = new Set<string>()
     if (actual.skippedBlockIds.length > 0) {
         // The counterfactual is the world the carried count was measured in: every record
         // still standing. Diffing the two replays values exactly what the undo restored,
@@ -310,6 +314,7 @@ export function computeJournalReconciliation(input: {
             if (!msg) continue // absent from raw contributes nothing to the next request
             if (isNativelyCompacted(state, msg)) continue
             if (msg.info.role === "user" && isIgnoredUserMessage(msg)) continue
+            restoredOmittedMessageIds.add(messageId)
             compressionUndoGrowth += counter.countBatch(collectMessageContents(msg))
         }
 
@@ -425,7 +430,65 @@ export function computeJournalReconciliation(input: {
             }
         }
         const from = fromIndex >= 0 ? revisions[fromIndex] : null
-        if (from === to) continue // reading and next request agree — no change to report
+        if (from === to) {
+            // Normally exactly right: the reading and the next request agree, so there is no
+            // change to report and nothing to charge.
+            //
+            // EXCEPT when both are null because every revision's OWNER DIED. A dead commit
+            // cannot be located in raw, so `classifyRelation` calls it `post-reading` and the
+            // backward scan leaves `from` null; no revision survives, so `to` is null; and the
+            // equality then skips a target whose body has genuinely RETURNED TO RAW. The
+            // compression half cannot see it either — a compound-preserved parent was never
+            // omitted, so the restored body is neither a returned omitted message nor a
+            // reactivated predecessor block. Left unhandled this UNDER-charges against the hard
+            // model input limit, the one direction §9.4's prefer-overestimation stance cannot
+            // absorb, because the carried baseline was denominated while the body was still a
+            // replacement.
+            if (from !== null || to !== null) continue
+            const parentMessageId = raw.toolsByCallId.get(callID)?.parentMessageId
+            if (parentMessageId === undefined) continue // absent from raw renders nothing
+            // Subsumed by parent removal: the restoration loop above already charged this
+            // parent's entire content, so charging the body again would double-count it.
+            if (restoredOmittedMessageIds.has(parentMessageId)) continue
+            const restoredReplacement = revisions.some(
+                (revision, index) =>
+                    index >= stream.renderFrom &&
+                    revision.representation.kind !== "raw-baseline" &&
+                    !survives(revision.commit),
+            )
+            // No dead replacement: the reading saw raw and the next request renders raw.
+            if (!restoredReplacement) continue
+            try {
+                // CHARGE THE WHOLE RESTORED BODY, not a delta against the replacement it
+                // displaced — because that replacement CANNOT BE RECONSTRUCTED here. The
+                // materializer is survival-aware by construction, so a dead commit renders raw
+                // under every slice of its own revision list; a `before`/`after` pair would be
+                // raw-vs-raw and value the restoration at zero. Verified against the production
+                // shape: a `prune` revision committed to a removed executor renders the full
+                // raw body in both.
+                //
+                // Charging the full body therefore over-charges by exactly the displaced
+                // replacement — a prune stub — which is small against the source it stood for.
+                // That is the same asymmetry §9.5 already applies a few lines above when it
+                // declines to credit a vanished summary: charge all introduced content, credit
+                // only proven removal. It can only over-project, and under-projection is the
+                // direction the model input limit cannot absorb. Reaching into render internals
+                // for the stub's own text would couple this valuation pass to them to recover
+                // roughly ten tokens, which is not a trade worth making.
+                postReadingOutputGrowth += bodySize(
+                    callID,
+                    stream,
+                    raw,
+                    compressionView,
+                    state.overflowWithheldCallIds,
+                    compactedCallIds,
+                    counter,
+                )
+            } catch (error) {
+                if (!(error instanceof MalformedJournalError)) throw error
+            }
+            continue
+        }
 
         const relation = to
             ? classifyRelation(to.commit, ordinalById, readingOrdinal)
