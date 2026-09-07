@@ -86,8 +86,10 @@ async function scenario(registry: Awaited<ReturnType<typeof counters>>, mode: Mo
         await f.execute(true, true)
         assert.equal(f.state.stagedOps.length, 0, "the prior body operation applied")
         assert.ok(f.state.outputAuthority.outputs.revisions.bodyBB, "a real revision stream exists")
+        const priorCommit = f.state.outputAuthority.outputs.revisions.bodyBB.revisions.at(-1)!.commit
+        assert.ok("messageId" in priorCommit, "the revision's commit boundary carries a messageId")
         assert.equal(
-            f.state.outputAuthority.outputs.revisions.bodyBB.revisions.at(-1)!.commit.messageId,
+            priorCommit.messageId,
             "prior-execute",
             "the revision's commit is anchored at the executor, not at P",
         )

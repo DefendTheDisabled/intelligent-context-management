@@ -71,8 +71,10 @@ async function preflightRun(
     assert.ok(op.legacyTokens, "the staged compress carries a legacy pair")
     const ordinaryBefore = op.plannedDelta
     // The ONLY perturbation. `p` is the staged placeholder legacy summary; V2 is r - p and V3
-    // is r - s, so this moves V2 and cannot move V3, V1 or the overflow arm.
-    op.legacyTokens!.summary += placeholderShift
+    // is r - s, so this moves V2 and cannot move V3, V1 or the overflow arm. Replaces the whole
+    // object rather than mutating `summary` in place (that member is readonly) — `op` is the
+    // same array element either way, so the reassignment is visible identically to a mutation.
+    op.legacyTokens = { ...op.legacyTokens!, summary: op.legacyTokens!.summary + placeholderShift }
     assert.equal(op.plannedDelta, ordinaryBefore, "ordinary primitives are untouched")
 
     assert.ok(applyQueueOnOverflowPreflight(f.state, f.config, f.logger, f.raw, new Set()))
