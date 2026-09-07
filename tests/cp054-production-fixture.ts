@@ -2,7 +2,12 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { restoreFromPersistence } from "../lib/state/state.js"
-import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
+import {
+    createTestSessionState as createSessionState,
+    establishTestOrdinaryEpoch,
+    observeTestReadingRequest,
+    TEST_EXACT_READING,
+} from "./ordinary-epoch-fixture.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { stepChronology } from "../lib/state/utils.js"
 import { createCompressTool } from "../lib/tools/compress.js"
@@ -36,6 +41,11 @@ export const RENDER_NOW = 1_800_000_000_000
 export function productionFixture() {
     assert.equal(process.env.ICM_TEST_XDG_ISOLATED, "1")
     const state = createSessionState()
+    // Owning-currency story (b), EXACT: this fixture drives execute-management, sweep and overflow
+    // applies, so it models the production shape — a valid `apiModelId` plus a forward observation
+    // per owning request (recorded in `own()` below). Alias fields match the `providerID/modelID:
+    // "test"` transcripts authored here, so the owner corroborates.
+    establishTestOrdinaryEpoch(state, TEST_EXACT_READING)
     state.sessionId = `cp054-proof-${randomUUID()}`
     state.agentName = "test"
     state.contextAwareness.managementPhaseActive = true
@@ -100,23 +110,35 @@ export function productionFixture() {
         state.currentStep = stepChronology(state, raw, new Set()).total
         syncToolCache(state, config, logger, raw, new Set())
     }
+    // Story (b)'s forward evidence, recorded through the real `chat.params` hook for the request
+    // that authored this tool call. Deliberately a no-op for an id absent from `raw`: an
+    // absent-executor case must keep its missing forward evidence or it discriminates nothing.
+    const own = async (messageID: string) => {
+        if (raw.some((m) => m.info.id === messageID)) {
+            await observeTestReadingRequest(state, messageID, TEST_EXACT_READING)
+        }
+    }
     return {
         state, config, logger, events, context, callContext, ref, outputRef, ready,
         get raw() { return raw }, set raw(value: WithParts[]) { raw = value },
         async compress(preserve: string[] = [], start = "R1", end = "R2", second = false, summary = "SUMMARY PROOF") {
             ready()
+            await own("compress-author")
             return createCompressTool(context).execute({ topic: "CP054 proof", content: {
                 startId: ref(start), endId: ref(end), summary,
             }, preserve }, callContext("compress-author", second ? "compress-second" : "compress-call"))
         },
         async execute(exact = true, prior = false) {
+            const owner = exact ? prior ? "prior-execute" : "execute-author" : "absent-executor"
+            await own(owner)
             return createExecuteTool(context).execute({}, callContext(
-                exact ? prior ? "prior-execute" : "execute-author" : "absent-executor",
+                owner,
                 prior ? "prior-execute-call" : "execute-call",
             ))
         },
         async body(tool: "prune" | "extract-distill", callID: string) {
             ready()
+            await own("body-author")
             const id = outputRef(callID)
             if (tool === "prune") return createPruneTool(context).execute({ ids: [id] }, callContext("body-author", "prune-call"))
             return createDistillTool(context).execute({ targets: [{ id, distillation: `PRIOR REPLACEMENT ${callID}` }] }, callContext("body-author", "distill-call"))

@@ -69,3 +69,78 @@ export function createTestSessionState(
 ): ReturnType<typeof createRawSessionState> {
     return establishTestOrdinaryEpoch(createRawSessionState(...args))
 }
+
+// ============================================================================
+// Owning-currency stories for positive-credit management
+// ============================================================================
+// CP-ctx-053's execute fence (`tools/execute.ts:79-96`, `:136-148`) admits a queue only with an
+// established epoch, a validated reading identity, and no known owning-request mismatch. A fixture
+// that drives `execute-management`, sweep, or an overflow apply must therefore model ONE coherent
+// identity story. These two are the only coherent ones; mixing them is what produces the
+// "different model identities" refusal.
+//
+//  (b) EXACT      — reading carries a valid `apiModelId` AND the owning message has a forward
+//                   observation with the same providerId/apiModelId, so the observation branch
+//                   (`reading-provenance.ts:343-349`) passes. This is the production shape:
+//                   `createReadingProvenanceHandler` records `apiModelId = model.api.id` at
+//                   `chat.params` for every request. Prefer this.
+//  (a) ALIAS-ONLY — `apiModelId === null` AND no forward observation for the owning message, with
+//                   the owner's `info.providerID/modelID` equal to the reading's alias
+//                   (`:351`, then `owningRequestMatchesReading:408-412`). CP-ctx-053's deliberate
+//                   old-host fallback. Use only where that fallback is the test's subject.
+//
+// `apiModelId` also gates recording: `observeTestReadingRequest` sends `api: { id: apiModelId }`
+// and the handler requires `validId(model.api?.id)`, so a null-API identity records NOTHING. The
+// two stories are therefore self-enforcing rather than merely conventional.
+
+/** Story (b) identity. Alias fields match the neutral `providerID/modelID: "test"` transcripts the
+ *  CP-ctx-054 fixtures author, so `owningRequestMatchesReading:397-399` corroborates the owner. The
+ *  counter resolves legacy for this unregistered identity — representation assertions do not depend
+ *  on counter selection. For the modern-Opus selected path use a registered identity from
+ *  `lib/accounting/model-registrations.ts` instead. */
+export const TEST_EXACT_READING: OrdinaryReadingIdentity = {
+    providerId: "test",
+    modelId: "test",
+    apiModelId: "test-api",
+}
+
+/** Story (a) identity. */
+export const TEST_ALIAS_ONLY_READING: OrdinaryReadingIdentity = {
+    providerId: "test",
+    modelId: "test",
+    apiModelId: null,
+}
+
+/**
+ * Story (b). Establishes the epoch, then records a forward observation for each owning message
+ * through the REAL `chat.params` hook. Pass every message id the test will author a managed tool
+ * call from; omit any id that is deliberately NOT the owner (an absent-executor case must keep its
+ * missing forward evidence, or it stops discriminating anything).
+ */
+export async function establishExactOwningCurrency<T extends SessionState>(
+    state: T,
+    owningMessageIds: readonly string[],
+    identity: OrdinaryReadingIdentity = TEST_EXACT_READING,
+): Promise<T> {
+    if (identity.apiModelId === null) {
+        throw new Error("story (b) requires a non-null apiModelId; use the alias-only helper")
+    }
+    establishTestOrdinaryEpoch(state, identity)
+    for (const messageId of owningMessageIds) {
+        await observeTestReadingRequest(state, messageId, identity)
+    }
+    return state
+}
+
+/** Story (a). Establishes the epoch with an alias-only identity and asserts the absence the story
+ *  depends on: no forward observation may survive for any owning message. */
+export function establishAliasOnlyOwningCurrency<T extends SessionState>(
+    state: T,
+    identity: OrdinaryReadingIdentity = TEST_ALIAS_ONLY_READING,
+): T {
+    if (identity.apiModelId !== null) {
+        throw new Error("story (a) requires a null apiModelId; use the exact helper")
+    }
+    state.ordinaryRequestObservations.clear()
+    return establishTestOrdinaryEpoch(state, identity)
+}
