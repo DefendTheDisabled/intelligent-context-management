@@ -6,12 +6,11 @@
 import { buildManagementActiveView } from "../messages/target-classification"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import { activeManagedCallIds } from "../state/output-authority-candidate-render"
-import { readHostMessages } from "../shared-utils"
 import type { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
-import { loadAllSessionStats, type AggregatedStats } from "../state/persistence"
+import { loadAllSessionStatsFromCounters, type CounterAggregatedStats } from "../state/persistence"
 import { getCurrentParams } from "../token-utils"
 import { deriveCommandCompressionView } from "./message-counts"
 import { LEGACY_STATS_EPOCH } from "../state/ordinary-counter-epoch"
@@ -28,7 +27,7 @@ function formatStatsMessage(
     sessionTokens: number,
     sessionTools: number,
     sessionMessages: number | null,
-    allTime: AggregatedStats,
+    allTime: CounterAggregatedStats,
     lastManagementTimestamp: number | null,
     ordinaryCounterEpoch: string | null,
 ): string {
@@ -48,15 +47,17 @@ function formatStatsMessage(
         : "none"
     lines.push(`  Last managed:    ${lastMgmt}`)
     lines.push("")
-    lines.push("Readable saved sessions:")
+    // The all-time block reports DURABLE COUNTERS only. `totalManageTokens` is written at
+    // application time, so summing it needs no host round-trip and no certified replay. The two
+    // figures that were here before — active managed tool outputs and messages omitted now — are
+    // not counters: each required reading every session's raw messages back from the host and
+    // re-certifying its graph, which is what made this command scale with the whole corpus. They
+    // remain exact for THIS session above, where the state is already in memory.
+    lines.push("Saved sessions (durable counters):")
     lines.push("─".repeat(60))
     lines.push(`  Cumulative tokens managed: ~${formatTokenCount(allTime.totalTokens)}`)
-    lines.push(`  Active managed tool outputs: ${allTime.totalTools}`)
-    lines.push(
-        `  Present messages omitted now: ${allTime.totalMessages}`,
-    )
     lines.push(`  Sessions included: ${allTime.sessionCount}`)
-    lines.push(`  Sessions excluded: ${allTime.unavailableSessionCount ?? 0} (raw evidence or saved state unavailable; excluded from all totals)`)
+    lines.push(`  Sessions excluded: ${allTime.unavailableSessionCount} (saved state unreadable or invalid; excluded from the total)`)
     lines.push(`  Numeric epoch:    ${allTime.selectedEpoch}`)
     lines.push(`  Other-epoch sidecars omitted: ${allTime.omittedEpochSidecars}`)
     if (ordinaryCounterEpoch !== null && ordinaryCounterEpoch !== allTime.selectedEpoch) {
@@ -76,9 +77,12 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
         compression.raw.orderedToolCallIds, undefined, compression)).size
     const sessionMessages = deriveCommandCompressionView(state, messages, compression).messagesOmittedNow
 
-    // All-time stats from storage files
+    // All-time totals from DURABLE COUNTERS: no `readRaw` per session, no graph certification.
+    // The certified `loadAllSessionStats` is retained in `persistence.ts` as the only producer of
+    // the evidenced tool/message counts and stays covered by its existing suites; this command no
+    // longer pays that cost to print a token total that was already counter-derived.
     const selectedEpoch = state.stats.counterEpoch ?? LEGACY_STATS_EPOCH
-    const allTime = await loadAllSessionStats(logger, (id) => readHostMessages(client, id), selectedEpoch)
+    const allTime = await loadAllSessionStatsFromCounters(logger, selectedEpoch)
 
     const message = formatStatsMessage(
         sessionTokens,
@@ -97,8 +101,8 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
         sessionTools,
         sessionMessages,
         allTimeTokens: allTime.totalTokens,
-        allTimeTools: allTime.totalTools,
-        allTimeMessages: allTime.totalMessages,
+        allTimeSessions: allTime.sessionCount,
+        allTimeUnavailable: allTime.unavailableSessionCount,
         selectedEpoch,
         omittedEpochSidecars: allTime.omittedEpochSidecars,
     })

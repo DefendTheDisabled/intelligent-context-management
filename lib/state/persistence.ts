@@ -1258,3 +1258,121 @@ export async function loadAllSessionStats(
 
     return result
 }
+
+/**
+ * The DURABLE-COUNTER all-time aggregate: `totalManageTokens` is written at application time, so
+ * summing it needs no host round-trip and no certified replay.
+ *
+ * WHY THIS EXISTS BESIDE `loadAllSessionStats` RATHER THAN REPLACING IT. In that function the
+ * expensive half — `readRaw` (`:1185`), `buildRawMessageIndex`, graph certification,
+ * `deriveCurrentCompressionSnapshot` and `materializeCandidateActiveTable` — exists solely to
+ * produce `totalTools` (`:1235`) and `totalMessages` (`:1236`). The token arithmetic below is
+ * already counter-only there. `decodeCandidateV7`'s `raw` argument is likewise used at
+ * `output-authority-transaction-candidate.ts:440-444` ONLY to certify the graph; the session
+ * metadata path (`:420-431`) never consults it. So the counters are readable without messages,
+ * with no envelope, migration or graph change.
+ *
+ * The certified function stays exactly as it was: it remains the only producer of the evidenced
+ * `totalTools`/`totalMessages`, and six suites pin that behaviour — including live-versus-dead
+ * executor discrimination (`output-authority-live-integration.test.ts:208-214`) and the legacy
+ * shim deltas (`schema-migration.test.ts:211-270`).
+ *
+ * THE EPOCH ARITHMETIC IS COPIED IN SUBSTANCE, DELIBERATELY, from `:1216-1246`: same tagged
+ * `epochTotals` lookup, same fallback to the untagged total only when the sidecar's own epoch IS
+ * the selected one, same canonicality rejection, same other-epoch-activity rule. This is not a
+ * second opinion about what a session managed; it is the same rule with the replay removed.
+ *
+ * WHAT IS APPROXIMATE, STATED PLAINLY. Inclusion here is gated on readable, epoch-canonical
+ * METADATA, not on a certifiable graph. A sidecar whose graph would fail certification but whose
+ * counters parse is therefore INCLUDED here and EXCLUDED by the certified path, so this total can
+ * exceed it. That is the sanctioned trade — per-session stays exact, all-time is an aggregate —
+ * but it means the two counts are not interchangeable and the surface must not imply they are.
+ *
+ * `dirsToScan` is injectable so a measurement run can point at a read-only corpus copy; it
+ * defaults to the same production pair the certified path scans.
+ */
+export interface CounterAggregatedStats {
+    totalTokens: number
+    sessionCount: number
+    unavailableSessionCount: number
+    selectedEpoch: string
+    omittedEpochSidecars: number
+}
+
+export async function loadAllSessionStatsFromCounters(
+    logger: Logger,
+    selectedEpoch = LEGACY_STATS_EPOCH,
+    dirsToScan: readonly string[] = [storageDir(), legacyStorageDir()],
+): Promise<CounterAggregatedStats> {
+    const result: CounterAggregatedStats = {
+        totalTokens: 0,
+        sessionCount: 0,
+        unavailableSessionCount: 0,
+        selectedEpoch,
+        omittedEpochSidecars: 0,
+    }
+    const seenFiles = new Set<string>()
+
+    try {
+        for (const dir of dirsToScan) {
+            if (!existsSync(dir)) continue
+            const files = await fs.readdir(dir)
+            for (const file of files.filter((f) => f.endsWith(".json"))) {
+                // Same de-duplication rule as the certified path: a migrated session present in
+                // both directories is one session, counted once.
+                if (seenFiles.has(file)) continue
+                seenFiles.add(file)
+
+                try {
+                    const content = await fs.readFile(join(dir, file), "utf-8")
+                    const parsed: any = JSON.parse(content)
+                    // v7 carries its metadata under `session`; every earlier era is flat, and
+                    // `normalizeLegacyPersisted` is what makes a pre-rename sidecar's
+                    // `pruneTokenCounter`/`totalPruneTokens` readable under the current names.
+                    const metadata = parsed?.persistedVersion === 7
+                        ? parsed.session
+                        : normalizeLegacyPersisted(parsed)
+                    const stats = metadata?.stats
+                    if (!stats || typeof stats !== "object") throw new Error("stats missing")
+
+                    const tokens = Number(stats.totalManageTokens) || 0
+                    const pendingTokens = Number(stats.manageTokenCounter) || 0
+                    const epoch = stats.counterEpoch ?? LEGACY_STATS_EPOCH
+                    if (epoch !== LEGACY_STATS_EPOCH && !isValidOrdinaryCounterEpoch(epoch)) {
+                        throw new Error("stats.counterEpoch is not canonical")
+                    }
+                    if (stats.epochTotals !== undefined) assertValidOrdinaryEpochTotals(stats.epochTotals)
+                    const epochTotals = stats.epochTotals ?? {}
+                    const selectedTagged = epochTotals[selectedEpoch]
+                    result.totalTokens += selectedTagged
+                        ? Number(selectedTagged.totalManageTokens) || 0
+                        : epoch === selectedEpoch
+                          ? tokens
+                          : 0
+                    result.sessionCount++
+
+                    const hasOtherEpochActivity =
+                        (epoch !== selectedEpoch && (tokens !== 0 || pendingTokens !== 0)) ||
+                        Object.entries(epochTotals).some(
+                            ([key, totals]: [string, any]) =>
+                                key !== selectedEpoch &&
+                                ((Number(totals?.totalManageTokens) || 0) !== 0 ||
+                                    (Number(totals?.manageTokenCounter) || 0) !== 0),
+                        )
+                    if (hasOtherEpochActivity) result.omittedEpochSidecars++
+                } catch (error) {
+                    result.unavailableSessionCount++
+                    logger.warn("Session excluded from counter statistics: saved state unreadable or invalid", {
+                        file,
+                        error: error instanceof Error ? error.message : String(error),
+                    })
+                }
+            }
+        }
+        logger.debug("Loaded all-time stats from durable counters", result)
+    } catch (error: any) {
+        logger.warn("Failed to load all-time counter stats", { error: error?.message })
+    }
+
+    return result
+}

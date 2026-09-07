@@ -88,12 +88,23 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
             messages: async ({ path }: any) => { if (path.id !== saved.sessionId) throw Error("raw unavailable"); return { data: raw } },
             prompt: async ({ body }: any) => { report = body.parts[0].text; return {} },
         } } })
-        const aggregate = report.split("Readable saved sessions:")[1]
-        assert.match(aggregate, /Cumulative tokens managed: ~123 tokens/)
-        assert.match(aggregate, /Active managed tool outputs: 1/)
-        assert.match(aggregate, /Present messages omitted now: 1/)
-        assert.match(aggregate, /Sessions included: 1/)
-        assert.match(aggregate, /Sessions excluded: 1/)
+        const aggregate = report.split("Saved sessions (durable counters):")[1]
+        // SEMANTIC CHANGE, pinned deliberately rather than quietly re-baselined.
+        //
+        // The certified path excluded `stats-unavailable` because its raw messages could not be
+        // read back from the host, and dropped its 9,999 durably-recorded tokens with it. The
+        // counter path never consults raw, so that session still contributes what it actually
+        // managed, and ONLY an unreadable or invalid sidecar is excluded. 123 + 9,999 = 10,122.
+        //
+        // This is the trade the all-time aggregate is allowed to make: per-session stays exact
+        // (the session block above is computed from in-memory state), while the all-time total
+        // sums durable counters. It also means this figure can EXCEED the certified path's,
+        // because certification failure no longer removes a session from the sum.
+        assert.match(aggregate, /Cumulative tokens managed: ~10\.1K tokens/)
+        assert.match(aggregate, /Sessions included: 2/)
+        assert.match(aggregate, /Sessions excluded: 0/)
+        // The two replay-derived populations are no longer claimed for saved sessions.
+        assert.doesNotMatch(aggregate, /Present messages omitted now:/)
     })
     it("context and stats count the certified current view, not the non-certifying classification view", async () => {
         const state = createSessionState()
@@ -143,11 +154,14 @@ describe("CP-ctx-051 lane E — truthful human surfaces", () => {
         )
         assert.match(context, /Messages omitted now: 0/)
         assert.match(stats, /Messages omitted now: 0/)
-        assert.match(stats, /Readable saved sessions:/)
+        assert.match(stats, /Saved sessions \(durable counters\):/)
+        // The SESSION block still carries the certified active population — it is in memory here,
+        // so it costs nothing. The all-time block no longer claims it.
         assert.match(stats, /Active managed tool outputs:/)
-        assert.match(stats, /Present messages omitted now:/)
+        assert.doesNotMatch(stats, /Present messages omitted now:/)
         assert.match(stats, /Cumulative tokens managed:/)
-        assert.match(stats, /Sessions excluded:.*raw evidence or saved state unavailable/)
+        // Wording follows the actual gate: nothing reads raw evidence on this path any more.
+        assert.match(stats, /Sessions excluded:.*saved state unreadable or invalid/)
         assert.doesNotMatch(stats, /retained compression history|All-time:/)
     })
 
