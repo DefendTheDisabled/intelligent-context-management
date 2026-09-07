@@ -619,8 +619,11 @@ export function withBoundEffects(
  * can write through to it. (This block formerly called the v4 pair "process-local too while
  * `PERSISTED_VERSION` is 3", which inverted the contract it exists to state; that history no
  * longer applies to a field that does not exist.) The still-live `manage.regionRevisions`/
- * `manage.regionEvidence` region stores are separately appended to by the same function, under
- * the same immutability contract.
+ * `manage.regionEvidence` region stores are written by the same function under the same
+ * immutability contract, but NOT by the same rule: `regionRevisions` is APPENDED to (a fresh
+ * array per key), while `regionEvidence` is an UPSERT — a region has one identity, re-derived
+ * from fresh raw at every commit that touches it, so the latest witness replaces the stored one
+ * rather than accumulating beside it (`staged-queue.ts#installBoundCommit`).
  *
  * `now` is threaded in rather than read here so the persisted bytes and the live state
  * carry the same timestamp.

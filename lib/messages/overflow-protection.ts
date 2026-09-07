@@ -1630,8 +1630,8 @@ function collectCandidates(
  *   saving against bytes the model was never shown — so keying on durable membership here is
  *   the safe direction. The CallID sibling no longer matches this durability: CP-ctx-054 moved
  *   its check onto the active-representation table (`resolveActive().get(callID)` +
- *   `candidateOverflowRecoverable`, `manage.toolIds`/`extractDistillReplacements` now being mere
- *   derived caches of it), which is explicitly survival-filtered — record death restores
+ *   `candidateOverflowRecoverable`; `manage.toolIds`/`extractDistillReplacements` were RETIRED by
+ *   CP-ctx-054 and no longer exist on SessionState), which is explicitly survival-filtered — record death restores
  *   `raw-terminal` and makes the output overflow-recoverable again.
  *
  * THE PART IS FOUND BY THE WITNESS'S PartID, not by index 0. Admission fixes a callback's region

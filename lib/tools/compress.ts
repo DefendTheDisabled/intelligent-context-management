@@ -1025,7 +1025,12 @@ export function sumRemovedMessages(
 }
 
 /**
- * CP-037 B-1F — the ONE production valuation of a message withheld at queue application.
+ * CP-037 B-1F — the SINGLE-CURRENCY valuation of a message withheld at queue application.
+ *
+ * Not the production one: this docblock's headline used to claim that, contradicting its own
+ * "ZERO production callers" paragraph below. The dual-currency sibling
+ * `measureMessageTokenPairFor` carries the claim, because it is the function that carries the
+ * callers.
  *
  * `deriveEffectiveOps` cannot reach a tokenizer: `token-utils` imports the `./state` barrel and
  * the barrel re-exports `staged-queue`, so any route from there to a token counter closes a
@@ -1063,7 +1068,15 @@ export function measureMessageTokensFor(
         )
 }
 
-/** V1/V2 sibling valuation for production queue application. */
+/**
+ * THE ONE PRODUCTION VALUATION of a message withheld at queue application — the V1/V2
+ * dual-currency sibling of `measureMessageTokensFor` above.
+ *
+ * The headline sits here because the callers do: `execute.ts` and `hooks.ts` both call THIS, so
+ * the explicit and overflow paths cannot drift about apply-time valuation. The single-currency
+ * form above has zero production callers and serves only
+ * `tests/user-message-management.test.ts`.
+ */
 export function measureMessageTokenPairFor(
     state: SessionState,
     compressionOmittedMessageIds: ReadonlySet<string>,

@@ -106,16 +106,17 @@ export interface ManageOrigin {
     originMessageId: string
 }
 
+/**
+ * The live management record stores that survive under v7 — BOTH of them async-region stores.
+ *
+ * What is NOT here is the point of this note. The v4/v6 tool-output members — `revisions`,
+ * `toolIds`, `origins`, `extractDistillReplacements` — were RETIRED: `state.outputAuthority`'s
+ * graph is the sole render authority for tool outputs, and the fields those stores wrote to no
+ * longer exist on `SessionState`. A docblock describing `revisions` as "the v4 authority" and
+ * promising the flat stores would "become DERIVED CACHES" of it outlived every field it named and
+ * is deleted rather than rewritten, because there is no member left for it to document.
+ */
 export interface Manage {
-    /**
-     * §2.3's append-only per-call output journal — the v4 authority for "what form does
-     * this output have now?". `toolIds` and `extractDistillReplacements` become
-     * process-local DERIVED CACHES of this journal (§2.3), not independent authority.
-     *
-     * Placement follows §2.3's own annotation on `ToolRevisionJournal`
-     * (`// state.manage.revisions`): it is a management record store, so it belongs beside
-     * the other three rather than at the top level.
-     */
     /**
      * CP-040 §3.5.2 — the SIBLING journal, beside `revisions` and deliberately not inside it.
      *

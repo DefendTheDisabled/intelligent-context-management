@@ -39,11 +39,13 @@ registerHooks({
         if (!rel.startsWith("lib/") || !rel.endsWith(".ts")) return nextLoad(url, context)
         if (mode === "v6" && rel.includes("/_codegen/")) return nextLoad(url, context)
         if (mode !== "v6" && rel !== targets[mode][0]) return nextLoad(url, context)
-        // The integration tree legitimately imports CP-ctx-053 modules that did not exist at
-        // CP-ctx-054's pinned pre-v7 producer. They are new-at-pin support code, not historical
-        // bytes: let the normal loader read HEAD while every path that DID exist at the pin still
-        // comes byte-for-byte from Git below. An explicit tree inventory distinguishes absence
-        // from a failed `git show`; no producer path silently falls back to current source.
+        // A path the pin never had cannot be produced from Git, so it is recorded and allowed to
+        // load from HEAD — but that pass-through is NOT an endorsement. The v6 producer must
+        // reproduce ONLY historical bytes, and the exit handler below FAILS the run (exit 91) if
+        // this set is non-empty. Deferring the failure to exit is deliberate: it lets one run name
+        // every offending path at once instead of aborting on the first. An explicit tree
+        // inventory distinguishes absence from a failed `git show`; no producer path silently
+        // falls back to current source.
         if (mode === "v6" && !historicalPaths.has(rel)) {
             newAtPin.add(rel)
             return nextLoad(url, context)

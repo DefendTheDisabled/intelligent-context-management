@@ -1023,6 +1023,11 @@ describe("CP053 actual-map fork and lifecycle", () => {
             const mapped = remapCurrentForkedState(raw, sourceTranscript, input, [target, targetOwner])
             assert.equal(Boolean(meta(mapped).acceptedReadingBinding), withBinding && completeMap)
             assert.equal("retained" in mapped.graph.outputs.revisions, true)
+            // REGRESSION GUARD, not a discriminator, and labelled so it is not mistaken for one:
+            // the absence is OVER-DETERMINED. `fork.ts` and `persistence.ts` hold zero references
+            // to `ordinaryCounterpart`, so nothing in the fork path could copy it even if the
+            // mapper below were wrong. This pins the property against a future writer that adds
+            // one; it does not demonstrate that the current mapper excludes the field.
             assert.equal(
                 "ordinaryCounterpart" in mapped.session,
                 false,
