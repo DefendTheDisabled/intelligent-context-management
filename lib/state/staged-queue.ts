@@ -574,6 +574,143 @@ export interface WithheldStagedEffects {
  * staging. That is the whole point of re-audit 3: late insertion, last-write-wins replacement and
  * partial supersession change the answer, and an answer computed here always reflects the change.
  */
+/**
+ * Gate C re-audit 4 — THE SINGLE AUTHORITATIVE CONTRIBUTION DERIVATION.
+ *
+ * Every consumer of "what does this operation actually contribute" reads this one producer:
+ * `compileQueue`'s bound V1/V3 effects and its record drafting, `computeQueueApplication`'s
+ * candidate V2 aggregates and credit — and therefore, transitively, `applyQueueOnOverflowPreflight`
+ * (which consumes the returned V2 arm directly) and the detached persistence projection (which runs
+ * the same install). Re-audit 4's two blockers were both consequences of separate arithmetic homes:
+ * synchronous subsumption reached the compiled effects and a late degraded wrapper, but not the
+ * candidate aggregates that overflow and durable credit read, and a multi-target prune was
+ * classified by `targetsOf(op)[0]` alone.
+ *
+ * PER TARGET, FOR BOTH DOMAINS. A prune may carry several call IDs that straddle a compress
+ * boundary. The covered ones leave with their parent and must contribute nothing; the surviving
+ * ones keep BOTH their delta and their representation — an operation-level verdict silently
+ * dropped the survivor's stub on the exact route while still reporting the prune as applied, which
+ * is a representation defect rather than an accounting one. `survivingCallIds` is what the drafting
+ * loop iterates for exactly that reason.
+ *
+ * CONSERVATIVE WHERE THE SPLIT IS UNAVAILABLE. A multi-target prune carries `targetDeltas`, and
+ * production staging populates it. If a mixed operation ever reached here without it, the covered
+ * portion cannot be separated, so the whole operation's delta is withheld while its surviving
+ * targets still draft. That under-credits, which over-projects — the direction the model input
+ * limit can absorb — and it never drops a refinement.
+ */
+export interface CountedContribution {
+    /** Counted signed ordinary delta, net of every subsumed target. */
+    ordinary: number
+    /** The same in the legacy currency. */
+    legacy: number
+    /** Nonnegative lifetime credit for the counted part only. */
+    credit: number
+    /** Synchronous targets that must still be drafted and rendered. */
+    survivingCallIds: readonly string[]
+    /** True when nothing of this operation is counted — its line reports subsumed. */
+    fullySubsumed: boolean
+}
+
+/**
+ * Gate C re-audit 4 — the ONE test for "does a same-batch compress swallow this synchronous
+ * target", shared by the arithmetic producer and the agent-facing verdict so the two cannot
+ * disagree about what subsumed means.
+ *
+ * TWO SIGNALS, DELIBERATELY. `manageableToolIds` is the compress's own enumeration of the outputs
+ * it swallows and is the incumbent authority — it is present even where no raw index is (unit
+ * fixtures, and any caller that legitimately has no transcript). Parent-message membership catches
+ * a target the compress removes by taking its whole message without listing the call ID. Requiring
+ * BOTH would silently un-subsume whichever case the other signal misses; requiring EITHER is what
+ * makes the rule total.
+ *
+ * `preserveCallIds` overrides both: a compound-preserved target's parent is retained, so its stub
+ * really is visible in the compressed view and it keeps its own delta and credit.
+ */
+function coveredSynchronousTargets(
+    ops: readonly StagedOperation[],
+    messages: readonly WithParts[],
+): (callId: string) => boolean {
+    const swallowedCallIds = new Set<string>()
+    const preservedCallIds = new Set<string>()
+    const removedMessageIds = new Set<string>()
+    for (const op of ops) {
+        if (op.tool !== "compress") continue
+        for (const callID of op.manageableToolIds) swallowedCallIds.add(callID)
+        for (const callID of op.preserveCallIds) preservedCallIds.add(callID)
+        for (const messageId of op.manageableMessageIds) removedMessageIds.add(messageId)
+    }
+    let raw: RawMessageIndex | undefined
+    return (callId: string): boolean => {
+        if (preservedCallIds.has(callId)) return false
+        if (swallowedCallIds.has(callId)) return true
+        if (removedMessageIds.size === 0 || messages.length === 0) return false
+        raw ??= buildRawMessageIndex(messages as WithParts[])
+        const parent = raw.toolsByCallId.get(callId)?.parentMessageId
+        return parent !== undefined && removedMessageIds.has(parent)
+    }
+}
+
+export function countedContributions(
+    ops: readonly StagedOperation[],
+    messages: readonly WithParts[],
+): Map<number, CountedContribution> {
+    const removedMessageIds = new Set<string>()
+    for (const op of ops) {
+        if (op.tool !== "compress") continue
+        for (const messageId of op.manageableMessageIds) removedMessageIds.add(messageId)
+    }
+    const regionPortions = regionSubsumedPortion(ops)
+    const contributions = new Map<number, CountedContribution>()
+    const coversCallId = coveredSynchronousTargets(ops, messages)
+
+    for (const op of ops) {
+        const staged = stagedDeltasOf(op, op.counterEpoch)
+        const regionPortion = regionPortions.get(op.seq)
+        let ordinary = staged.ordinary - (regionPortion?.ordinary ?? 0)
+        let legacy = staged.legacy - (regionPortion?.legacy ?? 0)
+        let surviving = targetsOf(op)
+        let fullySubsumed = false
+
+        // Not gated on `removedMessageIds`: a compress can swallow a listed call ID while
+        // preserving parents, so the message-set can be empty while coverage is real.
+        if (!isBlockPrune(op) && op.tool !== "compress") {
+            const targets = targetsOf(op)
+            if (targets.length > 0) {
+                const covered = targets.filter(coversCallId)
+                surviving = targets.filter((callId) => !covered.includes(callId))
+                if (covered.length === targets.length) {
+                    ordinary = 0
+                    legacy = 0
+                    fullySubsumed = true
+                } else if (covered.length > 0) {
+                    const perTarget = (op as { targetDeltas?: Readonly<Record<string, { ordinary: number; legacy: number }>> })
+                        .targetDeltas
+                    if (perTarget) {
+                        for (const callId of covered) {
+                            ordinary -= perTarget[callId]?.ordinary ?? 0
+                            legacy -= perTarget[callId]?.legacy ?? 0
+                        }
+                    } else {
+                        // Split unavailable — withhold the whole counted delta, keep the drafts.
+                        ordinary = 0
+                        legacy = 0
+                    }
+                }
+            }
+        }
+
+        contributions.set(op.seq, {
+            ordinary,
+            legacy,
+            credit: Math.max(0, ordinary),
+            survivingCallIds: surviving,
+            fullySubsumed,
+        })
+    }
+    return contributions
+}
+
 export function regionSubsumedPortion(
     ops: readonly StagedOperation[],
 ): Map<number, { ordinary: number; legacy: number }> {
@@ -1162,20 +1299,21 @@ function computeQueueApplication(
         }
     }
 
-    // Gate C re-audit 3 — §6.2 subsumption for the region domain, derived from the surviving set.
-    const regionPortions = regionSubsumedPortion(ops)
+    // Gate C re-audit 4 — §6.2 subsumption for BOTH domains, from the one authoritative producer.
+    // These candidate aggregates are not a private estimate: `applyQueueOnOverflowPreflight`
+    // consumes the returned V2 arm directly, `installQueueApplication` credits from them when
+    // unbound, and the detached persistence projection records the result. Deriving them from
+    // anything but the counted contribution is what let a covered synchronous prune be counted
+    // twice in overflow's pre-anchor deltas and persisted twice as lifetime credit.
+    const contributions = countedContributions(ops, messages)
 
     for (const op of ops) {
         // Hoisted so the block-removal branch can record its OWN share of the split without
         // asking the same question twice and risking two different answers.
         const preAnchor = isPreAnchorOperation(op, messages, anchorIndex)
-        // The COUNTED deltas: a region target whose callback a same-batch compress removes is
-        // subsumed, so its carried pair is taken out here rather than adjusted for later. A
-        // synchronous target's subsumption is applied by `compileQueue`/`withBoundEffects` from
-        // the same `intentDispositions` rule, so it must NOT be applied a second time here.
-        const portion = regionPortions.get(op.seq)
-        const ordinaryDelta = op.plannedDelta - (portion?.ordinary ?? 0)
-        const legacyDelta = stagedDeltasOf(op, op.counterEpoch).legacy - (portion?.legacy ?? 0)
+        const contribution = contributions.get(op.seq)!
+        const ordinaryDelta = contribution.ordinary
+        const legacyDelta = contribution.legacy
         totalDelta += ordinaryDelta
         legacyTotalDelta += legacyDelta
         if (preAnchor) {
@@ -2132,9 +2270,11 @@ export function compileQueue(
         }
 
         // §6.2 dispositions, from the ONE definition the degrade path also reads (F-25).
-        const dispositions = intentDispositions(ops)
-        // Its region-domain sibling, from the ONE definition `computeQueueApplication` also reads.
-        const regionPortions = regionSubsumedPortion(ops)
+        const dispositions = intentDispositions(ops, rawMessages)
+        // Gate C re-audit 4 — the ONE contribution derivation `computeQueueApplication` also
+        // reads, so the bound effects and the candidate aggregates cannot disagree about what a
+        // covered target contributes.
+        const contributions = countedContributions(ops, rawMessages)
 
         const intents: IntentDisposition[] = []
         const outputRevisionDrafts: BoundaryFreeCommitDraft["outputRevisionDrafts"] = []
@@ -2162,20 +2302,12 @@ export function compileQueue(
 
             intents.push({ seq: op.seq, tool: op.tool, disposition, targets })
 
-            const counted = disposition !== "subsumed"
-            // Gate C re-audit 3 — the region domain's half of §6.2, applied on the bound route
-            // exactly as `computeQueueApplication` applies it on the candidate/degraded one. A
-            // synchronous target leaves through `disposition`; a region target leaves through this
-            // signed portion, because a region prune can span callbacks that a single compress
-            // covers only partly and `disposition` has no way to say "partly".
-            const regionPortion = regionPortions.get(op.seq)
-            const staged = stagedDeltasOf(op, op.counterEpoch)
-            const deltas = regionPortion
-                ? {
-                      ordinary: staged.ordinary - regionPortion.ordinary,
-                      legacy: staged.legacy - regionPortion.legacy,
-                  }
-                : staged
+            // Gate C re-audit 4 — `counted` is now "anything of this operation survives", not a
+            // first-target verdict. A partly covered prune is counted, contributes only its
+            // surviving targets' deltas, and drafts only those targets below.
+            const contribution = contributions.get(op.seq)!
+            const counted = !contribution.fullySubsumed
+            const deltas = { ordinary: contribution.ordinary, legacy: contribution.legacy }
             const credit = counted ? Math.max(0, deltas.ordinary) : 0
             const legacyCredit = counted ? Math.max(0, deltas.legacy) : 0
             if (counted) {
@@ -2337,7 +2469,13 @@ export function compileQueue(
                 // carries its authored key. Both are load-bearing and neither is recoverable
                 // from position — bind sorts drafts by authored key, §2.3's journal is keyed
                 // by callID, and one key can yield several target revisions.
-                for (const callID of targets) {
+                // Gate C re-audit 4 (C4-B2) — SURVIVING targets, not every target. A prune whose
+                // call IDs straddle a compress boundary must still install the outside target's
+                // stub; the covered ones need no revision because their parent message leaves the
+                // request whole. Drafting all of them was harmless, but drafting NONE of them —
+                // which is what the old first-target `continue` did when the first target was
+                // inside — dropped an authored refinement while still reporting the prune applied.
+                for (const callID of contribution.survivingCallIds) {
                     outputRevisionDrafts.push({
                         callID,
                         authoredKey,
@@ -2539,26 +2677,36 @@ function sumRegionTokens(
  */
 export function intentDispositions(
     ops: readonly StagedOperation[],
+    messages: readonly WithParts[] = [],
 ): Map<number, IntentDisposition["disposition"]> {
-    const subsumedBy = new Map<string, StagedCompressOperation>()
+    const preservedByCompress = new Set<string>()
     for (const op of ops) {
         if (op.tool !== "compress") continue
-        for (const callID of op.manageableToolIds) subsumedBy.set(callID, op)
+        for (const callID of op.preserveCallIds) preservedByCompress.add(callID)
     }
+    // The SAME coverage test the arithmetic producer uses, so a target cannot be counted by one
+    // and reported by the other with different verdicts.
+    const covered = coveredSynchronousTargets(ops, messages)
 
     const dispositions = new Map<number, IntentDisposition["disposition"]>()
     for (const op of ops) {
-        // `targets[0]` matches the incumbent rule exactly, including for a multi-ID prune.
-        const target = op.tool === "compress" ? undefined : targetsOf(op)[0]
-        const swallowing = target === undefined ? undefined : subsumedBy.get(target)
-        dispositions.set(
-            op.seq,
-            swallowing === undefined
-                ? "visible"
-                : swallowing.preserveCallIds.includes(target as string)
-                  ? "preserved"
-                  : "subsumed",
-        )
+        // Gate C re-audit 4 (C4-B2) — EVERY target, not `targets[0]`. A prune whose call IDs
+        // straddle a compress boundary is not "the fate of its first argument": it is subsumed
+        // only when nothing of it survives, and its surviving targets keep both their delta and
+        // their representation. `countedContributions` carries the arithmetic; this carries the
+        // agent-facing verdict, and the two read one coverage test so they agree by construction.
+        const targets = op.tool === "compress" ? [] : targetsOf(op)
+        if (targets.length === 0) {
+            dispositions.set(op.seq, "visible")
+            continue
+        }
+        const preserved = targets.filter((target) => preservedByCompress.has(target))
+        if (preserved.length === targets.length) {
+            dispositions.set(op.seq, "preserved")
+            continue
+        }
+        const swallowed = targets.filter(covered)
+        dispositions.set(op.seq, swallowed.length === targets.length ? "subsumed" : "visible")
     }
     return dispositions
 }

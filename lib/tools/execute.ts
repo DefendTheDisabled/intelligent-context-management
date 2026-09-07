@@ -4,8 +4,6 @@ import type { ApplyStagedQueueResult, SessionState, StagedOperation, WithParts }
 import type { CommitReadyQueueApplication } from "../state/staged-queue"
 import {
     installStagedQueue,
-    intentDispositions,
-    legacyDeltaOfStagedOperation,
     invocationCallId,
     logQueueExecuted,
     prepareDegradedCommitCandidate,
@@ -360,14 +358,15 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         }
                     },
                     install: ({ prepared, bound, now }: ExplicitQueueCandidate) => {
-                        // CP-037 B-1F — `effectiveOps`. On the degrade branch `withBoundEffects`
-                        // reads `intentDispositions` to subtract subsumed intents, and a
-                        // disposition describes what APPLIED: an intent swallowed by a compress
-                        // that was itself dropped is no longer subsumed and must keep its own
-                        // credit. (A subsuming compress cannot in fact drop — dropping requires
-                        // zero surviving tool targets, and swallowing something means it has
-                        // one — but reading the effective set makes that a property of the code
-                        // rather than a coincidence a later change could quietly break.)
+                        // CP-037 B-1F — `effectiveOps`, and Gate C re-audit 4 moved WHERE it
+                        // matters. This used to be load-bearing because the degrade branch
+                        // subtracted subsumed intents at this seam, so the disposition had to
+                        // describe what APPLIED. That subtraction is gone: every candidate
+                        // quantity is now derived by `countedContributions` over the effective
+                        // set inside `computeQueueApplication`, so the effective-set discipline
+                        // lives at the producer rather than here. Passing `effectiveOps` stays
+                        // correct — an intent swallowed by a compress that was itself dropped is
+                        // not subsumed — and it is the same array that producer read.
                         const applied = withBoundEffects(
                             installStagedQueue(state, prepared, bound),
                             bound,
@@ -550,34 +549,20 @@ export function withBoundEffects(
     ops: readonly StagedOperation[],
 ): ApplyStagedQueueResult {
     if (!bound) {
-        // F-25 — the degrade path reported `candidate.totalDelta`, which sums EVERY op, while
-        // the bound path reports `finalSignedDelta`, which excludes subsumed intents. So a
-        // degraded execute containing a prune swallowed by a compress over-reported its
-        // savings in the surface the agent reads — counting the same tokens once for the
-        // prune and again inside the compress that removed its parent.
+        // Gate C re-audit 4 — THIS SUBTRACTION IS GONE, and its removal is the point rather than
+        // a simplification. F-25 originally corrected the degraded total here because the
+        // candidate summed every operation unconditionally. That was a LATE compensating
+        // subtraction in a separate arithmetic home, and re-audit 4 measured exactly what such
+        // homes leave behind: it corrected `totalDelta`/`legacyTotalDelta` only, so the candidate's
+        // pre/post-anchor partitions and its credit still carried the covered operation —
+        // `applyQueueOnOverflowPreflight` consumed those unreduced V2 deltas (99,371 against a
+        // correct 99,483) and the degraded install persisted 629 credit where 517 was owed.
         //
-        // Only the TOTAL is corrected, deliberately: the bound path leaves a subsumed line
-        // item's own `plannedDelta` untouched too, so matching it exactly is what makes the
-        // two paths report alike rather than introducing a third convention.
-        const subsumed = intentDispositions(ops)
-        const subsumedDelta = ops.reduce(
-            (sum, op) => (subsumed.get(op.seq) === "subsumed" ? sum + op.plannedDelta : sum),
-            0,
-        )
-        const subsumedLegacyDelta = ops.reduce(
-            (sum, op) =>
-                subsumed.get(op.seq) === "subsumed"
-                    ? sum + legacyDeltaOfStagedOperation(op)
-                    : sum,
-            0,
-        )
-        return subsumedDelta === 0 && subsumedLegacyDelta === 0
-            ? applied
-            : {
-                  ...applied,
-                  totalDelta: applied.totalDelta - subsumedDelta,
-                  legacyTotalDelta: applied.legacyTotalDelta - subsumedLegacyDelta,
-              }
+        // `computeQueueApplication` now derives every candidate quantity from
+        // `countedContributions`, the one authoritative per-target derivation the bound compiler
+        // also reads. Correcting again here would double-subtract the very operations that
+        // producer already excluded.
+        return applied
     }
     const perIntent = bound.ordinaryEffects.perIntent
     return {

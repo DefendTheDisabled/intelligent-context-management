@@ -527,16 +527,30 @@ describe("F-25: the degraded total excludes subsumed intents, as the bound total
         perOpSummaries: [],
     })
 
-    it("drops the swallowed prune's delta, matching what the bound path would report", () => {
+    it("no longer corrects at this seam — the candidate arrives already reconciled", () => {
+        // Gate C re-audit 4 MOVED THIS CORRECTION UPSTREAM, and the move is the finding rather
+        // than a refactor. F-25 subtracted the swallowed prune here because the candidate summed
+        // every operation unconditionally. That was a late compensating subtraction in a separate
+        // arithmetic home, and it reached `totalDelta`/`legacyTotalDelta` ONLY — so the candidate's
+        // anchor partitions and its credit still carried the covered operation. Overflow consumed
+        // those unreduced V2 deltas (99,371 against a correct 99,483) and the degraded install
+        // persisted 629 credit where 517 was owed.
+        //
+        // `computeQueueApplication` now derives every candidate quantity from
+        // `countedContributions`, so by the time a real `applied` reaches this function the
+        // swallowed prune is already excluded. Correcting again here would double-subtract.
+        // `appliedWith` is a HAND-BUILT total that the producer no longer emits, so what this
+        // asserts is the seam's new contract: identity.
         const ops = swallowedPair(false)
         const degraded = withBoundEffects(appliedWith(1000), null, ops)
+        assert.equal(degraded.totalDelta, 1000, "the seam is identity; it subtracts nothing")
 
-        // The authoritative number is the compiler's, so the claim is parity rather than a
-        // second hand-computed constant that could drift from it.
+        // The parity invariant itself is unchanged and still asserted against the compiler, which
+        // remains the authoritative number. End-to-end parity across explicit-bound,
+        // explicit-degraded and overflow auto-apply is pinned by `gatec5-per-target-subsumption`.
         const compiled: any = compileQueue([], new Map(), ops, CURRENCY)
         assert.equal(compiled.valid, true, "precondition: the fixture compiles")
         assert.equal(compiled.plan.ordinaryEffects.finalSignedDelta, 900)
-        assert.equal(degraded.totalDelta, 900, "the degrade path now agrees with the bound path")
     })
 
     it("POSITIVE CONTROL: an explicitly PRESERVED target still counts, on both paths", () => {
