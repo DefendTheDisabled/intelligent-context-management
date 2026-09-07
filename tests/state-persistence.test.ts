@@ -1956,6 +1956,7 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
     it("preserves a matching legacy baseline but clears and safely re-arms unproven accumulation", async () => {
         const source = createLegacySessionState()
         source.sessionId = "cp053-legacy-match"
+        const sourceRaw = reading(modelA, 900_000, "a-legacy")
         source.stats.manageTokenCounter = 5
         source.stats.totalManageTokens = 90
         source.accumulationAnchor = 10_000
@@ -1967,10 +1968,10 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
             anchorCreatedAt: 100,
             overflowReasoningCarry: 3,
         }
-        assert.equal(await saveSessionState(source, noopLogger), true)
+        assert.equal(await saveSessionState(source, noopLogger, sourceRaw), true)
 
         const restored = createLegacySessionState()
-        await restoreFromPersistence(restored, source.sessionId, noopLogger)
+        await restoreFromPersistence(restored, source.sessionId, noopLogger, sourceRaw)
         assert.equal(restored.ordinaryCounterEpoch, null)
         assert.equal(restored.stats.counterEpoch, LEGACY_STATS_EPOCH)
         assert.equal(restored.stats.totalManageTokens, 90)
@@ -1982,7 +1983,7 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
             restored,
             cfg(0),
             noopLogger,
-            reading(modelA, 900_000, "a-legacy"),
+            sourceRaw,
             new Set<string>(),
             false,
         )
@@ -1998,9 +1999,10 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         const source = createLegacySessionState()
         establishTestOrdinaryEpoch(source, modelA)
         source.sessionId = "cp053-same-exact"
+        const sourceRaw = reading(modelA, 900_000, "a-exact")
         readyForAccounting(source)
         await observeTestReadingRequest(source, "a-exact", modelA)
-        updateContextUsage(source, cfg(0), noopLogger, reading(modelA, 900_000, "a-exact"), new Set(), false)
+        updateContextUsage(source, cfg(0), noopLogger, sourceRaw, new Set(), false)
         source.accumulationAnchor = 12_000
         source.contextAwareness.postManagementBaseline = {
             active: true,
@@ -2010,10 +2012,10 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
             anchorCreatedAt: 100,
             overflowReasoningCarry: 3,
         }
-        assert.equal(await saveSessionState(source, noopLogger), true)
+        assert.equal(await saveSessionState(source, noopLogger, sourceRaw), true)
 
         const restored = createLegacySessionState()
-        await restoreFromPersistence(restored, source.sessionId, noopLogger)
+        await restoreFromPersistence(restored, source.sessionId, noopLogger, sourceRaw)
         readyForAccounting(restored)
         restored.sessionId = source.sessionId
         assert.equal(restored.modelLimitsFor, null, "catalog/request observation is not persisted")
@@ -2022,7 +2024,7 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
             restored,
             cfg(0),
             noopLogger,
-            reading(modelA, 900_000, "a-exact"),
+            sourceRaw,
             new Set<string>(),
             false,
         )
@@ -2038,6 +2040,7 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         const source = createLegacySessionState()
         establishTestOrdinaryEpoch(source, modelA)
         source.sessionId = "cp053-different-reading"
+        const sourceRaw = reading(modelA, 700_000, "a-old")
         source.contextAwareness.postManagementBaseline = {
             active: true,
             baselineCount: 700_000,
@@ -2046,10 +2049,10 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
             anchorCreatedAt: 50,
             overflowReasoningCarry: 99,
         }
-        await saveSessionState(source, noopLogger)
+        await saveSessionState(source, noopLogger, sourceRaw)
 
         const restored = createLegacySessionState()
-        await restoreFromPersistence(restored, source.sessionId, noopLogger)
+        await restoreFromPersistence(restored, source.sessionId, noopLogger, sourceRaw)
         readyForAccounting(restored)
         restored.modelLimitsFor = modelB
         restored.sessionId = source.sessionId
@@ -2073,14 +2076,14 @@ describe("CP-ctx-053 Phase A — v6 epoch migration and validation", () => {
         for (const field of ["ordinaryCounterEpoch", "stats.counterEpoch"] as const) {
             const state = createSessionState()
             const raw: any = snapshotPersistedSessionState(state)
-            if (field === "ordinaryCounterEpoch") raw.ordinaryCounterEpoch = "not-canonical"
-            else raw.stats.counterEpoch = "not-canonical"
+            if (field === "ordinaryCounterEpoch") raw.session.ordinaryCounterEpoch = "not-canonical"
+            else raw.session.stats.counterEpoch = "not-canonical"
             const id = `cp053-invalid-${field.replace(".", "-")}`
             await fs.mkdir(ICM_DIR, { recursive: true })
             await fs.writeFile(join(ICM_DIR, `${id}.json`), JSON.stringify(raw), "utf8")
 
             await assert.rejects(loadSessionState(id, noopLogger), PersistedStateError)
-            assert.equal(raw.compressionOmissionAuthority, COMPRESSION_OMISSION_AUTHORITY)
+            assert.equal(raw.outputRepresentationAuthority, COMPRESSION_OMISSION_AUTHORITY)
             assert.equal(raw.persistedVersion, PERSISTED_VERSION)
         }
     })
@@ -2104,18 +2107,26 @@ describe("CP-ctx-053 Phase A — epoch-scoped stats aggregation", () => {
         })
         process.env.XDG_DATA_HOME = root
         try {
-            const save = async (id: string, configure: (state: any) => void) => {
+            const rawBySession = new Map<string, any[]>()
+            const save = async (id: string, configure: (state: any) => void, calls: string[] = []) => {
                 const state = createLegacySessionState()
                 state.sessionId = id
                 configure(state)
-                assert.equal(await saveSessionState(state, noopLogger), true)
+                const raw = calls.length > 0 ? [{
+                    info: { id: `${id}-owner`, role: "assistant", time: { created: 1 } },
+                    parts: calls.map((callID) => ({ id: `${callID}-part`, type: "tool", callID,
+                        tool: "read", state: { status: "completed", input: {}, output: "body",
+                            title: "read", metadata: {}, time: { start: 1, end: 2 } } })),
+                }] : []
+                rawBySession.set(id, raw)
+                assert.equal(await saveSessionState(state, noopLogger, raw), true)
             }
             await save("a-current", (state) => {
                 state.ordinaryCounterEpoch = epochA
                 state.stats.counterEpoch = epochA
                 state.stats.totalManageTokens = 10
-                state.manage.toolIds.add("tool-a")
-            })
+                seedCurrentOutputRepresentation(state, { callId: "tool-a" })
+            }, ["tool-a"])
             await save("b-current", (state) => {
                 state.ordinaryCounterEpoch = epochB
                 state.stats.counterEpoch = epochB
@@ -2124,8 +2135,8 @@ describe("CP-ctx-053 Phase A — epoch-scoped stats aggregation", () => {
             await save("a-zero-managed", (state) => {
                 state.ordinaryCounterEpoch = epochA
                 state.stats.counterEpoch = epochA
-                state.manage.toolIds.add("tool-zero")
-            })
+                seedCurrentOutputRepresentation(state, { callId: "tool-zero" })
+            }, ["tool-zero"])
             await save("a-pending", (state) => {
                 state.ordinaryCounterEpoch = epochA
                 state.stats.counterEpoch = epochA
@@ -2146,12 +2157,16 @@ describe("CP-ctx-053 Phase A — epoch-scoped stats aggregation", () => {
                 "utf8",
             )
 
-            const result = await loadAllSessionStats(noopLogger, epochA)
+            const result = await loadAllSessionStats(
+                noopLogger,
+                async (id: string) => rawBySession.get(id) ?? [],
+                epochA,
+            )
             assert.deepEqual(result, {
                 totalTokens: 10,
                 totalTools: 2,
                 totalMessages: 0,
-                sessionCount: 4,
+                sessionCount: 5,
                 selectedEpoch: epochA,
                 omittedEpochSidecars: 1,
             })

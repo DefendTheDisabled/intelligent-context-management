@@ -78,11 +78,16 @@ async function mixedChain(middle: "exact" | "CB3" = "exact", last: "carry" | "re
     assert.equal(old.error, undefined)
     const f = productionFixture()
     f.raw = old.raw
+    for (const entry of f.raw) (entry.info as any).sessionID = f.state.sessionId
     f.config.tools.compress.protectedTools = ["task"]
     const path = getSessionFilePath(f.state.sessionId!)
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, JSON.stringify(old.sidecar))
     assert.ok(await restoreFromPersistence(f.state, f.state.sessionId!, f.logger, f.raw))
+    // Story (b), exact, begins at the current side of the historical/current seam. The pinned
+    // producer predates CP-ctx-053, while its tokenized execute reading can truthfully establish
+    // current durable currency before the two new descendants are authored.
+    f.accept("execute-author")
     for (const block of [2, 3]) {
         const source = `new-source-${block}`
         const author = `new-author-${block}`
@@ -92,6 +97,8 @@ async function mixedChain(middle: "exact" | "CB3" = "exact", last: "carry" | "re
             message(executor, block * 10 + 2, [toolPart(`new-execute-${block}`, "execute-management", "")]))
         assignMessageRefs(f.state, f.raw)
         f.state.contextAwareness.managementPhaseActive = true
+        await f.own(author)
+        await f.own(executor)
         assert.deepEqual([...observe(f, f.raw).replay.activeBlocks.keys()], [block - 1], "the consumed block actually renders before invoking its public address")
         const replace = block === 3 && last === "replace"
         if (replace) assert.equal((await handlePromote({ client: f.context.client,
@@ -103,7 +110,9 @@ async function mixedChain(middle: "exact" | "CB3" = "exact", last: "carry" | "re
             summary: `${replace ? "REPLACED" : `(b${block - 1})`} NEW DESCENDANT ${block}`,
         }, ...(replace ? { replace: ["b2"] } : {}) }, f.callContext(author, `new-compress-${block}`))
         await createExecuteTool(f.context).execute({}, f.callContext(
-            block === 2 && middle === "CB3" ? "unresolved-middle-executor" : executor, `new-execute-${block}`))
+            executor,
+            block === 2 && middle === "CB3" ? "unresolved-middle-call" : `new-execute-${block}`,
+        ))
     }
     assert.deepEqual(f.state.outputAuthority.records.map((r) => r.kind), ["recorded-v6-exact-compress",
         middle === "exact" ? "exact-compress" : "legacy-compress", "exact-compress"])

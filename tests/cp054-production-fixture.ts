@@ -1,13 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
-import { restoreFromPersistence } from "../lib/state/state.js"
-import {
-    createTestSessionState as createSessionState,
-    establishTestOrdinaryEpoch,
-    observeTestReadingRequest,
-    TEST_EXACT_READING,
-} from "./ordinary-epoch-fixture.js"
+import { createSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { syncToolCache } from "../lib/state/tool-cache.js"
 import { stepChronology } from "../lib/state/utils.js"
 import { createCompressTool } from "../lib/tools/compress.js"
@@ -22,6 +16,19 @@ import { createSessionForkedHandler } from "../lib/fork.js"
 import type { ManageToolContext } from "../lib/tools/types.js"
 import type { SessionState, WithParts } from "../lib/state/types.js"
 
+// The v6 subprocess overlays the real pinned producer. CP-ctx-053's ordinary-currency helpers
+// did not exist at that pin and are not a dependency of the historical producer, so do not pull
+// their current dependency graph into the old module realm. Every current/mutation run loads the
+// real helpers normally; only the explicit v6 overlay uses the pre-CP053 state shape.
+const epochFixture = process.env.CP054_TEST_OVERLAY === "v6"
+    ? null
+    : await import("./ordinary-epoch-fixture.js")
+const TEST_EXACT_READING = epochFixture?.TEST_EXACT_READING ?? {
+    providerId: "test",
+    modelId: "test",
+    apiModelId: "test-api",
+}
+
 // Neutral raw host transcript plus the real public tools. No compiler/binder/graph seeding.
 // Durable calls run only under the project's test-process XDG preload.
 export function toolPart(callID: string, tool = "read", output = `RAW ${callID} `.repeat(40), input: unknown = {}) {
@@ -32,7 +39,7 @@ export function toolPart(callID: string, tool = "read", output = `RAW ${callID} 
 
 export function message(id: string, created: number, parts: unknown[], role = "assistant") {
     return { info: { id, role, time: { created }, agent: "test",
-        model: { providerID: "test", modelID: "test" } }, parts } as unknown as WithParts
+        providerID: "test", modelID: "test", model: { providerID: "test", modelID: "test" } }, parts } as unknown as WithParts
 }
 
 export const text = (id: string, value: string) => ({ id, type: "text", text: value })
@@ -45,7 +52,7 @@ export function productionFixture() {
     // applies, so it models the production shape — a valid `apiModelId` plus a forward observation
     // per owning request (recorded in `own()` below). Alias fields match the `providerID/modelID:
     // "test"` transcripts authored here, so the owner corroborates.
-    establishTestOrdinaryEpoch(state, TEST_EXACT_READING)
+    epochFixture?.establishTestOrdinaryEpoch(state, TEST_EXACT_READING)
     state.sessionId = `cp054-proof-${randomUUID()}`
     state.agentName = "test"
     state.contextAwareness.managementPhaseActive = true
@@ -76,6 +83,12 @@ export function productionFixture() {
     ]
     ;(raw.at(-1)!.info as any).tokens = { input: 10_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
     for (const m of raw) (m.info as any).sessionID = state.sessionId
+    const accept = (messageID: string) => {
+        const selected = raw.find((m) => m.info.id === messageID)
+        assert.ok(selected, `raw reading ${messageID} exists`)
+        epochFixture?.establishExactAcceptedReading(state, selected, TEST_EXACT_READING)
+    }
+    accept("execute-author")
     const events: Array<{ level: string; message: string; fields: any }> = []
     const logger: any = {
         debug(message: string, fields: any) { events.push({ level: "debug", message, fields }) },
@@ -114,12 +127,12 @@ export function productionFixture() {
     // that authored this tool call. Deliberately a no-op for an id absent from `raw`: an
     // absent-executor case must keep its missing forward evidence or it discriminates nothing.
     const own = async (messageID: string) => {
-        if (raw.some((m) => m.info.id === messageID)) {
-            await observeTestReadingRequest(state, messageID, TEST_EXACT_READING)
+        if (epochFixture && raw.some((m) => m.info.id === messageID)) {
+            await epochFixture.establishExactOwningCurrency(state, [messageID], TEST_EXACT_READING)
         }
     }
     return {
-        state, config, logger, events, context, callContext, ref, outputRef, ready,
+        state, config, logger, events, context, callContext, ref, outputRef, ready, own, accept,
         get raw() { return raw }, set raw(value: WithParts[]) { raw = value },
         async compress(preserve: string[] = [], start = "R1", end = "R2", second = false, summary = "SUMMARY PROOF") {
             ready()
@@ -129,11 +142,11 @@ export function productionFixture() {
             }, preserve }, callContext("compress-author", second ? "compress-second" : "compress-call"))
         },
         async execute(exact = true, prior = false) {
-            const owner = exact ? prior ? "prior-execute" : "execute-author" : "absent-executor"
+            const owner = prior ? "prior-execute" : "execute-author"
             await own(owner)
             return createExecuteTool(context).execute({}, callContext(
                 owner,
-                prior ? "prior-execute-call" : "execute-call",
+                exact ? prior ? "prior-execute-call" : "execute-call" : "absent-execute-call",
             ))
         },
         async body(tool: "prune" | "extract-distill", callID: string) {

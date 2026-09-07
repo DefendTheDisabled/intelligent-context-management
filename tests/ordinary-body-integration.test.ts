@@ -1,7 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, posix } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -52,11 +52,13 @@ import { addCompressedBlockHeader } from "../lib/tools/compress-utils.js"
 import { calculateToolTokenReductions } from "../lib/token-utils.js"
 import {
     loadAllSessionStats,
-    PERSISTED_VERSION,
+    getSessionFilePath,
     savePersistedSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
-import { validatePersistedV4 } from "../lib/state/migration.js"
+import { serializeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
+import { historicalV6Snapshot } from "./output-authority-fixtures.js"
+import { hostSessionClient } from "./host-session-fixture.js"
 import type {
     ActiveRepresentationTable,
     AuthoredMutationKey,
@@ -234,6 +236,8 @@ function bindOneCompress(state: SessionState, body: string) {
         manageableToolIds: [],
         manageableMessageIds: ["m0"],
         preserveCallIds: [],
+        preserveMessageIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         guardCurrentTurn: true,
         newSummaryTokens: summary.ordinary,
         liveRemoved: 1_000,
@@ -1052,7 +1056,7 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             state: { status: "completed", input: {}, output: "PERTURB swept body", time: { start: 1, end: 2 } },
         } as any)
         await handleSweepCommand({
-            client: { session: { prompt: async () => ({}) } },
+            client: hostSessionClient([user, reading]),
             state,
             config: testConfig(),
             logger: noopLogger,
@@ -1092,15 +1096,15 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             overflowReasoningCarry: 11,
         }
         const raw: any = snapshotPersistedSessionState(state)
-        assert.equal(raw.stats.manageTokenCounter, 0)
-        assert.equal(raw.stats.totalManageTokens, 0)
-        assert.deepEqual(raw.stats.epochTotals[state.ordinaryCounterEpoch!], {
+        assert.equal(raw.session.stats.manageTokenCounter, 0)
+        assert.equal(raw.session.stats.totalManageTokens, 0)
+        assert.deepEqual(raw.session.stats.epochTotals[state.ordinaryCounterEpoch!], {
             manageTokenCounter: 23,
             totalManageTokens: 47,
         })
-        assert.equal(raw.contextAwareness.postManagementBaseline, undefined)
-        assert.equal(raw.accumulationAnchor, undefined)
-        assert.equal("ordinaryCounterpart" in raw, false)
+        assert.equal(raw.session.contextAwareness.postManagementBaseline, undefined)
+        assert.equal(raw.session.accumulationAnchor, undefined)
+        assert.equal("ordinaryCounterpart" in raw.session, false)
 
         // v7 save/restore validate the graph against raw messages. This is an accounting-only
         // fixture with no conversation, so the honest raw view is empty (the established
@@ -1238,10 +1242,25 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         state.stats.manageTokenCounter = 12
         state.stats.totalManageTokens = 34
         state.stats.counterEpoch = state.ordinaryCounterEpoch!
-        const payload = snapshotPersistedSessionState(state) as any
-        assert.equal(payload.manage.regionEvidence[regionKey].sourceDescription, "")
-        assert.equal(payload.stats.manageTokenCounter, 0)
-        await savePersistedSessionState(state.sessionId!, payload, noopLogger, { raw: [] })
+        const current = snapshotPersistedSessionState(state) as any
+        assert.equal(current.session.manage.regionEvidence[regionKey].sourceDescription, "")
+        assert.equal(current.session.stats.manageTokenCounter, 0)
+        // The old-reader claim is about CP-ctx-053's additive metadata in its v6 transport, not
+        // about teaching a pre-v7 reader to decode CP-ctx-054's new envelope. Compose the current
+        // metadata producer with the frozen pre-cutover v6 shell and write those historical bytes.
+        const payload: any = historicalV6Snapshot()
+        const { manage: currentManage, ...currentMetadata } = current.session
+        Object.assign(payload, currentMetadata)
+        payload.persistedVersion = 6
+        payload.compressionOmissionAuthority = "journal"
+        payload.manage = {
+            ...payload.manage,
+            regionEvidence: currentManage.regionEvidence,
+            regionRevisions: currentManage.regionRevisions,
+        }
+        const sidecarPath = getSessionFilePath(state.sessionId!)
+        mkdirSync(dirname(sidecarPath), { recursive: true })
+        writeFileSync(sidecarPath, JSON.stringify(payload))
 
         const oldReader = await loadActualPreCReader()
         const restored = oldReader.createSessionState()
@@ -1276,15 +1295,18 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
             counterEpoch: selectedEpoch,
         }
         const payload = snapshotPersistedSessionState(state) as any
-        validatePersistedV4(payload, PERSISTED_VERSION, state.sessionId, "modern-stats.json")
+        assert.doesNotThrow(() => serializeCandidateV7(payload, []))
         assert.throws(
-            () => validatePersistedV4({
+            () => serializeCandidateV7({
                 ...payload,
-                stats: { ...payload.stats, epochTotals: { [selectedEpoch]: {
-                    manageTokenCounter: "7",
-                    totalManageTokens: 123,
-                } } },
-            }, PERSISTED_VERSION, state.sessionId!, "bad-modern-stats.json"),
+                session: { ...payload.session, stats: {
+                    ...payload.session.stats,
+                    epochTotals: { [selectedEpoch]: {
+                        manageTokenCounter: "7",
+                        totalManageTokens: 123,
+                    } },
+                } },
+            }, []),
             /epochTotals value/,
         )
         await savePersistedSessionState(state.sessionId, payload, noopLogger, { raw: [] })
@@ -1299,5 +1321,20 @@ describe("CP-ctx-053 Phase C — process counterpart and modern persistence", ()
         // an accounting-only fixture that seeds no output representation.
         assert.equal(aggregated.totalTools, 0)
         assert.ok(aggregated.sessionCount >= 1)
+
+        // CP-ctx-053/054 additivity: a certifiable idle sidecar remains part of CP-ctx-054's
+        // all-file partition, but contributes no selected-epoch numeric activity.
+        const idle = createSessionState()
+        idle.sessionId = `ses_c_stats_idle_${Math.random().toString(36).slice(2)}`
+        assert.equal(await savePersistedSessionState(
+            idle.sessionId,
+            snapshotPersistedSessionState(idle),
+            noopLogger,
+            { raw: [] },
+        ), true)
+        const withIdle = await loadAllSessionStats(noopLogger, async () => [], selectedEpoch)
+        assert.equal(withIdle.totalTokens, aggregated.totalTokens)
+        assert.equal(withIdle.sessionCount, aggregated.sessionCount + 1)
+        assert.equal(withIdle.unavailableSessionCount ?? 0, aggregated.unavailableSessionCount ?? 0)
     })
 })

@@ -1,10 +1,16 @@
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch"
-import { createReadingProvenanceHandler } from "../lib/state/reading-provenance"
+import {
+    bindingMatchesMessage,
+    createReadingProvenanceHandler,
+    validateAcceptedReadingBinding,
+} from "../lib/state/reading-provenance"
+import { selectProviderReading } from "../lib/messages/sync"
 import type {
     OrdinaryReadingIdentity,
     ProviderReadingIdentity,
     RequestModelObservation,
     SessionState,
+    WithParts,
 } from "../lib/state/types"
 import type { QueueCurrencyIdentity } from "../lib/state/staged-queue"
 import { createSessionState as createRawSessionState } from "../lib/state/state"
@@ -129,6 +135,48 @@ export async function establishExactOwningCurrency<T extends SessionState>(
     for (const messageId of owningMessageIds) {
         await observeTestReadingRequest(state, messageId, identity)
     }
+    return state
+}
+
+/**
+ * Story (b)'s durable half for a cold-resume fixture. The supplied message must itself be a
+ * genuine tokenized provider reading and must corroborate the resulting binding. This uses the
+ * production selector and validators so exact epoch bytes cannot accompany invented evidence.
+ */
+export function establishExactAcceptedReading<T extends SessionState>(
+    state: T,
+    message: WithParts,
+    identity: OrdinaryReadingIdentity = TEST_EXACT_READING,
+): T {
+    if (identity.apiModelId === null) {
+        throw new Error("story (b) requires a non-null apiModelId; use the alias-only helper")
+    }
+    const selected = selectProviderReading([message])
+    if (!selected || selected.message !== message) {
+        throw new Error("story (b) durable reading must be a tokenized assistant message")
+    }
+    establishTestOrdinaryEpoch(state, identity)
+    const stepFinishPartId = [...message.parts]
+        .reverse()
+        .find((part) => part.type === "step-finish")?.id
+    const binding = validateAcceptedReadingBinding(
+        {
+            sessionId: state.sessionId,
+            reading: {
+                messageId: message.info.id,
+                timeCreated: message.info.time?.created ?? 0,
+                ...(stepFinishPartId ? { stepFinishPartId } : {}),
+            },
+            identity,
+        },
+        state.ordinaryCounterEpoch,
+        state.sessionId,
+    )
+    if (!binding || !bindingMatchesMessage(binding, message)) {
+        throw new Error("story (b) durable reading does not corroborate its exact binding")
+    }
+    state.acceptedReadingBinding = binding
+    state.ordinaryReadingIdentity = identity
     return state
 }
 

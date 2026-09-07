@@ -54,7 +54,7 @@ const config: any = {
     thresholds: { advisory: 0, managementPhase: 90, critical: 94 },
     accumulationInterval: { cyclic: 0, optimize: 150_000 }, assessmentStepLimit: 3,
     hardFloor: { enabled: false, retentionPct: 0.5 }, sunsetSteps: 6,
-    overflowProtection: { enabled: false }, reset: { enabled: false },
+    overflowProtection: { enabled: false }, reset: { enabled: false }, promotion: { enabled: true },
 } }
 let sequence = 0
 function setup() {
@@ -148,8 +148,11 @@ async function owningApplyProbe(exactReading: boolean, owned: typeof A, withID: 
         owner.parts.push({ id: "owner-finish", type: "step-finish" })
         e.accept(transcript)
     }
-    const sweep = () => handleSweepCommand({ client, state: e.state, config, logger,
-        sessionId: e.state.sessionId!, messages: transcript, args: ["all"], workingDirectory: "" })
+    const sweep = () => {
+        assert.ok(e.state.ordinaryCounters?.legacy, "sweep fixture retains its process counter registry")
+        return handleSweepCommand({ client, state: e.state, config, logger,
+            sessionId: e.state.sessionId!, messages: transcript, args: ["all"], workingDirectory: "" })
+    }
     return { ...e, old, owner, transcript, client, run, finish, sweep }
 }
 

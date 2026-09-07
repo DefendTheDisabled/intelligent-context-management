@@ -2,7 +2,11 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { test } from "node:test"
 import { restoreFromPersistence } from "../lib/state/state"
-import { createTestSessionState as createSessionState } from "./ordinary-epoch-fixture.js"
+import {
+    createTestSessionState as createSessionState,
+    establishExactAcceptedReading,
+    establishExactOwningCurrency,
+} from "./ordinary-epoch-fixture.js"
 import { snapshotPersistedSessionState, saveCandidateSessionState, savePersistedSessionState, loadAllSessionStats } from "../lib/state/persistence"
 import { remapCurrentForkedState } from "../lib/fork"
 import { handleSweepCommand } from "../lib/commands/sweep"
@@ -85,8 +89,12 @@ for (const priorDistill of [false, true]) for (const exact of [true, false]) for
         { info: { id: "u1", role: "user", time: { created: 1 } }, parts: [{ id: "u-part", type: "text", text: "task" }] },
         { info: { id: "target", role: "assistant", time: { created: 2 } }, parts: [part("body", "call-read", "read", "RAW BODY ".repeat(50))] },
         { info: { id: "author", role: "assistant", time: { created: 3 } }, parts: [part("compress-part", "call-compress", "compress", "")] },
-        { info: { id: "execute-author", role: "assistant", time: { created: 4 } }, parts: [part("execute-part", "call-execute", "execute-management", "")] },
+        { info: { id: "execute-author", role: "assistant", providerID: "test", modelID: "test",
+            time: { created: 4 }, tokens: { input: 800, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } },
+            parts: [part("execute-part", "call-execute", "execute-management", "")] },
     ] as unknown as WithParts[]
+    establishExactAcceptedReading(state, raw[3])
+    await establishExactOwningCurrency(state, ["author", "execute-author"])
     if (retainedParent) raw[1].parts.push(part("anchor", "call-task", "task", "ANCHOR") as unknown as WithParts["parts"][number])
     const config = structuredClone(defaultConfig)
     config.stepProtection.enabled = false
@@ -104,7 +112,8 @@ for (const priorDistill of [false, true]) for (const exact of [true, false]) for
     assert.equal(state.stagedOps.length, 1)
     const execute = createExecuteTool(ctx)
     await execute.execute({}, {
-        sessionID: state.sessionId, messageID: exact ? "execute-author" : "unresolved-author", callID: "call-execute",
+        sessionID: state.sessionId, messageID: "execute-author",
+        callID: exact ? "call-execute" : "unresolved-execute-call",
         agent: "test", directory: "", worktree: "", abort: new AbortController().signal, metadata() {}, ask: async () => {},
     } as Parameters<typeof execute.execute>[1])
     assert.equal(state.stagedOps.length, 0)
@@ -153,20 +162,23 @@ for (const validTail of [true, false]) test(`real sweep ${validTail ? "captures 
     const raw = [
         { info: { id: "instruction", role: "user", agent: "test", model: { providerID: "test", modelID: "test" }, time: { created: 1 } },
             parts: [{ id: "user-part", type: "text", text: "task" }] },
-        { info: { id: "body", role: "assistant", time: { created: 2 } }, parts: [{
+        { info: { id: "body", role: "assistant", providerID: "test", modelID: "test", time: { created: 2 },
+            tokens: { input: 500, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } }, parts: [{
             id: "read-part", type: "tool", callID: "call-read", tool: "read",
             state: { status: "completed", input: {}, output: "SWEEP RAW ".repeat(50), title: "read", metadata: {}, time: { start: 1, end: 2 } },
         }] },
         { info: { id: "tail", role: "assistant", time: { created: 3 } },
             parts: validTail ? [{ id: "tail-part", type: "text", text: "finished" }] : [] },
     ] as unknown as WithParts[]
+    establishExactAcceptedReading(state, raw[1])
+    await establishExactOwningCurrency(state, ["tail"])
     const config = structuredClone(defaultConfig)
     config.contextAwareness.stepProtection = 0
     config.stepProtection.enabled = false
     state.toolParameters.set("call-read", { tool: "read", parameters: {}, status: "completed", step: 0, tokenCount: 500 })
     let reads = 0
     const ctx = {
-        state, config, logger, sessionId: state.sessionId, messages: [], args: ["10"], workingDirectory: "",
+        state, config, logger, sessionId: state.sessionId, messages: raw, args: ["10"], workingDirectory: "",
         client: { session: { messages: async () => { reads++; return { data: raw } }, prompt: async () => {} } },
     }
     const before = structuredClone(state.outputAuthority)

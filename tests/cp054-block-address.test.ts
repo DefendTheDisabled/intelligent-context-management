@@ -26,7 +26,10 @@ type Fixture = Awaited<ReturnType<typeof created>>
 const promote = (f: Fixture, refs = ["b1"], messages = f.raw) => handlePromote({ client: f.context.client,
     state: f.state, config: f.config, logger: f.logger, sessionId: f.state.sessionId!, messages, args: refs })
 const prune = (f: Fixture, refs = ["b1"]) => createPruneTool(f.context).execute({ ids: refs }, f.callContext("block-author", "block-prune"))
-const execute = (f: Fixture) => createExecuteTool(f.context).execute({}, f.callContext("block-executor", "block-execute"))
+const execute = async (f: Fixture) => {
+    await f.own("block-executor")
+    return createExecuteTool(f.context).execute({}, f.callContext("block-executor", "block-execute"))
+}
 async function reload(f: Fixture) {
     assert.equal(await saveSessionState(f.state, f.logger, f.raw), true)
     const loaded = await cold(f)
@@ -49,7 +52,9 @@ for (const restart of [false, true]) test(`public block promote/prune after ${re
     await prune(f)
     const op = f.state.stagedOps[0]
     assert.ok("blocks" in op)
-    assert.deepEqual(op.blocks, [{ blockId: 1, anchorMessageId: block.anchorMessageId }])
+    const blockTokens = countTokens(block.summary)
+    assert.deepEqual(op.blocks, [{ blockId: 1, anchorMessageId: block.anchorMessageId,
+        tokens: { ordinary: blockTokens, legacy: blockTokens } }])
     assert.equal(op.plannedDelta, countTokens(block.summary))
     await execute(f)
     assert.equal(f.state.outputAuthority.nextCompressBlockId, 3)

@@ -70,6 +70,10 @@ async function writeRawSessionFile(sessionId: string, obj: any): Promise<void> {
     await fs.writeFile(join(ICM_DIR, `${sessionId}.json`), JSON.stringify(obj), "utf-8")
 }
 
+function legacyPruneSidecar(fixture: Parameters<typeof makePreCutoverOutputSidecar>[0]): any {
+    return makePreCutoverOutputSidecar({ ...fixture, containerKey: "prune" })
+}
+
 // ----------------------------------------------------------------
 // DD-4 — normalizeLegacyPersisted (the on-load shim, unit-level)
 // ----------------------------------------------------------------
@@ -91,6 +95,8 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
         })
         assert.equal(out.stats.manageTokenCounter, 7)
         assert.equal(out.stats.totalManageTokens, 70)
+        assert.equal(out.stats.pruneTokenCounter, undefined)
+        assert.equal(out.stats.totalPruneTokens, undefined)
     })
 
     it("is presence-guarded: a current `manage`-schema object is untouched", () => {
@@ -122,7 +128,11 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
 // ----------------------------------------------------------------
 describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays suppressed", () => {
     const textRaw = (id: string) => ({ info: { id, role: "assistant", time: { created: 1 } }, parts: [{ id: `p-${id}`, type: "text", text: "original text" }] })
-    const toolRaw = (id: string) => ({ info: { id: `parent-${id}`, role: "assistant", time: { created: 2 } }, parts: [{ id: `p-${id}`, type: "tool", tool: "read", callID: id, state: { status: "completed", input: {}, output: "original body" } }] })
+    const toolRaw = (id: string) => ({ info: { id: `parent-${id}`, role: "assistant", time: { created: 2 } }, parts: [{
+        id: `p-${id}`, type: "tool", tool: "read", callID: id,
+        state: { status: "completed", input: {}, output: "original body", title: "read",
+            metadata: {}, time: { start: 1, end: 2 } },
+    }] })
     const rawFor = async (id: string) => {
         if (id === "legacy-prune-container") return [textRaw("m1"), toolRaw("t1"), toolRaw("t2")]
         if (id === "legacy-origins") return [textRaw("msg0001"), textRaw("msg0002"), textRaw("msg0003")]
@@ -133,18 +143,21 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
     }
     it("restoreFromPersistence loads a legacy prune-keyed file (passes validation) and keeps removed ids suppressed", async () => {
         await writeRawSessionFile("legacy-prune-container", {
-            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["t1", "t2"], messageIds: ["m1"] }),
+            ...legacyPruneSidecar({ toolIds: ["t1", "t2"], messageIds: ["m1"] }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 12 },
             contextAwareness: { activated: true, managementCycleCount: 1 },
             lastUpdated: new Date().toISOString(),
         })
         const r = createSessionState()
-        const persisted = await restoreFromPersistence(r, "legacy-prune-container", noopLogger, await rawFor("legacy-prune-container"))
+        const errors: any[] = []
+        const logger = { ...noopLogger, error: (_message: string, details: any) => errors.push(details) }
+        const persisted = await restoreFromPersistence(r, "legacy-prune-container", logger, await rawFor("legacy-prune-container"))
         assert.notEqual(
             persisted,
             null,
-            "legacy prune-keyed file loads (shim maps prune→manage before the manage.toolIds validation)",
+            errors.at(-1)?.detail ?? r.persistedStateUnreadable ??
+                "legacy prune-keyed file loads (shim maps prune→manage before the manage.toolIds validation)",
         )
         assert.equal(r.outputAuthority.outputs.revisions.t1.revisions[0].representation.kind, "prune", "previously-removed t1 still suppressed across the rename")
         assert.equal(r.outputAuthority.outputs.revisions.t2.revisions[0].representation.kind, "prune", "previously-removed t2 still suppressed")
@@ -164,8 +177,7 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
 
     it("preserves origin source VALUES prune/extract-distill/sweep through the rename (value KEEP, type renamed)", async () => {
         await writeRawSessionFile("legacy-origins", {
-            ...makePreCutoverOutputSidecar({
-                containerKey: "prune",
+            ...legacyPruneSidecar({
                 toolIds: ["a", "b", "c"],
                 messageIds: [],
                 origins: {
@@ -180,7 +192,12 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
             lastUpdated: new Date().toISOString(),
         })
         const r = createSessionState()
-        assert.ok(await restoreFromPersistence(r, "legacy-origins", noopLogger, await rawFor("legacy-origins")))
+        const errors: any[] = []
+        const logger = { ...noopLogger, error: (_message: string, details: any) => errors.push(details) }
+        assert.ok(
+            await restoreFromPersistence(r, "legacy-origins", logger, await rawFor("legacy-origins")),
+            errors.at(-1)?.detail ?? r.persistedStateUnreadable ?? "legacy origin sidecar loads",
+        )
         const origins = new Map(r.outputAuthority.outputs.unresolvedLegacyOutputBaselines.map((entry: { callId: string; origin?: { source: string } }) => [entry.callId, entry.origin?.source]))
         assert.equal(origins.get("a"), "prune", "the prune-tool source value is KEPT in unresolved historical evidence")
         assert.equal(origins.get("b"), "extract-distill")
@@ -194,7 +211,7 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
     it("loadAllSessionStats counts a legacy prune-keyed file (delta-isolated; would be 0 without the shim)", async () => {
         const before = await loadAllSessionStats(noopLogger, rawFor)
         await writeRawSessionFile("legacy-stats-agg", {
-            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["x"], messageIds: ["m1", "m2"] }),
+            ...legacyPruneSidecar({ toolIds: ["x"], messageIds: ["m1", "m2"] }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 100 },
             contextAwareness: { activated: true, managementCycleCount: 0 },
@@ -234,7 +251,7 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
                 exact(["exact", "overlap"]),
             ],
             nextCompressBlockId: 2,
-            stats: { totalManageTokens: 1 },
+            stats: { manageTokenCounter: 0, totalManageTokens: 1 },
         })
         await writeRawSessionFile("cp051-marked-history", {
             ...historicalV6Snapshot(),
@@ -245,7 +262,7 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
                 exact(["marked-exact", "marked-floor"]),
             ],
             nextCompressBlockId: 2,
-            stats: { totalManageTokens: 1 },
+            stats: { manageTokenCounter: 0, totalManageTokens: 1 },
         })
 
         const after = await loadAllSessionStats(noopLogger, rawFor)

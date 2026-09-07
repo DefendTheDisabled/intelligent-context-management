@@ -5,6 +5,10 @@ import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { createSessionState } from "../lib/state/state.js"
 import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import { computeCandidateRecordIntegrity } from "../lib/state/fingerprints.js"
+import {
+    establishExactOwningCurrency,
+    TEST_EXACT_READING,
+} from "./ordinary-epoch-fixture.js"
 
 const logger: any = {
     debug() {},
@@ -84,6 +88,21 @@ async function sweep(input: {
     messages: any[]
     args?: string[]
 }): Promise<string> {
+    // Owning-currency story (b), EXACT. These tests vary sweep protection, not provider
+    // provenance, so make the actual last assistant a genuine accepted reading/owner through
+    // the shared CP-ctx-053 fixture path before invoking the production command.
+    const owner = [...input.messages].reverse().find((entry) => entry.info.role === "assistant")
+    if (owner) {
+        owner.info.providerID = TEST_EXACT_READING.providerId
+        owner.info.modelID = TEST_EXACT_READING.modelId
+        owner.info.tokens ??= {
+            input: 99,
+            output: 1,
+            reasoning: 0,
+            cache: { read: 0, write: 0 },
+        }
+        await establishExactOwningCurrency(input.state, [owner.info.id], TEST_EXACT_READING)
+    }
     const captured = captureClient(input.messages)
     await handleSweepCommand({
         client: captured.client,

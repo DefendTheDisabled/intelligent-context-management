@@ -61,7 +61,7 @@ async function onlySavedStats(f: Fixture) {
         if (id !== f.state.sessionId) throw new Error("Not this test's synthetic session")
         reads++
         return f.raw
-    })
+    }, f.state.stats.counterEpoch)
     assert.equal(reads, 1)
     assert.equal(stats.sessionCount, 1)
     return stats
@@ -156,6 +156,7 @@ for (const callback of [false, true]) test(`accepted suppressed ${callback ? "ca
     const refs = callback ? [`${f.ref("R2")}-task_result`] : [f.outputRef("otherCC")]
     await createPruneTool(f.context).execute({ ids: refs }, f.callContext("body-author", "prune-call"))
     f.raw.push(message("new-body-executor", 10, [toolPart("new-body-execute", "execute-management", "")]))
+    await f.own("new-body-executor")
     await createExecuteTool(f.context).execute({}, f.callContext("new-body-executor", "new-body-execute"))
     assert.equal(f.state.stagedOps.length, 0)
     for (const restart of [false, true]) {

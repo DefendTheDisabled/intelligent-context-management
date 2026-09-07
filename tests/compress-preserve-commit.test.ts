@@ -20,7 +20,12 @@
  */
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
-import { createTestSessionState as createRawSessionState } from "./ordinary-epoch-fixture.js"
+import {
+    createTestSessionState as createRawSessionState,
+    establishTestOrdinaryEpoch,
+    observeTestReadingRequest,
+    TEST_EXACT_READING,
+} from "./ordinary-epoch-fixture.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
@@ -148,6 +153,9 @@ function conversation(): any[] {
 function stateFor(messages: any[]): any {
     const state: any = createRawSessionState()
     state.sessionId = SES
+    // Owning-currency story (b), EXACT. The queue is staged in this epoch; runExecute records
+    // the matching forward observation for its real owning message before applying it.
+    establishTestOrdinaryEpoch(state, TEST_EXACT_READING)
     state.agentName = "test-agent"
     state.contextAwareness.activated = true
     state.contextAwareness.managementPhaseActive = true
@@ -205,6 +213,7 @@ async function stageCompress(state: any, messages: any[], config: any, preserve?
 
 /** The explicit production caller; `messageID: "a3"` resolves CB-3 to the execute-management part. */
 async function runExecute(state: any, messages: any[], config: any): Promise<string> {
+    await observeTestReadingRequest(state, "a3", TEST_EXACT_READING)
     const tool = createExecuteTool(toolCtx(state, messages, config)) as any
     return tool.execute({}, { sessionID: SES as any, messageID: "a3", ask: async () => {} })
 }

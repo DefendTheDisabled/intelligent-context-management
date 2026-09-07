@@ -897,7 +897,7 @@ describe("execute-management tool", () => {
             baseline: structuredClone(state.contextAwareness.postManagementBaseline),
             persistPending: state.persistPending,
             generation: state.managementActivityGeneration,
-            managedTools: [...state.manage.toolIds],
+            managedTools: Object.keys(state.outputAuthority.outputs.revisions).sort(),
         }
         let fetches = 0
         const client = makeClient(messages, { prompts: [] })
@@ -918,7 +918,7 @@ describe("execute-management tool", () => {
         assert.deepEqual(state.contextAwareness.postManagementBaseline, before.baseline)
         assert.equal(state.persistPending, before.persistPending)
         assert.equal(state.managementActivityGeneration, before.generation)
-        assert.deepEqual([...state.manage.toolIds], before.managedTools)
+        assert.deepEqual(Object.keys(state.outputAuthority.outputs.revisions).sort(), before.managedTools)
     })
 
     it("rejects an unestablished currency before fetch and retains the queue", async () => {
@@ -990,7 +990,7 @@ describe("execute-management tool", () => {
         assert.equal(fetches, 0, "stale-epoch fence precedes raw fetch")
         assert.deepEqual(state.stagedOps, before)
         assert.equal(state.pendingDegradeWarnings, 0)
-        assert.equal(state.manage.toolIds.size, 0)
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0)
         assert.equal(state.lastManagementSucceeded, false)
     })
 

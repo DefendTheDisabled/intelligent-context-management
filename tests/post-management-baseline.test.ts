@@ -18,6 +18,7 @@ import { handleSweepCommand } from "../lib/commands/sweep.js"
 import { getDisplayCeiling } from "../lib/shared-utils.js"
 import type { PostManagementBaseline } from "../lib/state/types.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
+import { hostSessionClient } from "./host-session-fixture.js"
 
 const createSessionState = (): any => {
     const state = createRawSessionState()
@@ -928,12 +929,13 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
         ]
         const prompts: string[] = []
         const client: any = {
-            session: { prompt: async (request: any) => prompts.push(request.body.parts[0].text) },
+            ...hostSessionClient(messages),
         }
+        client.session.prompt = async (request: any) => prompts.push(request.body.parts[0].text)
         const before = {
             epoch: state.ordinaryCounterEpoch,
             reading: structuredClone(state.ordinaryReadingIdentity),
-            manage: [...state.manage.toolIds],
+            manage: Object.keys(state.outputAuthority.outputs.revisions).sort(),
             stats: structuredClone(state.stats),
             baseline: structuredClone(state.contextAwareness.postManagementBaseline),
             persistPending: state.persistPending,
@@ -955,7 +957,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
             {
                 epoch: state.ordinaryCounterEpoch,
                 reading: state.ordinaryReadingIdentity,
-                manage: [...state.manage.toolIds],
+                manage: Object.keys(state.outputAuthority.outputs.revisions).sort(),
                 stats: state.stats,
                 baseline: state.contextAwareness.postManagementBaseline,
                 persistPending: state.persistPending,
@@ -1024,7 +1026,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
         ]
 
         await handleSweepCommand({
-            client: sweepClient,
+            client: hostSessionClient(messages),
             state,
             config: sweepConfig,
             logger: sweepLogger,
@@ -1098,7 +1100,7 @@ describe("T1 sweep self-arm (handleSweepCommand)", () => {
         ]
 
         await handleSweepCommand({
-            client: sweepClient,
+            client: hostSessionClient(messages),
             state,
             config: sweepConfig,
             logger: sweepLogger,

@@ -12,6 +12,12 @@ import ts from "typescript"
 const mode = process.env.CP054_TEST_OVERLAY
 const root = fileURLToPath(new URL("../", import.meta.url))
 const version = "a69608d2a80152a20810079a74a2218d81dd64d6"
+const historicalPaths = mode === "v6"
+    ? new Set(execFileSync("git", ["ls-tree", "-r", "--name-only", version, "--", "lib"], {
+        cwd: root, encoding: "utf8",
+    }).split(/\r?\n/).filter(Boolean))
+    : null
+const newAtPin = new Set()
 const targets = {
     "compound-death": ["lib/state/output-authority-candidate-render.ts",
         "if (!survives(revision.commit)) continue",
@@ -33,6 +39,15 @@ registerHooks({
         if (!rel.startsWith("lib/") || !rel.endsWith(".ts")) return nextLoad(url, context)
         if (mode === "v6" && rel.includes("/_codegen/")) return nextLoad(url, context)
         if (mode !== "v6" && rel !== targets[mode][0]) return nextLoad(url, context)
+        // The integration tree legitimately imports CP-ctx-053 modules that did not exist at
+        // CP-ctx-054's pinned pre-v7 producer. They are new-at-pin support code, not historical
+        // bytes: let the normal loader read HEAD while every path that DID exist at the pin still
+        // comes byte-for-byte from Git below. An explicit tree inventory distinguishes absence
+        // from a failed `git show`; no producer path silently falls back to current source.
+        if (mode === "v6" && !historicalPaths.has(rel)) {
+            newAtPin.add(rel)
+            return nextLoad(url, context)
+        }
         let source = mode === "v6"
             ? execFileSync("git", ["show", `${version}:${rel}`], { cwd: resolve(root), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 })
             : readFileSync(path, "utf8")
@@ -51,5 +66,5 @@ registerHooks({
 })
 process.on("exit", () => {
     if (!hits) { process.stderr.write(`CP054 overlay ${mode} never loaded its target\n`); process.exitCode = 90 }
-    else process.stderr.write(`CP054 overlay ${mode}: ${hits} source module(s), no on-disk changes\n`)
+    else process.stderr.write(`CP054 overlay ${mode}: ${hits} source module(s), ${newAtPin.size} new-at-pin module(s), no on-disk changes\n`)
 })
