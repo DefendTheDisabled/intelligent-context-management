@@ -21,8 +21,8 @@
 // The run root is retained intentionally. This file never recursively removes it.
 
 const CHILD_FLAG = "--cp053-054-child"
-const EXPECTED_PRODUCT_COMMIT = "0a83f163659985f7022b5998578e45dfbf85e925"
-const EXPECTED_PRODUCT_TREE = "c07218b7cfd8f9248c2262be240235f979526d91"
+const EXPECTED_PRODUCT_COMMIT = "e0fbd5701ee7b2cd26f80221fffcdb27daad6701"
+const EXPECTED_PRODUCT_TREE = "39116807a01be3803572d0613b50f4d42ebea913"
 const EXPECTED_HOST_HEAD = "ad0cbb234a1834c16a5ba31ad7d2e0be0a187e14"
 const HOST_ENABLER = "8049c2774efd544d92d45934ca2b529f07f3360e"
 const EXPECTED_DIST_INDEX_SHA256 =
@@ -249,6 +249,11 @@ async function runParent(): Promise<void> {
         ["dist/lib/state/staged-queue.js", compiledQueueText, "countedContributions"],
         ["dist/lib/hooks.js", compiledHooksText, "ordinaryBodyProfileId"],
         ["dist/lib/state/persistence.js", compiledPersistenceText, "outputRepresentationAuthority"],
+        [
+            "dist/lib/state/persistence.js",
+            compiledPersistenceText,
+            "loadAllSessionStatsFromCounters",
+        ],
         [
             "dist/lib/state/persistence.js",
             compiledPersistenceText,
