@@ -73,18 +73,36 @@ it("overflow uses the render snapshot's original raw and shared prefix memo, ind
     const { state, messages, calls } = fixture()
     state.overflowWithheldCallIds.add(calls[0])
     state.overflowWithheldOutputs.set(calls[0], { tool: "read", tokenCount: 10, family: "read", recovery: "rerun", tier: 1 } as any)
+    // Gate C re-audit R4 — a SECOND withheld target that nothing has managed. The fixture gives
+    // every call an extract-distill revision, so without this the settlement rule below could be
+    // "always clear" and this test could not tell. Dropping the revision makes calls[2] materialize
+    // `raw-terminal`, i.e. genuinely still overflow-recoverable, so its withholding must SURVIVE.
+    delete state.outputAuthority.outputs.revisions[calls[2]]
+    state.overflowWithheldCallIds.add(calls[2])
+    state.overflowWithheldOutputs.set(calls[2], { tool: "read", tokenCount: 10, family: "read", recovery: "rerun", tier: 1 } as any)
     const config = structuredClone(defaultConfig)
     const raw = [...messages]
     assert.equal(await countHashes(() => {
         const snapshot = applyManagement(state, logger, config, messages)
-        assert.equal(snapshot.activeTable.get(calls[0])?.kind, "external-bodyless")
+        // R4 — obsolete withholding is now settled BEFORE the table the projection renders from is
+        // built, so a withheld-AND-managed occurrence presents its managed form here rather than
+        // `external-bodyless{overflow-withheld}`. Under the old ordering it read `external-bodyless`,
+        // mapped to `leave-for-presentation`, and the host RAW body went to the provider for one
+        // request while the reapply walk cleared the record without rendering anything. Retirement
+        // was always the intended outcome (see the assertion below, which predates the fix); only
+        // its timing moved, and the timing was the defect.
+        assert.equal(snapshot.activeTable.get(calls[0])?.kind, "journal-body")
+        // The discriminator: nothing managed calls[2], so withholding is still owed and honored.
+        assert.equal(snapshot.activeTable.get(calls[2])?.kind, "external-bodyless")
         const independent = snapshot.resolveUnwithheldActive()
         assert.equal(independent.get(calls[0])?.kind, "journal-body")
+        assert.equal(independent.get(calls[2])?.kind, "raw-terminal")
         assert.strictEqual(snapshot.resolveUnwithheldActive(), independent)
         let resolved = 0
         applyOverflowProtection(state, logger, config, messages, snapshot.view.omittedMessageIds, undefined, () => { resolved++; return snapshot.resolveUnwithheldActive() })
         assert.equal(resolved, 1, "real withheld reapply resolves the supplied authority")
         assert.equal(state.overflowWithheldCallIds.has(calls[0]), false, "managed body retires withholding")
+        assert.equal(state.overflowWithheldCallIds.has(calls[2]), true, "an unmanaged withheld output stays withheld")
         assert.equal((raw[0].parts[1] as any).state.output, "RAW")
         assert.equal((messages[0].parts[1] as any).state.output.includes("BODY-1"), true)
         state.outputAuthority = structuredClone(state.outputAuthority)
