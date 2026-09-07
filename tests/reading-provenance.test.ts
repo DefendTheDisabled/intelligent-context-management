@@ -1005,13 +1005,19 @@ describe("CP053 actual-map fork and lifecycle", () => {
             target.info.sessionID = "child"
             target.info.id = "child-a1"
             target.parts[0].id = "child-finish"
-            const targetOwner = message(e.state, A, "child-owner", 200, null)
+            const sourceOwner = message(e.state, A, "tool-owner", 200, null)
+            delete sourceOwner.info.tokens
+            sourceOwner.parts.push({ id: "retained-part", type: "tool", callID: "retained", tool: "read",
+                state: { status: "completed", input: {}, output: "retained body", time: { start: 201, end: 202 } } })
+            const targetOwner = structuredClone(sourceOwner)
             targetOwner.info.sessionID = "child"
-            delete targetOwner.info.tokens
+            targetOwner.info.id = "child-owner"
+            targetOwner.parts[0].id = "child-retained-part"
+            const sourceTranscript = [e.reading, sourceOwner]
             const input: SessionForkInfo = { sourceSessionID: e.state.sessionId!, targetSessionID: "child",
                 messageIDMap: { a1: "child-a1", "tool-owner": "child-owner" }, partIDMap: completeMap ? { "a1-finish": "child-finish" } : {},
                 copiedCallIDs: ["retained"] }
-            const mapped = remapCurrentForkedState(raw, [e.reading], input, [target, targetOwner])
+            const mapped = remapCurrentForkedState(raw, sourceTranscript, input, [target, targetOwner])
             assert.equal(Boolean(meta(mapped).acceptedReadingBinding), withBinding && completeMap)
             assert.equal("retained" in mapped.graph.outputs.revisions, true)
             assert.equal(meta(mapped).accumulationAnchor, undefined, "fork keeps its existing fresh accumulation policy")
@@ -1023,8 +1029,10 @@ describe("CP053 actual-map fork and lifecycle", () => {
             if (withBinding && !completeMap) assert.equal(meta(mapped).contextAwareness?.postManagementBaseline, undefined)
             const wrong = structuredClone(target)
             wrong.info.modelID = "wrong"
-        assert.equal(meta(remapCurrentForkedState(raw, [e.reading], input, [wrong])).acceptedReadingBinding, undefined)
-        assert.equal(meta(remapCurrentForkedState(raw, [e.reading], { ...input, messageIDMap: {} }, [target])).acceptedReadingBinding, undefined)
+            assert.equal(meta(remapCurrentForkedState(raw, sourceTranscript, input, [wrong, targetOwner])).acceptedReadingBinding, undefined)
+            assert.equal(meta(remapCurrentForkedState(raw, sourceTranscript, {
+                ...input, messageIDMap: { "tool-owner": "child-owner" }, partIDMap: {},
+            }, [targetOwner])).acceptedReadingBinding, undefined)
         })
     }
     it("compaction clears observations but retains accepted count identity; whole reset clears both", async () => {
