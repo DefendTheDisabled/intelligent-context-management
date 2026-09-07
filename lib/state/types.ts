@@ -2,6 +2,7 @@ import { Message, Part, ToolPart } from "@opencode-ai/sdk/v2"
 // Type-only, therefore erased — `context-count.ts` imports this module back, and a
 // type-only edge carries no runtime cycle.
 import type { ContextCountUpdate } from "./context-count"
+import type { OutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
 // CP-040 §3.5.2 — the SAME type-only back-edge, for the same reason. The async-region domain is
 // single-homed in `messages/async-task-return.ts`, which imports this module for `CommitBoundary`
 // and `AuthoredMutationKey`; naming its stores here would close a runtime cycle if the import
@@ -90,8 +91,6 @@ export interface ManageOrigin {
 }
 
 export interface Manage {
-    toolIds: Set<string>
-    origins: Map<string, ManageOrigin>
     /**
      * §2.3's append-only per-call output journal — the v4 authority for "what form does
      * this output have now?". `toolIds` and `extractDistillReplacements` become
@@ -101,7 +100,6 @@ export interface Manage {
      * (`// state.manage.revisions`): it is a management record store, so it belongs beside
      * the other three rather than at the top level.
      */
-    revisions: ToolRevisionJournal
     /**
      * CP-040 §3.5.2 — the SIBLING journal, beside `revisions` and deliberately not inside it.
      *
@@ -198,7 +196,7 @@ export interface PrunedBlockTarget {
  * defensible, but it is also systematically WRONG — a block sits where old history was and is
  * therefore nearly always pre-anchor. The anchor is the block's position, it is in hand at
  * stage time, and a block is immutable once created and its ID never reused, so this copy
- * cannot drift from `compressSummaries`.
+ * cannot drift from its immutable creating record. Application also rechecks current reach.
  */
 export interface StagedBlockPruneOperation extends StagedOperationBase {
     tool: "prune"
@@ -309,6 +307,21 @@ export interface StagedCompressOperation extends StagedOperationBase {
     manageableToolIds: string[]
     manageableMessageIds: string[]
     preserveCallIds: string[]
+    /**
+     * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — REQUIRED
+     * transient evidence consumed by compile-time candidate derivation instead of re-deriving
+     * classification facts. Never persisted, never read by the live v6
+     * `compressDraftFor`/`ExactCompressCommitRecord` route.
+     *
+     * REQUIRED, not optional, and deliberately so: an optional field with an implicit "no
+     * evidence" default is exactly the silent-policy-default this correction exists to close
+     * (mirrors why `resolvePreserveParents` forbids an empty-parent sentinel — absence of a
+     * real answer must never read as a real, empty answer). Every hand-built
+     * `StagedCompressOperation` test fixture must now say explicitly `{messagePreserveIds: [],
+     * externalBases: []}` when it has none, rather than the type silently supplying that
+     * meaning for it.
+     */
+    outputAuthorityEvidence: StagedCompressOutputAuthorityEvidence
     newSummaryTokens: number
     liveRemoved: number | null
     /**
@@ -583,29 +596,25 @@ export interface SessionState {
     /** Cached model ID from chat.message hook — used for per-model mode overrides */
     modelId: string | undefined
     manage: Manage
+    /** The sole canonical compression/output history. No flat output authority exists. */
+    outputAuthority: OutputAuthorityCandidateGraph
     /**
-     * PROCESS-LOCAL DERIVED CACHE of `compressJournal` replay (§2.15 CJ-1), not authority.
-     * Retained because every current renderer/valuation consumer reads it.
-     *
-     * The v3→v4 migration HAS landed, so `legacyRecordsFromV3` no longer bridges "until
-     * migration"; it bridges the residue migration leaves behind — blocks that predate any
-     * record, which after v4 means anything created before the first bind. A restored v4
-     * sidecar carries its journal directly.
+     * WRITE-ONLY queue-result scratch retained for the preparation compatibility interface.
+     * It can be empty or stale after restore/render and is never persisted or read as current
+     * authority. Public addresses, estimates and preparation derive a fresh certifying graph
+     * snapshot; allocation uses durable record identities and the high-water, never this array.
      */
     compressSummaries: CompressSummary[]
     /**
      * §2.15's sibling append-only compression journal. Together with `manage.revisions` it
      * forms the one management-commit history that undoes atomically per commit (CJ-3).
      */
-    compressJournal: CompressJournal
     /**
      * CJ-2 block-ID high-water. Allocation is `nextCompressBlockId++` in authored order —
      * NEVER `max(active)+1`, which reuses an ID after undo. Validated integer in
      * `[1, Number.MAX_SAFE_INTEGER]`.
      */
-    nextCompressBlockId: number
     /** CJ-8 legacy floor: seeded once from version-scoped v3 flat input, then durable authority. */
-    legacyCompressedMessageIds: string[]
     stats: SessionStats
     toolParameters: Map<string, ToolParameterEntry>
     toolIdList: string[]
@@ -622,7 +631,6 @@ export interface SessionState {
     /** Extract-distill replacements (callID → distillation text) re-applied each transform by
      *  apply-management.ts. PERSISTED (DD-2/B1): a reconstruction overlay so a restart re-applies the
      *  distillation instead of downgrading the item to the removal stub — NOT a retrieval store. */
-    extractDistillReplacements: Map<string, string>
     /** Ordered management-operation queue. Process-local / phase-local; NOT persisted. */
     stagedOps: StagedOperation[]
     /**
@@ -891,6 +899,8 @@ export interface SessionState {
     compactionMisconfigWarned: boolean
     /** Session one-shot: overflow safety/room margins exceed the active boundary and are clamped. */
     overflowMarginConfigWarned: boolean
+    /** Session one-shot: the effective protection configuration has been logged. Process-local. */
+    protectionConfigLogged: boolean
     /**
      * F-6 — degraded commits (queue applied, no journal records) awaiting the operator channel.
      *
@@ -972,38 +982,12 @@ export interface SessionState {
      *  is absent, the stale baseline is cleared. Per-resume transient — NOT persisted. */
     postManagementBaselineNeedsValidation: boolean
     /**
-     * CP-038 §16: a pre-v4 sidecar was restored and the migration has not run yet.
-     *
-     * Set by `restoreFromPersistence`, consumed ONCE in the transform head where
-     * `output.messages` exists — the form-aware output table reads the raw parts' form and
-     * status, which the loader cannot see. Per-resume transient, NOT persisted.
-     *
-     * It also GATES the version stamp: `snapshotPersistedSessionState` writes v3 while this
-     * is set, because a file stamped v4 with an unmigrated journal, floor or revision store
-     * is read under §4.12's *"valid v4, empty → never remigrate"* rule and loses all three
-     * permanently. The version bump and the conversion are one unit, and this is where that
-     * is enforced rather than argued.
-     */
-    legacyPersistedMigrationPending: boolean
-    /**
-     * CP-ctx-051 §7.2/§7.4 — the flat omission bytes restored from a pre-v4 sidecar while
-     * the raw-dependent v3→v4 conversion is pending.
-     *
-     * This is conversion input only: it is not model-view authority, is never consulted by a
-     * renderer, and has exactly two readers — the conversion-pending persistence snapshot and
-     * `migratePersistedStateToV4`. Successful conversion, whole-state reset, and compaction all
-     * clear it. `null` means no pre-v4 handoff is outstanding; an empty array is a real, empty
-     * legacy input.
-     */
-    pendingLegacyManageMessageIds: string[] | null
-    /**
      * CP-040 §5.4 (lane B4): a v6 sidecar carrying region evidence was restored and its
      * witnesses have not yet been re-derived against fresh raw.
      *
      * Set by `restoreFromPersistence` ONLY when the restored graph is non-empty, and consumed
-     * once in the transform head where `output.messages` exists — the same shape, and the same
-     * reason, as `legacyPersistedMigrationPending` above: the loader has no message array, and
-     * a witness may never be trusted as a stored claim (§5.4). Per-resume transient, NOT
+     * once in the transform head against that request's fresh raw. A witness may never be
+     * trusted as a stored claim (§5.4). Per-resume transient, NOT
      * persisted; a fresh session and an empty graph both leave it false, so the ordinary path
      * pays nothing.
      *
@@ -1304,6 +1288,262 @@ export type BlockCreatingRecord = ExactCompressCommitRecord | LegacyCompressReco
 
 export type CompressJournal = CompressJournalRecord[]
 
+// ============================================================================
+// CP-ctx-054 Addendum 1 Rev3, Lane 2 (2026-09-04) — inert output-authority
+// candidate domain. INERT: nothing below is constructed, read, or persisted by
+// any live producer or consumer. `ExactCompressCommitRecord`, `ToolRevision`,
+// `ToolRevisionJournal`, `PreserveEvidence`, `Manage`, and `PERSISTED_VERSION`
+// (persistence.ts) remain the sole live authority, unchanged byte-for-byte by
+// this block.
+//
+// Naming note: the Addendum's own §3.8/§3.11 code blocks name two of these
+// types `ToolRevisionStream` and (its per-callID map) `ToolRevisionJournal` —
+// the latter collides with the LIVE `ToolRevisionJournal` alias above
+// (`Record<string, ToolRevision[]>`). Per the Addendum's own Lane-2 guidance
+// ("prefer a separate candidate type over making current persisted records
+// ambiguous"), the map is named `ToolRevisionStreamJournal` here instead;
+// every other type keeps the Addendum's own name. Pure validators for this
+// domain live in `./output-authority-candidate-validators.ts`, a leaf module
+// that imports only from this file — so no import cycle can form between this
+// inert domain and the live compression journal.
+// ============================================================================
+
+/**
+ * Addendum §3.8 — the admissible reasons a parent survives a compress that removes its
+ * selected siblings. Declaration order is the CANONICAL order `parentBases` must follow (see
+ * `CANONICAL_SURVIVING_PARENT_BASIS_ORDER` in the validators module).
+ */
+export type SurvivingParentBasis =
+    | "authored-retained"
+    | "configured-protection"
+    | "file-hold"
+    | "step-hold"
+    | "protected-user"
+    | "callback-hold"
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 (integration review correction, item A) — the transient,
+ * never-persisted evidence a real compress stage records so the shared candidate-topology
+ * derivation (`deriveExactCandidateTopologyFromStagedOperation`) can consume real staged facts
+ * at compile/test time instead of re-deriving classification from scratch.
+ *
+ * `externalBases` is keyed by PARENT MESSAGE, not tool call ID — deliberately, correcting the
+ * first Lane-3 pass's design: "protected-user" and "callback-hold" are inherently message-scale
+ * (a protected user message, or an async-callback message whose Task hold or step protection
+ * applies to the WHOLE message), and a callback's hold may have no synchronous call ID to key
+ * on at all. Message-keying is also simply correct for "configured-protection"/"file-hold"/
+ * "step-hold", which are naturally tool-scoped in `compress.ts`'s own classification but are
+ * resolved to their parent message before being recorded here, since that is the granularity
+ * `outputEffects`/`parentBases` actually needs.
+ *
+ * Never includes `"authored-retained"` (compound preserve is resolved separately, from
+ * `preserveCallIds`, at topology-derivation time — it is not "evidence" `compress.ts` observes
+ * so much as the operation's own authored intent) or `"message-preserve"` (carried separately
+ * via `messagePreserveIds`; DD-U1 Option A makes it a total output-effect SUPPRESSION signal,
+ * never a basis a surviving effect can carry).
+ */
+export interface StagedCompressOutputAuthorityEvidence {
+    /** Message-ref `preserve` targets — DD-U1 Option A total exclusion, not a basis. */
+    messagePreserveIds: string[]
+    /**
+     * Every parent message carrying at least one externally-held (non-compound-preserved)
+     * output, and every applicable basis for it, in Lane-2 canonical order
+     * (`CANONICAL_SURVIVING_PARENT_BASIS_ORDER`). Stable, raw-transcript-ordered, and
+     * duplicate-free by parent message.
+     */
+    externalBases: Array<{ parentMessageId: string; parentBases: SurvivingParentBasis[] }>
+}
+
+/**
+ * Addendum §3.8 — total, parent-linked candidate replacement for
+ * `ExactCompressCommitRecord.inducedOutputIds`. Every compress-owned output appears exactly
+ * once: either subsumed with its directly removed parent, or a surviving-parent revision
+ * naming every currently applicable basis.
+ */
+export type CompressOutputEffect =
+    | {
+          callId: string
+          parentMessageId: string
+          disposition: "surviving-revision"
+          parentBases: SurvivingParentBasis[]
+      }
+    | {
+          callId: string
+          parentMessageId: string
+          disposition: "subsumed-by-parent-removal"
+      }
+
+/**
+ * Addendum §3.8 — candidate shape for `ExactCompressCommitRecord` with `outputEffects` (total,
+ * parent-linked) replacing `inducedOutputIds`, and `preserveEvidence.reason` narrowed to
+ * `"authored-preserve"` (DD-1B retires the unreachable `"configured-protection"` arm).
+ *
+ * DERIVED via `Omit`, not an independently hand-copied interface: the live v6 record, its
+ * fingerprint projection, and its persistence behavior are unchanged byte-for-byte by this
+ * lane, and every field this type does NOT explicitly override (including any future field
+ * added to `ExactCompressCommitRecord`, e.g. by a later CP) is inherited structurally rather
+ * than duplicated — so it cannot silently diverge from the live shape by omission. Only the
+ * two fields Rev3 actually changes are named here.
+ */
+export type ExactCompressCommitRecordCandidate = Omit<
+    ExactCompressCommitRecord,
+    "inducedOutputIds" | "preserveEvidence"
+> & {
+    /** Replaces the live record's `inducedOutputIds: string[]`. */
+    outputEffects: CompressOutputEffect[]
+    preserveEvidence: Array<{ callId: string; parentMessageId: string; reason: "authored-preserve" }>
+}
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 (§3.2 A2 / §3.8 C1; integration review correction pass 3)
+ * — the complete, parent-linked exact-compress topology BEFORE bind allocates a block ID,
+ * anchor, stored summary, or commit boundary. A strict subset of
+ * `ExactCompressCommitRecordCandidate`'s own topology fields, computed by the ONE shared
+ * derivation (`deriveExactCandidateTopology` / `deriveExactCandidateTopologyFromStagedOperation`
+ * in `./exact-candidate-topology.ts`) and used by `compileQueue`'s inert per-draft candidate and
+ * direct candidate tests. Live staging remains message-only until authority cutover.
+ *
+ * Declared HERE rather than in `exact-candidate-topology.ts` (where earlier Lane-3 passes
+ * defined it locally) so that `BoundaryFreeCompressDraft` can reference it without a type-only
+ * import cycle: `exact-candidate-topology.ts` already imports several types FROM this file, so
+ * this file importing a VALUE-BEARING type back from it would create the cycle `types.ts` →
+ * `exact-candidate-topology.ts` → `types.ts`. Single-homing every cross-module Addendum shape
+ * here — as `SurvivingParentBasis`, `CompressOutputEffect`, `StagedCompressOutputAuthorityEvidence`,
+ * and `ExactCompressCommitRecordCandidate` already are — avoids the question entirely.
+ */
+export interface ExactCandidateTopology {
+    selectedSourceMessageIds: string[]
+    removableMessageIds: string[]
+    retainedMessageIds: string[]
+    omittedMessageIds: string[]
+    outputEffects: CompressOutputEffect[]
+    preserveEvidence: Array<{ callId: string; parentMessageId: string; reason: "authored-preserve" }>
+}
+
+/**
+ * Exhaustive result of deriving one operation's `ExactCandidateTopology` against one raw
+ * snapshot. Each invalid reason names EXACTLY which totality obligation failed — "a preserve
+ * target doesn't resolve", "an ordinary output target doesn't resolve" (the old silent-`continue`
+ * defect this Addendum closes), "a removal message isn't in raw at all", and "a surviving
+ * classification with no basis" (the input is inconsistent with the raw snapshot it claims to
+ * describe) — rather than conflating them into one opaque `false`, so a caller can report or gate
+ * on the specific failure.
+ */
+export type ExactCandidateTopologyResult =
+    | { readonly valid: true; readonly topology: ExactCandidateTopology }
+    | {
+          readonly valid: false
+          readonly reason: "ambiguous-raw-identities"
+          readonly duplicateCallIds: readonly string[]
+          readonly duplicateMessageIds: readonly string[]
+      }
+    | {
+          readonly valid: false
+          readonly reason: "unresolved-preserve-targets"
+          readonly unresolvedCallIds: readonly string[]
+      }
+    | {
+          readonly valid: false
+          readonly reason: "unresolved-output-targets"
+          readonly unresolvedCallIds: readonly string[]
+      }
+    | {
+          readonly valid: false
+          readonly reason: "unresolved-removal-targets"
+          readonly unresolvedMessageIds: readonly string[]
+      }
+    | {
+          readonly valid: false
+          readonly reason: "impossible-surviving-parent"
+          readonly callId: string
+          readonly parentMessageId: string
+      }
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 (item 1) — the inert per-draft candidate `compileQueue`
+ * attaches for every counted real compress. See `BoundaryFreeCompressDraft.outputAuthorityCandidate`
+ * for the non-ingestion guarantee. A derivation failure is carried as a `PlanError` (reusing the
+ * exact shape `compileQueue` already uses for `missing-authored-key`/`compile-threw`, so a test
+ * can discriminate the reason without a second error vocabulary) — but, unlike a `PlanError`
+ * pushed into `compileQueue`'s own `errors` array, this one does NOT invalidate the surrounding
+ * plan: it answers a question about the future authority-cutover candidate, not about whether
+ * today's v6 compile may proceed. `PlanError.seq` is always this draft's own operation `seq`.
+ */
+export type CompressOutputAuthorityCandidate =
+    | { readonly valid: true; readonly topology: ExactCandidateTopology }
+    | { readonly valid: false; readonly error: PlanError }
+
+/**
+ * Addendum §3.11 — a migration barrier's stored form: either an ordinary `ToolRepresentation`
+ * or the migration-only `raw-baseline` marker meaning "the model's visible form at cutover was
+ * the fresh raw target, not a stored body".
+ */
+export type MigrationBarrierRepresentation = ToolRepresentation | { kind: "raw-baseline" }
+
+/**
+ * Addendum §3.11 — the one-time migration boundary appended to a migrated stream. `commit` is
+ * deliberately restricted to the two migration-only `CommitBoundary` kinds; only the migration
+ * adapter may construct one.
+ */
+export interface MigrationBarrierRevision {
+    source: "migration-barrier"
+    representation: MigrationBarrierRepresentation
+    commit: Extract<CommitBoundary, { kind: "legacy-message" | "legacy-unanchored" }>
+}
+
+/**
+ * Addendum §3.11 — candidate per-call revision stream: an explicit `renderFrom` floor beside
+ * the ordered revisions, so a migrated stream's cutline is a validated property of the stream
+ * itself rather than an array position inferred elsewhere. For a non-migrated stream
+ * `renderFrom` is always `0` and no `MigrationBarrierRevision` appears; for a migrated stream
+ * exactly one appears, at `revisions[renderFrom]`. See `validateToolRevisionStreamShape` in
+ * the validators module.
+ */
+export interface ToolRevisionStream {
+    revisions: Array<ToolRevision | MigrationBarrierRevision>
+    renderFrom: number
+}
+
+/**
+ * Addendum §3.11 — candidate per-callID map of `ToolRevisionStream`. Named distinctly from the
+ * LIVE `ToolRevisionJournal` (`Record<string, ToolRevision[]>`, above) — see this block's
+ * opening note.
+ */
+export type ToolRevisionStreamJournal = Record<string, ToolRevisionStream>
+
+/**
+ * Addendum §3.11 — a syntactically valid but semantically unresolved legacy output baseline:
+ * preserved old-state bytes that migration could not attribute to a unique origin. Quarantined
+ * rather than activated — its only three intended consumers are strict load validation, an
+ * operator migration diagnostic, and retirement/filtering on full compaction, session
+ * deletion, or fork. It never feeds materialization, eligibility, accounting, or automatic
+ * activation.
+ */
+export interface UnresolvedLegacyOutputBaseline {
+    callId: string
+    marked: boolean
+    replacement?: string
+    origin?: ManageOrigin
+    /**
+     * Complete, already-v6-validated pre-cutover revision bytes for this unresolved call.
+     * Quarantine is conservation, not activation: these rows are never selected, rendered,
+     * counted, or consulted as an authority grant.
+     */
+    revisions: ToolRevision[]
+}
+
+/**
+ * Addendum §3.11 — candidate post-cutover replacement for the live flat trio (`manage.toolIds`,
+ * `manage.origins`, and top-level `extractDistillReplacements`) as output-visibility authority.
+ * `outputRepresentationAuthority: "journal"` is the future capability marker; this type's mere
+ * existence does not imply any live state carries it — nothing in Lane 2 constructs one.
+ */
+export interface OutputRepresentationState {
+    outputRepresentationAuthority: "journal"
+    revisions: ToolRevisionStreamJournal
+    unresolvedLegacyOutputBaselines: UnresolvedLegacyOutputBaseline[]
+}
+
 // --- §2.13 Total active-representation algebra ------------------------------
 
 export type TerminalToolForm =
@@ -1326,8 +1566,29 @@ export type DeepReadonly<T> = T extends (...args: any[]) => any
 
 export interface RawMessageIndex {
     orderedMessageIds: readonly string[]
+    orderedToolCallIds: readonly string[]
     messagesById: ReadonlyMap<string, DeepReadonly<WithParts>>
-    toolsByCallId: ReadonlyMap<string, { parentMessageId: string; partIndex: number; partId: string }>
+    messageIndexById: ReadonlyMap<string, number>
+    toolRankByCallId: ReadonlyMap<string, number>
+    partsByMessageId: ReadonlyMap<string, {
+        orderedIds: readonly string[]
+        ids: ReadonlySet<string>
+        toolPairs: ReadonlySet<string>
+    }>
+    toolsByCallId: ReadonlyMap<
+        string,
+        {
+            parentMessageId: string
+            messageIndex: number
+            partIndex: number
+            partId: string
+            tool: string
+            status: unknown
+        }
+    >
+    /** Duplicate call IDs are fail-closed candidate evidence; lookup keeps the first occurrence. */
+    duplicateToolCallIds: ReadonlySet<string>
+    duplicateMessageIds: ReadonlySet<string>
 }
 
 export interface DerivedCompressionView {
@@ -1463,7 +1724,7 @@ export type ActiveOutput =
           canonicalPart: CanonicalToolPart
       }
     | { kind: "external-bodyless"; address?: TargetAddress; reason: ExternalBodylessReason }
-    | { kind: "nonterminal"; address: TargetAddress; status: "pending" | "running" | "unknown" }
+    | { kind: "nonterminal"; address: TargetAddress; status: "pending" | "running" | "unknown"; historicalPartSuppressed?: true }
     | { kind: "absent"; callID: string; reason: TargetAbsentReason }
 
 export type ActiveRepresentationTable = ReadonlyMap<string, ActiveOutput>
@@ -1771,6 +2032,29 @@ export interface BoundaryFreeCompressDraft {
     omittedMessageIds: string[]
     retainedMessageIds: string[]
     preserveEvidence: PreserveEvidence[]
+    /**
+     * CP-ctx-054 Addendum 1 Rev3, Lane 3 (§9.3 item 1) — INERT. Populated by `compileQueue` via
+     * the shared `deriveOutputAuthorityCandidate`/`deriveExactCandidateTopologyFromStagedOperation`,
+     * for every counted real compress, so the future authority-cutover consumer and tests exercise
+     * the SAME derivation compile time sees today rather than a hand-authored stand-in.
+     *
+     * NEVER READ by `compressDraftFor` just above (which built every OTHER field on this draft
+     * from `op.manageableMessageIds`/`op.preserveCallIds`/`parentOf`, not from this field or from
+     * `op.outputAuthorityEvidence`); by `bind.ts`'s install/render path (`compressRecords.push`
+     * spreads an explicit `topology` object built from `draft.selectedSourceMessageIds` /
+     * `.removableMessageIds` / `.omittedMessageIds` / `.retainedMessageIds` / `.preserveEvidence`
+     * plus bind's own `inducedOutputIds` computation — never this field); or by
+     * `computeBoundFingerprint`'s `completeCompressionTopology` projection, which names ten
+     * existing record fields explicitly and does not spread the record or this draft. Verified
+     * against source at this Addendum's authorized base; `tests/compile-queue.test.ts`'s
+     * discriminating test additionally proves it at the `compileQueue` boundary: varying only
+     * this field's inputs changes nothing else in the returned plan.
+     *
+     * Always populated once `compileQueue` runs on a compress draft (`compileQueue` sets it
+     * unconditionally in that branch) — the optional marker exists only because
+     * `compressDraftFor` itself has no reason to know about this field and does not set it.
+     */
+    outputAuthorityCandidate?: CompressOutputAuthorityCandidate
 }
 
 /**
@@ -1915,7 +2199,9 @@ export interface BoundCommitCandidate {
     commitBoundary: CommitBoundary
     /** Target-bearing: a bare `ToolRevision[]` cannot say which output it changed. */
     outputRevisions: Array<{ callID: string; revision: ToolRevision }>
-    compressRecords: ExactCompressCommitRecord[]
+    compressRecords: ExactCompressCommitRecordCandidate[]
+    /** Whole validated graph, allocated before either persist or local installation. */
+    outputAuthority: OutputAuthorityCandidateGraph
     /**
      * CP-033 §4.5 — the block removals this commit writes, as their OWN collection.
      *

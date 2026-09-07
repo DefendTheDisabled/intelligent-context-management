@@ -5,6 +5,7 @@ import { activeOutputFor, buildManagementActiveView } from "../lib/messages/targ
 import { checkSession, createSessionState, ensureSessionInitialized } from "../lib/state/state.js"
 import { __setPhysicalWriteForTests } from "../lib/state/persistence.js"
 import type { ActiveRepresentationTable, WithParts } from "../lib/state/types.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 /**
  * Direct exercise of the currency, active-view and session-lifecycle exports.
@@ -237,7 +238,7 @@ describe("checkSession", () => {
     function seededState() {
         const state = createSessionState()
         state.sessionId = "ses_test"
-        state.manage.toolIds.add("c-old")
+        seedCurrentOutputRepresentation(state, { callId: "c-old" })
         state.lastCompaction = 100
         return state
     }
@@ -250,7 +251,7 @@ describe("checkSession", () => {
         ])
 
         assert.equal(state.lastCompaction, 500, "advances to the observed compaction")
-        assert.equal(state.manage.toolIds.size, 0, "stale management state was reset")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0, "stale management state was reset")
     })
 
     it("does not reset when the newest compaction is not newer than the recorded one", async () => {
@@ -261,7 +262,7 @@ describe("checkSession", () => {
         await checkSession(state, noopLogger, [compactionMessage("sum1", 100)])
 
         assert.equal(state.lastCompaction, 100)
-        assert.equal(state.manage.toolIds.size, 1, "live state survives a re-observation")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state survives a re-observation")
     })
 
     it("leaves the step count untouched on both branches (CP-ctx-051 §4.4)", async () => {
@@ -301,7 +302,7 @@ describe("ensureSessionInitialized", () => {
         state.persistedStateUnreadable = "sidecar failed validation"
 
         await assert.rejects(
-            () => ensureSessionInitialized(state, "ses_same", noopLogger),
+            () => ensureSessionInitialized(state, "ses_same", noopLogger, []),
             /sidecar failed validation/,
         )
     })
@@ -311,11 +312,11 @@ describe("ensureSessionInitialized", () => {
         // by the refusal flag, must be a cheap no-op that preserves live state.
         const state = createSessionState()
         state.sessionId = "ses_same"
-        state.manage.toolIds.add("c-live")
+        seedCurrentOutputRepresentation(state, { callId: "c-live" })
 
-        await ensureSessionInitialized(state, "ses_same", noopLogger)
+        await ensureSessionInitialized(state, "ses_same", noopLogger, [])
 
-        assert.equal(state.manage.toolIds.size, 1, "live state was not reset")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 1, "live state was not reset")
         assert.equal(state.sessionId, "ses_same")
     })
 
@@ -331,13 +332,13 @@ describe("ensureSessionInitialized", () => {
         // stage, pinned by context-accounting-bootstrap.test.ts (see the sibling `checkSession`
         // test above for the exact pinned ordering).
         const state = createSessionState()
-        state.manage.toolIds.add("c-stale-from-another-session")
+        seedCurrentOutputRepresentation(state, { callId: "c-stale-from-another-session" })
 
         await ensureSessionInitialized(state, `ses_fresh_${Date.now()}`, noopLogger, [
             assistantMessage("a1", 100, [{ type: "step-start" }]),
         ])
 
-        assert.equal(state.manage.toolIds.size, 0, "prior session state was cleared")
+        assert.equal(Object.keys(state.outputAuthority.outputs.revisions).length, 0, "prior session state was cleared")
         assert.equal(state.currentStep, 0, "left at the reset default — not derived here")
         assert.equal(state.persistedStateUnreadable, null, "a missing sidecar is not a refusal")
     })

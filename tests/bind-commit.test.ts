@@ -12,8 +12,10 @@ import {
     compileQueue,
     prepareStagedQueue,
     stageOperation,
+    installStagedQueue,
 } from "../lib/state/staged-queue.js"
 import { createSessionState } from "../lib/state/state.js"
+import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { CompressionGraphError } from "../lib/state/compress-journal.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
@@ -80,7 +82,7 @@ function baseMessages(): WithParts[] {
         message("m0", 100, [toolPart("c0")]),
         message("m1", 200, [toolPart("c1")]),
         message("m2", 300, [toolPart("c2")]),
-        message("m3", 400, [toolPart("c3")]),
+        message("m3", 400, [toolPart("c3"), toolPart("call_exec", "prt_exec")]),
     ]
 }
 
@@ -134,6 +136,7 @@ function compressDraft(over: Partial<Record<string, unknown>> = {}): StagedOpera
         manageableToolIds: [],
         manageableMessageIds: ["m0", "m1"],
         preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         newSummaryTokens: 50,
         liveRemoved: 950,
         ...over,
@@ -244,38 +247,27 @@ describe("CB-4 request-tail boundary", () => {
     })
 })
 
-describe("journal composition (CJ-1 + CJ-8 bridge)", () => {
-    it("bridges only summaries that no record already covers", () => {
+describe("journal composition after the Lane-6 authority cutover", () => {
+    it("composes only journal records, not extra derived summary cache entries", () => {
         const state = createSessionState()
+        seedCurrentLegacyBlocks(state, [{ blockId: 2, anchorMessageId: "m1", summary: "S2" }])
         state.compressSummaries = [
             { blockId: 1, anchorMessageId: "m0", summary: "S1" },
             { blockId: 2, anchorMessageId: "m1", summary: "S2" },
         ]
-        state.compressJournal = [
-            {
-                kind: "legacy-compress",
-                createdBlockId: 2,
-                anchorMessageId: "m1",
-                storedSummary: "S2",
-                commit: { kind: "legacy-unanchored" },
-                originProof: { kind: "legacy-migration", originMigrationFingerprint: "" },
-                forkLineage: [],
-                recordIntegrityFingerprint: "",
-            },
-        ]
         const composed = composeCompressionJournal(state)
         assert.deepEqual(
             composed.map((r) => r.createdBlockId).sort(),
-            [1, 2],
-            "b2 appears once — from the record, not also from the bridge",
+            [2],
+            "b2 appears once; stale cache-only b1 creates no authority",
         )
         assert.equal(composed.filter((r) => r.createdBlockId === 2).length, 1)
     })
 
-    it("positive control: with no records, every summary bridges", () => {
+    it("negative control: a cache-only summary creates no block", () => {
         const state = createSessionState()
         state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "S1" }]
-        assert.equal(composeCompressionJournal(state).length, 1)
+        assert.equal(composeCompressionJournal(state).length, 0)
     })
 })
 
@@ -369,29 +361,11 @@ describe("§6.1 step 9 — recomputed sets", () => {
     it("CJ-4.2: inherits omissions from consumed blocks", () => {
         const state = createSessionState()
         // A pre-existing exact record that omitted m0, consumed by the new compress.
-        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "[b1] S" }]
-        state.compressJournal = [
-            {
-                kind: "exact-compress",
-                authoredKey: key(0, 0, "prior"),
-                selectedSourceMessageIds: ["m0"],
-                removableMessageIds: ["m0"],
-                omittedMessageIds: ["m0"],
-                retainedMessageIds: [],
-                marginallyNewlyOmittedMessageIds: ["m0"],
-                inducedOutputIds: [],
-                createdBlockId: 1,
-                anchorMessageId: "m0",
-                storedSummary: "[b1] S",
-                consumedBlocks: [],
-                preserveEvidence: [],
-                commit: { kind: "tool-call", messageId: "m0", partId: "p", callId: "c" },
-                originProof: { kind: "bound-candidate", originBoundFingerprint: "f" },
-                forkLineage: [],
-                recordIntegrityFingerprint: "r",
-            } satisfies ExactCompressCommitRecord,
-        ]
-        state.nextCompressBlockId = 2
+        const prior = bindFrom(state, [compressDraft({ authoredKey: key(0, 0, "prior"),
+            manageableMessageIds: ["m0"], anchorMessageId: "m0" })], {
+            commit: { kind: "tool-call", messageId: "m0", partId: "p_c0", callId: "c0" },
+        })
+        installStagedQueue(state, prior.prepared, prior.bound)
 
         const { bound } = bindFrom(state, [
             compressDraft({ consumedBlockIds: [1], manageableMessageIds: ["m1", "m2"] }),
@@ -413,7 +387,7 @@ describe("§6.1 step 9 — recomputed sets", () => {
 
     it("fails closed when a consumed block has no journal record (CJ-4.4)", () => {
         const state = createSessionState()
-        state.nextCompressBlockId = 9
+        state.outputAuthority.nextCompressBlockId = 9
         assert.throws(
             () => bindFrom(state, [compressDraft({ consumedBlockIds: [7] })]),
             UnboundDraftError,
@@ -422,23 +396,25 @@ describe("§6.1 step 9 — recomputed sets", () => {
 
     it("CI-1: induces revisions only for outputs whose parent is RETAINED", () => {
         const state = createSessionState()
-        // c0 lives in m0 and is preserved → m0 is retained; c1 lives in m1, which is removable.
+        // c0 is preserved; its eligible sibling lives in retained m0. c1's parent is removed.
+        const raw = baseMessages()
+        raw[0].parts.push(toolPart("sibling") as unknown as WithParts["parts"][number])
         const { bound } = bindFrom(
             state,
             [
                 compressDraft({
-                    manageableToolIds: ["c0", "c1"],
-                    manageableMessageIds: ["m0", "m1"],
+                    manageableToolIds: ["sibling", "c1"],
+                    manageableMessageIds: ["m1"],
                     preserveCallIds: ["c0"],
                 }),
             ],
-            { view: activeView([["c0", "m0"], ["c1", "m1"]]) },
+            { messages: raw, view: activeView([["sibling", "m0"], ["c1", "m1"]]) },
         )
         const record = bound.compressRecords[0]
         assert.deepEqual(record.retainedMessageIds, ["m0"])
-        assert.deepEqual(record.inducedOutputIds, ["c0"], "only the retained parent's output")
+        assert.deepEqual(record.outputEffects.filter((effect) => effect.disposition === "surviving-revision").map((effect) => effect.callId), ["sibling"], "only the retained parent's eligible sibling")
         const induced = bound.outputRevisions.filter((r) => r.revision.source === "compress-induced")
-        assert.deepEqual(induced.map((r) => r.callID), ["c0"])
+        assert.deepEqual(induced.map((r) => r.callID), ["sibling"])
         assert.equal(induced[0].revision.representation.kind, "prune")
         // Negative control, same fixture minus the preserve: nothing is retained, so nothing
         // is induced — proving the assertion above tracks retention rather than membership.
@@ -448,7 +424,7 @@ describe("§6.1 step 9 — recomputed sets", () => {
             [compressDraft({ manageableToolIds: ["c0", "c1"], manageableMessageIds: ["m0", "m1"] })],
             { view: activeView([["c0", "m0"], ["c1", "m1"]]) },
         )
-        assert.deepEqual(b2.compressRecords[0].inducedOutputIds, [])
+        assert.deepEqual(b2.compressRecords[0].outputEffects.filter((effect) => effect.disposition === "surviving-revision"), [])
         assert.equal(
             b2.outputRevisions.filter((r) => r.revision.source === "compress-induced").length,
             0,
@@ -542,9 +518,8 @@ describe("§6.1 steps 10-11 — validation and fingerprints", () => {
         const state = createSessionState()
         // A record already holding b1 while the high-water still says the next id is 1 forces
         // the allocator to collide, which CJ-4 must reject rather than persist.
-        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "S" }]
-        state.compressJournal = []
-        state.nextCompressBlockId = 1
+        seedCurrentLegacyBlocks(state, [{ blockId: 1, anchorMessageId: "m0", summary: "S" }])
+        state.outputAuthority.nextCompressBlockId = 1
         const { bound } = bindFrom(state, [compressDraft()])
         // The anti-collision floor moved allocation past the live block instead of colliding.
         assert.equal(bound.compressRecords[0].createdBlockId, 2)
@@ -552,11 +527,10 @@ describe("§6.1 steps 10-11 — validation and fingerprints", () => {
 
     it("rejects a candidate whose graph is malformed", () => {
         const state = createSessionState()
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 5, anchorMessageId: "m0", summary: "S5" },
             { blockId: 5, anchorMessageId: "m1", summary: "S5-dupe" },
-        ]
-        state.nextCompressBlockId = 6
+        ])
         assert.throws(() => bindFrom(state, [compressDraft()]), CompressionGraphError)
     })
 
@@ -602,21 +576,11 @@ describe("§6.1 steps 10-11 — validation and fingerprints", () => {
 /** A state whose blocks are journaled, so `recordByBlockId` can resolve each producer. */
 function stateWithJournaledBlocks(ids: number[]): SessionState {
     const state = createSessionState()
-    state.compressSummaries = ids.map((id) => ({
+    seedCurrentLegacyBlocks(state, ids.map((id) => ({
         blockId: id,
         anchorMessageId: `m${id - 1}`,
         summary: `S${id}`,
-    }))
-    state.compressJournal = ids.map((id) => ({
-        kind: "legacy-compress",
-        createdBlockId: id,
-        anchorMessageId: `m${id - 1}`,
-        storedSummary: `S${id}`,
-        commit: { kind: "legacy-unanchored" },
-        originProof: { kind: "legacy-migration", originMigrationFingerprint: "" },
-        forkLineage: [],
-        recordIntegrityFingerprint: "",
-    })) as any
+    })))
     return state
 }
 

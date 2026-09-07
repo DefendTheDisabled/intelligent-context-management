@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url"
 // every passive close.
 // ================================================================
 
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+
 let qualifiesForResetCompletion: any
 let postApplyThresholdPct: any
 let capturePreApplyEvidence: any
@@ -370,13 +372,15 @@ describe("CP-036 §6.6 — the final applied-reset tuple", () => {
 
     it("preserves applied overlays — completion ends the elevation, it does not undo the work", () => {
         const state = dirtyResetState()
-        state.manage.toolIds.add("call-managed")
+        seedCurrentOutputRepresentation(state, [
+            { callId: "call-managed" },
+            { callId: "call-d", replacement: "distilled" },
+        ])
         state.legacyCompressedMessageIds = ["msg-managed"]
-        state.extractDistillReplacements.set("call-d", "distilled")
         completeAppliedReset(state, 1)
-        assert.equal(state.manage.toolIds.has("call-managed"), true)
+        assert.equal(state.outputAuthority.outputs.revisions["call-managed"].revisions.at(-1).representation.kind, "prune")
         assert.deepEqual(state.legacyCompressedMessageIds, ["msg-managed"])
-        assert.equal(state.extractDistillReplacements.get("call-d"), "distilled")
+        assert.equal(state.outputAuthority.outputs.revisions["call-d"].revisions.at(-1).representation.text, "distilled")
     })
 
     it("runs once: a second call would double-count, so callers must gate it", () => {
@@ -446,7 +450,7 @@ describe("CP-036 §6.2 — the settle/complete split protects the persisted cand
 
         assert.deepEqual(
             diffs,
-            ["contextAwareness.managementPhaseActive"],
+            ["session.contextAwareness.managementPhaseActive"],
             "the ONLY persisted difference may be the documented write-only diagnostic",
         )
     })
@@ -465,7 +469,7 @@ describe("CP-036 §6.2 — the settle/complete split protects the persisted cand
             snapshotPersistedSessionState(b, "s"),
         ).filter((p) => !p.endsWith("lastUpdated"))
 
-        assert.ok(diffs.includes("resetCount"), "the differ must see a planted persisted change")
+        assert.ok(diffs.includes("session.resetCount"), "the differ must see a planted persisted change")
     })
 })
 

@@ -1,3 +1,7 @@
+import type { ActiveRepresentationTable } from "../state/types"
+import { buildManagementActiveView } from "./target-classification"
+import { classifyOperation } from "./active-representation"
+import { countToolTokens } from "../token-utils"
 import type {
     SessionState,
     WithParts,
@@ -15,6 +19,7 @@ import {
     parseCompoundRef,
     createSyntheticUserMessage,
     formatPositionHint,
+    regionGrantKey,
 } from "./utils"
 import { getFilePathsFromParameters, isProtected } from "../protected-file-patterns"
 import { getLastUserMessage, getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
@@ -29,6 +34,11 @@ import { markPersistPending } from "../state/persistence"
 import { stagedTotals, stagedRegionToolFor } from "../state/staged-queue"
 import { classifyCompoundRefFragment } from "../ref-grammar"
 import type { AsyncRegionListEntry } from "./async-task-return"
+import { isClassifiedAsyncCallback } from "./async-task-return"
+import type { AsyncRegionContext } from "./target-classification"
+import { materializeRegionAt } from "./target-classification"
+import { estimateTokensBatch } from "../token-utils"
+import { isStepProtected } from "../state/utils"
 import {
     evaluateResetEligibility,
     resolveManagementCapabilities,
@@ -36,6 +46,7 @@ import {
 } from "../state/reset-eligibility"
 import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
+import { TASK_FOLD_LINE } from "./task-fold-line"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -300,13 +311,14 @@ function buildManageableIdMap(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    active: ActiveRepresentationTable,
 ): void {
     const fragmentsByMessage = new Map<string, Map<string, string>>()
 
     state.toolParameters.forEach((entry, callID) => {
         // CP-ICM-capacity-list-refresh (MF5): shared eligibility predicate + ref minter, so the
         // entry build here and growManageableIdMap (capacity append) cannot drift.
-        if (!isManageableEligible(state, config, callID, entry, messages)) return
+        if (!isManageableEligible(state, config, callID, entry, messages, active)) return
         const compoundRef = addManageableEntry(state, callID, messages, fragmentsByMessage)
         if (compoundRef) {
             logger.debug(
@@ -338,12 +350,11 @@ function isManageableEligible(
     callID: string,
     entry: { tool: string; parameters: any },
     messages: WithParts[],
+    active: ActiveRepresentationTable,
 ): boolean {
-    if (state.manage.toolIds.has(callID)) return false
+    if (!bodyFormEligible(state, callID, active)) return false
     // Withholding removes the live body from this request; both body tools reject the resulting
     // external-bodyless form, so the eligibility map must not advertise it.
-    // (Forward-ported from CP-ctx-054's gate after field evidence 2026-09-06, ses_f9671a0b2: six
-    // withheld refs re-listed at eight phases, rejected in every prune, one prune failing whole.)
     if (state.overflowWithheldCallIds.has(callID)) return false
     // Protected tools — honor promotedCallIds and allPromoted (C1 fix)
     if (
@@ -398,6 +409,18 @@ function addManageableEntry(
     return compoundRef
 }
 
+/** Admit a resolved callID without changing protection authority (CP-ctx-054 §4.3). */
+export function admitManageableCallID(
+    state: SessionState,
+    callID: string,
+    messages: WithParts[],
+): string | null {
+    for (const [ref, mappedCallID] of state.manageableIdMap) {
+        if (mappedCallID === callID) return ref
+    }
+    return addManageableEntry(state, callID, messages, seedFragmentOccupancy(state))
+}
+
 // Seed per-message fragment occupancy from existing map entries so capacity-append refs cannot
 // collide with already-issued refs (MF5).
 function seedFragmentOccupancy(state: SessionState): Map<string, Map<string, string>> {
@@ -423,13 +446,14 @@ function growManageableIdMap(
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    active: ActiveRepresentationTable,
 ): void {
     const existingCallIDs = new Set(state.manageableIdMap.values())
     const fragmentsByMessage = seedFragmentOccupancy(state)
     let appended = 0
     state.toolParameters.forEach((entry, callID) => {
         if (existingCallIDs.has(callID)) return
-        if (!isManageableEligible(state, config, callID, entry, messages)) return
+        if (!isManageableEligible(state, config, callID, entry, messages, active)) return
         const ref = addManageableEntry(state, callID, messages, fragmentsByMessage)
         if (ref) appended++
     })
@@ -456,6 +480,89 @@ interface ManageableDisplayCandidate {
     messageIdx: number
 }
 
+export interface AsyncRegionListInput {
+    /** Built from host session storage, never from the request-transform array. */
+    context: AsyncRegionContext
+    /** Delivery chronology from the pre-management request view. */
+    deliverySteps: ReadonlyMap<string, number>
+}
+
+type RegionTokenEstimator = (body: string) => number
+
+function regionListEligible(
+    state: SessionState,
+    config: PluginConfig,
+    grantKey: string,
+    active: ReturnType<typeof materializeRegionAt>["active"],
+    deliveryStep: number,
+): boolean {
+    if (isStepProtected(state, config, deliveryStep)) return false
+    const granted = state.allPromoted || state.promotedCallIds.has(grantKey)
+    switch (active.kind) {
+        case "raw":
+            return !config.tools.settings.protectedTools.includes("task") || granted
+        case "journal-body":
+            return granted
+        case "journal-prune":
+        case "bodyless":
+        case "absent":
+            return false
+    }
+}
+
+/**
+ * Populate the phase-local mint-once candidate cache from storage-backed evidence. The optional
+ * estimator is a verification seam: production uses the shared estimator; tests count calls to
+ * prove entry/delta/revalidation never re-tokenize an already-minted region.
+ */
+export function deriveAsyncRegionListEntries(
+    state: SessionState,
+    config: PluginConfig,
+    input: AsyncRegionListInput,
+    estimate: RegionTokenEstimator = (body) => estimateTokensBatch([body]),
+): void {
+    for (const [rawMessageId, outcome] of input.context.classifications) {
+        if (!isClassifiedAsyncCallback(outcome)) continue
+        const messageRef = state.messageRefs.byRawId.get(rawMessageId)
+        if (!messageRef) continue
+        const regionRef = `${messageRef}-${outcome.value.regionTag}`
+        if (state.asyncRegionListMap.has(regionRef)) continue
+
+        const materialized = materializeRegionAt(
+            input.context,
+            rawMessageId,
+            outcome.value.regionTag,
+            regionRef,
+        )
+        if (materialized.resolution.kind === "absent") continue
+        const deliveryStep = input.deliverySteps.get(rawMessageId) ?? 0
+        if (
+            !regionListEligible(
+                state,
+                config,
+                regionGrantKey(
+                    materialized.resolution.target.parentMessageId,
+                    materialized.resolution.target.partId,
+                    materialized.resolution.target.region,
+                ),
+                materialized.active,
+                deliveryStep,
+            )
+        )
+            continue
+        if (materialized.active.kind !== "raw" && materialized.active.kind !== "journal-body")
+            continue
+
+        const sourceTask = state.toolParameters.get(outcome.value.sourceTaskCallId)
+        state.asyncRegionListMap.set(regionRef, {
+            regionKey: materialized.resolution.key,
+            messageRef,
+            description: sourceTask ? extractParameterKey("task", sourceTask.parameters) : "",
+            tokens: estimate(materialized.active.body),
+        })
+    }
+}
+
 // CP-ICM-capacity-list-refresh (MF-A): the SINGLE render-eligibility gate. capacityHasNew (the
 // fire decision) and the delta renderer MUST agree on what is renderable. A ref that is in the map
 // + unsurfaced but whose toolParameters entry was FIFO-evicted (>1000 tool outputs) would otherwise
@@ -463,11 +570,19 @@ interface ManageableDisplayCandidate {
 // counter never resets → capacitySurfaceDueThisStep self-sustains → per-step injection (M1).
 // Returns the callID iff renderable (in map, not managed, in toolIdList, AND present in
 // toolParameters), else null.
-function renderableCallID(state: SessionState, ref: string): string | null {
+function bodyFormEligible(state: SessionState, callID: string, table: ActiveRepresentationTable): boolean {
+    const active = table.get(callID)
+    if (!active) return false
+    if (active.kind === "journal-body" && !state.allPromoted && !state.promotedCallIds.has(callID)) return false
+    return classifyOperation(active, "prune").kind !== "reject" && active.kind !== "journal-prune" && active.kind !== "journal-part-removed"
+}
+
+function renderableCallID(state: SessionState, ref: string, active: ActiveRepresentationTable): string | null {
     const callID = state.manageableIdMap.get(ref)
     if (!callID) return null
     if (state.stagedPrimaryTargets.has(callID)) return null
-    if (state.manage.toolIds.has(callID)) return null
+    if (!bodyFormEligible(state, callID, active)) return null
+    if (state.overflowWithheldCallIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
     return callID
@@ -494,37 +609,88 @@ function messageIndexOf(state: SessionState, ref: string, messages: WithParts[])
 //   in `toolParameters`       → covered by map membership; regions are not in the tool cache, so
 //                              there is no FIFO eviction to defend against here
 //
-// ONE ARM HAS NO CALLID SIBLING, and the asymmetry is a class fact rather than an oversight
-// (adversarial audit F3). A withheld region is excluded; a withheld tool OUTPUT is not, and must
-// not be. The difference is what each class can still do while withheld:
-//
-//   tool output — the body tools fetch the raw body from host session storage, so a withheld
-//                 call stays genuinely manageable even though the agent sees a notice. Grounding
-//                 §7.6 records that as current, deliberate behaviour; excluding it here for
-//                 symmetry would withdraw a working affordance.
-//   region      — `materializeActiveAsyncRegion` reports a withheld region `bodyless`, and the
-//                 matrix rejects BOTH body operations on bodyless. There is no raw-resurrection
-//                 arm. Listing it therefore offers a target that can only reject, priced at
-//                 `entry.tokens` — the raw body size captured at promotion — for content the
-//                 model is currently paying a ~100-token notice for. Two wrong statements in one
-//                 line, on the surface an agent consults precisely when capacity is binding.
-//
-// Exclusion is not erasure: withholding clears whenever the region is managed, its source leaves,
-// or its locator stops agreeing, and the ref returns to the delta on the next surfacing step.
+// Overflow-withheld content is bodyless for both target classes. `renderableCallID` excludes a
+// withheld sync tool output, and the region materializer excludes a withheld async callback region;
+// neither may be advertised to a body tool while its body is absent. Exclusion is not erasure:
+// after withholding clears, a still-eligible output or region can re-enter the phase-local list.
 //
 // Returns the entry iff renderable, else null — the same shape, so the two walks read alike.
 function renderableRegionRef(
     state: SessionState,
+    config: PluginConfig,
     ref: string,
     messages: WithParts[],
+    input: AsyncRegionListInput | undefined,
 ): AsyncRegionListEntry | null {
     const entry = state.asyncRegionListMap.get(ref)
     if (!entry) return null
+    if (!input) return null
     if (stagedRegionToolFor(state, entry.regionKey)) return null
-    if ((state.manage.regionRevisions[entry.regionKey]?.length ?? 0) > 0) return null
-    if (state.overflowWithheldRegionKeys.has(entry.regionKey)) return null
     if (messageIndexOf(state, ref, messages) < 0) return null
+    const rawMessageId = state.messageRefs.byRef.get(entry.messageRef)
+    if (!rawMessageId) return null
+    const outcome = input.context.classifications.get(rawMessageId)
+    if (!isClassifiedAsyncCallback(outcome)) return null
+    if (`${entry.messageRef}-${outcome.value.regionTag}` !== ref) return null
+    const materialized = materializeRegionAt(
+        input.context,
+        rawMessageId,
+        outcome.value.regionTag,
+        ref,
+    )
+    if (materialized.resolution.kind === "absent") return null
+    const deliveryStep = input.deliverySteps.get(rawMessageId) ?? 0
+    if (
+        !regionListEligible(
+            state,
+            config,
+            regionGrantKey(
+                materialized.resolution.target.parentMessageId,
+                materialized.resolution.target.partId,
+                materialized.resolution.target.region,
+            ),
+            materialized.active,
+            deliveryStep,
+        )
+    )
+        return null
     return entry
+}
+
+/**
+ * Display-only fallback for an entry-frozen region when this step's storage evidence read failed.
+ * It cannot mint a ref or authorize a body tool. Apply every invalidator knowable without raw
+ * storage; uncertain revision survival waits for the next successful evidence read.
+ */
+function regionRefSurvivesEvidenceFailure(
+    state: SessionState,
+    ref: string,
+    messages: WithParts[],
+): boolean {
+    const entry = state.asyncRegionListMap.get(ref)
+    if (!entry) return false
+    if (stagedRegionToolFor(state, entry.regionKey)) return false
+    if (state.overflowWithheldRegionKeys.has(entry.regionKey)) return false
+    if (messageIndexOf(state, ref, messages) < 0) return false
+
+    const latestRevision = state.manage.regionRevisions[entry.regionKey]?.at(-1)
+    if (!latestRevision) return true
+    if (latestRevision.representation.kind === "prune") return false
+
+    // A journal body remains grant-gated in every S state. The durable evidence supplies the
+    // exact target needed to reconstruct the relation-local grant key without consulting raw.
+    const evidence = state.manage.regionEvidence[entry.regionKey]
+    if (!evidence) return false
+    return (
+        state.allPromoted ||
+        state.promotedCallIds.has(
+            regionGrantKey(
+                evidence.target.parentMessageId,
+                evidence.target.partId,
+                evidence.target.region,
+            ),
+        )
+    )
 }
 
 // Collect renderable candidates for the given refs, preserving the given ref order. Dispatches on
@@ -534,12 +700,15 @@ function collectDisplayCandidates(
     state: SessionState,
     refs: Iterable<string>,
     messages: WithParts[],
+    config: PluginConfig,
+    active: ActiveRepresentationTable,
+    regionInput?: AsyncRegionListInput,
 ): ManageableDisplayCandidate[] {
     const out: ManageableDisplayCandidate[] = []
     for (const ref of refs) {
         const parsed = parseCompoundRef(ref)
         if (parsed && classifyCompoundRefFragment(parsed.fragment) === "region") {
-            const entry = renderableRegionRef(state, ref, messages)
+            const entry = renderableRegionRef(state, config, ref, messages, regionInput)
             if (!entry) continue
             out.push({
                 ref,
@@ -550,18 +719,38 @@ function collectDisplayCandidates(
             })
             continue
         }
-        const callID = renderableCallID(state, ref)
+        const callID = renderableCallID(state, ref, active)
         if (!callID) continue
         const entry = state.toolParameters.get(callID)!
+        const form = active.get(callID)!
         out.push({
             ref,
             tool: entry.tool,
             description: extractParameterKey(entry.tool, entry.parameters),
-            tokenCount: entry.tokenCount,
+            tokenCount: "canonicalPart" in form ? countToolTokens(form.canonicalPart) : undefined,
             messageIdx: messageIndexOf(state, ref, messages),
         })
     }
     return out
+}
+
+function isRenderableRef(
+    state: SessionState,
+    config: PluginConfig,
+    ref: string,
+    messages: WithParts[],
+    active: ActiveRepresentationTable,
+    regionInput?: AsyncRegionListInput,
+    regionEvidenceReadFailed = false,
+): boolean {
+    const parsed = parseCompoundRef(ref)
+    return parsed && classifyCompoundRefFragment(parsed.fragment) === "region"
+        ? regionInput
+            ? renderableRegionRef(state, config, ref, messages, regionInput) !== null
+            : regionEvidenceReadFailed
+              ? regionRefSurvivesEvidenceFailure(state, ref, messages)
+              : false
+        : renderableCallID(state, ref, active) !== null
 }
 
 function renderManageableLine(
@@ -605,8 +794,17 @@ function buildCapacityDeltaNotice(
     config: PluginConfig,
     messages: WithParts[],
     unsurfacedRefs: string[],
+    active: ActiveRepresentationTable,
+    regionInput?: AsyncRegionListInput,
 ): string | null {
-    const candidates = collectDisplayCandidates(state, unsurfacedRefs, messages)
+    const candidates = collectDisplayCandidates(
+        state,
+        unsurfacedRefs,
+        messages,
+        config,
+        active,
+        regionInput,
+    )
     if (candidates.length === 0) return null
     const cap = config.contextAwareness.manageableListCap ?? 40
     const { shown, hidden } = applyDisplayCap(candidates, cap)
@@ -634,15 +832,21 @@ function buildQueueStatusLine(state: SessionState): string {
     return `Queued: ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — execute-management applies; icm-cmd queue-clear [tool] revises.`
 }
 
-function buildCapacityRearmNotice(state: SessionState): string {
+function buildCapacityRearmNotice(state: SessionState, config: PluginConfig): string {
     if (state.stagedOps.length > 0) {
         const totals = stagedTotals(state)
-        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (\`icm-cmd promote <ref>\` for protected outputs, compress for message ranges); or \`icm-cmd queue-clear\` releases it if you've reconsidered.`
+        const extendHint = config.contextAwareness.promotion.enabled
+            ? "`icm-cmd promote <ref>` for protected outputs, compress for message ranges"
+            : "compress for message ranges"
+        return `Context remains above the capacity threshold. Your queue holds ${totals.opCount} operations (~${formatTokenCount(totals.plannedTotal)} planned) — would executing recover enough capacity for the work to proceed? Execute to realize them; extend the plan if recoverable capacity sits beyond it (${extendHint}); or \`icm-cmd queue-clear\` releases it if you've reconsidered.`
     }
     // B4b: the re-arm is informational re-surfacing of the standing management opportunity — a
     // plain list-adjacent annotation, NOT an imperative. It must NOT carry <system-reminder> /
     // `ICM ·` directive framing (that would over-weight it toward management, contra anti-eagerness).
-    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (extract-distill / prune; \`icm-cmd promote <ref>\` reaches protected outputs) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
+    const bodyHint = config.contextAwareness.promotion.enabled
+        ? "extract-distill / prune; `icm-cmd promote <ref>` reaches protected outputs"
+        : "extract-distill / prune"
+    return `Context remains above the capacity threshold. Recoverable capacity may sit in the manageable outputs (${bodyHint}) or in message ranges (compress) — weigh where it sits, and whether an operation would recover enough for the work to proceed; or continue, if the current context serves the work ahead.`
 }
 
 const buildManageableItemsList = (
@@ -651,6 +855,9 @@ const buildManageableItemsList = (
     logger: Logger,
     messages: WithParts[],
     configuredMode: ManagementMode,
+    active: ActiveRepresentationTable,
+    regionInput?: AsyncRegionListInput,
+    regionEvidenceReadFailed = false,
 ): string => {
     // B6: capture the entry-frozen base ONCE per phase, then re-render it byte-stably every
     // management step. The map is frozen by buildManageableIdMap; the rendered lines (with the
@@ -662,10 +869,11 @@ const buildManageableItemsList = (
         // append-only growth (growManageableIdMap) modify the MAP afterward; the entry-frozen
         // BASE (entryListLines) is unaffected — growth surfaces via the landed delta path.
         if (!state.manageableIdMapFrozen) {
-            buildManageableIdMap(state, config, logger, messages)
+            buildManageableIdMap(state, config, logger, messages, active)
             state.manageableIdMapFrozen = true
         }
-        const candidates = collectDisplayCandidates(state, state.manageableIdMap.keys(), messages)
+        const refs = [...state.manageableIdMap.keys(), ...state.asyncRegionListMap.keys()]
+        const candidates = collectDisplayCandidates(state, refs, messages, config, active, regionInput)
 
         // CP-ICM-capacity-list-refresh (D7 + MF-C): the display cap is CAPACITY-SCOPED and pairs
         // with Path-B surfacing (which paginates the capped-out overflow into view as the agent
@@ -700,10 +908,23 @@ const buildManageableItemsList = (
 
     // B6: re-render the entry-frozen base, emitting only still-renderable refs (a managed/removed/
     // FIFO-evicted item drops off — that drop rides the management op's own cache invalidation).
-    // Surviving lines are byte-identical to entry → cache-safe across non-management steps.
+    // Surviving lines are byte-identical to entry → cache-safe across non-management steps. On a
+    // transient storage-read failure, only this already-proven base may use the local-invalidator
+    // fallback; fresh admission, capacity deltas, and body tools still require positive evidence.
     const survivingLines: string[] = []
     for (const { ref, line } of state.entryListLines) {
-        if (renderableCallID(state, ref)) survivingLines.push(line)
+        if (
+            isRenderableRef(
+                state,
+                config,
+                ref,
+                messages,
+                active,
+                regionInput,
+                regionEvidenceReadFailed,
+            )
+        )
+            survivingLines.push(line)
     }
 
     if (survivingLines.length === 0) {
@@ -711,7 +932,10 @@ const buildManageableItemsList = (
         if (state.contextAwareness.managementPhaseActive) {
             if (state.stagedOps.length > 0) {
                 const totals = stagedTotals(state)
-                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned). Execute to apply them; \`icm-cmd promote <ref>\` can make protected outputs eligible, and compress handles message ranges.\n</manageable-outputs>`
+                const queuedHint = config.contextAwareness.promotion.enabled
+                    ? " Execute to apply them; `icm-cmd promote <ref>` can make protected outputs eligible, and compress handles message ranges."
+                    : " Execute to apply them; compress handles message ranges."
+                return `<manageable-outputs>\nAll eligible outputs are queued (${totals.opCount} operations, ~${formatTokenCount(totals.plannedTotal)} planned).${queuedHint}\n</manageable-outputs>`
             }
             const promotionHint = config.contextAwareness.promotion.enabled
                 ? " Use the `icm-cmd promote <ref>` CLI command to make protected outputs eligible, or use compress for message-range management."
@@ -855,8 +1079,7 @@ const resolvePostOverflowDisposition = (
     const exitTier = state.lastExitTier
     const terminalGrade = exitTier === 2 ? (state.turnBoundaryVoluntary ? "V" : "I") : null
     const thresholdPct = getThresholdPct(state)
-    const pathABinds =
-        thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
+    const pathABinds = thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
 
     if (pathABinds) {
         stayOpenManagementPhase(state)
@@ -927,6 +1150,9 @@ export const insertManagementContext = (
     config: PluginConfig,
     logger: Logger,
     messages: WithParts[],
+    regionInput?: AsyncRegionListInput,
+    regionEvidenceReadFailed = false,
+    requestActiveTable?: ActiveRepresentationTable,
 ): void => {
     // === ACTIVATION GATE ===
     // If ICM has not activated, no operational injection of any kind
@@ -940,6 +1166,7 @@ export const insertManagementContext = (
         config.contextAwareness,
         (message, details) => logger.warn(message, details),
     )
+    const active = requestActiveTable ?? buildManagementActiveView(state, messages, state.toolParameters.keys())
     if (!enrolledPolicy) {
         unwindUnavailableDisposition(state, logger, "unenrolled")
         return
@@ -1005,7 +1232,16 @@ export const insertManagementContext = (
     const capAboveThreshold =
         thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
     if (capacityActive && state.managementListInitialized && (pruneEnabled || distillEnabled)) {
-        growManageableIdMap(state, config, logger, messages)
+        growManageableIdMap(state, config, logger, messages, active)
+    }
+    // One derivation feeds entry, capacity delta, and frozen revalidation. Candidate entries are
+    // minted only from storage-backed evidence and only on their first eligible encounter.
+    if (
+        regionInput &&
+        state.contextAwareness.managementPhaseActive &&
+        (pruneEnabled || distillEnabled)
+    ) {
+        deriveAsyncRegionListEntries(state, config, regionInput)
     }
     // Unsurfaced = in the map, eligible, not yet DISPLAYED (MF2 — includes capped-out overflow).
     // MF-A: filter through the SAME renderableCallID gate the delta renderer uses (incl. the
@@ -1015,17 +1251,16 @@ export const insertManagementContext = (
     if (capacityActive && state.managementListInitialized) {
         for (const ref of state.manageableIdMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
-            if (!renderableCallID(state, ref)) continue
+            if (!renderableCallID(state, ref, active)) continue
             capacityUnsurfaced.push(ref)
         }
-        // CP-040 §4.2 — promoted async regions, walked second and gated by the same rules. This
-        // is the ONLY surface on which a promoted region reaches the list, and it is exactly the
-        // surface on which a promoted callID reaches it: the two walks are parity, not a new
-        // affordance. A region can never be in the ENTRY snapshot, because its eligibility only
-        // ever arrives mid-phase from `icm-cmd promote` — so it is structurally delta-only.
+        // CP-ctx-054 L3 — async regions are walked second through their class-specific renderer.
+        // Entries may already have been admitted for the management-entry snapshot, grown during
+        // a capacity/overflow phase, or admitted after promotion/reset. The separate survivor walk
+        // preserves region-specific form and eligibility checks instead of conflating ref classes.
         for (const ref of state.asyncRegionListMap.keys()) {
             if (state.manageableListSurfacedRefs.has(ref)) continue
-            if (!renderableRegionRef(state, ref, messages)) continue
+            if (!renderableRegionRef(state, config, ref, messages, regionInput)) continue
             capacityUnsurfaced.push(ref)
         }
     }
@@ -1175,260 +1410,267 @@ export const insertManagementContext = (
     }
 
     if (state.cooldownPending) {
-            // UD-R4(B) can UNWIND a provisional exit here rather than closing it, so the
-            // persist-pending mark at the end of this block must follow the actual outcome
-            // instead of assuming the block always closes a phase.
-            let phaseClosed = true
-            if (state.resetActive && !state.phaseHadManagementTool) {
-                // CP-042 minimum reset routing: a reset that never applied a queue is a
-                // cancellation, not reset completion. Preserve maturity/capacity/grant evidence.
-                const discardedQueue = captureDiscardedQueue(state)
-                if (discardedQueue.count > 0) {
-                    logger.debug("Queue discarded at reset cancellation", {
-                        count: discardedQueue.count,
-                        plannedTokens: discardedQueue.plannedTokens,
-                        hadDistill: discardedQueue.hadDistill,
-                    })
-                }
-                const exitPct = getThresholdPct(state)
-                cancelUnappliedReset(state)
-                // CP-036 §7.4 — reset-specific cancellation wording. Until now this branch
-                // reused E.4b's generic no-tool close, which is true of an ordinary phase but
-                // silent about the thing the agent most needs to know: the reset it entered
-                // ended with nothing applied, and NOTHING WAS RECORDED. §14.1 forbids an
-                // unapplied close emitting completion wording; this states the opposite fact
-                // plainly rather than leaving the agent to infer it from silence. The E.4b
-                // string it used to share is deliberately left untouched at its own branch.
+        // UD-R4(B) can UNWIND a provisional exit here rather than closing it, so the
+        // persist-pending mark at the end of this block must follow the actual outcome
+        // instead of assuming the block always closes a phase.
+        let phaseClosed = true
+        if (state.resetActive && !state.phaseHadManagementTool) {
+            // CP-042 minimum reset routing: a reset that never applied a queue is a
+            // cancellation, not reset completion. Preserve maturity/capacity/grant evidence.
+            const discardedQueue = captureDiscardedQueue(state)
+            if (discardedQueue.count > 0) {
+                logger.debug("Queue discarded at reset cancellation", {
+                    count: discardedQueue.count,
+                    plannedTokens: discardedQueue.plannedTokens,
+                    hadDistill: discardedQueue.hadDistill,
+                })
+            }
+            const exitPct = getThresholdPct(state)
+            cancelUnappliedReset(state)
+            // CP-036 §7.4 — reset-specific cancellation wording. Until now this branch
+            // reused E.4b's generic no-tool close, which is true of an ordinary phase but
+            // silent about the thing the agent most needs to know: the reset it entered
+            // ended with nothing applied, and NOTHING WAS RECORDED. §14.1 forbids an
+            // unapplied close emitting completion wording; this states the opposite fact
+            // plainly rather than leaving the agent to infer it from silence. The E.4b
+            // string it used to share is deliberately left untouched at its own branch.
+            contentParts.push(
+                appendDiscardNotice(
+                    wrapDirective(
+                        "WORK PHASE. The in-session reset closed without an applied management queue — no reset was recorded, and reset remains available on the same terms. Return your full attention to the work — respect phase boundaries.",
+                    ),
+                    discardedQueue,
+                ),
+            )
+            logger.info("Reset cancelled before queue application", {
+                exitPct,
+                discardedCount: discardedQueue.count,
+            })
+        } else if (state.resetActive && state.stagedOps.length > 0) {
+            // UD-R4(B) — a newer staged tail DEFERS site-(b) completion and every passive
+            // close. The queue postdates the apply that earned completion, so preserving it
+            // extends DD-5's rule that reset never discards agent-authored work; reset and
+            // the queue stay live until the agent executes or explicitly clears it.
+            //
+            // Belt-and-braces by design rather than by redundancy.
+            // `resolvePostOverflowDisposition` already holds Tier-2 and Tier-3 exits in this
+            // state, and Tier 0 and Tier 1 both require an EMPTY queue — so nothing should
+            // reach here. But §14.1 makes "UD-R4(B)'s newer tail is discarded, stranded, or
+            // allowed to close the phase" a merge blocker, and today that guarantee lives
+            // entirely in a different function. This states the precondition at the site
+            // that must not violate it, which is where a later refactor would break it.
+            phaseClosed = false
+            stayOpenManagementPhase(state)
+            logger.debug("Reset completion deferred — newer staged tail (UD-R4(B))", {
+                stagedOps: state.stagedOps.length,
+                exitTier: state.lastExitTier,
+            })
+        } else if (state.resetActive) {
+            // CP-036 §6.1 completion SITE (b): an ordinary BELOW-threshold phase exit with
+            // prior applies (`A,!Q`). Reaching this branch IS the below-threshold proof —
+            // `resolvePostOverflowDisposition` re-checks PATH A against the freshest count
+            // and holds the phase open at or above the threshold — so a second threshold
+            // test here would be re-deciding a question already decided. Site (b) exists
+            // for post-apply estimate lag: a conservative estimate left capacity looking
+            // high at site (a), and the next real reading landed below.
+            //
+            // What stood here was the pre-CP minimum seam — an inline field list that
+            // completed on `phaseHadManagementTool` alone, with no capacity qualification
+            // and no settled tuple. The settlement now single-homes in
+            // `completeAppliedReset` so sites (a) and (b) cannot diverge.
+            const cycleCount = state.contextAwareness.managementCycleCount
+            const exitPct = getThresholdPct(state)
+            // Telemetry derived first (CQ-10) — the completion rests the queue and plan.
+            // Provably empty by this branch's own condition; captured anyway so the notice
+            // shape stays uniform with every other close path.
+            const discardedQueue = captureDiscardedQueue(state)
+
+            completeAppliedReset(state, Date.now())
+
+            // E.4: management genuinely occurred, so the ordinary complete notice is the
+            // truthful close. Site (a) has its own §7.4 result line instead, because it
+            // closes inside the tool call and never reaches this notice.
+            contentParts.push(appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue))
+            logger.info("Reset complete", {
+                resetCount: state.resetCount,
+                cycleCount,
+                exitPct,
+                site: "b",
+            })
+        } else {
+            // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
+
+            // Capture before any reset — drives both cycle accounting and the C2 notice.
+            const hadManagementTool = state.phaseHadManagementTool
+            const wasOverflowPhase = state.phaseReason === "overflow"
+            const discardedQueue = captureDiscardedQueue(state)
+            if (discardedQueue.count > 0) {
+                logger.debug("Queue discarded at phase close", {
+                    count: discardedQueue.count,
+                    plannedTokens: discardedQueue.plannedTokens,
+                    hadDistill: discardedQueue.hadDistill,
+                })
+            }
+
+            // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
+            if (hadManagementTool) {
+                state.contextAwareness.managementCycleCount++
+            }
+            const cycleCount = state.contextAwareness.managementCycleCount
+            const exitPct = getThresholdPct(state)
+
+            // CP-036 change 4 — THE EXIT-TIME EVIDENCE ASSIGNMENT IS DELIBERATELY GONE.
+            // Do not reinstate it. It read:
+            //
+            //     if (phaseReason === "capacity-threshold" || (wasOverflowPhase && hadManagementTool))
+            //         state.capacityManagementOccurred = true
+            //
+            // and carried three defects at once. R-15: the first disjunct never tested
+            // `hadManagementTool`, so a capacity phase that timed out having managed
+            // NOTHING still recorded evidence — and E.12 then told the agent its context
+            // "has undergone multiple optimization cycles", which was simply false. R-3: // icm-sweep-allow: multiple optimization cycles
+            // recording at exit is the wrong boundary. R-4: it is also unreachable exactly
+            // when reset matters most — a session pinned above the threshold stays in one
+            // long phase that never exits (PATH A), so real management applied INSIDE it
+            // could never establish eligibility.
+            //
+            // Evidence now records at the successful nonempty apply, under §4.2's
+            // qualification, in `tools/execute.ts` (inside the persisted candidate) and in
+            // `hooks.ts`'s overflow queue-first path. A pinned phase becomes eligible on the
+            // next transform after its queue applies, which is R-4's repair.
+
+            // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4).
+            // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.
+            const exitTier = state.lastExitTier
+
+            // Shared phase-exit cleanup (D2) — see exitManagementPhase
+            exitManagementPhase(state)
+
+            if (wasOverflowPhase) {
                 contentParts.push(
                     appendDiscardNotice(
                         wrapDirective(
-                            "WORK PHASE. The in-session reset closed without an applied management queue — no reset was recorded, and reset remains available on the same terms. Return your full attention to the work — respect phase boundaries.",
+                            "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
                         ),
                         discardedQueue,
                     ),
                 )
-                logger.info("Reset cancelled before queue application", {
-                    exitPct,
-                    discardedCount: discardedQueue.count,
-                })
-            } else if (state.resetActive && state.stagedOps.length > 0) {
-                // UD-R4(B) — a newer staged tail DEFERS site-(b) completion and every passive
-                // close. The queue postdates the apply that earned completion, so preserving it
-                // extends DD-5's rule that reset never discards agent-authored work; reset and
-                // the queue stay live until the agent executes or explicitly clears it.
-                //
-                // Belt-and-braces by design rather than by redundancy.
-                // `resolvePostOverflowDisposition` already holds Tier-2 and Tier-3 exits in this
-                // state, and Tier 0 and Tier 1 both require an EMPTY queue — so nothing should
-                // reach here. But §14.1 makes "UD-R4(B)'s newer tail is discarded, stranded, or
-                // allowed to close the phase" a merge blocker, and today that guarantee lives
-                // entirely in a different function. This states the precondition at the site
-                // that must not violate it, which is where a later refactor would break it.
-                phaseClosed = false
-                stayOpenManagementPhase(state)
-                logger.debug("Reset completion deferred — newer staged tail (UD-R4(B))", {
-                    stagedOps: state.stagedOps.length,
-                    exitTier: state.lastExitTier,
-                })
-            } else if (state.resetActive) {
-                // CP-036 §6.1 completion SITE (b): an ordinary BELOW-threshold phase exit with
-                // prior applies (`A,!Q`). Reaching this branch IS the below-threshold proof —
-                // `resolvePostOverflowDisposition` re-checks PATH A against the freshest count
-                // and holds the phase open at or above the threshold — so a second threshold
-                // test here would be re-deciding a question already decided. Site (b) exists
-                // for post-apply estimate lag: a conservative estimate left capacity looking
-                // high at site (a), and the next real reading landed below.
-                //
-                // What stood here was the pre-CP minimum seam — an inline field list that
-                // completed on `phaseHadManagementTool` alone, with no capacity qualification
-                // and no settled tuple. The settlement now single-homes in
-                // `completeAppliedReset` so sites (a) and (b) cannot diverge.
-                const cycleCount = state.contextAwareness.managementCycleCount
-                const exitPct = getThresholdPct(state)
-                // Telemetry derived first (CQ-10) — the completion rests the queue and plan.
-                // Provably empty by this branch's own condition; captured anyway so the notice
-                // shape stays uniform with every other close path.
-                const discardedQueue = captureDiscardedQueue(state)
-
-                completeAppliedReset(state, Date.now())
-
-                // E.4: management genuinely occurred, so the ordinary complete notice is the
-                // truthful close. Site (a) has its own §7.4 result line instead, because it
-                // closes inside the tool call and never reaches this notice.
-                contentParts.push(
-                    appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
-                )
-                logger.info("Reset complete", {
-                    resetCount: state.resetCount,
-                    cycleCount,
-                    exitPct,
-                    site: "b",
-                })
-            } else {
-                // Normal cooldown — one-shot mechanism. Fire cooldown + work phase transition.
-
-                // Capture before any reset — drives both cycle accounting and the C2 notice.
-                const hadManagementTool = state.phaseHadManagementTool
-                const wasOverflowPhase = state.phaseReason === "overflow"
-                const discardedQueue = captureDiscardedQueue(state)
-                if (discardedQueue.count > 0) {
-                    logger.debug("Queue discarded at phase close", {
-                        count: discardedQueue.count,
-                        plannedTokens: discardedQueue.plannedTokens,
-                        hadDistill: discardedQueue.hadDistill,
-                    })
-                }
-
-                // H6 fix: increment cycle count at exit, only if management tools were used (§3.6)
-                if (hadManagementTool) {
-                    state.contextAwareness.managementCycleCount++
-                }
-                const cycleCount = state.contextAwareness.managementCycleCount
-                const exitPct = getThresholdPct(state)
-
-                // CP-036 change 4 — THE EXIT-TIME EVIDENCE ASSIGNMENT IS DELIBERATELY GONE.
-                // Do not reinstate it. It read:
-                //
-                //     if (phaseReason === "capacity-threshold" || (wasOverflowPhase && hadManagementTool))
-                //         state.capacityManagementOccurred = true
-                //
-                // and carried three defects at once. R-15: the first disjunct never tested
-                // `hadManagementTool`, so a capacity phase that timed out having managed
-                // NOTHING still recorded evidence — and E.12 then told the agent its context
-                // "has undergone multiple optimization cycles", which was simply false. R-3: // icm-sweep-allow: multiple optimization cycles
-                // recording at exit is the wrong boundary. R-4: it is also unreachable exactly
-                // when reset matters most — a session pinned above the threshold stays in one
-                // long phase that never exits (PATH A), so real management applied INSIDE it
-                // could never establish eligibility.
-                //
-                // Evidence now records at the successful nonempty apply, under §4.2's
-                // qualification, in `tools/execute.ts` (inside the persisted candidate) and in
-                // `hooks.ts`'s overflow queue-first path. A pinned phase becomes eligible on the
-                // next transform after its queue applies, which is R-4's repair.
-
-                // H2: Hard-floor exit notice (E.7) vs normal cooldown (E.4).
-                // Capture exitTier BEFORE the shared cleanup nulls lastExitTier.
-                const exitTier = state.lastExitTier
-
-                // Shared phase-exit cleanup (D2) — see exitManagementPhase
-                exitManagementPhase(state)
-
-                if (wasOverflowPhase) {
-                    contentParts.push(
-                        appendDiscardNotice(
-                            wrapDirective(
-                                "WORK PHASE. Overflow phase closed. The withheld output(s) stay replaced in your context, and each one's notice explains how to recover it. To free room to restore a large output, you'll first need to re-enter a management phase — do so as your mode and configuration provide.",
-                            ),
-                            discardedQueue,
-                        ),
-                    )
-                    logger.info("Overflow phase exited", {
-                        cycleCount,
-                        exitPct,
-                        hadManagementTool,
-                    })
-                } else if (exitTier === 1) {
-                    // E.7: Hard-floor exit — distinct notice per SPEC E.7
-                    // No cycle count (implies agent chose to finish — inaccurate for forced exit)
-                    // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
-                    contentParts.push(
-                        // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
-                        // (system-forced, not the agent's choice — reads as a rebuke otherwise).
-                        appendDiscardNotice(
-                            wrapDirective(
-                                "WORK PHASE. Management phase reached its per-cycle retention floor.",
-                            ),
-                            discardedQueue,
-                        ),
-                    )
-                } else if (!hadManagementTool) {
-                    // C2 / E.4b: No-tool exit — agent entered management (init-management or
-                    // capacity) but no management tool succeeded. Neutral close; no cycle count
-                    // (managementCycleCount did not increment, §3.6) — "cycle 0 complete" is invalid.
-                    contentParts.push(
-                        // A7/B3 (E.4b): management phase entered but no tool ran. Phase-truthful —
-                        // NOT variant (a) "Management complete" (nothing managed), NOT variant (b)
-                        // "ASSESSMENT CHECKPOINT CLOSED" (a management phase was entered and left).
-                        appendDiscardNotice(
-                            wrapDirective(
-                                "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
-                            ),
-                            discardedQueue,
-                        ),
-                    )
-                } else {
-                    // E.4: Normal management complete notice
-                    contentParts.push(
-                        appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
-                    )
-                }
-                logger.info("Management cycle complete", {
+                logger.info("Overflow phase exited", {
                     cycleCount,
                     exitPct,
                     hadManagementTool,
                 })
-            }
-
-            // Every cooldown sub-branch that CLOSES mutates persisted fields (resetCount /
-            // managementCycleCount / capacityManagementOccurred / gates). Flag once here — the
-            // final statement INSIDE the cooldownPending true-branch. NEVER in the `else`
-            // below: it runs every management-phase step (entry directive + manageable-list
-            // injection), so a flag-set there would fire a write every step, violating §3.9.
-            //
-            // Gated on the outcome because UD-R4(B) can unwind instead of closing. A hold
-            // mutates only phase-local scalars and would otherwise be recorded under a reason
-            // — "phase-exit-cooldown" — describing an exit that did not happen.
-            if (phaseClosed) {
-                markPersistPending(state, "phase-exit-cooldown")
-            }
-        } else if (anyToolEnabled) {
-            // A7/B3 (Pass 2b): the standalone "Entering management" directive — the SINGLE entry
-            // imperative (folds in the former cyclic nudge so they never stack). Fires ONCE at
-            // management-phase entry (managementPhaseEntryThisStep); thereafter the durable list
-            // (B6) + the U1 phase indicator (B2) carry the standing state, so it does not repeat
-            // per step. The `— capacity` label distinguishes capacity-pressure entry from
-            // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
-            let overflowDirectiveEmitted = false
-            if (state.managementPhaseEntryThisStep) {
-                const entryCycleN = state.contextAwareness.managementCycleCount + 1
-                if (state.phaseReason === "overflow") {
-                    contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
-                    overflowDirectiveEmitted = true
-                } else {
-                    const capacityLabel =
-                        state.phaseReason === "capacity-threshold" ? " — capacity" : ""
-                    contentParts.push(
+            } else if (exitTier === 1) {
+                // E.7: Hard-floor exit — distinct notice per SPEC E.7
+                // No cycle count (implies agent chose to finish — inaccurate for forced exit)
+                // No "Respect phase boundaries" (system terminated, not agent — reads as rebuke)
+                contentParts.push(
+                    // A7/B3 (E.7): hard-floor exit — distinct, no "respect phase boundaries"
+                    // (system-forced, not the agent's choice — reads as a rebuke otherwise).
+                    appendDiscardNotice(
                         wrapDirective(
-                            `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible, promoting anything protected you *determined* needs to be refined; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                            "WORK PHASE. Management phase reached its per-cycle retention floor.",
                         ),
-                    )
-                }
-            }
-
-            if (state.overflowEventThisStep && !overflowDirectiveEmitted) {
-                contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
-            }
-
-            const pruneOrDistillEnabled = pruneEnabled || distillEnabled
-
-            // §3.7/§13.4 (B6): the manageable-items base is DURABLE during management — emitted
-            // EVERY management step (not once at entry). buildManageableItemsList captures the
-            // entry-frozen set on its first call (setting managementListInitialized) and re-renders
-            // it byte-stably thereafter; the starvation guard (E.5) rides the same every-step
-            // emission. `icm-cmd promote` confirmations and the landed capacity delta supplement it.
-            if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
-                const manageableItemsList = buildManageableItemsList(
-                    state,
-                    config,
-                    logger,
-                    messages,
-                    enrolledPolicy.configuredMode,
+                        discardedQueue,
+                    ),
                 )
-                if (manageableItemsList) {
-                    // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
-                    u1ListContent = manageableItemsList
-                }
+            } else if (!hadManagementTool) {
+                // C2 / E.4b: No-tool exit — agent entered management (init-management or
+                // capacity) but no management tool succeeded. Neutral close; no cycle count
+                // (managementCycleCount did not increment, §3.6) — "cycle 0 complete" is invalid.
+                contentParts.push(
+                    // A7/B3 (E.4b): management phase entered but no tool ran. Phase-truthful —
+                    // NOT variant (a) "Management complete" (nothing managed), NOT variant (b)
+                    // "ASSESSMENT CHECKPOINT CLOSED" (a management phase was entered and left).
+                    appendDiscardNotice(
+                        wrapDirective(
+                            "WORK PHASE. Management phase closed — no management this cycle. Return your full attention to the work — respect phase boundaries.",
+                        ),
+                        discardedQueue,
+                    ),
+                )
+            } else {
+                // E.4: Normal management complete notice
+                contentParts.push(
+                    appendDiscardNotice(wrapCooldownMessage(cycleCount), discardedQueue),
+                )
             }
+            logger.info("Management cycle complete", {
+                cycleCount,
+                exitPct,
+                hadManagementTool,
+            })
+        }
+
+        // Every cooldown sub-branch that CLOSES mutates persisted fields (resetCount /
+        // managementCycleCount / capacityManagementOccurred / gates). Flag once here — the
+        // final statement INSIDE the cooldownPending true-branch. NEVER in the `else`
+        // below: it runs every management-phase step (entry directive + manageable-list
+        // injection), so a flag-set there would fire a write every step, violating §3.9.
+        //
+        // Gated on the outcome because UD-R4(B) can unwind instead of closing. A hold
+        // mutates only phase-local scalars and would otherwise be recorded under a reason
+        // — "phase-exit-cooldown" — describing an exit that did not happen.
+        if (phaseClosed) {
+            markPersistPending(state, "phase-exit-cooldown")
+        }
+    } else if (anyToolEnabled) {
+        // A7/B3 (Pass 2b): the standalone "Entering management" directive — the SINGLE entry
+        // imperative (folds in the former cyclic nudge so they never stack). Fires ONCE at
+        // management-phase entry (managementPhaseEntryThisStep); thereafter the durable list
+        // (B6) + the U1 phase indicator (B2) carry the standing state, so it does not repeat
+        // per step. The `— capacity` label distinguishes capacity-pressure entry from
+        // agent-initiated. Tools are licensed (we are inside `if (anyToolEnabled)`).
+        let overflowDirectiveEmitted = false
+        if (state.managementPhaseEntryThisStep) {
+            const entryCycleN = state.contextAwareness.managementCycleCount + 1
+            if (state.phaseReason === "overflow") {
+                contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
+                overflowDirectiveEmitted = true
+            } else {
+                const capacityLabel =
+                    state.phaseReason === "capacity-threshold" ? " — capacity" : ""
+                const taskFoldLine = config.tools.compress.protectedTools.includes("task")
+                    ? ""
+                    : TASK_FOLD_LINE
+                const promoteClause = config.contextAwareness.promotion.enabled
+                    ? ", promoting anything protected you *determined* needs to be refined"
+                    : ""
+                contentParts.push(
+                    wrapDirective(
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; the eligible tool outputs are now shown — compress additionally reaches message ranges the list cannot show.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold to strengthen your capacity for the work ahead. Your operations stage into a queue — decisions now, transformation at execution. When the next operation would degrade your context rather than improve it, your plan is complete: review what you have queued, then execute.`,
+                    ),
+                )
+            }
+        }
+
+        if (state.overflowEventThisStep && !overflowDirectiveEmitted) {
+            contentParts.push(wrapDirective(buildOverflowDirectiveText(state, config)))
+        }
+
+        const pruneOrDistillEnabled = pruneEnabled || distillEnabled
+
+        // §3.7/§13.4 (B6): the manageable-items base is DURABLE during management — emitted
+        // EVERY management step (not once at entry). buildManageableItemsList captures the
+        // entry-frozen set on its first call (setting managementListInitialized) and re-renders
+        // it byte-stably thereafter; the starvation guard (E.5) rides the same every-step
+        // emission. `icm-cmd promote` confirmations and the landed capacity delta supplement it.
+        if (pruneOrDistillEnabled && state.contextAwareness.managementPhaseActive) {
+            const manageableItemsList = buildManageableItemsList(
+                state,
+                config,
+                logger,
+                messages,
+                enrolledPolicy.configuredMode,
+                active,
+                regionInput,
+                regionEvidenceReadFailed,
+            )
+            if (manageableItemsList) {
+                // Route the durable base to U1 (byte-stable bucket), not the volatile U2.
+                u1ListContent = manageableItemsList
+            }
+        }
     }
 
     // === CP-ICM-capacity-list-refresh: emit delta / re-arm (MF7/MF8) ===
@@ -1445,6 +1687,8 @@ export const insertManagementContext = (
                 config,
                 messages,
                 capacityUnsurfaced,
+                active,
+                regionInput,
             )
             if (deltaNotice) {
                 contentParts.push(deltaNotice)
@@ -1452,7 +1696,7 @@ export const insertManagementContext = (
                 state.capacityRearmCount = 0 // new content surfaced → not stuck
             }
         } else if (capacitySurfaceDueThisStep) {
-            contentParts.push(buildCapacityRearmNotice(state))
+            contentParts.push(buildCapacityRearmNotice(state, config))
             if (state.stagedOps.length === 0) {
                 state.capacityRearmCount++
             }

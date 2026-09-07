@@ -198,6 +198,8 @@ Suggested order for implementing these changes:
 - Integration with v2 adaptive feedback architecture: not yet evaluated
 - Dan may build a better solution upstream; this is a stopgap
 
+> **Historical note:** The statements above that the settings list guarded distill/prune/sweep and contained 11 tool types describe the then-current implementation. Protection is now relation-scoped; this historical entry is not current authority.
+
 **Build**: Clean, no errors.
 
 ---

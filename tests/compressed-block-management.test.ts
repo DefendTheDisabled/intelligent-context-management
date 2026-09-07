@@ -35,11 +35,13 @@ import {
 } from "../lib/tools/compress-utils.js"
 import {
     replayCompressionJournal,
+    composeCompressionJournal,
     validateCompressionGraph,
     CompressionGraphError,
 } from "../lib/state/compress-journal.js"
 import {
     computeBoundFingerprint,
+    computeCandidateRecordIntegrity,
     computeRecordIntegrityFingerprint,
     computeStoredSummaryFingerprint,
 } from "../lib/state/fingerprints.js"
@@ -59,6 +61,8 @@ import {
 import { executePruneOperation } from "../lib/tools/prune-shared.js"
 import type { CurrentRecordTopology } from "../lib/state/fingerprints.js"
 import { validatePersistedV4 } from "../lib/state/migration.js"
+import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
+import { buildSearchContext } from "../lib/tools/compress-utils.js"
 
 const SES = "ses_cp033_test"
 
@@ -88,8 +92,27 @@ function stateWithBlocks(blockIds: number[]): any {
     const state: any = createRawSessionState()
     state.sessionId = SES
     state.contextAwareness.managementPhaseActive = true
-    state.compressSummaries = blockIds.map((id) => summary(id))
+    seedCurrentLegacyBlocks(state, blockIds.map((id) => summary(id)))
     return state
+}
+
+/** Raw anchors and exact boundaries for these supplied-record unit fixtures. Public lifecycle
+ * tests create their records with real tools instead (cp054-block-address.test.ts). */
+function blockRaw(state: any): any[] {
+    const messages = new Map<string, any>()
+    for (const outer of state.outputAuthority.records) {
+        const record = outer.kind === "recorded-v6-exact-compress" ? outer.record : outer
+        if (record.anchorMessageId && !messages.has(record.anchorMessageId)) messages.set(record.anchorMessageId, {
+            info: { id: record.anchorMessageId, role: "assistant", time: { created: 1 } },
+            parts: [{ id: `text-${record.anchorMessageId}`, type: "text", text: "raw anchor" }],
+        })
+        if (record.commit.kind === "tool-call") messages.set(record.commit.messageId, {
+            info: { id: record.commit.messageId, role: "assistant", time: { created: 2 } },
+            parts: [{ id: record.commit.partId, type: "tool", tool: "compress", callID: record.commit.callId,
+                state: { status: "completed", input: {}, output: "ok" } }],
+        })
+    }
+    return [...messages.values()]
 }
 
 const cmdCtx = (state: any, config: any, args: string[]): any => ({
@@ -98,7 +121,7 @@ const cmdCtx = (state: any, config: any, args: string[]): any => ({
     config,
     logger: noopLogger,
     sessionId: SES,
-    messages: [],
+    messages: blockRaw(state),
     args,
 })
 
@@ -122,7 +145,7 @@ describe("CP-033 §4.1 — `promote bN` reaches an active compressed block", () 
 
     it("reports the block's token cost, so the agent sees what the grant is over", async () => {
         const state = stateWithBlocks([2])
-        state.compressSummaries = [summary(2, "x".repeat(4000))]
+        seedCurrentLegacyBlocks(state, [summary(2, "x".repeat(4000))])
 
         const result = await handlePromote(cmdCtx(state, makeConfig(), ["b2"]))
 
@@ -886,7 +909,7 @@ describe("CP-033 §4.5 — applying a staged block prune", () => {
 
         const prepared = prepareDegradedCommitCandidate(
             state,
-            prepareStagedQueue(state, [] as any, noopLogger as any),
+            prepareStagedQueue(state, blockRaw(state), noopLogger as any),
             null,
         )
 
@@ -1072,8 +1095,12 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
     /** One block that is BOTH journaled (so replay renders it) and in the flat cache. */
     const stateWithJournaledBlock = (): any => {
         const state = stateWithBlocks([1])
-        state.nextCompressBlockId = 2
-        state.compressJournal = [exactRecord(1, "m_a", "call_a")]
+        state.outputAuthority.nextCompressBlockId = 2
+        const { inducedOutputIds, ...old } = exactRecord(1, "m_a", "call_a")
+        assert.deepEqual(inducedOutputIds, [])
+        const record = { ...old, outputEffects: [], preserveEvidence: [] }
+        record.recordIntegrityFingerprint = computeCandidateRecordIntegrity(record)
+        state.outputAuthority.records = [record]
         // Anchor and stored bytes match the record's, or the two stores would be describing
         // different blocks before the test even begins.
         state.compressSummaries = [
@@ -1085,14 +1112,14 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
     /** RENDER authority: the journal. This is what the model actually sees. */
     const renders = (state: any): boolean =>
         replayCompressionJournal({
-            journal: state.compressJournal,
+            journal: composeCompressionJournal(state),
             legacyCompressedMessageIds: [],
             commitSurvives: () => true,
         }).activeBlocks.has(1)
 
-    /** ADDRESSING authority: the flat cache, which every agent-facing block surface reads. */
+    /** Actual address resolver, over the same current raw/graph as rendering. */
     const addressable = (state: any): boolean =>
-        (state.compressSummaries || []).some((s: any) => s.blockId === 1)
+        buildSearchContext(state, blockRaw(state)).summaryByBlockId.has(1)
 
     /** Minimal bound commit — only the fields `installBoundCommit` reads. */
     // `any` on both sides, so the compiler enforces NOTHING here: this fixture is a hand-written
@@ -1102,7 +1129,8 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
     // value — these cases commit no region work — but the fields must be PRESENT, because install
     // deliberately does not defend against a malformed candidate with `?? []`: a bound candidate
     // missing a collection is a bug to surface, not a shape to tolerate.
-    const boundWith = (removalRecords: any[]): any => ({
+    const boundWith = (state: any, removalRecords: any[]): any => ({
+        outputAuthority: { ...structuredClone(state.outputAuthority), records: [...structuredClone(state.outputAuthority.records), ...removalRecords] },
         outputRevisions: [],
         compressRecords: [],
         removalRecords,
@@ -1114,7 +1142,7 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
     it("leaves the block rendered AND addressable — the two stores agree", () => {
         const state = stateWithJournaledBlock()
         stageBlocks(state, [{ blockId: 1, anchorMessageId: "m_a" }])
-        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
+        const prepared = prepareStagedQueue(state, blockRaw(state), noopLogger as any)
 
         // The degrade: no commit boundary resolved, so no bound candidate exists.
         const result = installStagedQueue(
@@ -1124,7 +1152,7 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
         )
 
         assert.equal(renders(state), true, "the journal still creates b1")
-        assert.equal(addressable(state), true, "b1 is still in the flat cache")
+        assert.equal(addressable(state), true, "b1 still has canonical public reach")
         // THE PROPERTY THAT FAILED BEFORE. Previously the flat cache dropped b1 while the
         // journal kept creating it, so the block was visible in context and unreachable by
         // promote / prune / replace / (bN) — persisted, and undetectable by the agent.
@@ -1134,7 +1162,7 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
             "rendered and addressable must AGREE; divergence IS the B-1 defect",
         )
         assert.equal(
-            state.compressJournal.filter((r: any) => r.kind === "block-removal").length,
+            state.outputAuthority.records.filter((r: any) => r.kind === "block-removal").length,
             0,
             "no removal record was written, which is why nothing may have been applied",
         )
@@ -1149,26 +1177,26 @@ describe("CP-033 B-1 — a degraded block prune applies nothing", () => {
         // that had simply stopped removing blocks at all.
         const state = stateWithJournaledBlock()
         stageBlocks(state, [{ blockId: 1, anchorMessageId: "m_a" }])
-        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
-        const removal = removalRecord(2, state.compressJournal[0], "call_r")
+        const prepared = prepareStagedQueue(state, blockRaw(state), noopLogger as any)
+        const removal = removalRecord(2, composeCompressionJournal(state)[0], "call_r")
 
-        const result = installStagedQueue(state, prepared, boundWith([removal]))
+        const result = installStagedQueue(state, prepared, boundWith(state, [removal]))
 
-        assert.equal(addressable(state), false, "b1 left the flat cache")
+        assert.equal(addressable(state), false, "b1 no longer has canonical public reach")
         assert.equal(renders(state), false, "b1 no longer renders")
         assert.equal(result.opCount, 1, "the applied operation IS counted")
         assert.equal(result.perOpSummaries.length, 1)
     })
 
-    it("the flat-cache removal is driven by the RECORD, not by the staged operation", () => {
+    it("address removal is driven by the RECORD, not by the staged operation", () => {
         // Coupling check: a bound commit carrying no removal record must not drop the block,
         // even though a block prune was staged and prepared. This is what makes the two stores
         // unable to disagree — the record is the single source for both.
         const state = stateWithJournaledBlock()
         stageBlocks(state, [{ blockId: 1, anchorMessageId: "m_a" }])
-        const prepared = prepareStagedQueue(state, [] as any, noopLogger as any)
+        const prepared = prepareStagedQueue(state, blockRaw(state), noopLogger as any)
 
-        installStagedQueue(state, prepared, boundWith([]))
+        installStagedQueue(state, prepared, boundWith(state, []))
 
         assert.equal(addressable(state), true)
         assert.equal(renders(state), true)

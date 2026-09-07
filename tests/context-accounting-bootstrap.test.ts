@@ -1,5 +1,7 @@
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
+import type { WithParts } from "../lib/state/types.js"
+import { hostSessionClient } from "./host-session-fixture.js"
 import { readFileSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { tmpdir } from "os"
@@ -501,7 +503,10 @@ describe("CP-046 catalog model-limit prerequisite", () => {
         assert.equal(current.overflowEventThisStep, true)
         assert.ok((current.lastOverflowProjection?.withheldCount ?? 0) >= 1)
         assert.equal(current.overflowWithheldCallIds.has("call-read"), true)
-        assert.match(readPart.state.output, /ICM withheld this tool output/)
+        const renderedPart = transcript.find((message) => message.info.id === "a-tool")?.parts.find((part: WithParts["parts"][number]) => part.type === "tool" && part.callID === "call-read")
+        assert.ok(renderedPart?.type === "tool" && renderedPart.state.status === "completed")
+        assert.match(renderedPart.state.output, /ICM withheld this tool output/)
+        assert.equal(readPart.state.output, "overflow burst ".repeat(12_000), "canonical projection does not mutate the caller's raw part")
     })
 
     it("makes the first switched transform an explicit old-numerator/current-limit trade", async () => {
@@ -584,7 +589,8 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             "validateRestoredBaseline(",
             "stripHallucinations(",
             "const preAccountingSnapshot = deriveCurrentCompressionSnapshot(",
-            "state.currentStep = countSteps(",
+            "const preManagementChronology = stepChronology(",
+            "state.currentStep = preManagementChronology.total",
             "assignMessageRefs(",
             "observeTerminalAssistant(",
             "state.lastStepHadManagementTool =",
@@ -594,9 +600,12 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             "state.managementPhaseEntryThisStep =",
             "syncToolCache(",
             "buildToolIdList(",
-            "syncToolOrigins(",
+            // Flat-origin cleanup is retired; canonical revision survival is reconciled
+            // before accounting, while this position retains only address-cache maintenance.
             "applyQueueOnOverflowPreflight(",
             "const preManagementClassifications = classifyAsyncCallbacks(output.messages)",
+            "const preManagementDeliverySteps = hasRegionCandidate",
+            "preManagementChronology.stepAtMessage",
             "const renderSnapshot = applyManagement(",
             "const pendingUserWarnings",
             "applyOverflowProtection(",
@@ -615,6 +624,16 @@ describe("CP-046 catalog model-limit prerequisite", () => {
             assert.ok(index > previous, `missing or reordered transform stage: ${stage}`)
             previous = index
         }
+        assert.equal(
+            handler.match(/\bstepChronology\(/g)?.length,
+            1,
+            "the transform derives one shared pre-management chronology",
+        )
+        assert.equal(
+            handler.match(/\bcountSteps\(/g)?.length ?? 0,
+            0,
+            "the transform does not repeat the chronology walk through countSteps",
+        )
     })
 })
 
@@ -626,7 +645,7 @@ describe("CP-046 accepted system observation preservation", () => {
         current.contextAwareness.usableCapacity = 238_400
         current.modelLimitsFor = { providerId: "provider-a", modelId: "model-a" }
         const sessions = new Map([["ses_bootstrap", current]])
-        const handler = createSystemPromptHandler(sessions, captureLogger(), config("auto"))
+        const handler = createSystemPromptHandler(sessions, captureLogger(), config("auto"), hostSessionClient([]))
 
         await handler(
             {
@@ -660,6 +679,7 @@ describe("CP-046 accepted system observation preservation", () => {
             new Map([["ses_bootstrap", current]]),
             captureLogger(),
             config("optimize"),
+            hostSessionClient([]),
         )
         await handler(
             {
@@ -689,6 +709,7 @@ describe("CP-046 accepted system observation preservation", () => {
             new Map([["ses_bootstrap", small]]),
             captureLogger(),
             config("auto"),
+            hostSessionClient([]),
         )
         await smallHandler(
             {
@@ -711,6 +732,7 @@ describe("CP-046 accepted system observation preservation", () => {
             new Map([["ses_bootstrap", absent]]),
             captureLogger(),
             config("auto"),
+            hostSessionClient([]),
         )
         await absentHandler(
             {

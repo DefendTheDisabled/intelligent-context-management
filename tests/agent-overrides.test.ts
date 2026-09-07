@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { hostSessionClient } from "./host-session-fixture.js"
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), "icm-agent-overrides-"))
 const TEST_CONFIG_HOME = join(TEST_ROOT, "xdg-config")
@@ -664,7 +665,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         const seed = makeManagedState("stale-agent")
         seed.sessionId = sessionID
         seed.isSubAgent = true
-        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger), true)
+        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger, []), true)
 
         let insertionObserved = false
         class InspectingMap extends Map<string, any> {
@@ -682,7 +683,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         }
         const sessions = new InspectingMap()
         const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            { session: { get: async () => ({ data: {} }) } },
+            hostSessionClient([]),
             sessions,
             noopLogger,
             config.contextAwareness,
@@ -730,13 +731,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         config.contextAwareness.agentOverrides = { same: { mode: "optimize" } }
         const sessions = new Map<string, any>()
         const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            {
-                session: {
-                    get: async ({ path }: { path: { id: string } }) => ({
-                        data: path.id === "same-child" ? { parentID: "parent" } : {},
-                    }),
-                },
-            },
+            hostSessionClient([], (id) => id === "same-child" ? "parent" : undefined),
             sessions,
             noopLogger,
             config.contextAwareness,
@@ -779,7 +774,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         }
         const sessions = new Map<string, any>()
         const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            { session: { get: async () => ({ data: { parentID: "parent" } }) } },
+            hostSessionClient([], () => "parent"),
             sessions,
             logger as any,
             config.contextAwareness,
@@ -942,10 +937,12 @@ describe("CP-039 policy resolution and lifecycle", () => {
             "fork-source",
             new Map([["fork-source", source]]),
             noopLogger,
+            [],
         )
         assert.ok(sourceSnapshot)
-        const remapped = forkApi.remapForkedState(
+        const remapped = forkApi.remapCurrentForkedState(
             sourceSnapshot,
+            [],
             {
                 sourceSessionID: "fork-source",
                 targetSessionID: "fork-target",
@@ -957,7 +954,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         )
         assert.equal(Object.hasOwn(remapped, "enrolledContextAwareness"), false)
         assert.equal(
-            await persistenceApi.savePersistedSessionState("fork-target", remapped, noopLogger),
+            await persistenceApi.savePersistedSessionState("fork-target", remapped, noopLogger, { raw: [] }),
             true,
         )
 
@@ -967,7 +964,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         }
         const sessions = new Map<string, any>()
         const handler = enrollmentApi.createChatMessageEnrollmentHandler(
-            { session: { get: async () => ({ data: {} }) } },
+            hostSessionClient([]),
             sessions,
             noopLogger,
             targetConfig.contextAwareness,
@@ -995,7 +992,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         const sessionID = `ses_cp039_cold_${Date.now()}`
         const seed = makeManagedState("cold-agent")
         seed.sessionId = sessionID
-        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger), true)
+        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger, []), true)
 
         const config = freshConfig()
         config.contextAwareness.modelModes = {
@@ -1015,7 +1012,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
                 }
             },
         }
-        const handler = hooksApi.createSystemPromptHandler(sessions, logger, config)
+        const handler = hooksApi.createSystemPromptHandler(sessions, logger, config, hostSessionClient([]))
         const output = { system: ["base system"] }
         await handler(
             {
@@ -1063,7 +1060,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         const sessionID = `ses_cp039_cold_absent_${Date.now()}`
         const seed = stateApi.createSessionState()
         seed.sessionId = sessionID
-        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger), true)
+        assert.equal(await persistenceApi.saveSessionState(seed, noopLogger, []), true)
 
         const config = freshConfig()
         config.contextAwareness.modelModes = { "cold-model": "optimize" }
@@ -1079,7 +1076,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
             },
         }
         const sessions = new Map<string, any>()
-        const handler = hooksApi.createSystemPromptHandler(sessions, logger, config)
+        const handler = hooksApi.createSystemPromptHandler(sessions, logger, config, hostSessionClient([]))
         await handler(
             {
                 sessionID,
@@ -1108,7 +1105,7 @@ describe("CP-039 policy resolution and lifecycle", () => {
         )
         const enrolled = state.enrolledContextAwareness
         const sessions = new Map([["ses-auto", state]])
-        const handler = hooksApi.createSystemPromptHandler(sessions, noopLogger, config)
+        const handler = hooksApi.createSystemPromptHandler(sessions, noopLogger, config, hostSessionClient([]))
 
         await handler(
             {
@@ -1171,7 +1168,7 @@ describe("CP-039 true consumers and diagnostics", () => {
 
         const sessions = new Map<string, any>()
         const enrollmentHandler = enrollmentApi.createChatMessageEnrollmentHandler(
-            { session: { get: async () => ({ data: {} }) } },
+            hostSessionClient([]),
             sessions,
             noopLogger,
             config.contextAwareness,
@@ -1191,7 +1188,7 @@ describe("CP-039 true consumers and diagnostics", () => {
         })
         assert.deepEqual(enrolled.accumulationInterval, { cyclic: 7, optimize: 10_000 })
 
-        const systemHandler = hooksApi.createSystemPromptHandler(sessions, noopLogger, config)
+        const systemHandler = hooksApi.createSystemPromptHandler(sessions, noopLogger, config, hostSessionClient([]))
         await systemHandler(
             {
                 sessionID: "five-consumers",

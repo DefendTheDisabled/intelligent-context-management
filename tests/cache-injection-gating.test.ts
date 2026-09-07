@@ -396,7 +396,7 @@ describe("discard-on-close notices for queued-but-unexecuted management", () => 
         assert.equal(state.stagedOps.length, 0, "queue cleared at phase close")
         assert.equal(state.stagedPrimaryTargets.size, 0, "staged targets cleared")
         assert.equal(state.executeCompletedPendingExit, false, "execute close flag cleared")
-        assert.equal(state.manage.toolIds.has("call-queued"), false, "queued records were not applied")
+        assert.equal(Object.hasOwn(state.outputAuthority.outputs.revisions, "call-queued"), false, "queued records were not applied")
         assert.match(
             injected,
             /1 queued operation\(s\) were discarded unexecuted — queued work applies only when you execute it\./,
@@ -1538,7 +1538,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
     it("CP-042 family 3: admitted V plus insufficient relief and no candidate stays open without false discard", async () => {
         const { state, logger, messages } = await runSameTransformOverflowApply(10_000)
 
-        assert.equal(state.manage.toolIds.has("call-relief"), true, "queue applied")
+        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune", "queue applied")
         assert.equal(state.stats.totalManageTokens, 10_000)
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.phaseHadManagementTool, true)
@@ -1587,7 +1587,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
             withholdableCandidate: true,
         })
 
-        assert.equal(state.manage.toolIds.has("call-relief"), true)
+        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune")
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.lastManagementSucceeded, false)
@@ -1626,7 +1626,7 @@ describe("hooks: transform-handler flag plumbing (must-have #2/#3)", () => {
     it("CP-042: sufficient same-transform queue relief resolves post-overflow A,!Q and closes", async () => {
         const { state, logger, messages } = await runSameTransformOverflowApply(120_000)
 
-        assert.equal(state.manage.toolIds.has("call-relief"), true)
+        assert.equal(state.outputAuthority.outputs.revisions["call-relief"].revisions.at(-1).representation.kind, "prune")
         assert.equal(state.stats.totalManageTokens, 120_000)
         assert.equal(state.stagedOps.length, 0)
         assert.equal(state.contextAwareness.managementPhaseActive, false)
@@ -1910,14 +1910,16 @@ describe("hooks: overflow warning emission and input-boundary display retarget",
         config.contextAwareness.enabled = false
         const readPart = makeToolPart("call-read", "read", bigOutput(8_000))
 
-        await runTransform(state, config, [
+        const transformed = [
             makeUserMessage("u1"),
             makeAssistantWithTokens("a1", 48_000, [readPart]),
-        ])
+        ]
+        await runTransform(state, config, transformed)
 
         assert.notEqual(state.contextAwareness.lastTokenCount, null, "preflight seeded base tokens")
         assert.equal(state.overflowWithheldCallIds.has("call-read"), true)
-        assert.match(readPart.state.output, /ICM withheld this tool output/)
+        assert.match(JSON.stringify(transformed), /ICM withheld this tool output/)
+        assert.equal(readPart.state.output, bigOutput(8_000), "projection leaves the original raw part untouched")
         assert.equal(state.phaseReason, "overflow")
     })
 

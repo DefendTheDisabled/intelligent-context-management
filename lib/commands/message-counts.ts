@@ -1,5 +1,5 @@
 import type { SessionState, WithParts } from "../state"
-import { deriveCurrentCompressionSnapshot } from "../messages/apply-management"
+import { deriveCurrentCompressionSnapshot, certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 import { UnrenderableCompressionError } from "../state/compress-journal"
 import { isNativelyCompacted } from "../shared-utils"
 
@@ -18,9 +18,10 @@ export interface CommandCompressionView {
 export function deriveCommandCompressionView(
     state: SessionState,
     messages: WithParts[],
+    existing?: CurrentCompressionSnapshot,
 ): CommandCompressionView {
     try {
-        const snapshot = deriveCurrentCompressionSnapshot(state, messages)
+        const snapshot = certifiedCurrentCompressionSnapshot(state, messages, existing)
         return {
             omittedMessageIds: snapshot.view.omittedMessageIds,
             messagesOmittedNow: countRawPresentOmissions(

@@ -15,6 +15,7 @@ import type {
     TargetAddress,
     TargetIdentityResolution,
     TerminalToolForm,
+    ToolRepresentation,
     ToolRevision,
     ToolRevisionJournal,
     WithParts,
@@ -68,32 +69,77 @@ export class MalformedJournalError extends Error {
 /** One fresh raw index per reconcile/request (AM-7); never a per-target whole-session rescan. */
 export function buildRawMessageIndex(messages: readonly WithParts[]): RawMessageIndex {
     const orderedMessageIds: string[] = []
+    const orderedToolCallIds: string[] = []
     const messagesById = new Map<string, DeepReadonly<WithParts>>()
+    const messageIndexById = new Map<string, number>()
+    const toolRankByCallId = new Map<string, number>()
+    const partsByMessageId = new Map<string, { orderedIds: string[]; ids: Set<string>; toolPairs: Set<string> }>()
     const toolsByCallId = new Map<
         string,
-        { parentMessageId: string; partIndex: number; partId: string }
+        {
+            parentMessageId: string
+            messageIndex: number
+            partIndex: number
+            partId: string
+            tool: string
+            status: unknown
+        }
     >()
+    const duplicateToolCallIds = new Set<string>()
+    const duplicateMessageIds = new Set<string>()
 
-    for (const msg of messages) {
+    for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+        const msg = messages[messageIndex]
         const id = msg.info.id
         orderedMessageIds.push(id)
+        if (messagesById.has(id)) duplicateMessageIds.add(id)
         messagesById.set(id, msg as DeepReadonly<WithParts>)
+        // Match the incumbent last-message-wins lookup; candidates reject ambiguity separately.
+        messageIndexById.set(id, messageIndex)
 
         const parts = Array.isArray(msg.parts) ? msg.parts : []
+        const indexedParts = { orderedIds: [] as string[], ids: new Set<string>(), toolPairs: new Set<string>() }
+        partsByMessageId.set(id, indexedParts)
         for (let partIndex = 0; partIndex < parts.length; partIndex++) {
             const part = parts[partIndex]
+            if (part) {
+                indexedParts.orderedIds.push(part.id)
+                indexedParts.ids.add(part.id)
+                if (part.type === "tool") indexedParts.toolPairs.add(JSON.stringify([part.id, part.callID]))
+            }
             if (part?.type !== "tool") continue
             const callID = (part as ToolPart).callID
             if (!callID) continue
             // First occurrence wins: a callID identifies one tool call, and a duplicate
             // would be host corruption rather than a second addressable occurrence.
             if (!toolsByCallId.has(callID)) {
-                toolsByCallId.set(callID, { parentMessageId: id, partIndex, partId: part.id })
+                toolRankByCallId.set(callID, orderedToolCallIds.length)
+                orderedToolCallIds.push(callID)
+                toolsByCallId.set(callID, {
+                    parentMessageId: id,
+                    messageIndex,
+                    partIndex,
+                    partId: part.id,
+                    tool: part.tool,
+                    status: part.state?.status,
+                })
+            } else {
+                duplicateToolCallIds.add(callID)
             }
         }
     }
 
-    return { orderedMessageIds, messagesById, toolsByCallId }
+    return {
+        orderedMessageIds,
+        orderedToolCallIds,
+        messagesById,
+        messageIndexById,
+        toolRankByCallId,
+        partsByMessageId,
+        toolsByCallId,
+        duplicateToolCallIds,
+        duplicateMessageIds,
+    }
 }
 
 // --- Identity resolution (AM-2) ---------------------------------------------
@@ -322,6 +368,82 @@ export function materializeActiveOutput(input: {
         parentMessageId: target.parentMessageId,
         partId: target.partId,
     }
+
+    return renderActiveOutputForTarget(
+        target,
+        address,
+        () => {
+            // Post-audit correction — deliberately NOT `?.representation ?? null`. That form
+            // coalesces TWO structurally different cases into one `null`: no surviving revision
+            // at all (the genuine raw-terminal sentinel), and a surviving revision whose OWN
+            // `representation` field is runtime-`undefined` despite `ToolRevision.representation`
+            // being typed as required (malformed live state — a defect this layer cannot itself
+            // cause, but must not paper over either). Collapsing the second case into `null`
+            // made a malformed revision silently render as `raw-terminal`, exposing raw content
+            // `renderActiveOutputForTarget` should instead have failed closed on. The ternary
+            // below preserves the distinction: only a genuinely absent revision becomes the
+            // `null` sentinel; an existing-but-malformed revision's `representation` passes
+            // through UNCOERCED (`undefined`, not `null`), so `representation === null` below is
+            // false for it and it reaches `repr.kind`, which throws — exactly the failure mode
+            // pre-extraction code had via `revision.representation.kind` on `undefined`.
+            const revision = selectSurvivingRevision(journal, snapshot.raw, fingerprintOrderedPartIds)
+            return revision ? revision.representation : null
+        },
+        snapshot,
+    )
+}
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 5 (§3.9 C2) — the ONE shared representation renderer, split
+ * out of `materializeActiveOutput` UNCHANGED IN BEHAVIOR (every branch below is the prior
+ * function body, moved rather than rewritten — see `materializeActiveOutput`'s own call site
+ * immediately above, which is now a two-line resolve-then-render). It owns everything AFTER a
+ * target's identity is resolved: the AM-5 bodyless/nonterminal precedence prefix — "compressed-
+ * parent → other external bodyless → nonterminal" (`absent` itself stays in the caller, since it
+ * needs no `target`/`address` at all) — and then either the raw-terminal fallback or the §2.11
+ * representation switch (`legacy-opaque` / `extract-distill` / `prune`).
+ *
+ * `resolveRepresentation` is LAZY — a thunk, not an already-computed value — and this is a
+ * correctness requirement, not a style preference (integration-review correction). The original,
+ * pre-extraction `materializeActiveOutput` called `selectSurvivingRevision` TEXTUALLY AFTER the
+ * bodyless/nonterminal checks, so a bodyless/nonterminal target never caused the journal to be
+ * walked at all. An eager `representation: ToolRepresentation | null` parameter silently
+ * inverted that: the caller had to compute it BEFORE calling this function, so the selection
+ * work — and, for the candidate stream path specifically, `selectCandidateActiveRevision`'s own
+ * `validateToolRevisionStreamShape` call, which can THROW on a malformed stream — ran even for an
+ * occurrence that would turn out to be compressed/withheld/nonterminal. A malformed stream on an
+ * occurrence that is ALSO currently bodyless for an unrelated reason would then throw instead of
+ * correctly resolving `external-bodyless`/`nonterminal`. Calling `resolveRepresentation()` only
+ * at the point immediately below — exactly where `selectSurvivingRevision` was called in the
+ * original body — restores that precedence exactly, for BOTH callers: the live array-journal path
+ * selects it via `selectSurvivingRevision` (now inside the thunk passed from
+ * `materializeActiveOutput` above); the candidate stream path
+ * (`../state/output-authority-candidate-render.ts#selectCandidateActiveRevision`) selects it by
+ * walking a `ToolRevisionStream` from its `renderFrom` floor, also inside a thunk. Because the
+ * bodyless/nonterminal checks run BEFORE the thunk is ever invoked, a migration barrier (or any
+ * other candidate-stream revision, or a malformed stream) can never grant body reach — or fail
+ * closed — over an occurrence AM-5 would otherwise keep bodyless: the precedence is structural,
+ * not a convention the candidate caller has to remember to honor.
+ *
+ * `null` IS THE SOLE RAW SENTINEL (post-audit correction). The representation check below tests
+ * `representation === null`, never a bare falsy check. `null` means "the thunk found no
+ * surviving revision at all" — both callers' thunks emit it ONLY for that genuine case (see
+ * `materializeActiveOutput`'s own thunk above, and
+ * `output-authority-candidate-render.ts#materializeActiveOutputFromCandidateStream`'s, which
+ * already returns its selection's `representation` uncoerced on the `"representation"` arm). A
+ * runtime `undefined` — a malformed live `ToolRevision`/stream row whose `representation` field
+ * violates its own required type — is NOT `null` and must not be treated as one: it is meant to
+ * reach the representation switch below and throw at `repr.kind`, exactly as direct
+ * `revision.representation.kind` access did before this renderer was extracted. A falsy check
+ * (`!representation`) would silently treat that malformed `undefined` the same as a genuine
+ * absence and expose raw content instead of failing closed.
+ */
+export function renderActiveOutputForTarget(
+    target: ResolvedTargetIdentity,
+    address: TargetAddress,
+    resolveRepresentation: () => ToolRepresentation | null,
+    snapshot: Pick<MaterializationSnapshot, "compressionView" | "withholdingView" | "nativeCompactionView">,
+): ActiveOutput {
     const { compressionView, withholdingView, nativeCompactionView } = snapshot
 
     if (
@@ -344,8 +466,12 @@ export function materializeActiveOutput(input: {
         return { kind: "nonterminal", address, status: target.status }
     }
 
-    const revision = selectSurvivingRevision(journal, snapshot.raw, fingerprintOrderedPartIds)
-    if (!revision) {
+    const representation = resolveRepresentation()
+
+    // Post-audit correction — `=== null`, not a falsy check. See this function's own doc
+    // comment ("`null` IS THE SOLE RAW SENTINEL") for why a runtime `undefined` must NOT take
+    // this branch.
+    if (representation === null) {
         return {
             kind: "raw-terminal",
             source: "raw",
@@ -355,7 +481,7 @@ export function materializeActiveOutput(input: {
         }
     }
 
-    const repr = revision.representation
+    const repr = representation
 
     if (repr.kind === "legacy-opaque") {
         // §16 creates a legacy-opaque baseline ONLY for a v3 replacement that was genuinely
@@ -512,6 +638,7 @@ export function classifyOperation(active: ActiveOutput, op: MatrixOperation): Op
                 case "error-input-scrub":
                     return { kind: "reject", reason: "error-form" }
             }
+            // falls through (the closed representation union returns in every valid arm)
 
         case "journal-part-removed":
             return op === "prune"
@@ -613,6 +740,7 @@ export function describeActiveOutput(active: ActiveOutput): string {
                 case "native-compacted":
                     return "cleared by the host — no live body"
             }
+            // falls through (the closed bodyless-reason union returns in every valid arm)
         case "nonterminal":
             return `still ${active.status}`
         case "legacy-opaque-edit-write":

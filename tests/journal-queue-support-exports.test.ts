@@ -45,7 +45,7 @@ function summary(over: Record<string, unknown>): CompressSummary {
 describe("legacyOmitFloor", () => {
     it("normalizes the durable floor in stable first-seen order", () => {
         const floor = legacyOmitFloor({
-            legacyCompressedMessageIds: ["seeded-first", "shared", "seeded-first", "seeded-last"],
+            outputAuthority: { legacyCompressedMessageIds: ["seeded-first", "shared", "seeded-first", "seeded-last"] },
         } as any)
         assert.deepEqual(floor, ["seeded-first", "shared", "seeded-last"])
     })
@@ -55,7 +55,7 @@ describe("legacyOmitFloor", () => {
         // B2 retired the flat writer. A degraded record still carries no record-local omission
         // array, so this field alone must render the omission.
         const floor = legacyOmitFloor({
-            legacyCompressedMessageIds: ["degraded-omission"],
+            outputAuthority: { legacyCompressedMessageIds: ["degraded-omission"] },
         } as any)
         assert.deepEqual(floor, ["degraded-omission"])
     })
@@ -63,13 +63,13 @@ describe("legacyOmitFloor", () => {
     it("ignores planted legacy flat input after the authority switch", () => {
         const floor = legacyOmitFloor({
             manage: { messageIds: ["flat-only"] },
-            legacyCompressedMessageIds: ["seeded"],
+            outputAuthority: { legacyCompressedMessageIds: ["seeded"] },
         } as any)
         assert.deepEqual(floor, ["seeded"])
     })
 
     it("tolerates the durable floor being absent", () => {
-        assert.deepEqual(legacyOmitFloor({ manage: {} } as any), [])
+        assert.deepEqual(legacyOmitFloor({ outputAuthority: {}, manage: {} } as any), [])
     })
 })
 

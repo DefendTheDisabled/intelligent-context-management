@@ -40,8 +40,13 @@
  *   belong with "Assistant" since reasoning IS assistant-generated content.
  */
 
+import { buildManagementActiveView } from "../messages/target-classification"
+import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
+import { activeManagedCallIds, projectCandidateModelView, copyCandidateMessageForWrite } from "../state/output-authority-candidate-render"
 import type { Logger } from "../logger"
+import type { PluginConfig } from "../config"
 import type { SessionState, WithParts } from "../state"
+import { deriveEffectiveProtection, formatEffectiveProtectionList } from "../effective-protection"
 import { sendIgnoredMessage } from "../ui/notification"
 import { formatTokenCount } from "../ui/utils"
 import { isMessageOutsideModelView } from "../shared-utils"
@@ -61,6 +66,7 @@ import type { AssistantMessage, TextPart, ToolPart } from "@opencode-ai/sdk/v2"
 export interface ContextCommandContext {
     client: any
     state: SessionState
+    config: PluginConfig
     logger: Logger
     sessionId: string
     messages: WithParts[]
@@ -129,7 +135,15 @@ function activeCallbackPartText(
  * `(state, messages)` — exporting it changes no behavior.
  */
 export function analyzeTokens(state: SessionState, messages: WithParts[]): TokenBreakdown {
-    const commandCompressionView = deriveCommandCompressionView(state, messages)
+    const compression = deriveCurrentCompressionSnapshot(state, messages)
+    const commandCompressionView = deriveCommandCompressionView(state, messages, compression)
+    const active = buildManagementActiveView(state, messages,
+        compression.raw.orderedToolCallIds, undefined, compression)
+    // Correlation and positive membership come from host raw, BEFORE the canonical projection
+    // can change a Task-start body or remove a tool part. All three views share certification.
+    const regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
+    const managed = activeManagedCallIds(active)
+    messages = projectCandidateModelView(messages, active).map(copyCandidateMessageForWrite)
     const breakdown: TokenBreakdown = {
         system: 0,
         user: 0,
@@ -137,7 +151,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
         tools: 0,
         toolCount: 0,
         managedTokens: state.stats.totalManageTokens,
-        managedToolCount: state.manage.toolIds.size,
+        managedToolCount: managed.size,
         managedRegionCount: Object.keys(state.manage.regionRevisions).length,
         messagesOmittedNow: commandCompressionView.messagesOmittedNow,
         total: 0,
@@ -208,7 +222,6 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
     // `inject.ts` manageable-outputs list and overflow's candidate scan, which work from the
     // TRANSFORM view where request-only messages (ICM's own included) would satisfy the gate
     // vacuously. `/icm context` is not one of them.
-    const regionContext = buildAsyncRegionContext(state, messages)
     const compressionOmittedMessageIds = commandCompressionView.omittedMessageIds
 
     for (const msg of messages) {
@@ -260,8 +273,7 @@ export function analyzeTokens(state: SessionState, messages: WithParts[]): Token
                     foundToolIds.add(toolPart.callID)
                 }
 
-                const isManaged = toolPart.callID && state.manage.toolIds.has(toolPart.callID)
-                if (!isCompacted && !isManaged) {
+                if (!isCompacted) {
                     if (toolPart.state?.input) {
                         const inputStr =
                             typeof toolPart.state.input === "string"
@@ -351,7 +363,7 @@ function createBar(value: number, maxValue: number, width: number, char: string 
     return bar
 }
 
-function formatContextMessage(breakdown: TokenBreakdown): string {
+function formatContextMessage(breakdown: TokenBreakdown, config: PluginConfig): string {
     const lines: string[] = []
     const barWidth = 30
 
@@ -427,15 +439,38 @@ function formatContextMessage(breakdown: TokenBreakdown): string {
 
     lines.push("")
 
+    const protection = deriveEffectiveProtection(config)
+    lines.push("Protection (effective):")
+    lines.push(
+        `  extract-distill / prune:   ${formatEffectiveProtectionList(protection.settingsProtectedTools)}   (tools.settings.protectedTools)`,
+    )
+    lines.push(
+        `  compress anchors:          ${formatEffectiveProtectionList(protection.compressProtectedTools)}   (tools.compress.protectedTools)`,
+    )
+    lines.push(
+        `  /icm sweep:                ${formatEffectiveProtectionList(protection.commandsProtectedTools)}   (commands.protectedTools)`,
+    )
+    lines.push(
+        `  user-authored messages:    ${protection.protectedUserMessages ? "protected" : "not protected"}   (protectedUserMessages: ${protection.protectedUserMessages})`,
+    )
+    lines.push(
+        `  file patterns:             ${protection.protectedFilePatterns.length} — ${formatEffectiveProtectionList(protection.protectedFilePatterns)}   (protectedFilePatterns)`,
+    )
+    lines.push(`  step hold:                 ${protection.stepHoldDisplay}`)
+    lines.push(
+        `  promotion:                 ${protection.promotionEnabled ? "enabled" : "disabled"}   (contextAwareness.promotion.enabled)`,
+    )
+    lines.push("")
+
     return lines.join("\n")
 }
 
 export async function handleContextCommand(ctx: ContextCommandContext): Promise<void> {
-    const { client, state, logger, sessionId, messages } = ctx
+    const { client, state, config, logger, sessionId, messages } = ctx
 
     const breakdown = analyzeTokens(state, messages)
 
-    const message = formatContextMessage(breakdown)
+    const message = formatContextMessage(breakdown, config)
 
     const params = getCurrentParams(state, messages, logger)
     await sendIgnoredMessage(client, sessionId, message, params, logger)

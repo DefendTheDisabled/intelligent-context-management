@@ -99,7 +99,7 @@ describe("FAMILY accounting — computeReconciliation", () => {
     it("the baseline growth diagnostic charges a journal-omitted post-anchor message only when its id is in the supplied set", () => {
         const state: any = createSessionState()
         state.lastCompaction = 500
-        state.legacyCompressedMessageIds = ["journalOnly"]
+        state.outputAuthority.legacyCompressedMessageIds = ["journalOnly"]
         state.modelContextLimit = 1_000_000
         state.contextAwareness.usableCapacity = 900_000
         const anchorCreatedAt = 400
@@ -329,7 +329,7 @@ describe("FAMILY commands' command-local derived views — analyzeTokens", () =>
         // AFTER: a real, renderable exact-compress record (anchor present) omitting "omitted".
         // Its commit references reading's own tool part, present in BOTH calls, so commitSurvives
         // is the only new fact — isolating the compression-view derivation as the sole variable.
-        state.compressJournal = [
+        state.outputAuthority.records = [
             {
                 kind: "exact-compress",
                 authoredKey: {
@@ -345,7 +345,7 @@ describe("FAMILY commands' command-local derived views — analyzeTokens", () =>
                 omittedMessageIds: ["omitted"],
                 retainedMessageIds: [],
                 marginallyNewlyOmittedMessageIds: [],
-                inducedOutputIds: [],
+                outputEffects: [],
                 createdBlockId: 1,
                 anchorMessageId: "reading",
                 storedSummary: "summary body",
@@ -390,7 +390,7 @@ describe("FAMILY suppression charge (native-only) — computeSuppressionCharge v
     function suppressionState(): any {
         const state: any = createSessionState()
         state.sessionId = "ses_supp"
-        state.compressJournal = [
+        state.outputAuthority.records = [
             {
                 kind: "exact-compress",
                 authoredKey: {
@@ -406,7 +406,7 @@ describe("FAMILY suppression charge (native-only) — computeSuppressionCharge v
                 omittedMessageIds: ["target"],
                 retainedMessageIds: [],
                 marginallyNewlyOmittedMessageIds: [],
-                inducedOutputIds: [],
+                outputEffects: [],
                 createdBlockId: 1,
                 anchorMessageId: "GONE_ANCHOR", // absent from messages -> unrenderable -> suppressed
                 storedSummary: "summary of target",
@@ -490,7 +490,7 @@ describe("FAMILY journal-reconciliation guards (native-only) — computeJournalR
      */
     function reconciliationState(targetCreatedAt: number): any {
         const state: any = createSessionState()
-        state.compressJournal = [
+        state.outputAuthority.records = [
             {
                 kind: "exact-compress",
                 authoredKey: {
@@ -506,7 +506,7 @@ describe("FAMILY journal-reconciliation guards (native-only) — computeJournalR
                 omittedMessageIds: ["target"],
                 retainedMessageIds: [],
                 marginallyNewlyOmittedMessageIds: [],
-                inducedOutputIds: [],
+                outputEffects: [],
                 createdBlockId: 1,
                 anchorMessageId: "reading",
                 storedSummary: "summary",
@@ -728,6 +728,7 @@ describe("BOUNDARY-ORDER CONTROL — boundary 1 vs boundary 4 across an overflow
             manageableToolIds: [],
             manageableMessageIds: ["u1"],
             preserveCallIds: [],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             newSummaryTokens: 20,
             liveRemoved: 420,
         } as any)
@@ -742,7 +743,7 @@ describe("BOUNDARY-ORDER CONTROL — boundary 1 vs boundary 4 across an overflow
         // Queue mutation (§4.4 point 3): the preflight installs a REAL compress-journal record.
         const applied = applyQueueOnOverflowPreflight(state, cfg, noopLogger(), messages, new Set<string>())
         assert.notEqual(applied, null, "precondition: the queue applied")
-        assert.equal(state.compressJournal.length, 1, "precondition: an exact record was committed")
+        assert.equal(state.outputAuthority.records.length, 1, "precondition: an exact record was committed")
 
         // BOUNDARY 4: a FRESH snapshot derived AFTER the mutation (§4.4 point 4).
         const boundary4 = deriveCurrentCompressionSnapshot(state, messages)

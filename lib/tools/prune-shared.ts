@@ -5,6 +5,7 @@ import type {
     ManageOriginSource,
     PrunedBlockTarget,
     SessionState,
+    CompressSummary,
 } from "../state"
 import type { SupersededTarget } from "../state/staged-queue"
 import { blockGrantKey, isBlockRef, parseBlockRef } from "../messages/utils"
@@ -139,9 +140,12 @@ export async function executePruneOperation(
     const messages: WithParts[] = messagesResponse.data || messagesResponse
 
     await ensureSessionInitialized(state, sessionId, logger, messages)
-    const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(state, messages).view
-        .omittedMessageIds
-    syncToolCache(state, config, logger, messages, compressionOmittedMessageIds)
+    const compression = deriveCurrentCompressionSnapshot(state, messages)
+    const compressionOmittedMessageIds = compression.view.omittedMessageIds
+    // Cache valuation already covers the raw tool population. Share that same table with
+    // body resolution instead of replaying/materializing the requested subset again.
+    const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
+    syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
     // CP-033 §4.5 — the block domain has its own resolution, its own guards and its own result
     // line. It is NOT folded into the loop below: that loop resolves through `manageableIdMap`
@@ -149,14 +153,7 @@ export async function executePruneOperation(
     // applies (protected tool, protected file path, protected user message, the §2.11 matrix)
     // is a fact about a tool output. Reusing it would mean disabling all of them.
     if (blockRefs.length > 0) {
-        return await stageBlockPrune(
-            ctx,
-            toolCtx,
-            blockRefs,
-            toolName,
-            messages,
-            invokingCallId,
-        )
+        return await stageBlockPrune(ctx, toolCtx, blockRefs, toolName, messages, compression.view.activeBlocks, invokingCallId)
     }
 
     // CP-040 §3.5.2 — REGION REFS SPLIT OUT HERE, INSIDE the body-tool path rather than beside
@@ -185,22 +182,11 @@ export async function executePruneOperation(
     const skipped: Array<{ ref: string; message: string }> = []
     const refsByCallID = new Map<string, string>()
 
-    // §2.11/§2.13 — one materialization for the whole call (AM-7). Prune consulted neither
-    // form nor status before this: it staged any ref that survived the authority guards, so a
-    // nonterminal part, an absent occurrence, or an already-minimal one all queued silently.
-    const activeView = buildManagementActiveView(
-        state,
-        messages,
-        toolRefs
-            .map((ref) => manageableIdMap.get(ref))
-            .filter((callId): callId is string => typeof callId === "string"),
-    )
-
     // Built at most ONCE per call and only on demand — by a region ref, or by a bare message ref
     // that needs a sharpened rejection. An ordinary tool-output prune pays nothing for it.
     let regionContext: AsyncRegionContext | null = null
     const regionContextFor = (): AsyncRegionContext =>
-        (regionContext ??= buildAsyncRegionContext(state, messages))
+        (regionContext ??= buildAsyncRegionContext(state, messages, undefined, compression))
 
     // Validate and filter IDs — compound refs resolved via Map lookup
     for (const ref of toolRefs) {
@@ -256,7 +242,14 @@ export async function executePruneOperation(
                 callId,
                 tool: metadata.tool,
             })
-            skipped.push({ ref, message: authorityReject(ref) })
+            skipped.push({
+                ref,
+                message: authorityReject(
+                    ref,
+                    config.contextAwareness.promotion.enabled,
+                    config.tools.compress.protectedTools.includes(metadata.tool),
+                ),
+            })
             continue
         }
 
@@ -317,7 +310,16 @@ export async function executePruneOperation(
     const regions =
         regionRefs.length === 0
             ? []
-            : resolveRegionPruneTargets(state, regionContextFor(), regionRefs, skipped, logger)
+            : resolveRegionPruneTargets(
+                  state,
+                  regionContextFor(),
+                  regionRefs,
+                  skipped,
+                  logger,
+                  config.tools.settings.protectedTools.includes("task"),
+                  config.contextAwareness.promotion.enabled,
+                  config.tools.compress.protectedTools.includes("task"),
+              )
 
     if (validCallIds.length === 0 && regions.length === 0) {
         // Header borrowed from extract-distill's existing all-failed line with the tool name
@@ -325,9 +327,10 @@ export async function executePruneOperation(
         // than a second shape for one situation. The per-ref reasons follow it verbatim.
         const errorMsg =
             skipped.length > 0
-                ? [`${toolName} failed for all targets:`, ...skipped.map((s) => `Failed: ${s.message}`)].join(
-                      "\n",
-                  )
+                ? [
+                      `${toolName} failed for all targets:`,
+                      ...skipped.map((s) => `Failed: ${s.message}`),
+                  ].join("\n")
                 : `No valid IDs provided to ${toolName.toLowerCase()}.`
         throw new Error(errorMsg)
     }
@@ -378,6 +381,7 @@ export async function executePruneOperation(
             messages,
             pruneToolIds,
             compressionOmittedMessageIds,
+            { compression, active: activeView },
         )
         const staged = stageOperation(state, {
             tool: "prune",
@@ -487,7 +491,7 @@ export async function executePruneOperation(
     // serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half): `saveSessionState`
     // never rejects, so the former `.catch()` was dead code. Staging already applied in memory,
     // so a failed write must not fail the tool call — surface it and re-arm the coalesced flush.
-    if (!(await saveSessionState(state, logger))) {
+    if (!(await saveSessionState(state, logger, messages))) {
         logger.error("Failed to persist state", { sessionId: state.sessionId })
         markPersistPending(state, "prune-stage-save-failed")
     }
@@ -517,7 +521,13 @@ function resolveRegionPruneTargets(
     context: AsyncRegionContext,
     regionRefs: string[],
     skipped: Array<{ ref: string; message: string }>,
-    logger: { debug: (msg: string, meta?: unknown) => void; error: (msg: string, meta?: unknown) => void },
+    logger: {
+        debug: (msg: string, meta?: unknown) => void
+        error: (msg: string, meta?: unknown) => void
+    },
+    taskBodyProtected: boolean,
+    promotionEnabled: boolean,
+    taskCompressAnchored: boolean,
 ): StagedRegionTarget[] {
     const targets: StagedRegionTarget[] = []
 
@@ -551,12 +561,32 @@ function resolveRegionPruneTargets(
 
         const { target } = resolution
 
-        // THE ONE GRANT (CP-038 RA-1). `allPromoted` needs no branch and gets none: it already
-        // means every promotable occurrence is promoted, so a region enters its reach by being
-        // promotable rather than by a carve-out — the same property CP-033 relied on for blocks.
         const grantKey = regionGrantKey(target.parentMessageId, target.partId, target.region)
-        if (!state.allPromoted && !state.promotedCallIds.has(grantKey)) {
-            skipped.push({ ref, message: regionAuthorityReject(ref, messageRef) })
+        const granted = state.allPromoted || state.promotedCallIds.has(grantKey)
+        // Raw body authority is S-governed; preserve authority-before-form disclosure while S holds.
+        if (taskBodyProtected && !granted) {
+            skipped.push({
+                ref,
+                message: regionAuthorityReject(
+                    ref,
+                    messageRef,
+                    promotionEnabled,
+                    taskCompressAnchored,
+                ),
+            })
+            continue
+        }
+        // Re-pruning an active distillation requires the re-refinement grant under every S state.
+        if (active.kind === "journal-body" && !granted) {
+            skipped.push({
+                ref,
+                message: regionAuthorityReject(
+                    ref,
+                    messageRef,
+                    promotionEnabled,
+                    taskCompressAnchored,
+                ),
+            })
             continue
         }
 
@@ -622,6 +652,7 @@ async function stageBlockPrune(
     blockRefs: string[],
     toolName: string,
     messages: WithParts[],
+    activeBlocks: ReadonlyMap<number, CompressSummary>,
     invokingCallId?: string,
 ): Promise<string> {
     const { config } = ctx
@@ -642,12 +673,9 @@ async function stageBlockPrune(
             continue
         }
 
-        // Resolved against `compressSummaries` — the SAME source `promote bN` grants from and
-        // `buildSearchContext` builds `summaryByBlockId` from. Matching that source is the
-        // property that matters: a block this removes is precisely a block the agent could
-        // promote and compress could name. Resolving against the derived replay view instead
-        // would be more authoritative in the abstract and less correct in effect.
-        const summary = (state.compressSummaries || []).find((s) => s.blockId === blockId)
+        // One certifying snapshot for the whole batch: current survival AND suppression,
+        // shared with compress/promote, not the queue's potentially empty or stale scratch.
+        const summary = activeBlocks.get(blockId)
         if (!summary) {
             skipped.push({ ref, message: `${ref}: no active compressed block with that ID.` })
             continue
@@ -746,7 +774,7 @@ async function stageBlockPrune(
 
     const result = resultLines.join("\n")
 
-    if (!(await saveSessionState(state, logger))) {
+    if (!(await saveSessionState(state, logger, messages))) {
         logger.error("Failed to persist state", { sessionId: state.sessionId })
         markPersistPending(state, "prune-stage-save-failed")
     }

@@ -23,6 +23,8 @@ export interface ToolFlags {
      * declaration that is not merely over-strong under `false` but pure noise.
      */
     protectedUserMessages?: boolean
+    promotionEnabled?: boolean
+    taskCompressAnchored?: boolean
 }
 
 function processConditionals(template: string, flags: ToolFlags): string {
@@ -33,6 +35,8 @@ function processConditionals(template: string, flags: ToolFlags): string {
         "execute-management",
         "context-awareness",
         "protected-user-messages",
+        "promotion-enabled",
+        "task-compress-anchored",
     ] as const
     const flagMap: Record<string, boolean> = {
         "extract-distill": flags.distill,
@@ -53,6 +57,11 @@ function processConditionals(template: string, flags: ToolFlags): string {
         // The one production supply site passes the resolved value explicitly, so this default
         // is reachable only from tests today.
         "protected-user-messages": flags.protectedUserMessages ?? true,
+        // Omission fails in opposite directions for these two relations. A missing promotion
+        // flag retains the reconciliation affordance; a missing Task-anchor flag must not claim
+        // an anchor the caller did not establish.
+        "promotion-enabled": flags.promotionEnabled ?? true,
+        "task-compress-anchored": flags.taskCompressAnchored ?? false,
     }
     let result = template
     // Strip comments: // ... //

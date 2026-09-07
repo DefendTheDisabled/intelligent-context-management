@@ -1,3 +1,6 @@
+import { readHostMessages } from "./shared-utils"
+import type { OpencodeClient } from "@opencode-ai/sdk"
+import { refreshToolCacheValuation } from "./state/tool-cache"
 import type {
     ContextUsageTransition,
     EnrolledContextAwarenessPolicy,
@@ -10,6 +13,7 @@ import type { PluginInput } from "@opencode-ai/plugin"
 import type { ConfigProvidersResponses, Model, Provider } from "@opencode-ai/sdk/v2"
 import type { Logger } from "./logger"
 import type { PluginConfig } from "./config"
+import { deriveEffectiveProtection } from "./effective-protection"
 import {
     ensureEnrolledContextAwarenessPolicy,
     resolveEnrolledContextAwarenessPolicy,
@@ -31,7 +35,6 @@ import { computeJournalReconciliation } from "./messages/journal-reconciliation"
 import { buildToolIdList, stripHallucinations } from "./messages/utils"
 import {
     computeReconciliation,
-    syncToolOrigins,
     type ReconciliationDiagnostics,
 } from "./messages/sync"
 import { checkSession, setContextCount } from "./state"
@@ -43,7 +46,7 @@ import { handleHelpCommand } from "./commands/help"
 import { handleSweepCommand } from "./commands/sweep"
 import { ICM_CLI_COMMANDS } from "./commands/types"
 import { createSessionState, restoreFromPersistence } from "./state/state"
-import { countSteps } from "./state/utils"
+import { stepChronology } from "./state/utils"
 import {
     capturePreApplyEvidence,
     postApplyThresholdPct,
@@ -62,11 +65,13 @@ import {
     type ApplyStagedQueueResult,
 } from "./state/staged-queue"
 import { clearLanePoison, isLanePoisoned } from "./state/mutation-lane"
-import { migratePersistedStateToV4 } from "./state/migration"
 import {
     classifyAsyncCallbacks,
+    isClassifiedAsyncCallback,
     reconcileRestoredRegionEvidence,
 } from "./messages/async-task-return"
+import { buildAsyncRegionContext } from "./messages/target-classification"
+import type { AsyncRegionListInput } from "./messages/inject"
 import {
     bindPreparedQueue,
     COMMIT_BOUNDARY_UNRESOLVED,
@@ -267,6 +272,11 @@ export function applyQueueOnOverflowPreflight(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
 ): ApplyStagedQueueResult | null {
+    if (state.persistedStateUnreadable ||
+        state.outputAuthority?.outputs.outputRepresentationAuthority !== "journal") {
+        logger.warn("Overflow autoapply refused: journal authority is not installed")
+        return null
+    }
     if (config.contextAwareness.overflowProtection?.enabled === false) {
         return null
     }
@@ -299,19 +309,17 @@ export function applyQueueOnOverflowPreflight(
     // re-arm, and by `compileQueue`'s fail-closed validation of any stale queue resurrected
     // afterwards. Same class as the `flushPendingPersistence` last-step residual.
     if (state.persistFailedOutstanding) {
-        logger.warn("Overflow queue auto-apply skipped — persistence unhealthy; withholding instead", {
-            opCount: state.stagedOps.length,
-            persistPendingReason: state.persistPendingReason,
-        })
+        logger.warn(
+            "Overflow queue auto-apply skipped — persistence unhealthy; withholding instead",
+            {
+                opCount: state.stagedOps.length,
+                persistPendingReason: state.persistPendingReason,
+            },
+        )
         return null
     }
 
-    const projection = projectOverflow(
-        state,
-        config,
-        messages,
-        compressionOmittedMessageIds,
-    )
+    const projection = projectOverflow(state, config, messages, compressionOmittedMessageIds)
     if (projection === null || projection.projected <= projection.triggerThreshold) {
         return null
     }
@@ -436,7 +444,8 @@ export function applyQueueOnOverflowPreflight(
         const adjusted = Math.max(0, baseTokens - applied.preAnchorDelta)
         postApplyTokens = adjusted
         const displayCeiling = getDisplayCeiling(state)
-        const adjustedPct = displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
+        const adjustedPct =
+            displayCeiling > 0 ? Math.round((adjusted / displayCeiling) * 100) : null
         if (isResetApply && adjustedPct !== null) {
             // §5.1 item 4 / §6.4 — SUPERSEDE the held pre-reset baseline at the first reset
             // apply. DD-18 now preserves that baseline through reset ENTRY, and this path
@@ -840,9 +849,7 @@ function logContextUsage(
             thresholdPct: diag.thresholdPct,
             exitTier: diag.exitTier,
             ...(diag.exitTier === 1 ? { overManagementFloor: diag.overManagementFloor } : {}),
-            ...(diag.exitTier === 3
-                ? { stepsSinceManagement: phase.stepsSinceManagement }
-                : {}),
+            ...(diag.exitTier === 3 ? { stepsSinceManagement: phase.stepsSinceManagement } : {}),
         })
     }
 
@@ -956,8 +963,7 @@ export function preflightOverflowAccounting(
 
         setContextCount(state, {
             count,
-            usagePct:
-                displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
+            usagePct: displayCeiling > 0 ? Math.round((count / displayCeiling) * 100) : null,
             provenance: "measured",
         })
         state.contextAwareness.overflowReasoningCarry = reasoning
@@ -1105,8 +1111,7 @@ function narrowCatalogLimit(
         typeof output !== "number" ||
         !Number.isFinite(output) ||
         output < 0 ||
-        (input !== undefined &&
-            (typeof input !== "number" || !Number.isFinite(input) || input < 0))
+        (input !== undefined && (typeof input !== "number" || !Number.isFinite(input) || input < 0))
     ) {
         return null
     }
@@ -1145,9 +1150,7 @@ function hasCurrentModelLimits(state: SessionState, identity: ModelLimitIdentity
 }
 
 type CatalogFetchResult =
-    | { kind: "response"; response: unknown }
-    | { kind: "error" }
-    | { kind: "timeout" }
+    { kind: "response"; response: unknown } | { kind: "error" } | { kind: "timeout" }
 
 /**
  * Supply the missing current-request model limits before the existing accounting gate. This is a
@@ -1273,6 +1276,7 @@ export function createSystemPromptHandler(
     sessions: Map<string, SessionState>,
     logger: Logger,
     config: PluginConfig,
+    client: Pick<OpencodeClient, "session">,
 ) {
     return async (
         input: {
@@ -1309,7 +1313,8 @@ export function createSystemPromptHandler(
         if (!state) {
             const recovered = createSessionState()
             recovered.sessionId = input.sessionID
-            const persisted = await restoreFromPersistence(recovered, input.sessionID, slog)
+            const raw = await readHostMessages(client, input.sessionID)
+            const persisted = await restoreFromPersistence(recovered, input.sessionID, slog, raw)
             if (persisted) {
                 if (!recovered.agentName) {
                     slog.warn(
@@ -1422,6 +1427,8 @@ export function createSystemPromptHandler(
             // can be gated while `compress.md` must condition-scope its sentence in prose: tool
             // descriptions are module-level constants evaluated before config exists.
             protectedUserMessages: config.protectedUserMessages,
+            promotionEnabled: config.contextAwareness.promotion.enabled,
+            taskCompressAnchored: config.tools.compress.protectedTools.includes("task"),
         }
 
         // DELIBERATELY `anyStageTool`, not the resolver's `execute` term. This gates whether
@@ -1498,6 +1505,20 @@ export function createChatMessageTransformHandler(
         // session's per-session daily file.
         const slog = logger.forSession(sessionID)
 
+        if (!state.protectionConfigLogged) {
+            const protection = deriveEffectiveProtection(config)
+            slog.info("Protection (effective)", {
+                settingsProtectedTools: protection.settingsProtectedTools.join(","),
+                compressProtectedTools: protection.compressProtectedTools.join(","),
+                commandsProtectedTools: protection.commandsProtectedTools.join(","),
+                protectedUserMessages: protection.protectedUserMessages,
+                filePatterns: protection.protectedFilePatterns.length,
+                stepHold: protection.stepHoldLog,
+                promotionEnabled: protection.promotionEnabled,
+            })
+            state.protectionConfigLogged = true
+        }
+
         // CP-038 §4.12 row 4 — the persisted sidecar was REFUSED (malformed, or written by a
         // newer ICM), so this session has no state ICM can trust.
         //
@@ -1571,7 +1592,7 @@ export function createChatMessageTransformHandler(
         // one that preserves the invariant rather than trading it for availability.
         if (isLanePoisoned(sessionID)) {
             try {
-                await restoreFromPersistence(state, sessionID, slog)
+                await restoreFromPersistence(state, sessionID, slog, output.messages)
                 clearStagedOps(state)
                 clearLanePoison(sessionID)
                 slog.warn("Mutation lane recovered — live state reloaded from sidecar", {
@@ -1607,44 +1628,11 @@ export function createChatMessageTransformHandler(
             }
         }
 
-        // CP-038 §16 — the v3→v4 conversion, at FIRST RECONCILIATION.
-        //
-        // It runs here rather than in the loader because its form-aware output table reads
-        // each raw tool part's form and status to reproduce what the v3 renderer actually
-        // showed, and `restoreFromPersistence` has no message array. Same shape as the MED-2
-        // check above, and for the same reason.
-        //
-        // Placed AFTER `checkSession`, which is load-bearing: a session that compacted this
-        // step has already had its journals, floor and overlays retired, and
-        // `resetOnCompaction` clears this flag — so there is no stale v3 appearance left to
-        // convert and the migration correctly does not run.
-        //
-        // Placed BEFORE `applyManagement` (and before every accounting and injection
-        // consumer) because from this step on the journal, the floor and the revision store
-        // are what those consumers read.
-        //
-        // Failure is FAIL-CLOSED, not best-effort. A migration that half-applied would leave
-        // the session in exactly the state §4.12 refuses to load, and the throw keeps the
-        // pre-v4 stamp on disk so a fixed build converts the untouched file on the next
-        // start.
-        if (state.legacyPersistedMigrationPending) {
-            const summary = migratePersistedStateToV4(state, output.messages, slog)
-            // Only now may the sidecar claim v4 — `snapshotPersistedSessionState` gates the
-            // version stamp on the flag the migration just cleared.
-            markPersistPending(state, "v3-to-v4-migration")
-            if (summary.duplicateBlockIds.length > 0) {
-                slog.warn("Migrated a session carrying duplicate legacy block IDs", {
-                    sessionID,
-                    duplicateBlockIds: summary.duplicateBlockIds,
-                })
-            }
-        }
-
         // CP-040 §5.4 (lane B4) — re-derive every restored region witness against fresh raw.
         //
-        // Placed here for the reasons the block above records, and they transfer exactly: the
-        // loader has no message array, `checkSession` has already retired a compacted session's
-        // state, and every consumer downstream reads the stores this pass corrects. A persisted
+        // Historical conversion now finishes before installation. Region reconciliation
+        // remains per-resume: checkSession has retired compacted state before downstream
+        // consumers read these stores. A persisted
         // witness is never trusted as a claim (§5.4), and this is the one place with the raw
         // bytes needed to test it.
         //
@@ -1685,7 +1673,15 @@ export function createChatMessageTransformHandler(
         // overflow preflight. No catch: a failed derivation aborts the provider request.
         const preAccountingSnapshot = deriveCurrentCompressionSnapshot(state, output.messages)
         const preAccountingOmissions = preAccountingSnapshot.view.omittedMessageIds
-        state.currentStep = countSteps(state, output.messages, preAccountingOmissions)
+        // One absolute chronology supplies both the current step and the callback delivery map
+        // consumed later. Reusing it avoids a second full-transcript walk/allocation on steps that
+        // contain an async-region candidate while keeping both values on the same raw snapshot.
+        const preManagementChronology = stepChronology(
+            state,
+            output.messages,
+            preAccountingOmissions,
+        )
+        state.currentStep = preManagementChronology.total
 
         // Assign message refs early — establishes msg0000-style IDs for compress boundaries
         assignMessageRefs(state, output.messages)
@@ -1760,14 +1756,7 @@ export function createChatMessageTransformHandler(
             output.messages,
             modelLimitCatalogTimeoutMs,
         )
-        updateContextUsage(
-            state,
-            config,
-            slog,
-            output.messages,
-            preAccountingOmissions,
-            isNewTurn,
-        )
+        updateContextUsage(state, config, slog, output.messages, preAccountingOmissions, isNewTurn)
         preflightOverflowAccounting(state, config, slog, output.messages)
 
         // §9.4 F2-FIRST-PROJECTION has NO retirement step here, and its absence is the fix.
@@ -1783,26 +1772,19 @@ export function createChatMessageTransformHandler(
         // (`requiresFullCurrentViewProjection`). There is no lifecycle transition to site, so
         // there is no line here to get wrong.
 
-        // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry)
-        // for the status-injection event predicate, regardless of entry path. Capacity entry
-        // flips managementPhaseActive inside updateContextUsage (above); init-management / reset
-        // flip it in a prior hook — both are caught here as active-now AND not-active-last-step.
-        // Nothing between updateContextUsage and insertManagementContext mutates managementPhaseActive.
+        // CP-ICM-cache-injection-gating: detect the FIRST step of a management phase (entry) for
+        // the status-injection event predicate. Capacity entry flips managementPhaseActive inside
+        // updateContextUsage (above); init-management / reset flip it in a prior hook — all three
+        // are caught here as active-now AND not-active-last-step. Overflow entry happens later and
+        // sets both managementPhaseActive and managementPhaseEntryThisStep at its own transition.
         state.managementPhaseEntryThisStep =
             state.contextAwareness.managementPhaseActive && !state.managementPhaseActiveLastStep
 
-        syncToolCache(state, config, slog, output.messages, preAccountingOmissions)
+        syncToolCache(state, config, slog, output.messages, preAccountingOmissions, null)
         buildToolIdList(state, output.messages, slog, preAccountingOmissions)
 
-        syncToolOrigins(state, slog, output.messages)
 
-        applyQueueOnOverflowPreflight(
-            state,
-            config,
-            slog,
-            output.messages,
-            preAccountingOmissions,
-        )
+        applyQueueOnOverflowPreflight(state, config, slog, output.messages, preAccountingOmissions)
 
         // CP-040 §4.7 — the pre-management CORRELATION VERDICT, resolved on the last line at
         // which `output.messages` still holds the conversation the host recorded. Below this,
@@ -1831,6 +1813,18 @@ export function createChatMessageTransformHandler(
         // survival path.
         const preManagementClassifications = classifyAsyncCallbacks(output.messages)
 
+        // CP-ctx-054 §4.2/§4.10 — reuse the delivery chronology captured from this same raw
+        // transcript before applyManagement mutates the array. Positive MessageID+PartID
+        // membership still comes only from host storage, but that read occurs after overflow can
+        // open a fresh phase.
+        const capabilities = resolveManagementCapabilities(state, config)
+        const hasRegionCandidate = [...preManagementClassifications.values()].some(
+            isClassifiedAsyncCallback,
+        )
+        const preManagementDeliverySteps = hasRegionCandidate
+            ? preManagementChronology.stepAtMessage
+            : undefined
+
         // applyManagement() re-applies EXISTING management-mark stubs deterministically every step so history
         // stays byte-stable across requests. The DCP-inherited automatic strategies that used to
         // add NEW marks here (deduplication / supersede-writes / purge-errors) were removed
@@ -1839,9 +1833,11 @@ export function createChatMessageTransformHandler(
         // CP-ctx-051 §4.4 boundary 4 — always derive from post-queue authority. This is an
         // intentionally fresh certification: overflow auto-apply may have installed compression
         // records, and unconditional freshness makes stale boundary-1 reuse impossible.
+        const rawPersistenceEvidence = [...output.messages]
         const renderSnapshot = applyManagement(state, slog, config, output.messages, {
             preManagementClassifications,
         })
+        refreshToolCacheValuation(state, renderSnapshot.activeTable)
 
         const pendingUserWarnings: Pick<OverflowWarning, "message">[] = []
         if (config.compactionAuto !== false && !state.compactionMisconfigWarned) {
@@ -1888,14 +1884,56 @@ export function createChatMessageTransformHandler(
             output.messages,
             renderSnapshot.view.omittedMessageIds,
             preManagementClassifications,
+            renderSnapshot.resolveUnwithheldActive,
         )
         pendingUserWarnings.push(...overflowResult.warnings)
+
+        // Acquire storage membership only after overflow has had the opportunity to enter a fresh
+        // management phase. The classification and chronology above remain pre-management; this
+        // read supplies membership, not a replacement verdict. A failed read is distinguished
+        // from ordinary absence so only an already-proven frozen line may survive uncertainty.
+        let asyncRegionListInput: AsyncRegionListInput | undefined
+        let asyncRegionListEvidenceReadFailed = false
+        if (
+            state.contextAwareness.managementPhaseActive &&
+            (capabilities.prune || capabilities.distill) &&
+            hasRegionCandidate &&
+            preManagementDeliverySteps
+        ) {
+            try {
+                const persistedResponse = await client.session.messages({
+                    path: { id: sessionID },
+                })
+                const persistedMessages: WithParts[] = persistedResponse.data || persistedResponse
+                asyncRegionListInput = {
+                    context: buildAsyncRegionContext(
+                        state,
+                        persistedMessages,
+                        preManagementClassifications,
+                    ),
+                    deliverySteps: preManagementDeliverySteps,
+                }
+            } catch (error: any) {
+                asyncRegionListEvidenceReadFailed = true
+                slog.warn("Async region list evidence unavailable", {
+                    error: error?.message || String(error),
+                })
+            }
+        }
 
         // CP-044 C-23 decision table: sample before insertion, which may consume an
         // assessment-close notice or close an exiting management phase.
         const saveSnapshotThisStep = shouldSaveContextSnapshot(config.snapshots, state)
 
-        insertManagementContext(state, config, slog, output.messages)
+        insertManagementContext(
+            state,
+            config,
+            slog,
+            output.messages,
+            asyncRegionListInput,
+            asyncRegionListEvidenceReadFailed,
+            renderSnapshot.activeTable,
+        )
 
         // CP-ICM-cache-injection-gating: remember the phase-active level for the NEXT step's
         // entry detection. Read AFTER inject — inject flips managementPhaseActive=false on the
@@ -1945,7 +1983,7 @@ export function createChatMessageTransformHandler(
         // What DOES change: `void` discarded the promise, so a synchronous throw inside
         // (e.g. from the logger) surfaced as an unhandled rejection. That hole is closed.
         if (state.persistPending && state.sessionId) {
-            void flushPendingPersistence(state, slog).catch((error) =>
+            void flushPendingPersistence(state, slog, rawPersistenceEvidence).catch((error) =>
                 slog.error("Coalesced persistence flush threw", {
                     error: error?.message ?? String(error),
                 }),
@@ -2022,7 +2060,7 @@ export function createCommandExecuteHandler(
                 state = createSessionState()
                 state.sessionId = input.sessionID
                 // Don't add to sessions Map — this is a temporary state for commands only
-                await restoreFromPersistence(state, input.sessionID, slog)
+                await restoreFromPersistence(state, input.sessionID, slog, messages)
             }
 
             const args = (input.arguments || "").trim().split(/\s+/).filter(Boolean)
@@ -2047,6 +2085,7 @@ export function createCommandExecuteHandler(
                 await handleContextCommand({
                     client,
                     state,
+                    config,
                     logger: slog,
                     sessionId: input.sessionID,
                     messages,

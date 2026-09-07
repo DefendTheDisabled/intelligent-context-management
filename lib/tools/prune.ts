@@ -13,7 +13,7 @@ export function createPruneTool(ctx: ManageToolContext): ReturnType<typeof tool>
             ids: tool.schema
                 .array(tool.schema.string())
                 .describe(
-                    'Targets to prune: compound refs — a tool output from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or a promoted async Task callback\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
+                    'Targets to prune: compound refs — a tool output from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or an async Task callback\'s returned region (e.g., "msg0042-task_result") — which may be mixed in one call; or eligible compressed-block IDs (e.g., "b3"), which take a call of their own',
                 ),
         },
         async execute(args, toolCtx) {

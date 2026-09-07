@@ -1,3 +1,6 @@
+import { buildManagementActiveView } from "./target-classification"
+import { candidateOverflowRecoverable } from "../state/output-authority-candidate-render"
+import type { ActiveRepresentationTable } from "../state/types"
 import {
     ensureEnrolledContextAwarenessPolicy,
     resolveReachBackstopPct,
@@ -17,6 +20,7 @@ import type {
 } from "../state"
 import { setContextCount } from "../state"
 import { applyRequestPresentation } from "./request-presentation"
+import { TASK_FOLD_LINE } from "./task-fold-line"
 import {
     asyncRegionKey,
     asyncRegionTargetFor,
@@ -480,6 +484,10 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
     // Deliberately NOT done: calling `enterOverflowPhase` here (contradicts §6.4's "no second
     // same-transform pass"), or suppressing the event (discards the completion disclosure).
     const toolsLicensed = state.contextAwareness.managementPhaseActive
+    const taskFoldLine =
+        toolsLicensed && !config.tools.compress.protectedTools.includes("task")
+            ? TASK_FOLD_LINE
+            : ""
     const recoverLine = hasWithheld
         ? "What to do with the withheld output(s) is your call:"
         : "What to do next is your call:"
@@ -498,7 +506,7 @@ export function buildOverflowDirectiveText(state: SessionState, config: PluginCo
 
 ${queueAppliedLine ? `${queueAppliedLine}\n\n` : ""}${lines.join("\n")}
 
-${headroomLine} ${recoverLine}
+${headroomLine}${taskFoldLine} ${recoverLine}
 ${actionLines}
 
 ${closingLine}`
@@ -546,6 +554,14 @@ ${closingLine}`
  * projection, a test that never manages) gets exactly that. The production transform computes one
  * and passes it.
  *
+ * The production transform also supplies `resolveUnwithheldActive` from the same post-queue
+ * render snapshot. It materializes ignoring withholding over ORIGINAL raw identities and the
+ * certified compression view, sharing that snapshot's prefix-hash memo. The presented array
+ * still controls presence, token projection and writes. Standalone callers without this resolver
+ * derive from their supplied messages; that fallback is not proof that a rendered array is raw.
+ * A queue install precedes the render snapshot in hooks; a later graph install invalidates its
+ * resolver. This is synchronous snapshot reuse, never a cross-request cache.
+ *
  * THE FALLBACK IS LAZY AND MEMOISED, which preserves a cost property the candidate walk's own
  * comment records: classification is "paid only when `task` can actually be withheld, and only
  * inside candidacy, which runs only after the projection has already crossed the trigger." A
@@ -559,8 +575,12 @@ export function applyOverflowProtection(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     preManagementClassifications?: AsyncCallbackClassificationMap,
+    resolveUnwithheldActive?: () => ActiveRepresentationTable,
 ): OverflowProtectionResult {
     state.overflowEventThisStep = false
+    let active: ActiveRepresentationTable | undefined
+    const resolveActive = (): ActiveRepresentationTable => active ??= resolveUnwithheldActive?.() ?? buildManagementActiveView(state, messages,
+        messages.flatMap((message) => message.parts.flatMap((part) => part.type === "tool" ? [part.callID] : [])), new Set())
     // One resolver, threaded to both region walks. Returns the caller's pre-management verdict
     // when there is one; otherwise classifies the presented array ONCE, on first demand.
     let fallback: AsyncCallbackClassificationMap | undefined
@@ -572,6 +592,7 @@ export function applyOverflowProtection(
         messages,
         compressionOmittedMessageIds,
         resolveClassifications,
+        resolveActive,
     )
 
     const cfg = getOverflowConfig(config)
@@ -675,6 +696,7 @@ export function applyOverflowProtection(
         config,
         messages,
         compressionOmittedMessageIds,
+        resolveActive,
         resolveClassifications,
         counter,
     )
@@ -965,6 +987,7 @@ function reapplyWithheldNotices(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     resolveClassifications: () => AsyncCallbackClassificationMap,
+    resolveActive: () => ActiveRepresentationTable,
 ): void {
     const hasOutputs = state.overflowWithheldOutputs.size > 0
     const hasRegions = state.overflowWithheldRegionKeys.size > 0
@@ -993,6 +1016,7 @@ function reapplyWithheldNotices(
             messages,
             compressionOmittedMessageIds,
             operations,
+            resolveActive(),
         )
     applyRequestPresentation(messages, { operations }, logger)
 }
@@ -1002,6 +1026,7 @@ function collectToolOutputReapplyOperations(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     operations: RequestPresentationOperation[],
+    active: ActiveRepresentationTable,
 ): void {
     const seen = new Set<string>()
     for (const msg of messages) {
@@ -1018,10 +1043,8 @@ function collectToolOutputReapplyOperations(
                 }
                 continue
             }
-            if (
-                state.manage.toolIds.has(p.callID) ||
-                state.extractDistillReplacements.has(p.callID)
-            ) {
+            const form = active.get(p.callID)
+            if (!form || !candidateOverflowRecoverable(form)) {
                 state.overflowWithheldCallIds.delete(p.callID)
                 state.overflowWithheldOutputs.delete(p.callID)
                 markPersistPending(state, "overflow-withholding-cleared")
@@ -1390,6 +1413,7 @@ function collectCandidates(
     config: PluginConfig,
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
+    resolveActive: () => ActiveRepresentationTable,
     resolveClassifications: () => AsyncCallbackClassificationMap,
     counter: OverflowTokenCounter,
 ): OverflowCandidate[] {
@@ -1445,11 +1469,8 @@ function collectCandidates(
             if (p.state?.status !== "completed" || typeof p.state.output !== "string") continue
             if (isCompactedToolPart(p)) continue
             if (state.overflowWithheldCallIds.has(p.callID)) continue
-            if (
-                state.manage.toolIds.has(p.callID) ||
-                state.extractDistillReplacements.has(p.callID)
-            )
-                continue
+            const form = resolveActive().get(p.callID)
+            if (!form || !candidateOverflowRecoverable(form)) continue
             if (excluded.has(p.tool) || hasAttachmentOutput(p)) continue
             // §8 side (b): count BOTH the candidate output AND its replacement notice with the
             // SAME provider counter — they form netSaved = output − notice, subtracted directly from

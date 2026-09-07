@@ -143,26 +143,20 @@ describe("CP-ctx-051 lane G — final-tip static sweeps", () => {
                 line.path.startsWith("lib/") && !definitionKeys.has(`${line.path}:${line.number}`),
         )
         const expected = new Map([
-            ["lib/messages/apply-management.ts", 2],
+            ["lib/messages/apply-management.ts", 1],
             ["lib/messages/journal-reconciliation.ts", 2],
-            ["lib/messages/target-classification.ts", 2],
             ["lib/state/bind.ts", 1],
         ])
         assert.deepEqual(sortedEntries(pathCounts(callers)), sortedEntries(expected))
+        // Current body/region visibility moved to the certifying supplier. The remaining
+        // direct floor callers are the retained counterfactual/accounting/bind consumers.
 
         const persistence = readFileSync(join(root, "lib/state/persistence.ts"), "utf8")
         const fork = readFileSync(join(root, "lib/fork.ts"), "utf8")
-        const conversion = token("convertUnmarked", "Floor")
-        assert.ok(
-            persistence.includes(
-                `const conversion = ${conversion}(state as LegacyPersistedSessionState)`,
-            ),
-            "the loader converts unmarked persisted state before restore creates live state",
-        )
-        assert.ok(
-            fork.includes(`return ${conversion}(source).state`),
-            "snapshotSourceState converts every unmarked fork source",
-        )
+        // Lane 6 moves conversion to the owned sidecar transaction; current fork snapshots
+        // are already graph-authoritative, not a second unmarked-floor conversion entrance.
+        assert.match(persistence, /new CandidateSidecarTransaction\(bytes, raw\)/)
+        assert.match(fork, /snapshotPersistedSessionState\(live/)
 
         const seeded: SourceLine = {
             path: "lib/seed.ts",

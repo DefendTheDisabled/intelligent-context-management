@@ -1,3 +1,5 @@
+import { selectCandidateActiveRevision, materializeActiveOutputFromCandidateStream } from "../state/output-authority-candidate-render"
+import type { ToolRevisionStream } from "../state/types"
 import type {
     CommitBoundary,
     ContextUsageTransition,
@@ -165,16 +167,16 @@ function classifyRelation(
 /** Visible body size for one occurrence under a given slice of its revision list. */
 function bodySize(
     callID: string,
-    revisions: readonly ToolRevision[],
+    stream: ToolRevisionStream | undefined,
     raw: RawMessageIndex,
     compressionView: DerivedCompressionView,
     withheldCallIds: ReadonlySet<string>,
     compactedCallIds: ReadonlySet<string>,
     counter: OverflowTokenCounter,
 ): number {
-    const active = materializeActiveOutput({
+    const active = materializeActiveOutputFromCandidateStream({
         identity: resolveTargetIdentity(raw, callID),
-        journal: revisions,
+        stream,
         snapshot: {
             raw,
             compressionView,
@@ -261,7 +263,7 @@ export function computeJournalReconciliation(input: {
 }): JournalReconciliationResult {
     const { state, messages, counter, cutoff } = input
 
-    const callIDs = Object.keys(state.manage.revisions ?? {})
+    const callIDs = Object.keys(state.outputAuthority.outputs.revisions)
     // Cast because `Object.keys` is typed `string[]` while the store is keyed by the branded
     // `AsyncRegionKey`. The brand is a compile-time nominal tag over `string` with no runtime
     // representation, so the keys of a `Record<AsyncRegionKey, T>` genuinely carry it — this
@@ -406,16 +408,17 @@ export function computeJournalReconciliation(input: {
     let postReadingOutputGrowth = 0
 
     for (const callID of callIDs) {
-        const revisions = state.manage.revisions[callID]
-        if (!revisions?.length) continue
+        const stream = state.outputAuthority.outputs.revisions[callID]
+        const revisions = stream.revisions
 
         // RJ-2 selection over the whole list — what the NEXT request will render.
-        const to = selectSurvivingRevision(revisions, raw, computeOrderedPartIdsFingerprint)
+        const selection = selectCandidateActiveRevision(stream, raw, computeOrderedPartIdsFingerprint)
+        const to = "sourceIndex" in selection ? revisions[selection.sourceIndex] : null
 
         // What the reading was denominated against: the newest revision whose commit the
         // reading's request already carried.
         let fromIndex = -1
-        for (let i = revisions.length - 1; i >= 0; i--) {
+        for (let i = revisions.length - 1; i >= stream.renderFrom; i--) {
             if (classifyRelation(revisions[i].commit, ordinalById, readingOrdinal) === "included-in-reading") {
                 fromIndex = i
                 break
@@ -429,15 +432,15 @@ export function computeJournalReconciliation(input: {
             : "post-reading"
         changes.push({
             callID,
-            from: from ? from.representation : null,
-            to: to ? to.representation : null,
+            from: from && from.representation.kind !== "raw-baseline" ? from.representation : null,
+            to: to && to.representation.kind !== "raw-baseline" ? to.representation : null,
             relation,
         })
 
         try {
             const before = bodySize(
                 callID,
-                fromIndex >= 0 ? revisions.slice(0, fromIndex + 1) : [],
+                fromIndex >= stream.renderFrom ? { ...stream, revisions: revisions.slice(0, fromIndex + 1) } : undefined,
                 raw,
                 compressionView,
                 state.overflowWithheldCallIds,
@@ -446,7 +449,7 @@ export function computeJournalReconciliation(input: {
             )
             const after = bodySize(
                 callID,
-                revisions,
+                stream,
                 raw,
                 compressionView,
                 state.overflowWithheldCallIds,

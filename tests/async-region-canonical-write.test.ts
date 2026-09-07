@@ -17,6 +17,7 @@ import { installStagedQueue, isRegionPrune, prepareStagedQueue } from "../lib/st
 import { bindPreparedQueue } from "../lib/state/bind.js"
 import { regionGrantKey } from "../lib/messages/utils.js"
 import { countTokens } from "../lib/token-utils.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 
 /**
  * CP-040 §4.5 (lane B5) — THE CANONICAL ASYNC-REGION WRITER, proved at the byte level.
@@ -353,7 +354,7 @@ describe("CP-040 §4.5 — a pruned Task-start stub does not defeat the region w
         // The ordinary operation: the agent promoted the Task stub and pruned it. This is the
         // REAL mutator — `applyManagement` rewrites `state.output` itself — not a hand-written
         // replacement that might model the wrong bytes.
-        s.state.manage.toolIds.add(stubCallId)
+        seedCurrentOutputRepresentation(s.state, { callId: stubCallId })
 
         render(s)
 
@@ -392,7 +393,7 @@ describe("CP-040 §4.5 — a pruned Task-start stub does not defeat the region w
             "premise of this control — a post-mutation verdict genuinely loses the correlation",
         )
 
-        s.state.manage.toolIds.add(stub.callID)
+        seedCurrentOutputRepresentation(s.state, { callId: stub.callID })
         applyManagement(s.state, noopLogger, config, s.messages as any, {
             preManagementClassifications: lateVerdict,
         })
@@ -408,7 +409,7 @@ describe("CP-040 §4.5 — a pruned Task-start stub does not defeat the region w
         // The sibling representation, because a fix that reached only the prune arm would be a
         // split rule of exactly the kind this change exists to remove.
         const s = scene("completed.evidence_line", { kind: "extract-distill", text: "DISTILLED BODY" })
-        s.state.manage.toolIds.add(taskStartCallId(s))
+        seedCurrentOutputRepresentation(s.state, { callId: taskStartCallId(s) })
         render(s)
         assert.equal(s.rendered(), expectedSubstitution(s.raw, "DISTILLED BODY"))
     })
@@ -417,7 +418,7 @@ describe("CP-040 §4.5 — a pruned Task-start stub does not defeat the region w
         // Bounds the claim. The defect never lost the evidence; it lost the ability to render it.
         // Asserting this stops a later reader treating the fix as recovery of destroyed state.
         const s = scene("completed.evidence_line", { kind: "prune" })
-        s.state.manage.toolIds.add(taskStartCallId(s))
+        seedCurrentOutputRepresentation(s.state, { callId: taskStartCallId(s) })
         render(s)
         assert.ok(s.state.manage.regionEvidence[s.key], "evidence survives")
         assert.equal(s.state.manage.regionRevisions[s.key].length, 1, "and so does the revision")

@@ -1,8 +1,11 @@
 import { describe, it, before, after } from "node:test"
 import assert from "node:assert/strict"
+import { historicalV6Snapshot } from "./output-authority-fixtures.js"
+import { computeHistoricalV6RecordIntegrity, type V6ExactCompressCommitRecord } from "../lib/state/output-authority-historical-v6.js"
 import * as fs from "fs/promises"
 import { join } from "path"
 import { tmpdir } from "os"
+import { makePreCutoverOutputSidecar } from "./output-authority-fixtures.js"
 
 // ================================================================
 // CP-ICM-schema-coherence — prune→manage back-compat shims (BEHAVIORAL proof).
@@ -73,7 +76,7 @@ async function writeRawSessionFile(sessionId: string, obj: any): Promise<void> {
 describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", () => {
     it("maps the legacy container key prune→manage and removes the old key", () => {
         const out = normalizeLegacyPersisted({
-            prune: { toolIds: ["t1", "t2"], messageIds: ["m1"] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["t1", "t2"], messageIds: ["m1"] }),
             stats: {},
         })
         assert.deepEqual(out.manage.toolIds, ["t1", "t2"], "manage receives the legacy prune container")
@@ -92,7 +95,7 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
 
     it("is presence-guarded: a current `manage`-schema object is untouched", () => {
         const out = normalizeLegacyPersisted({
-            manage: { toolIds: ["y"], messageIds: [] },
+            ...makePreCutoverOutputSidecar({ toolIds: ["y"], messageIds: [] }),
             stats: { manageTokenCounter: 1, totalManageTokens: 9 },
         })
         assert.equal(out.manage.toolIds[0], "y")
@@ -102,8 +105,8 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
 
     it("does not overwrite an existing `manage` when both keys are present (manage wins)", () => {
         const out = normalizeLegacyPersisted({
-            prune: { toolIds: ["p"], messageIds: [] },
-            manage: { toolIds: ["m"], messageIds: [] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["p"], messageIds: [] }),
+            ...makePreCutoverOutputSidecar({ toolIds: ["m"], messageIds: [] }),
         })
         assert.equal(out.manage.toolIds[0], "m", "existing manage retained, not clobbered by legacy prune")
     })
@@ -118,32 +121,42 @@ describe("DD-4 normalizeLegacyPersisted: legacy `prune` snapshot → `manage`", 
 // DD-4 — full load paths (validation site + aggregation site)
 // ----------------------------------------------------------------
 describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays suppressed", () => {
+    const textRaw = (id: string) => ({ info: { id, role: "assistant", time: { created: 1 } }, parts: [{ id: `p-${id}`, type: "text", text: "original text" }] })
+    const toolRaw = (id: string) => ({ info: { id: `parent-${id}`, role: "assistant", time: { created: 2 } }, parts: [{ id: `p-${id}`, type: "tool", tool: "read", callID: id, state: { status: "completed", input: {}, output: "original body" } }] })
+    const rawFor = async (id: string) => {
+        if (id === "legacy-prune-container") return [textRaw("m1"), toolRaw("t1"), toolRaw("t2")]
+        if (id === "legacy-origins") return [textRaw("msg0001"), textRaw("msg0002"), textRaw("msg0003")]
+        if (id === "legacy-stats-agg") return [textRaw("m1"), textRaw("m2"), toolRaw("x")]
+        if (id === "cp051-unmarked-history") return [...["floor", "overlap", "flat", "exact"].map(textRaw), toolRaw("commit")]
+        if (id === "cp051-marked-history") return [...["marked-floor", "marked-exact"].map(textRaw), toolRaw("commit")]
+        throw new Error(`No raw fixture registered for ${id}`)
+    }
     it("restoreFromPersistence loads a legacy prune-keyed file (passes validation) and keeps removed ids suppressed", async () => {
         await writeRawSessionFile("legacy-prune-container", {
-            prune: { toolIds: ["t1", "t2"], messageIds: ["m1"] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["t1", "t2"], messageIds: ["m1"] }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 12 },
             contextAwareness: { activated: true, managementCycleCount: 1 },
             lastUpdated: new Date().toISOString(),
         })
         const r = createSessionState()
-        const persisted = await restoreFromPersistence(r, "legacy-prune-container", noopLogger)
+        const persisted = await restoreFromPersistence(r, "legacy-prune-container", noopLogger, await rawFor("legacy-prune-container"))
         assert.notEqual(
             persisted,
             null,
             "legacy prune-keyed file loads (shim maps prune→manage before the manage.toolIds validation)",
         )
-        assert.equal(r.manage.toolIds.has("t1"), true, "previously-removed t1 still suppressed across the rename")
-        assert.equal(r.manage.toolIds.has("t2"), true, "previously-removed t2 still suppressed")
+        assert.equal(r.outputAuthority.outputs.revisions.t1.revisions[0].representation.kind, "prune", "previously-removed t1 still suppressed across the rename")
+        assert.equal(r.outputAuthority.outputs.revisions.t2.revisions[0].representation.kind, "prune", "previously-removed t2 still suppressed")
         assert.deepEqual(
-            r.pendingLegacyManageMessageIds,
-            ["m1"],
-            "pre-v4 flat input survives the schema-key rename in the migration-only carrier",
+            Object.hasOwn(r, "pendingLegacyManageMessageIds"),
+            false,
+            "atomic migration retires the temporary carrier before installation",
         )
         assert.equal(Object.hasOwn(r.manage, "messageIds"), false, "conversion input is not live authority")
-        migratePersistedStateToV4(r, [], noopLogger)
+        assert.equal(Object.hasOwn(r, "legacyPersistedMigrationPending"), false)
         assert.deepEqual(
-            r.legacyCompressedMessageIds,
+            r.outputAuthority.legacyCompressedMessageIds,
             ["m1"],
             "the raw-dependent conversion keeps the removed message suppressed in the durable floor",
         )
@@ -151,7 +164,8 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
 
     it("preserves origin source VALUES prune/extract-distill/sweep through the rename (value KEEP, type renamed)", async () => {
         await writeRawSessionFile("legacy-origins", {
-            prune: {
+            ...makePreCutoverOutputSidecar({
+                containerKey: "prune",
                 toolIds: ["a", "b", "c"],
                 messageIds: [],
                 origins: {
@@ -159,29 +173,34 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
                     b: { source: "extract-distill", originMessageId: "msg0002" },
                     c: { source: "sweep", originMessageId: "msg0003" },
                 },
-            },
+            }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 0 },
             contextAwareness: { activated: true, managementCycleCount: 0 },
             lastUpdated: new Date().toISOString(),
         })
         const r = createSessionState()
-        await restoreFromPersistence(r, "legacy-origins", noopLogger)
-        assert.equal(r.manage.origins.get("a")?.source, "prune", "the prune-tool source value is KEPT")
-        assert.equal(r.manage.origins.get("b")?.source, "extract-distill")
-        assert.equal(r.manage.origins.get("c")?.source, "sweep")
+        assert.ok(await restoreFromPersistence(r, "legacy-origins", noopLogger, await rawFor("legacy-origins")))
+        const origins = new Map(r.outputAuthority.outputs.unresolvedLegacyOutputBaselines.map((entry: { callId: string; origin?: { source: string } }) => [entry.callId, entry.origin?.source]))
+        assert.equal(origins.get("a"), "prune", "the prune-tool source value is KEPT in unresolved historical evidence")
+        assert.equal(origins.get("b"), "extract-distill")
+        assert.equal(origins.get("c"), "sweep")
+        for (const entry of r.outputAuthority.outputs.unresolvedLegacyOutputBaselines) {
+            assert.equal(Object.hasOwn(entry, "replacement"), false, "absence stays absent, not an own undefined JSON field")
+        }
+        assert.deepEqual(r.outputAuthority.outputs.revisions, {}, "quarantined origin history has no active stream or body address")
     })
 
     it("loadAllSessionStats counts a legacy prune-keyed file (delta-isolated; would be 0 without the shim)", async () => {
-        const before = await loadAllSessionStats(noopLogger)
+        const before = await loadAllSessionStats(noopLogger, rawFor)
         await writeRawSessionFile("legacy-stats-agg", {
-            prune: { toolIds: ["x"], messageIds: ["m1", "m2"] },
+            ...makePreCutoverOutputSidecar({ containerKey: "prune", toolIds: ["x"], messageIds: ["m1", "m2"] }),
             compressSummaries: [],
             stats: { pruneTokenCounter: 0, totalPruneTokens: 100 },
             contextAwareness: { activated: true, managementCycleCount: 0 },
             lastUpdated: new Date().toISOString(),
         })
-        const after = await loadAllSessionStats(noopLogger)
+        const after = await loadAllSessionStats(noopLogger, rawFor)
         assert.equal(
             after.totalTokens - before.totalTokens,
             100,
@@ -192,31 +211,44 @@ describe("DD-4 load paths: a legacy `prune`-keyed file loads and content stays s
     })
 
     it("derives the all-time distinct-message population from era-appropriate retained history", async () => {
-        const before = await loadAllSessionStats(noopLogger)
+        const exact = (ids: string[]): V6ExactCompressCommitRecord => {
+            const record: V6ExactCompressCommitRecord = {
+                kind: "exact-compress", createdBlockId: 1,
+                authoredKey: { messageOrdinal: 0, messageCreatedAt: 2, messageId: "parent-commit", partIndex: 0, partId: "p-commit", callId: "commit" },
+                selectedSourceMessageIds: ids, removableMessageIds: ids, omittedMessageIds: ids,
+                marginallyNewlyOmittedMessageIds: ids, retainedMessageIds: [], inducedOutputIds: [],
+                anchorMessageId: ids[0], storedSummary: "historic summary", consumedBlocks: [], preserveEvidence: [],
+                commit: { kind: "tool-call", messageId: "parent-commit", partId: "p-commit", callId: "commit" },
+                originProof: { kind: "bound-candidate", originBoundFingerprint: "synthetic-history-stats-fixture" },
+                forkLineage: [], recordIntegrityFingerprint: "",
+            }
+            record.recordIntegrityFingerprint = computeHistoricalV6RecordIntegrity(record)
+            return record
+        }
+        const before = await loadAllSessionStats(noopLogger, rawFor)
         await writeRawSessionFile("cp051-unmarked-history", {
-            persistedVersion: 6,
-            manage: { toolIds: [], messageIds: ["flat", "overlap"] },
+            ...historicalV6Snapshot(), compressionOmissionAuthority: undefined,
+            manage: { toolIds: [], messageIds: ["flat", "overlap"], revisions: {}, regionRevisions: {}, regionEvidence: {} },
             legacyCompressedMessageIds: ["floor", "overlap"],
             compressJournal: [
-                { kind: "exact-compress", omittedMessageIds: ["exact", "overlap"] },
+                exact(["exact", "overlap"]),
             ],
+            nextCompressBlockId: 2,
             stats: { totalManageTokens: 1 },
         })
         await writeRawSessionFile("cp051-marked-history", {
-            persistedVersion: 6,
+            ...historicalV6Snapshot(),
             compressionOmissionAuthority: "journal",
-            manage: { toolIds: [], messageIds: [] },
+            manage: { toolIds: [], messageIds: [], revisions: {}, regionRevisions: {}, regionEvidence: {} },
             legacyCompressedMessageIds: ["marked-floor"],
             compressJournal: [
-                {
-                    kind: "exact-compress",
-                    omittedMessageIds: ["marked-exact", "marked-floor"],
-                },
+                exact(["marked-exact", "marked-floor"]),
             ],
+            nextCompressBlockId: 2,
             stats: { totalManageTokens: 1 },
         })
 
-        const after = await loadAllSessionStats(noopLogger)
+        const after = await loadAllSessionStats(noopLogger, rawFor)
         assert.equal(
             after.totalMessages - before.totalMessages,
             6,

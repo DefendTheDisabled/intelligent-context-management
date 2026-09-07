@@ -45,7 +45,29 @@ function scanStageCalls(source: string): { total: number; withKey: number } {
             node.expression.text === "stageOperation"
         ) {
             total++
-            const draft = node.arguments[1]
+            let draft = node.arguments[1]
+            // Lane 6 validates a named const draft before staging it. Resolve only an
+            // actual preceding lexical const, never another same-named object elsewhere.
+            if (draft && ts.isIdentifier(draft)) {
+                const name = draft.text
+                let scope: ts.Node | undefined = node.parent
+                let resolved: ts.Expression | undefined
+                let found = false
+                while (scope && !found) {
+                    if (ts.isBlock(scope) || ts.isSourceFile(scope)) {
+                        for (const statement of scope.statements) {
+                            if (statement.getStart() >= node.getStart() || !ts.isVariableStatement(statement)) continue
+                            const declaration = statement.declarationList.declarations.find((d) => ts.isIdentifier(d.name) && d.name.text === name)
+                            if (declaration) {
+                                found = true
+                                resolved = statement.declarationList.flags & ts.NodeFlags.Const ? declaration.initializer : undefined
+                            }
+                        }
+                    }
+                    scope = scope.parent
+                }
+                draft = resolved!
+            }
             if (draft && ts.isObjectLiteralExpression(draft)) {
                 const carriesKey = draft.properties.some(
                     (property) =>
@@ -87,6 +109,9 @@ describe("authored-key capture at the three handlers (Strain-1 positive half)", 
 
         assert.deepEqual(scanStageCalls(withKey), { total: 1, withKey: 1 })
         assert.deepEqual(scanStageCalls(withoutKey), { total: 1, withKey: 0 })
+        assert.deepEqual(scanStageCalls(`const draft = { authoredKey: k }; stageOperation(state, draft)`), { total: 1, withKey: 1 })
+        assert.deepEqual(scanStageCalls(`const draft = { tool: "compress" }; stageOperation(state, draft)`), { total: 1, withKey: 0 })
+        assert.deepEqual(scanStageCalls(`const draft = { authoredKey: k }; { const draft = {}; stageOperation(state, draft) }`), { total: 1, withKey: 0 })
 
         // And the shorthand spelling distill.ts uses is genuinely recognized.
         assert.deepEqual(

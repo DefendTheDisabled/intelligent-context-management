@@ -7,6 +7,7 @@ import type {
     AuthoredMutationKey,
     QueueCompileResult,
     StagedOperation,
+    SurvivingParentBasis,
 } from "../lib/state/types.js"
 
 /**
@@ -116,6 +117,7 @@ function compress(
         tool: "compress",
         plannedDelta: opts.plannedDelta ?? 900,
         origins: new Map(),
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         authoredKey: key(seq),
         anchorMessageId: "m_anchor",
         expandedSummary: "SUMMARY BODY",
@@ -394,5 +396,179 @@ describe("the compiler is total", () => {
         assert.equal(result.valid, false)
         assert.equal((result as any).errors[0].code, "compile-threw")
         assert.match((result as any).errors[0].message, /boom/)
+    })
+})
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 (§9.3 item 1) — discriminating tests for `compileQueue`'s
+ * INERT per-draft `outputAuthorityCandidate`. Every compress-bearing test ABOVE this block
+ * stages against `rawMessages: []` (the `compile()` helper's hardcoded default), so a candidate
+ * derivation failure for EVERY ONE of those pre-existing operations is the expected, harmless
+ * steady state this describe block exists to prove safe — see the first test below.
+ */
+describe("§9.3 Lane 3 item 1 — compileQueue's inert output-authority candidate", () => {
+    function toolMessage(id: string, callIDs: string[]): any {
+        return {
+            info: { id },
+            parts: callIDs.map((callID) => ({ type: "tool", callID, id: `p-${callID}` })),
+        }
+    }
+
+    it("STEADY STATE: every compress test above this block stages against rawMessages: [], so its candidate is {valid:false} — and that affects NOTHING else already asserted about those plans", () => {
+        const result = compile([compress(1, { manageableMessageIds: ["m1", "m2"] })])
+        assert.equal(result.valid, true)
+        const draft = (result as any).plan.commitDraft.compressBlockDrafts[0]
+        assert.equal(draft.outputAuthorityCandidate.valid, false)
+        assert.equal(draft.outputAuthorityCandidate.error.code, "unresolved-removal-targets")
+        assert.equal(draft.outputAuthorityCandidate.error.seq, 1)
+    })
+
+    it("a candidate DERIVES VALIDLY once compileQueue is given messages the operation's fields actually resolve against, and matches the shared derivation directly", () => {
+        const messages = [toolMessage("m1", ["c1"]), toolMessage("m2", [])]
+        const result = compileQueue(
+            messages,
+            view([["c1", "m1"]]),
+            [compress(1, { manageableMessageIds: ["m1", "m2"], manageableToolIds: ["c1"] })],
+            currency,
+        )
+        assert.equal(result.valid, true)
+        if (!result.valid || result.empty) {
+            assert.fail("expected a nonempty valid plan")
+        } else {
+            const draft = result.plan.commitDraft.compressBlockDrafts[0] as any
+            assert.equal(draft.outputAuthorityCandidate.valid, true)
+            assert.deepEqual(
+                new Set(draft.outputAuthorityCandidate.topology.selectedSourceMessageIds),
+                new Set(["m1", "m2"]),
+            )
+            assert.deepEqual(draft.outputAuthorityCandidate.topology.outputEffects, [
+                { callId: "c1", parentMessageId: "m1", disposition: "subsumed-by-parent-removal" },
+            ])
+        }
+    })
+
+    it("INERTNESS: varying ONLY outputAuthorityEvidence (a candidate-affecting input) changes NOTHING else in the returned plan — identical valid/errors/displaySummaries and every other commitDraft field", () => {
+        // "c1" lives in "m1", which is NOT removed here (only "m2" is) — so "m1" is a candidate
+        // SURVIVING parent, and the evidence varied below actually reaches `outputEffects`'
+        // basis computation. (A parent that IS directly removed short-circuits to
+        // "subsumed-by-parent-removal" before any external basis is ever consulted, which would
+        // make this comparison vacuous — the earlier draft of this test made exactly that
+        // mistake.)
+        const messages = [toolMessage("m1", ["c1"]), toolMessage("m2", [])]
+        const withoutEvidence = compress(1, { manageableMessageIds: ["m2"], manageableToolIds: ["c1"] })
+        const withEvidence = {
+            ...withoutEvidence,
+            outputAuthorityEvidence: {
+                messagePreserveIds: [] as string[],
+                externalBases: [
+                    {
+                        parentMessageId: "m1",
+                        parentBases: ["configured-protection"] as SurvivingParentBasis[],
+                    },
+                ],
+            },
+        }
+
+        const resultA = compileQueue(messages, view([["c1", "m1"]]), [withoutEvidence], currency)
+        const resultB = compileQueue(messages, view([["c1", "m1"]]), [withEvidence], currency)
+
+        // The surrounding plan's own validity is UNAFFECTED either way — without evidence "m1"
+        // has no basis to survive (impossible-surviving-parent, an INVALID candidate); with it,
+        // "m1" survives via configured-protection (a VALID candidate). Neither outcome gates
+        // `compileQueue`'s own result.
+        assert.equal(resultA.valid, true)
+        assert.equal(resultB.valid, true)
+        if (resultA.valid && !resultA.empty && resultB.valid && !resultB.empty) {
+            const stripCandidate = (plan: unknown) =>
+                JSON.parse(
+                    JSON.stringify(plan, (key, value) =>
+                        key === "outputAuthorityCandidate" ? undefined : value,
+                    ),
+                )
+            assert.deepEqual(stripCandidate(resultA.plan), stripCandidate(resultB.plan))
+            // The candidates THEMSELVES do differ (one invalid, one valid), proving the field is
+            // genuinely computed from the varied input rather than a static placeholder the
+            // strip above could be hiding.
+            const draftA = resultA.plan.commitDraft.compressBlockDrafts[0] as any
+            const draftB = resultB.plan.commitDraft.compressBlockDrafts[0] as any
+            assert.equal(draftA.outputAuthorityCandidate.valid, false)
+            assert.equal(draftA.outputAuthorityCandidate.error.code, "impossible-surviving-parent")
+            assert.equal(draftB.outputAuthorityCandidate.valid, true)
+            assert.notDeepEqual(draftA.outputAuthorityCandidate, draftB.outputAuthorityCandidate)
+        } else {
+            assert.fail("expected both compiles to produce nonempty valid plans")
+        }
+    })
+
+    it("every one of the four typed invalid reasons surfaces as a PlanError with a matching code — never a thrown exception, never a gate on the surrounding plan's own validity", () => {
+        // unresolved-removal-targets: manageableMessageIds references a message absent from raw.
+        const r1 = compileQueue([], view([]), [compress(1, { manageableMessageIds: ["ghost"] })], currency)
+        assert.equal(r1.valid, true)
+        if (r1.valid && !r1.empty) {
+            const c = r1.plan.commitDraft.compressBlockDrafts[0].outputAuthorityCandidate as any
+            assert.equal(c.valid, false)
+            assert.equal(c.error.code, "unresolved-removal-targets")
+        }
+
+        // unresolved-output-targets: manageableToolIds references a call absent from raw (the
+        // OLD silent-`continue` defect §2.1's derivation closes).
+        const messages2 = [toolMessage("m1", [])]
+        const r2 = compileQueue(
+            messages2,
+            view([]),
+            [compress(2, { manageableMessageIds: ["m1"], manageableToolIds: ["ghost-call"] })],
+            currency,
+        )
+        assert.equal(r2.valid, true)
+        if (r2.valid && !r2.empty) {
+            const c = r2.plan.commitDraft.compressBlockDrafts[0].outputAuthorityCandidate as any
+            assert.equal(c.valid, false)
+            assert.equal(c.error.code, "unresolved-output-targets")
+        }
+
+        // unresolved-preserve-targets: preserveCallIds references a call absent from raw.
+        const r3 = compileQueue(
+            [],
+            view([]),
+            [compress(3, { manageableMessageIds: [], preserveCallIds: ["ghost-preserve"] })],
+            currency,
+        )
+        assert.equal(r3.valid, true)
+        if (r3.valid && !r3.empty) {
+            const c = r3.plan.commitDraft.compressBlockDrafts[0].outputAuthorityCandidate as any
+            assert.equal(c.valid, false)
+            assert.equal(c.error.code, "unresolved-preserve-targets")
+        }
+
+        // impossible-surviving-parent: c1's parent m2 is removed by nothing, retained by
+        // nothing, and carries no external basis at all.
+        const messages4 = [toolMessage("m1", []), toolMessage("m2", ["c1"])]
+        const r4 = compileQueue(
+            messages4,
+            view([]),
+            [compress(4, { manageableMessageIds: ["m1"], manageableToolIds: ["c1"] })],
+            currency,
+        )
+        assert.equal(r4.valid, true)
+        if (r4.valid && !r4.empty) {
+            const c = r4.plan.commitDraft.compressBlockDrafts[0].outputAuthorityCandidate as any
+            assert.equal(c.valid, false)
+            assert.equal(c.error.code, "impossible-surviving-parent")
+        }
+    })
+
+    it("the candidate introduces no §14-forbidden field — the existing certification scanner covers it automatically; this test documents that coverage rather than duplicating the scan", () => {
+        const messages = [toolMessage("m1", ["c1"])]
+        const result = compileQueue(
+            messages,
+            view([["c1", "m1"]]),
+            [compress(1, { manageableMessageIds: ["m1"], manageableToolIds: ["c1"] })],
+            currency,
+        )
+        if (result.valid && !result.empty) {
+            assert.deepEqual(findForbidden(result.plan), [])
+        } else {
+            assert.fail("expected a nonempty valid plan")
+        }
     })
 })

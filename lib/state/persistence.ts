@@ -5,6 +5,13 @@
  * Migration: falls back to legacy dcp/ directory for existing sessions.
  */
 
+import { validateOutputAuthorityCandidateGraph } from "./output-authority-candidate-graph"
+import { deriveCurrentCompressionSnapshot } from "./current-compression"
+import { activeManagedCallIds, materializeCandidateActiveTable } from "./output-authority-candidate-render"
+import { buildRawMessageIndex } from "../messages/active-representation"
+import { computeOrderedPartIdsFingerprint } from "./fingerprints"
+import { findLastCompactionTimestamp } from "./compaction-timestamp"
+import { DuplicateHistoricalBlockIdsError } from "./output-authority-transaction-candidate"
 import * as fs from "fs/promises"
 import { existsSync } from "fs"
 import { randomUUID } from "crypto"
@@ -31,6 +38,11 @@ import {
     convertUnmarkedFloor,
 } from "./compress-journal"
 import { PersistedStateError, V4_CONVERSION_VERSION, validatePersistedV4 } from "./migration"
+import {
+    CandidateSidecarTransaction, decodeCandidateV7, serializeCandidateV7,
+    type CandidateV7Envelope, type CandidateSidecarStorage,
+} from "./output-authority-transaction-candidate"
+import type { WithParts } from "./types"
 
 /**
  * Manage state as stored on disk (arrays for JSON compatibility).
@@ -82,6 +94,12 @@ export type LegacyPersistedManage = PersistedManage & {
 
 /** CP-ctx-051 §7.2 — marked/current write shape after the authority switch in lane A2. */
 export type JournalAuthorityPersistedManage = PersistedManage
+
+/** Current non-output metadata. Historical output authorities are excluded structurally. */
+export type CurrentSessionMetadata = Omit<PersistedSessionState,
+    "manage" | "compressSummaries" | "compressJournal" | "legacyCompressedMessageIds" |
+    "compressionOmissionAuthority" | "nextCompressBlockId" | "extractDistillReplacements" | "persistedVersion"
+> & { manage: Pick<PersistedManage, "regionRevisions" | "regionEvidence"> }
 
 /**
  * The v3 (and earlier) on-disk baseline record: a flat, message-only anchor.
@@ -249,8 +267,7 @@ export type LegacyPersistedSessionState = Omit<
 export type JournalAuthorityPersistedSessionState = PersistedSessionState
 
 export type DecodedPersistedSessionState =
-    | LegacyPersistedSessionState
-    | JournalAuthorityPersistedSessionState
+    LegacyPersistedSessionState | JournalAuthorityPersistedSessionState
 
 /** Current on-disk schema version (DD-4/B3). Bump when the persisted shape changes
  *  in a way that needs migration logic beyond per-field presence guards.
@@ -270,7 +287,7 @@ export type DecodedPersistedSessionState =
  *  baseline to convert FROM — every region revision that can exist is authored post-v6
  *  (`AsyncRegionRevision`'s own note). A v5 file therefore decodes to the exact empty form,
  *  which is the truth about it, rather than being converted. */
-export const PERSISTED_VERSION = 6
+export const PERSISTED_VERSION = 7
 
 /**
  * CP-036 §8.1 — the version at which reset's REPAIRED field semantics begin.
@@ -336,7 +353,12 @@ export const RESET_SEMANTICS_VERSION = 5
  * restore to protect.
  */
 const storageBase = (): string =>
-    join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "storage", "plugin")
+    join(
+        process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"),
+        "opencode",
+        "storage",
+        "plugin",
+    )
 const storageDir = (): string => join(storageBase(), "icm")
 // Migration fallback: legacy DCP storage directory for existing sessions
 const legacyStorageDir = (): string => join(storageBase(), "dcp")
@@ -358,9 +380,41 @@ function getLegacySessionFilePath(sessionId: string): string {
 
 // Per-session write queue (DD-6): chains each session's saves so an older
 // fire-and-forget write can never land after — and overwrite — a newer one (the
-// stale-snapshot rollback that intermittently reproduces ISSUE-6). One resolved
-// Promise per session that has ever saved; bounded by session count.
+// stale-snapshot rollback that intermittently reproduces ISSUE-6). Settled tails
+// retire only if no later operation has replaced them.
 const saveQueues = new Map<string, Promise<void>>()
+
+/** Shared serial lane, including candidate publication. Register synchronously, before I/O.
+ * This is process-local exclusion, not a lock against external processes. */
+export function withSessionPersistenceQueue<T>(
+    sessionId: string,
+    work: () => Promise<T>,
+): Promise<T> {
+    const previous = saveQueues.get(sessionId) ?? Promise.resolve()
+    const result = previous.catch(() => undefined).then(work)
+    const tail = result.then(
+        () => undefined,
+        () => undefined,
+    )
+    saveQueues.set(sessionId, tail)
+    void tail.then(() => {
+        if (saveQueues.get(sessionId) === tail) saveQueues.delete(sessionId)
+    })
+    return result
+}
+
+// Inert until a candidate transaction publishes. Old serialized saves queued during that
+// transaction must not overwrite it. Lane 6 replaces these writers, never removes the fence
+// to let old snapshots through. No production caller currently publishes a candidate.
+const candidatePublishedSessions = new Set<string>()
+export function fenceV6WritesAfterCandidatePublication(sessionId: string): void {
+    candidatePublishedSessions.add(sessionId)
+}
+function assertV6WriteAllowed(sessionId: string): void {
+    if (candidatePublishedSessions.has(sessionId)) {
+        throw new Error("Output-authority publication is unresolved; current saves are fenced")
+    }
+}
 
 // Process-local handoff from the decode boundary to live restore. Conversion is pure and the
 // returned object is fresh, so identity records exactly which restore owes the coalesced marker
@@ -401,6 +455,10 @@ async function writeStateFile(
     byteLength: number,
     extractDistillEntries: number,
 ): Promise<void> {
+    if (JSON.parse(content).persistedVersion !== PERSISTED_VERSION) {
+        throw new Error("Current writer refuses non-v7 snapshots")
+    }
+    assertV6WriteAllowed(sessionId)
     await ensureStorageDir()
     const filePath = getSessionFilePath(sessionId)
     const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
@@ -418,31 +476,20 @@ async function writeStateFile(
 export function snapshotPersistedSessionState(
     sessionState: SessionState,
     sessionName?: string,
-): DecodedPersistedSessionState {
-    // §16's ONE-UNIT gate, enforced here rather than argued in prose.
-    //
-    // While a v0–v3 file is restored but not yet converted, this snapshot must not claim v4
-    // and must not carry the v4-only fields. A file stamped v4 with an empty journal, floor
-    // or revision store is read under §4.12's *"valid v4, empty → load as empty; never
-    // remigrate/re-create from stale flat fields"* rule, so stamping before converting
-    // permanently discards the legacy omit floor, every legacy block, and the whole output
-    // baseline — silently, on the very next start.
-    //
-    // The conversion needs raw messages, so it cannot run in the loader; a save firing
-    // between the restore and the first reconciliation is therefore an ordinary event, not a
-    // corner case. The snapshot is either fully v4 or v3-shaped, never a mixture.
-    const migrationPending = sessionState.legacyPersistedMigrationPending
-    const legacyManage: LegacyPersistedManage = {
-        toolIds: [...sessionState.manage.toolIds],
-        messageIds: [...(sessionState.pendingLegacyManageMessageIds ?? [])],
-        origins: Object.fromEntries(sessionState.manage.origins),
-        regionRevisions: sessionState.manage.regionRevisions,
-        regionEvidence: sessionState.manage.regionEvidence,
+): CandidateV7Envelope {
+    // A refused restore is not an empty session. This also fences snapshots after a
+    // process restart, where the process-local publication fence no longer exists.
+    if (sessionState.persistedStateUnreadable) {
+        throw new PersistedStateError(
+            sessionState.persistedStateUnreadable,
+            sessionState.sessionId ?? "unknown",
+            getSessionFilePath(sessionState.sessionId ?? "unknown"),
+        )
     }
-    const currentManage: PersistedManage = {
-        toolIds: [...sessionState.manage.toolIds],
-        origins: Object.fromEntries(sessionState.manage.origins),
-        revisions: sessionState.manage.revisions,
+    // Startup normalization/publication is atomic before live install. Current snapshots
+    // carry v7 only; the unreadable-state guard above prevents a refused restore becoming
+    // an empty overwrite. Historical conversion input never enters SessionState.
+    const currentManage = {
         regionRevisions: sessionState.manage.regionRevisions,
         regionEvidence: sessionState.manage.regionEvidence,
     }
@@ -450,10 +497,8 @@ export function snapshotPersistedSessionState(
         sessionName: sessionName,
         isSubAgent: sessionState.isSubAgent,
         agentName: sessionState.agentName,
-        compressSummaries: sessionState.compressSummaries,
         // DD-2/B1: serialize the callID->distillation Map. Travels in the SAME snapshot
         // as manage.toolIds (S38 atomicity) so resume cannot downgrade a distilled item.
-        extractDistillReplacements: Object.fromEntries(sessionState.extractDistillReplacements),
         // CP-ICM-overflow-protection: persist only call IDs + metadata needed to re-apply
         // byte-stable in-place notices. Raw outputs remain in OpenCode session storage.
         overflowWithheldCallIds: [...sessionState.overflowWithheldCallIds],
@@ -537,57 +582,53 @@ export function snapshotPersistedSessionState(
         // bump. (Caught by `state-persistence.test.ts`'s forward-migration fixture.)
         lastUpdated: new Date().toISOString(),
     }
-    if (migrationPending) {
-        const legacy: LegacyPersistedSessionState = {
-            ...common,
-            manage: legacyManage,
-            persistedVersion: V4_CONVERSION_VERSION - 1,
-        }
-        return legacy
-    }
-    const current: PersistedSessionState = {
-        ...common,
-        manage: currentManage,
-        compressionOmissionAuthority: COMPRESSION_OMISSION_AUTHORITY,
-        compressJournal: sessionState.compressJournal,
-        nextCompressBlockId: sessionState.nextCompressBlockId,
-        legacyCompressedMessageIds: sessionState.legacyCompressedMessageIds,
+    const current: CandidateV7Envelope = {
         persistedVersion: PERSISTED_VERSION,
+        outputRepresentationAuthority: "journal",
+        graph: structuredClone(sessionState.outputAuthority),
+        // Optional metadata is omitted, not represented as non-JSON undefined. The graph
+        // itself is never JSON-normalized: its strict serializer rejects malformed fields.
+        session: JSON.parse(JSON.stringify({ ...common, manage: currentManage })),
     }
     return current
 }
 
 export async function savePersistedSessionState(
     sessionId: string,
-    state: PersistedSessionState,
+    state: CandidateV7Envelope,
     logger: Logger,
-    options?: { backupExisting?: boolean },
+    // Fork's independently constructed full replacement may preserve an unreadable old
+    // target as opaque backup bytes. Absence/false retains derived-source admission.
+    options: { backupExisting?: boolean; raw: readonly WithParts[] },
 ): Promise<boolean> {
     try {
+        assertV6WriteAllowed(sessionId)
+        const bytes = serializeCandidateV7(state, options.raw)
+        const content = Buffer.from(bytes).toString("utf8")
+        const owned = decodeCandidateV7(bytes, options.raw)
         await ensureStorageDir()
         const filePath = getSessionFilePath(sessionId)
-        if (options?.backupExisting && existsSync(filePath)) {
-            const backupPath = `${filePath}.${new Date().toISOString().replace(/[:.]/g, "-")}.${randomUUID()}.bak`
-            await fs.rename(filePath, backupPath)
-            logger.warn("Backed up existing session state before fork migration write", {
-                sessionId,
-                backupPath,
-            })
+        let original: Buffer | undefined
+        try { original = await fs.readFile(filePath) }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error }
+        if (original) {
+            // Reuse the validated backup/publication transaction. Never rename the old
+            // canonical file away before knowing the replacement can publish.
+            const transaction = new CandidateSidecarTransaction(original, options.raw, owned,
+                options.backupExisting === true ? "fork-full-replacement" : "derived")
+            const result = await transaction.publish(sessionId, sidecarStorage(filePath))
+            if (result.status !== "published" && result.status !== "published-after-error") {
+                logger.error("Fork authority publication refused", { sessionId, status: result.status, backup: result.backup })
+                return false
+            }
+            candidatePublishedSessions.delete(sessionId)
+            return true
         }
-        const content = JSON.stringify({ ...state, lastUpdated: new Date().toISOString() }, null, 2)
-        await writeStateFile(
-            sessionId,
-            content,
-            logger,
-            Buffer.byteLength(content, "utf-8"),
-            Object.keys(state.extractDistillReplacements ?? {}).length,
-        )
+        await withSessionPersistenceQueue(sessionId, () =>
+            writeStateFile(sessionId, content, logger, Buffer.byteLength(content, "utf8"), 0))
         return true
-    } catch (error: any) {
-        logger.error("Failed to save persisted session state", {
-            sessionId,
-            error: error?.message,
-        })
+    } catch (error) {
+        logger.error("Failed to save persisted session state", { sessionId, error: error instanceof Error ? error.message : String(error) })
         return false
     }
 }
@@ -603,10 +644,11 @@ export async function savePersistedSessionState(
  * Robustness for a destructive op:
  *   - Path confinement: refuses any sessionId whose sidecar would resolve outside its storage dir
  *     (real OpenCode `ses_...` ids never do; this blocks path separators / `..` before any unlink).
- *   - Queue drain: waits out a write ALREADY queued for this session, then forgets its queue entry.
- *     This covers an in-flight queued write; it does NOT cover a save ENQUEUED concurrently during
- *     the await (see CP-008 §14.5 DD-A5) — that rare case degrades to the pre-existing orphan, not
- *     data loss. Session deletion happens on inactive sessions, so no save is normally in flight.
+ *   - Joins the same persistence lane as writes/publication. Publication fences retire only
+ *     after BOTH sidecars were deleted successfully. An ordinary in-memory reset does not
+ *     retire a fence: it has not removed the higher-version disk authority. The existing
+ *     inactive-session/exclusive-writer precondition remains; a later submitted save is not
+ *     cancelled by deletion.
  */
 export async function deleteSessionState(sessionId: string, logger: Logger): Promise<boolean> {
     const primaryPath = getSessionFilePath(sessionId)
@@ -616,34 +658,32 @@ export async function deleteSessionState(sessionId: string, logger: Logger): Pro
         return false
     }
 
-    const pending = saveQueues.get(sessionId)
-    if (pending) {
-        await pending.catch(() => undefined)
-        saveQueues.delete(sessionId)
-    }
-
-    const existed = existsSync(primaryPath) || existsSync(legacyPath)
-    const results = await Promise.allSettled([
-        fs.rm(primaryPath, { force: true }),
-        fs.rm(legacyPath, { force: true }),
-    ])
-    const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
-    if (failures.length > 0) {
-        logger.error("Failed to delete persisted session state", {
-            sessionId,
-            errors: failures.map((f) => f.reason?.message ?? String(f.reason)),
-        })
-        return false
-    }
-    if (existed) {
-        logger.info("Deleted ICM session state after session deletion", { sessionId })
-    }
-    return true
+    return withSessionPersistenceQueue(sessionId, async () => {
+        const existed = existsSync(primaryPath) || existsSync(legacyPath)
+        const results = await Promise.allSettled([
+            fs.rm(primaryPath, { force: true }),
+            fs.rm(legacyPath, { force: true }),
+        ])
+        const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+        if (failures.length > 0) {
+            logger.error("Failed to delete persisted session state", {
+                sessionId,
+                errors: failures.map((f) => f.reason?.message ?? String(f.reason)),
+            })
+            return false
+        }
+        candidatePublishedSessions.delete(sessionId)
+        if (existed) {
+            logger.info("Deleted ICM session state after session deletion", { sessionId })
+        }
+        return true
+    })
 }
 
 export async function saveSessionState(
     sessionState: SessionState,
     logger: Logger,
+    raw: readonly WithParts[],
     sessionName?: string,
 ): Promise<boolean> {
     if (!sessionState.sessionId) {
@@ -659,9 +699,9 @@ export async function saveSessionState(
     let extractDistillEntries: number
     try {
         const state = snapshotPersistedSessionState(sessionState, sessionName)
-        content = JSON.stringify(state, null, 2)
+        content = Buffer.from(serializeCandidateV7(state, raw)).toString("utf8")
         byteLength = Buffer.byteLength(content, "utf-8")
-        extractDistillEntries = sessionState.extractDistillReplacements.size
+        extractDistillEntries = 0
     } catch (error: any) {
         logger.error("Failed to serialize session state", {
             sessionId,
@@ -679,10 +719,9 @@ export async function saveSessionState(
  *
  * Extracted so a caller with an explicit CANDIDATE literal — §4.12's persist-before-live-swap
  * for `init-management` — writes through the SAME per-session queue as the ordinary snapshot
- * path. That sharing is the substantive part: `savePersistedSessionState` writes directly,
- * so a candidate written through it could be overwritten moments later by a concurrent hook
- * save carrying pre-command state, which is precisely the divergence persist-before-swap
- * exists to prevent.
+ * path. All saved-state writes, including `savePersistedSessionState`, now share that lane.
+ * Candidate v7 publication also fences subsequent incumbent v6 snapshots: serialization
+ * alone cannot prevent a pre-install snapshot queued later from overwriting new authority.
  *
  * Chains synchronously (no `await` before touching `saveQueues`), preserving the
  * snapshot-then-queue submission ordering the caller above documents.
@@ -696,13 +735,8 @@ function enqueueSerializedWrite(
 ): Promise<boolean> {
     // Tolerate a prior write's failure so the chain never deadlocks, but always run THIS
     // write after the previous one (submission order).
-    const prev = saveQueues.get(sessionId) ?? Promise.resolve()
-    const thisWrite = prev
-        .catch(() => undefined)
-        .then(() => writeStateFile(sessionId, content, logger, byteLength, extractDistillEntries))
-    saveQueues.set(
-        sessionId,
-        thisWrite.catch(() => undefined),
+    const thisWrite = withSessionPersistenceQueue(sessionId, () =>
+        writeStateFile(sessionId, content, logger, byteLength, extractDistillEntries),
     )
 
     return thisWrite.then(
@@ -727,13 +761,14 @@ function enqueueSerializedWrite(
  */
 export async function saveCandidateSessionState(
     sessionId: string,
-    candidate: DecodedPersistedSessionState,
+    candidate: CandidateV7Envelope,
     logger: Logger,
+    raw: readonly WithParts[],
 ): Promise<boolean> {
     let content: string
     let byteLength: number
     try {
-        content = JSON.stringify(candidate, null, 2)
+        content = Buffer.from(serializeCandidateV7(candidate, raw)).toString("utf8")
         byteLength = Buffer.byteLength(content, "utf-8")
     } catch (error: any) {
         logger.error("Failed to serialize candidate session state", {
@@ -742,7 +777,7 @@ export async function saveCandidateSessionState(
         })
         return false
     }
-    const extractDistillEntries = Object.keys(candidate.extractDistillReplacements ?? {}).length
+    const extractDistillEntries = 0
     return enqueueSerializedWrite(sessionId, content, byteLength, extractDistillEntries, logger)
 }
 
@@ -768,14 +803,14 @@ export function markPersistPending(state: SessionState, reason: string): void {
  * success then clears that just-set mark — which could otherwise silently drop a lifecycle save
  * (e.g. activated=true) and reproduce ISSUE-6 on a restart.
  */
-export async function flushPendingPersistence(state: SessionState, logger: Logger): Promise<void> {
+export async function flushPendingPersistence(state: SessionState, logger: Logger, raw: readonly WithParts[]): Promise<void> {
     if (!state.persistPending || !state.sessionId) {
         return
     }
     // Observability (audit F8): record which set-site armed this flush in the per-session log.
     logger.debug("Flushing pending persistence", { reason: state.persistPendingReason })
     state.persistPending = false
-    const ok = await saveSessionState(state, logger)
+    const ok = await saveSessionState(state, logger, raw)
     if (!ok) {
         state.persistPending = true
     }
@@ -821,38 +856,134 @@ export function normalizeLegacyPersisted(parsed: any): any {
     return parsed
 }
 
+const pendingLoadedMigrations = new WeakMap<CandidateV7Envelope, {
+    transaction: CandidateSidecarTransaction
+    storage: CandidateSidecarStorage
+    path: string
+}>()
+
+function sidecarStorage(path: string): CandidateSidecarStorage {
+    return {
+        readCanonical: () => fs.readFile(path),
+        writeExclusive: async (kind, content) => {
+            const handle = `${path}.${randomUUID()}.${kind === "backup" ? "bak" : "tmp"}`
+            await fs.writeFile(handle, content, { flag: "wx" })
+            return handle
+        },
+        read: (handle) => fs.readFile(handle),
+        publish: (handle) => fs.rename(handle, path),
+    }
+}
+
+/** Decode/preparation only. Restore owns publication AFTER every install allocation.
+ * Version 7 never visits the legacy decoder, including a valid empty graph. */
 export async function loadSessionState(
     sessionId: string,
     logger: Logger,
-): Promise<DecodedPersistedSessionState | null> {
+    raw: readonly WithParts[],
+): Promise<CandidateV7Envelope | null> {
+    let path = getSessionFilePath(sessionId)
     try {
-        let filePath = getSessionFilePath(sessionId)
-
-        // Migration fallback: check legacy dcp/ directory if not found in icm/
-        if (!existsSync(filePath)) {
-            const legacyPath = getLegacySessionFilePath(sessionId)
-            if (existsSync(legacyPath)) {
-                filePath = legacyPath
-            } else {
-                return null
+        let bytes: Buffer
+        try {
+            bytes = await fs.readFile(path)
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+            path = getLegacySessionFilePath(sessionId)
+            try { bytes = await fs.readFile(path) }
+            catch (legacyError) {
+                if ((legacyError as NodeJS.ErrnoException).code === "ENOENT") return null
+                throw legacyError
             }
         }
+        const version = JSON.parse(bytes.toString("utf8"))?.persistedVersion
+        if (version === 7) return structuredClone(decodeCandidateV7(bytes, raw))
+        if (raw === undefined) {
+            throw new PersistedStateError("historical migration requires fresh raw evidence", sessionId, path)
+        }
+        const transaction = new CandidateSidecarTransaction(bytes, raw)
+        const envelope = transaction.snapshot().candidate
+        // All handles are owned by this one captured sidecar. Existing single-writer XDG
+        // ownership is required; read+rename does not exclude another process.
+        const storage = sidecarStorage(path)
+        pendingLoadedMigrations.set(envelope, { transaction, storage, path })
+        return envelope
+    } catch (error) {
+        logger.error("Refused canonical saved state", { sessionId })
+        if (error instanceof PersistedStateError) throw error
+        if (error instanceof DuplicateHistoricalBlockIdsError) {
+            logger.warn("Refused duplicate block IDs in historical saved state", { sessionId, duplicateBlockIds: error.blockIds })
+            throw new PersistedStateError(error.message, sessionId, path)
+        }
+        throw new PersistedStateError("invalid or unreadable canonical saved state", sessionId, path)
+    }
+}
 
-        const content = await fs.readFile(filePath, "utf-8")
+/** Called only after restore has prepared the owned installation object. No caller hook
+ * runs after publication; the caller performs only its prepared plain-field swap. */
+export async function completeLoadedStatePublication(
+    sessionId: string,
+    envelope: CandidateV7Envelope,
+): Promise<void> {
+    const pending = pendingLoadedMigrations.get(envelope)
+    if (!pending) return
+    const result = await pending.transaction.publish(sessionId, pending.storage)
+    if (result.status !== "published" && result.status !== "published-after-error") {
+        throw new PersistedStateError(
+            `authority publication ${result.status}; verified backup: ${result.backup ?? "not established"}`,
+            sessionId, pending.path,
+        )
+    }
+    pendingLoadedMigrations.delete(envelope)
+    // Positive publication retires the in-flight fence; indeterminate publication does not.
+    // Non-v7 snapshots remain independently refused by the current writer.
+    candidatePublishedSessions.delete(sessionId)
+}
+
+/** Named legacy decoder; never the current startup/serializer route. */
+export async function loadLegacySessionState(
+    sessionId: string,
+    logger: Logger,
+): Promise<DecodedPersistedSessionState | null> {
+    let filePath = getSessionFilePath(sessionId)
+    try {
+        // Only ENOENT proves absence. existsSync also returns false for some access
+        // failures, which must not become permission to initialize/overwrite empty.
+        let content: string
+        try {
+            content = await fs.readFile(filePath, "utf-8")
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+            filePath = getLegacySessionFilePath(sessionId)
+            try {
+                content = await fs.readFile(filePath, "utf-8")
+            } catch (legacyError) {
+                if ((legacyError as NodeJS.ErrnoException).code === "ENOENT") return null
+                throw legacyError
+            }
+        }
+        return decodeLegacySessionBytes(Buffer.from(content, "utf8"), sessionId, logger, filePath)
+    } catch (error) {
+        if (error instanceof PersistedStateError) throw error
+        throw new PersistedStateError("saved-state read failed", sessionId, filePath)
+    }
+}
+
+/** Incumbent historical decoder shared by reads and the original-byte-bound transaction. */
+export function decodeLegacySessionBytes(bytes: Uint8Array, sessionId: string, logger: Logger, filePath: string): DecodedPersistedSessionState {
+    try {
+        const content = Buffer.from(bytes).toString("utf8")
         // CP-ICM-schema-coherence: forward-migrate a legacy `prune`-keyed file before the typed read.
         const parsed = normalizeLegacyPersisted(JSON.parse(content))
         // §4.12 row 4 — BEFORE any typed access or repair. A malformed or future v4 file is
         // refused outright: this throws past the catch below (which would otherwise return
         // null and hand the caller a silent empty initialization) and past the block-ID
         // assignment (which would otherwise renumber a graph it must not touch).
-        validatePersistedV4(parsed, PERSISTED_VERSION, sessionId, filePath)
+        validatePersistedV4(parsed, 6, sessionId, filePath)
         let state = parsed as DecodedPersistedSessionState
 
         if (!state || !state.manage || !Array.isArray(state.manage.toolIds) || !state.stats) {
-            logger.warn("Invalid session state file, ignoring", {
-                sessionId: sessionId,
-            })
-            return null
+            throw new PersistedStateError("invalid saved-state envelope", sessionId, filePath)
         }
 
         if (Array.isArray(state.compressSummaries)) {
@@ -916,11 +1047,14 @@ export async function loadSessionState(
         // is "no state on disk", which the caller answers by initializing empty — the exact
         // silent outcome a refused file forbids.
         if (error instanceof PersistedStateError) throw error
-        logger.warn("Failed to load session state", {
-            sessionId: sessionId,
-            error: error?.message,
-        })
-        return null
+        // Once an existing sidecar was selected, parse/read failure is unknown or
+        // corrupt authority, not evidence of absence. Only the no-file branch above
+        // may authorize fresh initialization. Keep the original bytes for recovery.
+        throw new PersistedStateError(
+            error instanceof SyntaxError ? "invalid saved-state JSON" : "saved-state read failed",
+            sessionId,
+            filePath,
+        )
     }
 }
 
@@ -929,6 +1063,7 @@ export interface AggregatedStats {
     totalTools: number
     totalMessages: number
     sessionCount: number
+    unavailableSessionCount?: number
 }
 
 /** CP-ctx-051 §7.6 — the era-aware, retained-history message population for one sidecar. */
@@ -960,7 +1095,7 @@ export function countDistinctManagedMessages(state: any): number {
     return ids.size
 }
 
-export async function loadAllSessionStats(logger: Logger): Promise<AggregatedStats> {
+export async function loadAllSessionStats(logger: Logger, readRaw: (sessionId: string) => Promise<WithParts[]>): Promise<AggregatedStats> {
     const result: AggregatedStats = {
         totalTokens: 0,
         totalTools: 0,
@@ -988,19 +1123,37 @@ export async function loadAllSessionStats(logger: Logger): Promise<AggregatedSta
                 try {
                     const filePath = join(dir, file)
                     const content = await fs.readFile(filePath, "utf-8")
-                    // CP-ICM-schema-coherence: forward-migrate a legacy `prune`-keyed file.
-                    const state = normalizeLegacyPersisted(
-                        JSON.parse(content),
-                    ) as PersistedSessionState
-
-                    if (state?.stats?.totalManageTokens && state?.manage?.toolIds) {
-                        result.totalTokens += state.stats.totalManageTokens
-                        result.totalTools += state.manage.toolIds.length
-                        result.totalMessages += countDistinctManagedMessages(state)
-                        result.sessionCount++
-                    }
-                } catch {
-                    // Skip invalid files
+                    const messages = await readRaw(file.slice(0, -5))
+                    const bytes = Buffer.from(content, "utf8")
+                    const value: unknown = JSON.parse(content)
+                    const version = value && typeof value === "object" && "persistedVersion" in value ? value.persistedVersion : undefined
+                    // Historical decoding is pure here: a stats read never publishes a migration.
+                    const envelope = version === 7 ? decodeCandidateV7(bytes, messages)
+                        : new CandidateSidecarTransaction(bytes, messages).snapshot().candidate
+                    const raw = buildRawMessageIndex(messages)
+                    // Admission remains strict and independent. Its unsuppressed structural
+                    // replay is not the model's current population after F17 certification.
+                    validateOutputAuthorityCandidateGraph(envelope.graph, raw)
+                    const compression = deriveCurrentCompressionSnapshot({ outputAuthority: envelope.graph }, raw)
+                    const metadata = envelope.session as CurrentSessionMetadata
+                    const cutoff = findLastCompactionTimestamp(messages)
+                    const compactedCallIds = new Set(raw.orderedToolCallIds.filter((id) => {
+                        const parent = raw.toolsByCallId.get(id)!.parentMessageId
+                        return raw.messagesById.get(parent)!.info.time.created < cutoff
+                    }))
+                    const table = materializeCandidateActiveTable({
+                        state: envelope.graph.outputs, raw, targetCallIds: raw.orderedToolCallIds,
+                        compressionView: compression.view,
+                        withholdingView: { withheldCallIds: new Set(metadata.overflowWithheldCallIds ?? []), storageOnlyCallIds: new Set() },
+                        nativeCompactionView: { compactedCallIds },
+                    }, computeOrderedPartIdsFingerprint, compression.commitSurvives)
+                    result.totalTokens += metadata.stats.totalManageTokens
+                    result.totalTools += activeManagedCallIds(table).size
+                    result.totalMessages += [...compression.view.omittedMessageIds].filter((id) => raw.messagesById.has(id)).length
+                    result.sessionCount++
+                } catch (error) {
+                    result.unavailableSessionCount = (result.unavailableSessionCount ?? 0) + 1
+                    logger.warn("Session excluded from replayed statistics: evidence unavailable or invalid", { file, error: error instanceof Error ? error.message : String(error) })
                 }
             }
         }

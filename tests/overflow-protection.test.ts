@@ -5,6 +5,7 @@ import { applyQueueOnOverflowPreflight } from "../lib/hooks.js"
 import { applyManagement } from "../lib/messages/apply-management.js"
 import {
     applyOverflowProtection,
+    buildOverflowDirectiveText,
     buildOverflowReplacementNotice,
     projectOverflow,
 } from "../lib/messages/overflow-protection.js"
@@ -15,6 +16,11 @@ import {
     DEFAULT_ANTHROPIC_TOKEN_FACTOR,
     resolveOverflowTokenCounter,
 } from "../lib/token-utils.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
+import { composeLegacyCompressionJournal } from "../lib/state/compress-journal.js"
+import { computeOriginMigrationFingerprint } from "../lib/state/fingerprints.js"
+import { candidateIntegrity } from "../lib/state/output-authority-candidate-graph.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 const createSessionState = (): any => {
@@ -22,6 +28,35 @@ const createSessionState = (): any => {
     state.agentName = "test-agent"
     return state
 }
+
+const TASK_FOLD_LINE =
+    "Task returns are not compress anchors in this configuration — a range containing one can fold its whole message into your summary; to keep it, name it in `preserve` (a callback by its message ref, `msgNNNN`)."
+
+describe("CP-ctx-054 L7a overflow-entry Task-anchor disclosure", () => {
+    function directive(taskAnchored: boolean, toolsLicensed: boolean): string {
+        const state = makeState()
+        state.contextAwareness.managementPhaseActive = toolsLicensed
+        state.lastOverflowProjection = { headroomAfter: 1_000 }
+        const config = makeConfig()
+        config.tools.compress.protectedTools = taskAnchored ? ["task"] : []
+        return buildOverflowDirectiveText(state, config)
+    }
+
+    it("renders the exact C=0 line once, after headroom and before action verbs, when tools are licensed", () => {
+        const text = directive(false, true)
+        assert.ok(
+            text.includes(
+                `under the model input limit. ${TASK_FOLD_LINE} What to do next is your call:`,
+            ),
+        )
+        assert.equal(text.split(TASK_FOLD_LINE).length - 1, 1)
+    })
+
+    it("omits the line under C=1 or when the completion variant has no licensed tools", () => {
+        assert.equal(directive(true, true).includes(TASK_FOLD_LINE), false)
+        assert.equal(directive(false, false).includes(TASK_FOLD_LINE), false)
+    })
+})
 
 function makeConfig(over: any = {}): any {
     const { compactionAuto, ...contextAwarenessOverrides } = over
@@ -553,8 +588,10 @@ describe("applyOverflowProtection", () => {
 
     it("excludes attachment outputs and already-managed outputs", () => {
         const state = makeState(40_000, 50_000)
-        state.manage.toolIds.add("call-managed")
-        state.extractDistillReplacements.set("call-distilled", "distilled replacement")
+        seedCurrentOutputRepresentation(state, [
+            { callId: "call-managed" },
+            { callId: "call-distilled", replacement: "distilled replacement" },
+        ])
         const msgs = messages([
             toolPart("call-read", "read", bigOutput(8_000)),
             toolPart("call-media", "read", bigOutput(8_000), {
@@ -1312,7 +1349,7 @@ describe("applyOverflowProtection", () => {
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(msgs[1].parts[0].state.output, firstNotice)
 
-        state.manage.toolIds.add("call-read")
+        seedCurrentOutputRepresentation(state, { callId: "call-read" })
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
         assert.equal(state.overflowWithheldCallIds.has("call-read"), false)
         assert.equal(state.overflowWithheldOutputs.has("call-read"), false)
@@ -1366,7 +1403,7 @@ describe("queue-first overflow preflight", () => {
 
         assert.equal(applied?.opCount, 1)
         assert.equal(state.stagedOps.length, 0)
-        assert.equal(state.manage.toolIds.has("call-old"), true)
+        assert.equal(buildManagementActiveView(state, msgs, ["call-old"]).get("call-old")?.kind, "journal-prune")
         assert.equal(state.phaseHadManagementTool, true)
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
         assert.equal(state.managementActivityGeneration, 2, "one stage plus one overflow apply")
@@ -1389,12 +1426,17 @@ describe("queue-first overflow preflight", () => {
         state.contextAwareness.managementPhaseActive = true
         const oldPart = toolPart("call-old", "read", bigOutput(500))
         const newPart = toolPart("call-new", "read", bigOutput(500))
+        oldPart.id = "part-old"
+        newPart.id = "part-new"
         const msgs = [
             userMessage(),
             assistantMessage("a-old", [oldPart]),
             assistantWithTokenReading("a-anchor", 49_000),
             assistantMessage("a-new", [newPart]),
         ]
+        // A genuine tail must be identifiable and later than the reading. Date.now ties
+        // formerly selected lexically-greater u1; a clock tick instead exposed id-less tools.
+        msgs.forEach((message, index) => { message.info.time.created = index + 1 })
         stagePrune(state, "call-old", 1_000)
         stagePrune(state, "call-new", 2_000)
 
@@ -1405,6 +1447,26 @@ describe("queue-first overflow preflight", () => {
         assert.equal(state.contextAwareness.lastTokenCount, 48_000)
         assert.equal(state.contextAwareness.lastTokenCountProvenance, "derived")
         assert.equal(state.contextAwareness.postManagementBaseline, null)
+    })
+
+    it("clock-tie discriminator: id-less actual tail retains queue; an identifiable tied user tail can apply", () => {
+        for (const tied of [false, true]) {
+            const state = makeState(49_000, 50_000)
+            state.contextAwareness.managementPhaseActive = true
+            const msgs = [userMessage(), assistantMessage("a-old", [toolPart("old", "read", bigOutput(500))]), assistantWithTokenReading("a-anchor", 49_000), assistantMessage("a-new", [toolPart("new", "read", bigOutput(500))])]
+            msgs.forEach((message, index) => { message.info.time.created = tied ? 1 : index + 1 })
+            stagePrune(state, "old", 1_000)
+            stagePrune(state, "new", 2_000)
+            const warnings: unknown[] = []
+            const logger = { ...noopLogger, warn: (...args: unknown[]) => warnings.push(args) }
+            const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, msgs, new Set())
+            if (tied) assert.ok(applied, "tie picks identifiable u1, reproducing the accidental positive")
+            else {
+                assert.equal(applied, null)
+                assert.equal(state.stagedOps.length, 2)
+                assert.match(JSON.stringify(warnings), /no provable raw request-tail sequence/)
+            }
+        }
     })
 
     it("runs withholding selection against the post-queue managed view", () => {
@@ -1419,20 +1481,22 @@ describe("queue-first overflow preflight", () => {
         applyManagement(state, noopLogger, makeConfig(), msgs)
         applyOverflowProtection(state, noopLogger, makeConfig(), msgs, new Set<string>())
 
-        assert.equal(state.manage.toolIds.has("call-queued"), true)
+        assert.equal(buildManagementActiveView(state, msgs, ["call-queued"]).get("call-queued")?.kind, "journal-prune")
         assert.equal(state.overflowWithheldCallIds.has("call-queued"), false)
         assert.equal(state.overflowWithheldCallIds.has("call-raw"), true)
     })
 
     it("does not duplicate already-injected compress summaries", () => {
         const state = makeState(49_000, 50_000)
-        state.legacyCompressedMessageIds = ["a-anchor"]
+        state.outputAuthority.legacyCompressedMessageIds = ["a-anchor"]
         state.compressSummaries.push({
             blockId: 1,
             anchorMessageId: "a-anchor",
             summary: "summary text <icm-id>b1</icm-id>",
         })
         const base = [userMessage(), assistantMessage("a-anchor", [toolPart("call-a", "read", "raw")])]
+        state.outputAuthority.records = composeLegacyCompressionJournal({ compressJournal: [], compressSummaries: state.compressSummaries })
+        state.outputAuthority.nextCompressBlockId = 2
         applyManagement(state, noopLogger, makeConfig(), base)
         const synthetic = base.find((m) => m.info.id !== "u1")!
         const withDuplicateRisk = [
@@ -1451,7 +1515,14 @@ describe("queue-first overflow preflight", () => {
     })
 
     it("renders a consumed-block compress cleanly in the same preflight step", () => {
+        const diagnostics: unknown[] = []
+        const logger = { ...noopLogger, error: (...args: unknown[]) => diagnostics.push(args), debug: (...args: unknown[]) => diagnostics.push(args) }
         const state = makeState(49_000, 50_000)
+        state.outputAuthority.records = composeLegacyCompressionJournal({ compressJournal: [], compressSummaries: [{ blockId: 1, anchorMessageId: "a-old", summary: "old summary " }] })
+        const prior = state.outputAuthority.records[0]
+        prior.originProof = { kind: "legacy-migration", originMigrationFingerprint: computeOriginMigrationFingerprint({ legacyBlockId: 1, anchorMessageId: "a-old", storedSummary: "old summary ", legacyFloorEvidence: [] }) }
+        prior.recordIntegrityFingerprint = candidateIntegrity(prior)
+        state.outputAuthority.nextCompressBlockId = 2
         state.contextAwareness.managementPhaseActive = true
         state.compressSummaries.push({
             blockId: 1,
@@ -1464,6 +1535,7 @@ describe("queue-first overflow preflight", () => {
             expandedSummary: "new summary with (b1)",
             consumedBlockIds: [1],
             manageableToolIds: ["call-new"],
+            outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
             manageableMessageIds: ["a-new"],
             preserveCallIds: [],
             guardCurrentTurn: true,
@@ -1479,18 +1551,19 @@ describe("queue-first overflow preflight", () => {
             assistantWithTokenReading("a-anchor", 49_000),
         ]
 
-        applyQueueOnOverflowPreflight(state, makeConfig(), noopLogger, msgs, new Set<string>())
+        const applied = applyQueueOnOverflowPreflight(state, makeConfig(), logger, msgs, new Set<string>())
+        assert.ok(applied, JSON.stringify(diagnostics, (_key, value) => value instanceof Error ? { message: value.message, stack: value.stack } : value))
         applyManagement(state, noopLogger, makeConfig(), msgs)
         const text = injectedText(msgs)
 
         assert.equal(state.compressSummaries.some((s: any) => s.blockId === 1), false)
         assert.deepEqual(
-            state.legacyCompressedMessageIds,
+            state.outputAuthority.legacyCompressedMessageIds,
             ["a-new"],
             "the healthy overflow local-swap installs the degraded batch's durable floor",
         )
         assert.deepEqual(
-            state.compressJournal.map((record: any) => `${record.kind}:b${record.createdBlockId}`),
+            state.outputAuthority.records.map((record: any) => `${record.kind}:b${record.createdBlockId}`),
             ["legacy-compress:b1", "legacy-compress:b2"],
             "the pre-install bridge and degraded successor land atomically",
         )

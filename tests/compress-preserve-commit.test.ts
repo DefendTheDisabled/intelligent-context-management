@@ -209,7 +209,21 @@ async function runExecute(state: any, messages: any[], config: any): Promise<str
     return tool.execute({}, { sessionID: SES as any, messageID: "a3", ask: async () => {} })
 }
 
-const exactRecords = (journal: any[]): any[] => (journal ?? []).filter((r: any) => r.kind === "exact-compress")
+// CP-ctx-054 v7: the committed record lives in the output-authority graph, not a flat journal.
+// Its topology fields (`retainedMessageIds`, `removableMessageIds`, `selectedSourceMessageIds`,
+// `omittedMessageIds`, `preserveEvidence`) are unchanged; `inducedOutputIds` became the total,
+// parent-linked `outputEffects`, where the compress-induced siblings of a RETAINED parent are the
+// `surviving-revision` effects and outputs that leave with a REMOVED parent are
+// `subsumed-by-parent-removal`. Per-output revision streams live at
+// `outputAuthority.outputs.revisions[callId].revisions`.
+const exactRecords = (state: any): any[] =>
+    (state.outputAuthority?.records ?? []).filter((r: any) => r.kind === "exact-compress")
+const inducedOutputIds = (record: any): string[] =>
+    (record.outputEffects ?? []).filter((e: any) => e.disposition === "surviving-revision").map((e: any) => e.callId)
+const subsumedOutputIds = (record: any): string[] =>
+    (record.outputEffects ?? []).filter((e: any) => e.disposition === "subsumed-by-parent-removal").map((e: any) => e.callId)
+const revisionSources = (state: any, callId: string): string[] | undefined =>
+    state.outputAuthority?.outputs?.revisions?.[callId]?.revisions?.map((r: any) => r.source)
 
 function render(state: any, config: any, messages: any[]): any[] {
     // Deep clone: `applyManagement` writes `part.state.output` in place, and the fixture must
@@ -248,7 +262,7 @@ describe("compound-ref preserve — commit", () => {
         assert.match(result, /applied|Applied|executed|Executed/, `execute must report application, got: ${result}`)
         assert.equal(state.stagedOps.length, 0, "the queue was consumed")
 
-        const records = exactRecords(state.compressJournal)
+        const records = exactRecords(state)
         assert.equal(records.length, 1, "one exact record bound")
         const record = records[0]
         assert.deepEqual(record.retainedMessageIds, ["a1"], "the preserved parent is RETAINED")
@@ -256,14 +270,14 @@ describe("compound-ref preserve — commit", () => {
         assert.deepEqual([...record.selectedSourceMessageIds].sort(), ["a1", "a2"], "CJ-4.1: selected = removable ⊎ retained")
         assert.deepEqual(record.omittedMessageIds, ["a2"], "only the removable message is omitted")
         assert.deepEqual(record.preserveEvidence, [{ callId: KEEP, parentMessageId: "a1", reason: "authored-preserve" }])
-        assert.deepEqual(record.inducedOutputIds, [SIB], "CI-1: the retained parent's sibling output is compress-induced; GONE leaves with its parent")
+        assert.deepEqual(inducedOutputIds(record), [SIB], "CI-1: the retained parent's sibling output is compress-induced")
+        assert.deepEqual(subsumedOutputIds(record), [GONE], "GONE leaves with its removed parent")
 
-        // Live stores agree with the record.
-        assert.equal(state.manage.toolIds.has(SIB), true, "the sibling is managed")
-        assert.equal(state.manage.toolIds.has(GONE), true, "the removable message's output is managed")
-        assert.equal(state.manage.toolIds.has(KEEP), false, "the preserved output is untouched")
-        assert.equal(state.manage.revisions[SIB]?.[0]?.source, "compress-induced")
-        assert.equal(state.manage.revisions[KEEP], undefined)
+        // Live authority agrees with the record (v7: a managed output has a revision stream; an
+        // output that leaves with its removed parent has none - its omission is message-level).
+        assert.deepEqual(revisionSources(state, SIB), ["compress-induced"], "the sibling is managed")
+        assert.equal(revisionSources(state, GONE), undefined, "the removed message's output needs no stream of its own")
+        assert.equal(revisionSources(state, KEEP), undefined, "the preserved output is untouched")
 
         // The rendered request: a2 gone, a1 present with KEEP intact and SIB stubbed.
         const rendered = render(state, config, messages)
@@ -284,11 +298,12 @@ describe("compound-ref preserve — commit", () => {
         await stageCompress(state, messages, config)
 
         await runExecute(state, messages, config)
-        const records = exactRecords(state.compressJournal)
+        const records = exactRecords(state)
         assert.equal(records.length, 1)
         assert.deepEqual(records[0].retainedMessageIds, [])
         assert.deepEqual(records[0].preserveEvidence, [])
-        assert.deepEqual(records[0].inducedOutputIds, [])
+        assert.deepEqual(inducedOutputIds(records[0]), [])
+        assert.deepEqual([...subsumedOutputIds(records[0])].sort(), [GONE, KEEP, SIB].sort(), "every output leaves with its removed parent")
         assert.deepEqual([...records[0].omittedMessageIds].sort(), ["a1", "a2"], "both assistant messages are omitted")
 
         const rendered = render(state, config, messages)
@@ -303,14 +318,16 @@ describe("compound-ref preserve — commit", () => {
         await stageCompress(state, messages, config, ["msg0001-keep00", "msg0001-sib000"])
 
         await runExecute(state, messages, config)
-        const record = exactRecords(state.compressJournal)[0]
+        const record = exactRecords(state)[0]
+        assert.ok(record, "one exact record bound")
         assert.deepEqual(record.retainedMessageIds, ["a1"], "one parent, once")
         assert.deepEqual(
             record.preserveEvidence.map((e: any) => e.callId).sort(),
             [KEEP, SIB].sort(),
         )
-        assert.deepEqual(record.inducedOutputIds, [], "nothing in the retained parent is induced — both outputs are preserved")
-        assert.equal(state.manage.toolIds.has(SIB), false)
+        assert.deepEqual(inducedOutputIds(record), [], "nothing in the retained parent is induced — both outputs are preserved")
+        assert.equal(revisionSources(state, SIB), undefined)
+        assert.equal(revisionSources(state, KEEP), undefined)
     })
 })
 
@@ -346,19 +363,20 @@ describe("message-ref preserve — the whole message, tool outputs included", ()
 
         // Journal topology: a message-ref-only parent stays OUTSIDE selection (CP-054 §3.13) —
         // nothing about it is removed, retained, evidenced, or induced.
-        const record = exactRecords(state.compressJournal)[0]
+        const record = exactRecords(state)[0]
+        assert.ok(record, "one exact record bound")
         assert.deepEqual(record.retainedMessageIds, [])
         assert.deepEqual(record.removableMessageIds, ["a2"])
         assert.deepEqual(record.omittedMessageIds, ["a2"])
         assert.deepEqual(record.preserveEvidence, [])
-        assert.deepEqual(record.inducedOutputIds, [])
+        assert.deepEqual(inducedOutputIds(record), [])
+        assert.deepEqual(subsumedOutputIds(record), [GONE], "only the removed message's output has an effect; the preserved message's outputs have none")
 
-        // Live stores: only the removable message's output is managed.
-        assert.equal(state.manage.toolIds.has(GONE), true)
-        assert.equal(state.manage.toolIds.has(KEEP), false, "KEEP is untouched")
-        assert.equal(state.manage.toolIds.has(SIB), false, "SIB is untouched — this is the assertion the defect fails")
-        assert.equal(state.manage.revisions[KEEP], undefined)
-        assert.equal(state.manage.revisions[SIB], undefined)
+        // Live authority: no output in the preserved message carries a revision; the removed
+        // message's output has none either (message-level omission, asserted on the record above).
+        assert.equal(revisionSources(state, GONE), undefined)
+        assert.equal(revisionSources(state, KEEP), undefined, "KEEP is untouched")
+        assert.equal(revisionSources(state, SIB), undefined, "SIB is untouched — this is the assertion the defect fails")
 
         // The rendered request: a2 gone; a1 whole — text and BOTH bodies byte-identical.
         const rendered = render(state, config, messages)
@@ -381,12 +399,13 @@ describe("message-ref preserve — the whole message, tool outputs included", ()
         assert.deepEqual(op.manageableToolIds, [GONE], "SIB is suppressed by the message ref, not staged as manageable")
 
         await runExecute(state, messages, config)
-        const record = exactRecords(state.compressJournal)[0]
+        const record = exactRecords(state)[0]
+        assert.ok(record, "one exact record bound")
         assert.deepEqual(record.retainedMessageIds, ["a1"], "authored compound retention still admits the parent to selected+retained")
         assert.deepEqual(record.preserveEvidence, [{ callId: KEEP, parentMessageId: "a1", reason: "authored-preserve" }])
-        assert.deepEqual(record.inducedOutputIds, [], "no sibling effect — the message ref keeps every body")
-        assert.equal(state.manage.toolIds.has(SIB), false)
-        assert.equal(state.manage.toolIds.has(KEEP), false)
+        assert.deepEqual(inducedOutputIds(record), [], "no sibling effect — the message ref keeps every body")
+        assert.equal(revisionSources(state, SIB), undefined)
+        assert.equal(revisionSources(state, KEEP), undefined)
 
         const a1 = render(state, config, messages).find((m: any) => m.info.id === "a1")
         assert.equal(a1.parts.find((p: any) => p.callID === KEEP)?.state?.output, KEEP_OUTPUT)

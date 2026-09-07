@@ -5,7 +5,9 @@ import { tmpdir } from "os"
 import { join } from "node:path"
 import { createSessionState, resetSessionState } from "../lib/state/state.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
-import { replayCompressionJournal } from "../lib/state/compress-journal.js"
+import { replayCompressionJournal, composeCompressionJournal } from "../lib/state/compress-journal.js"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
+import { getCanonicalBody } from "../lib/messages/active-representation.js"
 import {
     applyStagedQueue,
     clearStagedOps,
@@ -14,6 +16,7 @@ import {
     stagedTotals,
 } from "../lib/state/staged-queue.js"
 import type { ManageOrigin, StagedOperationDraft } from "../lib/state/types.js"
+import { seedCurrentOutputRepresentation, seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import {
     applyManagement,
     deriveCurrentCompressionSnapshot,
@@ -86,6 +89,7 @@ function compressDraft(
         manageableToolIds: ["tool-compress"],
         manageableMessageIds: ["m-compress"],
         preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         guardCurrentTurn: true,
         newSummaryTokens: 12,
         liveRemoved: 80,
@@ -146,6 +150,8 @@ function assistantMsg(id: string, created: number, parts: any[], totalTokens?: n
 
 function fixtureMessages(): any[] {
     return [
+        userMsg("u-origin", 50),
+        assistantMsg("m-old", 60, [text("prior block anchor")]),
         userMsg("u1", 100),
         assistantMsg("m-pre", 200, [toolPart("tool-pre", "pre output body")], 1000),
         assistantMsg("m-distill", 300, [toolPart("tool-distill", "original distill output body")]),
@@ -318,7 +324,7 @@ describe("staged queue state reset paths", () => {
      */
     it("compaction retires the journals, so replay re-introduces nothing", () => {
         const state = createSessionState()
-        state.compressJournal = [
+        state.outputAuthority.records = [
             {
                 kind: "exact-compress",
                 authoredKey: {
@@ -334,7 +340,7 @@ describe("staged queue state reset paths", () => {
                 omittedMessageIds: ["m2"],
                 retainedMessageIds: [],
                 marginallyNewlyOmittedMessageIds: ["m2"],
-                inducedOutputIds: [],
+                outputEffects: [],
                 createdBlockId: 1,
                 anchorMessageId: "m1",
                 storedSummary: "[Compressed conversation b1]",
@@ -346,15 +352,15 @@ describe("staged queue state reset paths", () => {
                 recordIntegrityFingerprint: "r",
             },
         ] as any
-        state.manage.revisions = { c9: [{ representation: { kind: "prune" } }] } as any
-        state.legacyCompressedMessageIds = ["m5"]
-        state.nextCompressBlockId = 7
+        seedCurrentOutputRepresentation(state, { callId: "c9" })
+        state.outputAuthority.legacyCompressedMessageIds = ["m5"]
+        state.outputAuthority.nextCompressBlockId = 7
 
         // PRECONDITION: before compaction this journal really does produce a live block and a
         // live omission — otherwise the post-compaction assertions below prove nothing.
         const before = replayCompressionJournal({
-            journal: state.compressJournal,
-            legacyCompressedMessageIds: state.legacyCompressedMessageIds,
+            journal: composeCompressionJournal(state),
+            legacyCompressedMessageIds: state.outputAuthority.legacyCompressedMessageIds,
             commitSurvives: () => true,
         })
         assert.equal(before.activeBlocks.size, 1, "precondition: the record was live")
@@ -362,13 +368,13 @@ describe("staged queue state reset paths", () => {
 
         resetOnCompaction(state, noopLogger)
 
-        assert.deepEqual(state.compressJournal, [], "the compression journal is retired")
-        assert.deepEqual(state.manage.revisions, {}, "the output-revision journal is retired")
-        assert.deepEqual(state.legacyCompressedMessageIds, [], "the legacy floor is retired")
+        assert.deepEqual(state.outputAuthority.records, [], "the compression journal is retired")
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "the output-revision journal is retired")
+        assert.deepEqual(state.outputAuthority.legacyCompressedMessageIds, [], "the legacy floor is retired")
 
         const after = replayCompressionJournal({
-            journal: state.compressJournal,
-            legacyCompressedMessageIds: state.legacyCompressedMessageIds,
+            journal: composeCompressionJournal(state),
+            legacyCompressedMessageIds: state.outputAuthority.legacyCompressedMessageIds,
             commitSurvives: () => true,
         })
         assert.equal(after.activeBlocks.size, 0, "no block survives into the rebuilt history")
@@ -377,7 +383,7 @@ describe("staged queue state reset paths", () => {
         // CJ-2's counter is an ALLOCATION guarantee, not history: §4.13 preserves it across
         // the same compaction that retires the records above. Resetting it would hand a
         // retired block's ID back for reuse.
-        assert.equal(state.nextCompressBlockId, 7, "the high-water is preserved")
+        assert.equal(state.outputAuthority.nextCompressBlockId, 7, "the high-water is preserved")
     })
 })
 
@@ -497,9 +503,9 @@ describe("applyStagedQueue", () => {
         state.contextAwareness.lastTokenCount = 2000
         state.stats.manageTokenCounter = 7
         state.stats.totalManageTokens = 5
-        state.compressSummaries = [
+        seedCurrentLegacyBlocks(state, [
             { blockId: 1, anchorMessageId: "m-old", summary: addCompressedBlockHeader(1, "old") },
-        ]
+        ])
         const messages = fixtureMessages()
 
         stageOperation(state, pruneDraft(["tool-pre"], 100))
@@ -528,9 +534,10 @@ describe("applyStagedQueue", () => {
         assert.equal(state.compressSummaries.length, 1, "consumed b1 removed by upsert")
         assert.equal(state.compressSummaries[0].blockId, 2)
         assert.match(state.compressSummaries[0].summary, /<icm-id>b2<\/icm-id>/)
-        assert.equal(state.manage.toolIds.has("tool-pre"), true)
-        assert.equal(state.manage.toolIds.has("tool-distill"), true)
-        assert.equal(state.manage.toolIds.has("tool-compress"), true)
+        const active = buildManagementActiveView(state, messages, ["tool-pre", "tool-distill", "tool-compress"])
+        assert.equal(active.get("tool-pre")?.kind, "journal-prune")
+        assert.equal(active.get("tool-distill")?.kind, "journal-body")
+        assert.equal(active.get("tool-compress")?.kind, "external-bodyless")
         assert.equal(Object.hasOwn(state.manage, "messageIds"), false, "A2 removes the flat field")
         assert.equal(
             deriveCurrentCompressionSnapshot(state, messages as any).view.omittedMessageIds.has(
@@ -539,7 +546,7 @@ describe("applyStagedQueue", () => {
             true,
             "the committed journal/floor view still omits the message",
         )
-        assert.equal(state.extractDistillReplacements.get("tool-distill"), "DISTILLED tool-distill")
+        assert.equal(getCanonicalBody(active.get("tool-distill")!), "DISTILLED tool-distill")
         assert.equal(state.stats.manageTokenCounter, 0)
         assert.equal(state.stats.totalManageTokens, 192, "initial 5 + folded (7 + 180)")
         assert.equal(state.phaseHadManagementTool, true)
@@ -586,11 +593,12 @@ describe("applyStagedQueue", () => {
 
         const sentinel = new Error("operation-local sentinel")
         let firstIterator = true
-        state.compressSummaries = new Proxy(
-            [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }],
+        seedCurrentLegacyBlocks(state, [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }])
+        state.outputAuthority.records = new Proxy(
+            state.outputAuthority.records,
             {
                 get(target, property, receiver) {
-                    if (property === Symbol.iterator && firstIterator) {
+                    if (property === "map" && firstIterator) {
                         firstIterator = false
                         throw sentinel
                     }
@@ -613,7 +621,7 @@ describe("applyStagedQueue", () => {
             // the throw (raised on the first `compressSummaries` iteration) leaves every
             // live store untouched — including the prune that CP-042 would have committed.
             assert.equal(
-                state.manage.toolIds.has("tool-prefix"),
+                Object.hasOwn(state.outputAuthority.outputs.revisions, "tool-prefix"),
                 false,
                 "no completed prefix exists — computation aborted before any live mutation",
             )
@@ -690,11 +698,12 @@ describe("applyStagedQueue", () => {
 
         const sentinel = new Error("operation-local sentinel")
         let firstIterator = true
-        state.compressSummaries = new Proxy(
-            [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }],
+        seedCurrentLegacyBlocks(state, [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }])
+        state.outputAuthority.records = new Proxy(
+            state.outputAuthority.records,
             {
                 get(target, property, receiver) {
-                    if (property === Symbol.iterator && firstIterator) {
+                    if (property === "map" && firstIterator) {
                         firstIterator = false
                         throw sentinel
                     }
@@ -712,7 +721,7 @@ describe("applyStagedQueue", () => {
             assert.equal(state.persistPending, true)
             assert.equal(state.persistPendingReason, "staged-queue-application-failed")
             assert.equal(
-                state.manage.toolIds.has("tool-prefix"),
+                Object.hasOwn(state.outputAuthority.outputs.revisions, "tool-prefix"),
                 false,
                 "nothing applied, so there is no partial state to recover",
             )
@@ -722,13 +731,15 @@ describe("applyStagedQueue", () => {
             __setPhysicalWriteForTests(async (_tmp, _file, content) => {
                 recoveredContent = content
             })
-            await flushPendingPersistence(state, noopLogger)
+            // The one-shot fault is over; discard the test proxy, not its canonical records.
+            state.outputAuthority.records = [...state.outputAuthority.records]
+            await flushPendingPersistence(state, noopLogger, fixtureMessages())
 
             assert.equal(state.persistPending, false)
             const recovered = JSON.parse(recoveredContent)
-            assert.deepEqual(recovered.manage.toolIds, [], "no operation reached live state")
-            assert.equal(recovered.stats.totalManageTokens, 0, "no statistics were folded")
-            assert.equal("stagedOps" in recovered, false, "the queue is never serialized")
+            assert.deepEqual(recovered.graph.outputs.revisions, {}, "no operation reached live state")
+            assert.equal(recovered.session.stats.totalManageTokens, 0, "no statistics were folded")
+            assert.equal("stagedOps" in recovered.session, false, "the queue is never serialized")
         } finally {
             __setPhysicalWriteForTests(null)
         }
@@ -760,11 +771,12 @@ describe("applyStagedQueue", () => {
 
         const sentinel = new Error("op 4")
         let firstIterator = true
-        state.compressSummaries = new Proxy(
-            [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }],
+        seedCurrentLegacyBlocks(state, [{ blockId: 1, anchorMessageId: "m-old", summary: "old" }])
+        state.outputAuthority.records = new Proxy(
+            state.outputAuthority.records,
             {
                 get(target, property, receiver) {
-                    if (property === Symbol.iterator && firstIterator) {
+                    if (property === "map" && firstIterator) {
                         firstIterator = false
                         throw sentinel
                     }
@@ -801,7 +813,13 @@ describe("applyStagedQueue", () => {
         assert.equal(state.phaseHadManagementTool, false)
         assert.equal(state.compressSummaries.length, 1, "the compress was never replayed")
 
-        const retry = applyStagedQueue(state, fixtureMessages() as any, noopLogger)
+        const retryRaw = [...fixtureMessages(),
+            assistantMsg("prefixes", 600, [toolPart("prefix-1", "raw"), toolPart("prefix-2", "raw"), toolPart("prefix-3", "raw")]),
+            assistantMsg("ambiguous-4", 700, [toolPart("ambiguous-tool-4", "raw")]),
+            assistantMsg("suffixes", 800, Array.from({ length: 6 }, (_, index) => toolPart(`suffix-${index + 5}`, "raw"))),
+        ]
+        state.outputAuthority.records = [...state.outputAuthority.records]
+        const retry = applyStagedQueue(state, retryRaw, noopLogger)
         assert.equal(retry.opCount, 10, "the whole queue re-applies, not just a suffix")
         assert.equal(state.stagedOps.length, 0)
         assert.equal(
@@ -814,18 +832,18 @@ describe("applyStagedQueue", () => {
         assert.equal(state.turnHasUnresolvedManagementRetry, false)
         for (let seq = 5; seq <= 10; seq++) {
             assert.equal(
-                state.extractDistillReplacements.get(`suffix-${seq}`),
+                getCanonicalBody(buildManagementActiveView(state, retryRaw, [`suffix-${seq}`]).get(`suffix-${seq}`)!),
                 `DISTILLED suffix-${seq}`,
             )
         }
         assert.equal(
-            state.manage.toolIds.has("ambiguous-tool-4"),
-            true,
+            buildManagementActiveView(state, retryRaw, ["ambiguous-tool-4"]).get("ambiguous-tool-4")?.kind,
+            "external-bodyless",
             "the previously-lost compress is applied by the retry, not silently dropped",
         )
         assert.equal(state.compressSummaries.length, 2, "its block was allocated on the retry")
 
-        const emptyRetry = applyStagedQueue(state, fixtureMessages() as any, noopLogger)
+        const emptyRetry = applyStagedQueue(state, retryRaw, noopLogger)
         assert.equal(emptyRetry.opCount, 0)
         assert.equal(state.managementActivityGeneration, 12, "empty apply is not activity")
         assert.equal(state.stats.totalManageTokens, 145, "no double count on an empty apply")
@@ -857,21 +875,23 @@ describe("applyStagedQueue", () => {
         applyStagedQueue(stagedState, stagedMessages as any, noopLogger)
         applyManagement(stagedState, noopLogger, noConfig, stagedMessages as any)
 
-        directState.manage.toolIds.add("tool-pre")
-        directState.manage.origins.set("tool-pre", origins(["tool-pre"]).get("tool-pre")!)
-        directState.extractDistillReplacements.set("tool-distill", replacement)
-        directState.manage.toolIds.add("tool-distill")
-        directState.manage.origins.set("tool-distill", origins(["tool-distill"], "extract-distill").get("tool-distill")!)
+        seedCurrentOutputRepresentation(directState, {
+            callId: "tool-pre",
+            origin: origins(["tool-pre"]).get("tool-pre")!,
+        })
+        seedCurrentOutputRepresentation(directState, {
+            callId: "tool-distill",
+            replacement,
+            origin: origins(["tool-distill"], "extract-distill").get("tool-distill")!,
+        })
         const blockId = allocateBlockId(directState.compressSummaries)
-        directState.compressSummaries = upsertCompressedSummary(
+        seedCurrentLegacyBlocks(directState, upsertCompressedSummary(
             directState.compressSummaries,
             blockId,
             "m-compress",
             addCompressedBlockHeader(blockId, expandedSummary),
             [],
-        )
-        directState.manage.toolIds.add("tool-compress")
-        directState.legacyCompressedMessageIds = ["m-compress", "m-end"]
+        ), ["m-compress", "m-end"])
         applyManagement(directState, noopLogger, noConfig, directMessages as any)
 
         assert.equal(normalizedRendered(stagedMessages), normalizedRendered(directMessages))

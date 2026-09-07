@@ -306,7 +306,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         if (!projected.sessionId) {
                             return
                         }
-                        if (!(await saveSessionState(projected, logger))) {
+                        if (!(await saveSessionState(projected, logger, messages))) {
                             throw new QueuePersistFailedError(sessionId)
                         }
                     },
@@ -535,7 +535,7 @@ export function withBoundEffects(
  * containers. A field added to install lands in the projection automatically.
  *
  * Only the PERSISTED subset must be faithful, because `saveSessionState` reads nothing
- * else: `manage`, `compressSummaries`, `extractDistillReplacements`, `stats`, and
+    * else: the canonical `outputAuthority`, region `manage` stores, `stats`, and
  * `contextAwareness` (timestamp + baseline). `managementActivityGeneration`, `stagedOps`,
  * `phaseHadManagementTool` and the retry flag are process-local (QF-3); they are cloned
  * only so this throwaway run cannot touch live state, not because they are persisted.
@@ -568,9 +568,6 @@ export function projectPostInstallState(
         ...state,
         manage: {
             ...state.manage,
-            toolIds: new Set(state.manage.toolIds),
-            origins: new Map(state.manage.origins),
-            revisions: { ...state.manage.revisions },
             // CP-040 §3.5.2 — cloned for ISOLATION only, not for candidate fidelity, and the
             // difference is worth stating because the docblock above turns on it: the region
             // stores are NOT persisted until lane B4's v6 graph, so what this clone holds does
@@ -580,9 +577,7 @@ export function projectPostInstallState(
             regionRevisions: { ...state.manage.regionRevisions },
             regionEvidence: { ...state.manage.regionEvidence },
         },
-        compressSummaries: [...state.compressSummaries],
-        compressJournal: [...state.compressJournal],
-        extractDistillReplacements: new Map(state.extractDistillReplacements),
+        outputAuthority: structuredClone(state.outputAuthority),
         stats: { ...state.stats },
         contextAwareness: { ...state.contextAwareness },
         stagedOps: [...state.stagedOps],

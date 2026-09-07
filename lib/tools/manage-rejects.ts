@@ -1,14 +1,11 @@
-import type { ActiveOutput, MatrixOperation } from "../state/types"
+import type { ActiveOutput, ExternalBodylessReason, MatrixOperation } from "../state/types"
 import { classifyOperation } from "../messages/active-representation"
 import type {
     ActiveAsyncRegion,
     AsyncRegionAbsenceReason,
     AsyncRegionBodylessReason,
 } from "../messages/async-task-return"
-import {
-    classifyAsyncRegionOperation,
-    DECLINED_PRIOR_OUTPUT,
-} from "../messages/async-task-return"
+import { classifyAsyncRegionOperation, DECLINED_PRIOR_OUTPUT } from "../messages/async-task-return"
 
 /**
  * CP-038 §4.15.6 — the per-ref reject strings for `extract-distill` and `prune`.
@@ -185,8 +182,19 @@ export const scaleMismatchReject = (ref: string, exposedRegion?: string): string
  * agent to promote the address it just used would be a command that fails, at the exact moment
  * it is trying to recover.
  */
-export const regionAuthorityReject = (ref: string, messageRef: string): string =>
-    `${ref}: protected — run \`icm-cmd promote ${messageRef}\` first.`
+export const regionAuthorityReject = (
+    ref: string,
+    messageRef: string,
+    promotionEnabled: boolean,
+    taskCompressAnchored: boolean,
+): string => {
+    if (promotionEnabled) {
+        return `${ref}: protected — run \`icm-cmd promote ${messageRef}\` first.`
+    }
+    return taskCompressAnchored
+        ? `${ref}: protected — promotion is disabled in this configuration.`
+        : `${ref}: protected — promotion is disabled in this configuration; this return does not anchor its message against compress.`
+}
 
 /** The §3.5.5 matrix's per-form cause, or `null` when the operation is `supported`. */
 export function regionMatrixReject(
@@ -233,8 +241,16 @@ export function regionMatrixReject(
     }
 }
 
-export const authorityReject = (ref: string): string =>
-    `${ref}: protected — run \`icm-cmd promote ${ref}\` first.`
+export const authorityReject = (
+    ref: string,
+    promotionEnabled: boolean,
+    compressAnchored: boolean,
+): string => {
+    if (promotionEnabled) return `${ref}: protected — run \`icm-cmd promote ${ref}\` first.`
+    return compressAnchored
+        ? `${ref}: protected — promotion is disabled in this configuration.`
+        : `${ref}: protected — promotion is disabled in this configuration; this output does not anchor its containing message against compress.`
+}
 
 export const protectedFileReject = (ref: string): string =>
     `${ref}: protected file path — not manageable.`
@@ -250,7 +266,11 @@ export const userMessageReject = (ref: string): string => `${ref}: user message 
  * `idempotent` is reported here rather than staged: a prune of an occurrence already in its
  * minimal form would add a no-op to the queue and spend the agent's execution on nothing.
  */
-export function matrixReject(ref: string, active: ActiveOutput, op: MatrixOperation): string | null {
+export function matrixReject(
+    ref: string,
+    active: ActiveOutput,
+    op: MatrixOperation,
+): string | null {
     if (classifyOperation(active, op).kind === "supported") return null
     return op === "prune" ? pruneReject(ref, active) : extractDistillReject(ref, active)
 }
@@ -263,8 +283,21 @@ function extractDistillReject(ref: string, active: ActiveOutput): string {
     switch (active.kind) {
         case "absent":
             return identityReject(ref)
-        case "external-bodyless":
-            return `${ref}: no live body to distill (its output is in storage only).`
+        case "external-bodyless": {
+            const reason: ExternalBodylessReason = active.reason
+            switch (reason) {
+                case "compressed-parent":
+                    return `${ref}: its containing message is already folded into a compressed block — its output body is no longer live.`
+                case "overflow-withheld":
+                    return `${ref}: no live body to distill (its output was withheld to keep the request sendable).`
+                case "storage-only":
+                    return `${ref}: no live body to distill (its output is in storage only).`
+                case "native-compacted":
+                    return `${ref}: this output was removed by native compaction — its body is no longer live.`
+                default:
+                    return check(reason)
+            }
+        }
         case "nonterminal":
             return `${ref}: still ${active.status} — manage it once it has completed.`
         case "legacy-opaque-question":
@@ -315,8 +348,21 @@ function pruneReject(ref: string, active: ActiveOutput): string {
     switch (active.kind) {
         case "absent":
             return identityReject(ref)
-        case "external-bodyless":
-            return `${ref}: no live body to prune (its output is in storage only).`
+        case "external-bodyless": {
+            const reason: ExternalBodylessReason = active.reason
+            switch (reason) {
+                case "compressed-parent":
+                    return `${ref}: its containing message is already folded into a compressed block — its output body is no longer live.`
+                case "overflow-withheld":
+                    return `${ref}: no live body to prune (its output was withheld to keep the request sendable).`
+                case "storage-only":
+                    return `${ref}: no live body to prune (its output is in storage only).`
+                case "native-compacted":
+                    return `${ref}: this output was removed by native compaction — its body is no longer live.`
+                default:
+                    return check(reason)
+            }
+        }
         case "nonterminal":
             return `${ref}: still ${active.status} — manage it once it has completed.`
         case "legacy-opaque-question":

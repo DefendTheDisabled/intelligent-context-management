@@ -1,5 +1,6 @@
 import { describe, it, before } from "node:test"
 import assert from "node:assert/strict"
+import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import type { WithParts } from "../lib/state/types.js"
 
 // ================================================================
@@ -113,7 +114,7 @@ function message(id: string): WithParts {
 function stateWithSummaries(summaries: Array<{ blockId: number; anchorMessageId: string; summary: string }>): any {
     const state = createSessionState()
     state.sessionId = "ses_f17"
-    state.compressSummaries = summaries
+    seedCurrentLegacyBlocks(state, summaries)
     return state
 }
 
@@ -485,14 +486,15 @@ describe("F-17 unrenderable blocks suppress per-block, never per-session", () =>
                 anchorMessageId: "present",
                 storedSummaryFingerprint: computeStoredSummaryFingerprint(BIG),
             })
-            state.compressJournal = [predecessor, successor]
+            state.outputAuthority.records = [predecessor, successor]
+            state.outputAuthority.nextCompressBlockId = 3
             return state
         }
 
         it("PRODUCTION-VALID: the fixture passes the real graph validator", () => {
             // Without this the case could be dismissed as contrived. It is not: this is a
             // well-formed journal that the production gate accepts.
-            assert.doesNotThrow(() => validateCompressionGraph(sealedPair().compressJournal))
+            assert.doesNotThrow(() => validateCompressionGraph(composeCompressionJournal(sealedPair())))
         })
 
         it("charges the reactivated predecessor the survival pass reported as zero", () => {

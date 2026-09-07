@@ -1,5 +1,7 @@
+import { candidateTopologiesOverlap, deriveOutputAuthorityCandidate } from "../state/exact-candidate-topology"
+import type { StagedCompressOperation } from "../state/types"
 import type { PluginConfig } from "../config"
-import type { SessionState, StagedOperation, ToolParameterEntry } from "../state"
+import type { RawMessageIndex, SessionState, StagedOperation, ToolParameterEntry } from "../state"
 import type { AppliedStagedOperationSummary, SupersededTarget } from "../state/staged-queue"
 import {
     isBlockPrune,
@@ -11,6 +13,7 @@ import { formatTokenCount } from "../messages/inject"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
+import { resolvePreserveParents } from "../state/preserve-parent-resolver"
 
 export interface QueueResultTarget {
     ref: string
@@ -209,20 +212,56 @@ export function formatQueuedCompressSubsumptionNotes(
     return notes
 }
 
-export function validateNoStagedCompressOverlap(
+/** Incumbent v6 overlap authority: directly removable message sets only. */
+export function hasStagedUnitOverlap(
     state: SessionState,
-    manageableMessageIds: string[],
-): void {
+    manageableMessageIds: readonly string[],
+): boolean {
     const current = new Set(manageableMessageIds)
     if (current.size === 0) {
-        return
+        return false
     }
+    return state.stagedOps.some(
+        (op) =>
+            op.tool === "compress" &&
+            op.manageableMessageIds.some((messageId) => current.has(messageId)),
+    )
+}
+
+export function validateNoStagedCompressOverlap(
+    state: SessionState,
+    raw: RawMessageIndex,
+    proposed: StagedCompressOperation,
+): void {
+    const current = deriveOutputAuthorityCandidate(raw, proposed)
+    if (!current.valid) throw new Error(current.error.message)
     for (const op of state.stagedOps) {
-        if (op.tool !== "compress") {
-            continue
-        }
-        if (op.manageableMessageIds.some((messageId) => current.has(messageId))) {
+        if (op.tool !== "compress") continue
+        const queued = deriveOutputAuthorityCandidate(raw, op)
+        if (!queued.valid) throw new Error(queued.error.message)
+        if (op.anchorMessageId === proposed.anchorMessageId ||
+            op.consumedBlockIds.some((id) => proposed.consumedBlockIds.includes(id)) ||
+            candidateTopologiesOverlap(current.topology, queued.topology)) {
             throw new Error(STAGED_COMPRESS_OVERLAP_GUIDANCE)
+        }
+    }
+}
+
+/**
+ * Rev3 §3.7.2's narrow live exception: an authored compound-preserve target that went stale
+ * blocks every later compress stage until the queued compress work is cleared and re-authored.
+ */
+export function assertNoStaleQueuedCompressPreserve(state: SessionState, raw: RawMessageIndex): void {
+    for (const op of state.stagedOps) {
+        if (op.tool !== "compress") continue
+        const resolution = resolvePreserveParents(raw, op.preserveCallIds)
+        if (!resolution.resolved) {
+            const refOrCallId = refForCallID(state, resolution.unresolvedCallIds[0])
+            throw new Error(
+                `Queued compress operation #${op.seq} has stale preserve target ${refOrCallId}. ` +
+                    "No new operation was staged. `icm-cmd queue-clear compress` clears every " +
+                    "queued compress operation; run it, then re-stage from current refs.",
+            )
         }
     }
 }
@@ -331,9 +370,10 @@ function isInsideStagedCompressRange(ops: StagedOperation[], callID: string): bo
  *
  * That list holds the messages the compress will REMOVE, after §4.6's anchor order has already
  * run. A callback that anchors — unpromoted and Task-protected, explicitly `preserve`d, held by a
- * protected co-part, or in the `retryable` window — never reaches it. So this fires exactly when
- * the region will actually be subsumed, and stays silent when the range merely spans a callback
- * that survives it. Testing span instead would warn on every compress crossing any callback.
+ * protected co-part, held by a file-pattern or step hold, or in the `retryable` window — never
+ * reaches it. So this fires exactly when the region will actually be subsumed, and stays silent
+ * when the range merely spans a callback that survives it. Testing span instead would warn on
+ * every compress crossing any callback.
  */
 function isFoldedByStagedCompress(ops: StagedOperation[], messageId: string): boolean {
     return ops.some((op) => op.tool === "compress" && op.manageableMessageIds.includes(messageId))

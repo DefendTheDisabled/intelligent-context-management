@@ -10,17 +10,35 @@ import {
     stageOperation,
 } from "../lib/state/staged-queue.js"
 import { createSessionState } from "../lib/state/state.js"
+import { seedCurrentLegacyBlocks } from "./output-authority-fixtures.js"
 import { deriveCompressionView, replayCompressionJournal } from "../lib/state/compress-journal.js"
 import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import type {
     AuthoredMutationKey,
     CommitBoundary,
+    ExactCompressCommitRecordCandidate,
     ProviderReadingIdentity,
     SessionState,
     StagedOperationDraft,
     UnboundComposedQueuePlan,
     WithParts,
 } from "../lib/state/types.js"
+
+/**
+ * Integration verification item 5 — static (compile-time) supplement to the runtime proof
+ * below: "a static source assertion may supplement but not replace an exact runtime record."
+ * Lane 6 retires the candidate-inert contract: complete effects are now REQUIRED on every
+ * new exact record, while the transient compiler candidate must still never be persisted.
+ * The runtime test below requires a real exact producer witness as well.
+ */
+type StaticOutputEffectsOnExactRecord =
+    "outputEffects" extends keyof ExactCompressCommitRecordCandidate ? true : never
+type StaticNoOutputAuthorityCandidateOnExactRecord =
+    "outputAuthorityCandidate" extends keyof ExactCompressCommitRecordCandidate ? never : true
+const staticOutputEffects: StaticOutputEffectsOnExactRecord = true
+const staticNoOutputAuthorityCandidate: StaticNoOutputAuthorityCandidateOnExactRecord = true
+void staticOutputEffects
+void staticNoOutputAuthorityCandidate
 
 /**
  * CP-038 §15 steps 5+6 — the journal writers, and the behaviour they exist to buy.
@@ -67,7 +85,9 @@ const messages = (): WithParts[] => [
     message("m0", 100, [toolPart("c0")]),
     message("m1", 200, [toolPart("c1")]),
     message("m2", 300, [toolPart("c2")]),
-    message("m3", 400, [toolPart("c3")]),
+    message("m3", 400, [toolPart("c3"), ...["s", "d", "p", "d1", "d2", "c1", "c2", "x", "mix"].map((suffix) => ({
+        ...toolPart(`call_${suffix}`), id: `prt_${suffix}`, tool: "execute-management",
+    }))]),
 ]
 
 const currency = {
@@ -91,9 +111,9 @@ function commit(
     state: SessionState,
     draft: StagedOperationDraft,
     commitBoundary: CommitBoundary,
+    msgs = messages(),
 ): void {
     stageOperation(state, draft)
-    const msgs = messages()
     const prepared = prepareStagedQueue(state, msgs, noopLogger)
     const compiled = compileQueue(msgs, new Map(), prepared.ops, currency)
     assert.equal(compiled.valid, true, "fixture must compile")
@@ -125,6 +145,7 @@ function compressDraft(
         manageableToolIds: [],
         manageableMessageIds: ["m0", "m1"],
         preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         newSummaryTokens: 50,
         liveRemoved: 950,
         ...over,
@@ -147,7 +168,7 @@ function degradedCommit(state: SessionState, draft: StagedOperationDraft): void 
 function renderView(state: SessionState) {
     return deriveCompressionView({
         journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: state.legacyCompressedMessageIds ?? [],
+        legacyCompressedMessageIds: state.outputAuthority.legacyCompressedMessageIds,
         raw: buildRawMessageIndex(messages()),
         commitSurvives: () => true,
     })
@@ -157,7 +178,7 @@ function renderView(state: SessionState) {
 function replay(state: SessionState, survives: (partId: string) => boolean) {
     return replayCompressionJournal({
         journal: composeCompressionJournal(state),
-        legacyCompressedMessageIds: state.legacyCompressedMessageIds ?? [],
+        legacyCompressedMessageIds: state.outputAuthority.legacyCompressedMessageIds,
         raw: buildRawMessageIndex(messages()),
         commitSurvives: (c) => (c.kind === "tool-call" ? survives(c.partId) : true),
     })
@@ -182,8 +203,8 @@ function replay(state: SessionState, survives: (partId: string) => boolean) {
  */
 describe("F-22 — every record entering the journal carries real fingerprints", () => {
     const assertSealed = (state: SessionState): void => {
-        assert.ok(state.compressJournal.length > 0, "precondition: something was journaled")
-        for (const record of state.compressJournal) {
+        assert.ok(state.outputAuthority.records.length > 0, "precondition: something was journaled")
+        for (const record of composeCompressionJournal(state)) {
             assert.match(
                 record.recordIntegrityFingerprint,
                 /^[0-9a-f]{64}$/,
@@ -199,18 +220,16 @@ describe("F-22 — every record entering the journal carries real fingerprints",
         }
     }
 
-    it("seals a legacy record materialized for a pre-journal block a commit consumes", () => {
+    it("preserves a sealed migrated predecessor when a new commit consumes it", () => {
         const state = createSessionState()
         // A legacy block: live in the summary cache, absent from the journal. Consuming it forces
         // bind to materialize a legacy record so the graph closes.
-        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m1", summary: "LEGACY" }]
-        state.nextCompressBlockId = 2
-        state.legacyCompressedMessageIds = ["m0"]
+        seedCurrentLegacyBlocks(state, [{ blockId: 1, anchorMessageId: "m1", summary: "LEGACY" }], ["m0"])
 
         commit(state, compressDraft("s", { consumedBlockIds: [1] }), commitFor("s"))
 
         assert.equal(
-            state.compressJournal.filter((r) => r.kind === "legacy-compress").length,
+            state.outputAuthority.records.filter((r) => r.kind === "legacy-compress").length,
             1,
             "precondition: a legacy record was materialized",
         )
@@ -219,12 +238,12 @@ describe("F-22 — every record entering the journal carries real fingerprints",
 
     it("seals the legacy records the CB-3 degrade path writes", () => {
         const state = createSessionState()
-        state.legacyCompressedMessageIds = ["m0"]
+        state.outputAuthority.legacyCompressedMessageIds = ["m0"]
 
         degradedCommit(state, compressDraft("d"))
 
         assert.equal(
-            state.compressJournal.filter((r) => r.kind === "legacy-compress").length,
+            state.outputAuthority.records.filter((r) => r.kind === "legacy-compress").length,
             1,
             "precondition: the degrade wrote a record",
         )
@@ -236,9 +255,9 @@ describe("F-22 — every record entering the journal carries real fingerprints",
         // something rather than being a constant dressed as a proof.
         const seal = (floor: string[]): string => {
             const state = createSessionState()
-            state.legacyCompressedMessageIds = [...floor]
+            state.outputAuthority.legacyCompressedMessageIds = [...floor]
             degradedCommit(state, compressDraft("d"))
-            const record = state.compressJournal.find((r) => r.kind === "legacy-compress")!
+            const record = composeCompressionJournal(state).find((r) => r.kind === "legacy-compress")!
             return record.recordIntegrityFingerprint
         }
         assert.equal(seal(["m0"]), seal(["m0"]), "same inputs, same value")
@@ -262,10 +281,11 @@ describe("§15 steps 5+6 — the writers append", () => {
             } as unknown as StagedOperationDraft,
             commitFor("p"),
         )
-        assert.deepEqual(Object.keys(state.manage.revisions).sort(), ["c0", "c1"])
-        assert.equal(state.manage.revisions["c0"].length, 1)
-        assert.equal(state.manage.revisions["c0"][0].representation.kind, "prune")
-        assert.deepEqual(state.manage.revisions["c0"][0].commit, commitFor("p"))
+        assert.deepEqual(Object.keys(state.outputAuthority.outputs.revisions).sort(), ["c0", "c1"])
+        assert.equal(state.outputAuthority.outputs.revisions["c0"].renderFrom, 0)
+        assert.equal(state.outputAuthority.outputs.revisions["c0"].revisions.length, 1)
+        assert.equal(state.outputAuthority.outputs.revisions["c0"].revisions[0].representation.kind, "prune")
+        assert.deepEqual(state.outputAuthority.outputs.revisions["c0"].revisions[0].commit, commitFor("p"))
     })
 
     it("appends successive revisions for one target rather than replacing", () => {
@@ -295,7 +315,7 @@ describe("§15 steps 5+6 — the writers append", () => {
             } as unknown as StagedOperationDraft,
             commitFor("d2"),
         )
-        const revisions = state.manage.revisions["c0"]
+        const revisions = state.outputAuthority.outputs.revisions["c0"].revisions
         assert.equal(revisions.length, 2, "append-only: raw is the implicit base (§2.3)")
         assert.equal(revisions[0].representation.kind, "extract-distill")
         assert.equal(revisions[1].representation.kind, "prune")
@@ -304,8 +324,8 @@ describe("§15 steps 5+6 — the writers append", () => {
     it("commits an exact compression record with the real block ID", () => {
         const state = createSessionState()
         commit(state, compressDraft("c1"), commitFor("c1"))
-        assert.equal(state.compressJournal.length, 1)
-        const record = state.compressJournal[0]
+        assert.equal(state.outputAuthority.records.length, 1)
+        const record = composeCompressionJournal(state)[0]
         assert.equal(record.kind, "exact-compress")
         assert.equal(record.createdBlockId, 1)
         assert.match(record.storedSummary, /b1/)
@@ -335,16 +355,16 @@ describe("§15 steps 5+6 — the writers append", () => {
 
         const projected: SessionState = {
             ...state,
-            manage: { ...state.manage, revisions: { ...state.manage.revisions } },
+            manage: { ...state.manage },
             compressSummaries: [...state.compressSummaries],
-            compressJournal: [...state.compressJournal],
+            outputAuthority: structuredClone(state.outputAuthority),
             stats: { ...state.stats },
         }
         installStagedQueue(projected, prepared, bound)
 
-        assert.equal(state.compressJournal.length, 0, "live journal untouched by the projection")
-        assert.deepEqual(state.manage.revisions, {}, "live revisions untouched")
-        assert.equal(projected.compressJournal.length, 1, "…but the projection did receive it")
+        assert.equal(state.outputAuthority.records.length, 0, "live journal untouched by the projection")
+        assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "live revisions untouched")
+        assert.equal(projected.outputAuthority.records.length, 1, "…but the projection did receive it")
     })
 })
 
@@ -357,17 +377,16 @@ describe("CJ-1/CJ-8 — composition and the bridge", () => {
         assert.equal(composed[0].kind, "exact-compress")
     })
 
-    it("materializes a legacy record for a pre-journal block a commit consumes", () => {
+    it("retains the migrated producer of a consumed block independently of the derived cache", () => {
         // The failure this prevents: `upsertCompressedSummary` drops a consumed predecessor
         // from `compressSummaries`, so a v3 block folded into an exact record would vanish
         // from BOTH the cache and the bridge, and the next replay would fail CJ-4.4.
         const state = createSessionState()
-        state.compressSummaries = [{ blockId: 1, anchorMessageId: "m0", summary: "[b1] legacy" }]
-        state.nextCompressBlockId = 2
+        seedCurrentLegacyBlocks(state, [{ blockId: 1, anchorMessageId: "m0", summary: "[b1] legacy" }])
 
         commit(state, compressDraft("c2", { consumedBlockIds: [1] }), commitFor("c2"))
 
-        const ids = state.compressJournal.map((r) => `${r.kind}:${r.createdBlockId}`).sort()
+        const ids = composeCompressionJournal(state).map((r) => `${r.kind}:${r.createdBlockId}`).sort()
         assert.deepEqual(ids, ["exact-compress:2", "legacy-compress:1"])
         assert.equal(
             state.compressSummaries.some((s) => s.blockId === 1),
@@ -444,8 +463,8 @@ describe("§2.15 compression undo — the behaviour the journal exists for", () 
         installStagedQueue(state, prepared, bound)
 
         assert.deepEqual(
-            state.manage.revisions["c3"][0].commit,
-            state.compressJournal[0].commit,
+            state.outputAuthority.outputs.revisions["c3"].revisions[0].commit,
+            composeCompressionJournal(state)[0].commit,
             "one commit boundary shared by both halves of the batch",
         )
         assert.deepEqual([...replay(state, () => false).activeBlocks.keys()], [])
@@ -456,9 +475,11 @@ describe("§2.15 compression undo — the behaviour the journal exists for", () 
         commit(state, compressDraft("c1"), commitFor("c1"))
         // The undo is observational — the record stays, replay simply skips it — so the
         // high-water must not hand b1 back.
-        commit(state, compressDraft("c2", { manageableMessageIds: ["m2"] }), commitFor("c2"))
+        const afterUndo = messages()
+        afterUndo[3].parts = afterUndo[3].parts.filter((part) => part.id !== "prt_c1")
+        commit(state, compressDraft("c2", { manageableMessageIds: ["m2"] }), commitFor("c2"), afterUndo)
         assert.deepEqual(
-            state.compressJournal.map((r) => r.createdBlockId),
+            composeCompressionJournal(state).map((r) => r.createdBlockId),
             [1, 2],
             "the counter only ever moves forward",
         )
@@ -528,5 +549,52 @@ describe("F-1 — a degraded commit must not resurrect a consumed exact-journale
         )
 
         assert.deepEqual([...renderView(state).activeBlocks.keys()], [2])
+    })
+})
+
+/**
+ * CP-ctx-054 Addendum 1 Rev3, Lane 3 item 3(d), STRENGTHENED (integration verification item 5)
+ * — "use an existing exact-bind/execute fixture ... to prove a real exact
+ * ExactCompressCommitRecord still carries inducedOutputIds and never outputEffects/
+ * outputAuthorityCandidate. Do not leave this assertion conditional on whether an exact record
+ * happens to exist."
+ *
+ * This file's own `commit()` helper is exactly that fixture: it drives stage -> prepare ->
+ * compile -> bind -> install with an EXPLICIT, known `CommitBoundary` (`commitFor`), so it does
+ * not depend on toolCtx-driven authored-key resolution the way `tests/tool-staging.test.ts`'s
+ * `runCompress` harness does (that harness's toolCtx omits `messageID` entirely, which is why
+ * item 3(d)'s ORIGINAL test there could only assert "no leakage across EITHER record kind" —
+ * useful, real coverage of that specific fixture's own CB-3 degrade, but not an unconditional
+ * exact-record proof). A fresh state with no legacy floor and a plain two-message
+ * `manageableMessageIds` compress reliably produces a genuine `exact-compress` record here,
+ * which is why the assertion below is a precondition (`assert.equal(..., 1, ...)`), not a
+ * conditional `if`.
+ */
+describe("CP-ctx-054 Lane 6 — new exact records use complete output authority", () => {
+    it("stage→prepare→compile→bind→install writes complete effects, never the retired flat or transient candidate shape", () => {
+        const state = createSessionState()
+        commit(
+            state,
+            compressDraft("x", { outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] } }),
+            commitFor("x"),
+        )
+
+        const exactRecords = state.outputAuthority.records.filter((r) => r.kind === "exact-compress")
+        assert.equal(
+            exactRecords.length,
+            1,
+            "precondition: the commit must produce exactly one exact-compress record — not conditional",
+        )
+        const record = exactRecords[0] as unknown as Record<string, unknown>
+
+        assert.ok(Array.isArray(record.outputEffects), "the live v7 record requires complete effects")
+        assert.ok(
+            !("inducedOutputIds" in record),
+            "new records never write the frozen v6 effect schema",
+        )
+        assert.ok(
+            !("outputAuthorityCandidate" in record),
+            "the inert compile-time candidate field must never reach the installed record",
+        )
     })
 })

@@ -222,6 +222,9 @@ function resolveRegionDistillTarget(
     state: SessionState,
     context: AsyncRegionContext,
     ref: string,
+    taskBodyProtected: boolean,
+    promotionEnabled: boolean,
+    taskCompressAnchored: boolean,
     extractions: Array<{ startString: string; endString: string }> | undefined,
     distillation: string | undefined,
 ): { ok: true; success: RegionTargetSuccess } | { ok: false; message: string } {
@@ -247,11 +250,22 @@ function resolveRegionDistillTarget(
 
     const { target } = resolution
 
-    // THE ONE GRANT (CP-038 RA-1), checked before the matrix exactly as the tool-output path
-    // checks protection before form — a protected region's state is not the agent's to read.
     const grantKey = regionGrantKey(target.parentMessageId, target.partId, target.region)
-    if (!state.allPromoted && !state.promotedCallIds.has(grantKey)) {
-        return { ok: false, message: regionAuthorityReject(ref, messageRef) }
+    const granted = state.allPromoted || state.promotedCallIds.has(grantKey)
+    // Raw body authority is S-governed. Under S=1 this refusal precedes every form-specific
+    // response, so an ungranted protected region does not disclose its representation.
+    if (taskBodyProtected && !granted) {
+        return {
+            ok: false,
+            message: regionAuthorityReject(ref, messageRef, promotionEnabled, taskCompressAnchored),
+        }
+    }
+    // An active distillation is re-refinable only through promotion, independent of S.
+    if (active.kind === "journal-body" && !granted) {
+        return {
+            ok: false,
+            message: regionAuthorityReject(ref, messageRef, promotionEnabled, taskCompressAnchored),
+        }
     }
 
     const rejection = regionMatrixReject(ref, active, "extract-distill")
@@ -312,9 +326,7 @@ function resolveRegionDistillTarget(
                 region: target.region,
                 ref,
                 beforeTokens: countTokens(active.canonicalPartText),
-                afterTokens: countTokens(
-                    resolution.prefix + replacementText + resolution.suffix,
-                ),
+                afterTokens: countTokens(resolution.prefix + replacementText + resolution.suffix),
             },
         },
     }
@@ -330,7 +342,7 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                         id: tool.schema
                             .string()
                             .describe(
-                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or of a region of a promoted asynchronous Task callback (e.g., "msg0042-task_result")',
+                                'Compound ref from the <manageable-outputs> list (e.g., "msg0005-01NFqK"), or of a region of an asynchronous Task callback (e.g., "msg0042-task_result")',
                             ),
                         extractions: tool.schema
                             .array(
@@ -376,512 +388,508 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
             try {
                 logger.info("Extract-distill tool invoked")
 
-            // Validate top-level args
-            if (!args.targets || !Array.isArray(args.targets) || args.targets.length === 0) {
-                logger.debug("Extract-distill called without targets: " + JSON.stringify(args))
-                throw new Error(
-                    "Missing targets. Provide at least one target with id and extractions/distillation.",
-                )
-            }
-
-            // Fetch messages for content access
-            const messagesResponse = await client.session.messages({
-                path: { id: sessionId },
-            })
-            const messages: WithParts[] = messagesResponse.data || messagesResponse
-
-            await ensureSessionInitialized(state, sessionId, logger, messages)
-            const compressionOmittedMessageIds = deriveCurrentCompressionSnapshot(
-                state,
-                messages,
-            ).view.omittedMessageIds
-            syncToolCache(
-                state,
-                config,
-                logger,
-                messages,
-                compressionOmittedMessageIds,
-            )
-
-            // §2.11/§2.13 — one materialization for the whole call (AM-7), consulted per
-            // target below. Refs that resolve to no callID are simply absent from the view;
-            // they fail identity before the matrix is ever asked.
-            const activeView = buildManagementActiveView(
-                state,
-                messages,
-                args.targets
-                    .map((t) => state.manageableIdMap.get(t.id))
-                    .filter((callID): callID is string => typeof callID === "string"),
-            )
-
-            const successes: TargetSuccess[] = []
-            const failures: TargetFailure[] = []
-            // CP-040 §3.5.2 — the sibling collection. Separate from `successes` because a region
-            // success carries no callID and stages a different record shape; merging them would
-            // mean a `callID?: string` that every consumer has to interrogate.
-            const regionSuccesses: RegionTargetSuccess[] = []
-            // Built at most once per call (AM-7), and only when a region ref is actually
-            // present — an ordinary tool-output call pays nothing for this lane.
-            let regionContext: AsyncRegionContext | null = null
-            let totalTokensSaved = 0
-            const refsByCallID = new Map<string, string>()
-            const stagedSuperseded: ReturnType<typeof stageOperation>["superseded"] = []
-            const originMessageId = getLastUserMessage(messages)?.info.id || ""
-
-            for (const target of args.targets) {
-                const ref = target.id
-
-                // Validate: at least one of extractions or distillation
-                const hasExtractions =
-                    target.extractions &&
-                    Array.isArray(target.extractions) &&
-                    target.extractions.length > 0
-                const hasDistillation =
-                    target.distillation &&
-                    typeof target.distillation === "string" &&
-                    target.distillation.trim() !== ""
-
-                if (!hasExtractions && !hasDistillation) {
-                    failures.push({
-                        ref,
-                        message: "At least one of extractions or distillation must be provided.",
-                    })
-                    continue
-                }
-
-                // CP-040 §3.5.2 — REGION DISPATCH, before identity resolution. A region has no
-                // callID and so no `manageableIdMap` entry; letting it reach the lookup below is
-                // exactly how it used to earn a rejection pointing at a list that can never
-                // contain it. Dispatch is on the ref's GRAMMAR — membership is decided later,
-                // from classification evidence.
-                if (compoundRefFragmentKind(ref) === "region") {
-                    if (!regionContext) regionContext = buildAsyncRegionContext(state, messages)
-                    const outcome = resolveRegionDistillTarget(
-                        state,
-                        regionContext,
-                        ref,
-                        hasExtractions ? target.extractions : undefined,
-                        hasDistillation ? target.distillation : undefined,
+                // Validate top-level args
+                if (!args.targets || !Array.isArray(args.targets) || args.targets.length === 0) {
+                    logger.debug("Extract-distill called without targets: " + JSON.stringify(args))
+                    throw new Error(
+                        "Missing targets. Provide at least one target with id and extractions/distillation.",
                     )
-                    if (!outcome.ok) {
-                        failures.push({ ref, message: outcome.message })
-                        continue
-                    }
-                    // LAST-WRITE-WINS, not first — §10.6's contract is that two body operations
-                    // against one callback yield LWW on one `AsyncRegionKey`, "exactly as for a
-                    // tool output". This previously `continue`d on a key it had already seen,
-                    // which collapsed TARGET identity into OPERATION identity: the second call
-                    // may carry a different replacement, and a matching key is no evidence that
-                    // no new decision exists. Probed before the repair — `FIRST, SECOND` in one
-                    // call staged FIRST, while the same two in separate calls correctly left
-                    // SECOND, so the queue's keyed LWW was live and only this pre-dedup defeated
-                    // it.
-                    //
-                    // THE REASON THE DEDUP EXISTS SURVIVES, which is why this supersedes in place
-                    // rather than dropping the guard: `normalizeDraft` deduplicates by key at
-                    // stage time, but `totalTokensSaved` is summed HERE, so letting both reach the
-                    // sum would double-count one region's saving. Superseding discounts the
-                    // replaced operation's delta and keeps the surviving plan's, so the displayed
-                    // total is computed from what will actually stage. Position is held so a
-                    // repeat cannot reorder unrelated regions in the result.
-                    const supersededIndex = regionSuccesses.findIndex(
-                        (existing) => existing.target.regionKey === outcome.success.target.regionKey,
-                    )
-                    if (supersededIndex >= 0) {
-                        const superseded = regionSuccesses[supersededIndex]
-                        totalTokensSaved -=
-                            superseded.target.beforeTokens - superseded.target.afterTokens
-                        regionSuccesses[supersededIndex] = outcome.success
-                    } else {
-                        regionSuccesses.push(outcome.success)
-                    }
-                    totalTokensSaved +=
-                        outcome.success.target.beforeTokens - outcome.success.target.afterTokens
-                    logger.info("Extract-distill region target processed", {
-                        ref,
-                        region: outcome.success.target.region,
-                        description: outcome.success.description,
-                        beforeTokens: outcome.success.target.beforeTokens,
-                        afterTokens: outcome.success.target.afterTokens,
-                    })
-                    continue
                 }
 
-                // §3.2's SCALE-MISMATCH cause, the sibling of the region dispatch above. A bare
-                // `msgNNNN` is not a missing tool output; the generic identity cause below would
-                // send the agent to <manageable-outputs> for a form that can never appear there.
-                if (parseMessageRef(ref) !== null) {
-                    if (!regionContext) regionContext = buildAsyncRegionContext(state, messages)
-                    const rawId = state.messageRefs.byRef.get(ref)
-                    failures.push({
-                        ref,
-                        message: scaleMismatchReject(
-                            ref,
-                            exposedRegionForMessage(regionContext, rawId) ?? undefined,
-                        ),
-                    })
-                    continue
-                }
+                // Fetch messages for content access
+                const messagesResponse = await client.session.messages({
+                    path: { id: sessionId },
+                })
+                const messages: WithParts[] = messagesResponse.data || messagesResponse
 
-                // Resolve compound ref via manageableIdMap
-                const callID = state.manageableIdMap.get(ref)
-                if (!callID) {
-                    failures.push({ ref, message: identityReject(ref) })
-                    continue
-                }
+                await ensureSessionInitialized(state, sessionId, logger, messages)
+                const compression = deriveCurrentCompressionSnapshot(state, messages)
+                const compressionOmittedMessageIds = compression.view.omittedMessageIds
+                // The cache already values this population; body tools reuse its canonical
+                // table. Missing refs still fail identity before the operation matrix.
+                const activeView = buildManagementActiveView(state, messages, compression.raw.orderedToolCallIds, undefined, compression)
+                syncToolCache(state, config, logger, messages, compressionOmittedMessageIds, activeView)
 
-                // Defense-in-depth: re-check protection
-                const metadata = state.toolParameters.get(callID)
-                if (!metadata) {
-                    logger.debug(
-                        "Extract-distill: callID not in tool cache (stale manageableIdMap entry)",
-                        { ref, callID },
-                    )
-                    failures.push({ ref, message: identityReject(ref) })
-                    continue
-                }
+                const successes: TargetSuccess[] = []
+                const failures: TargetFailure[] = []
+                // CP-040 §3.5.2 — the sibling collection. Separate from `successes` because a region
+                // success carries no callID and stages a different record shape; merging them would
+                // mean a `callID?: string` that every consumer has to interrogate.
+                const regionSuccesses: RegionTargetSuccess[] = []
+                // Built at most once per call (AM-7), and only when a region ref is actually
+                // present — an ordinary tool-output call pays nothing for this lane.
+                let regionContext: AsyncRegionContext | null = null
+                let totalTokensSaved = 0
+                const refsByCallID = new Map<string, string>()
+                const stagedSuperseded: ReturnType<typeof stageOperation>["superseded"] = []
+                const originMessageId = getLastUserMessage(messages)?.info.id || ""
 
-                // C1 fix: honor allPromoted (reset) and promotedCallIds (promotion)
-                const allProtectedTools = config.tools.settings.protectedTools
-                if (
-                    allProtectedTools.includes(metadata.tool) &&
-                    !state.allPromoted &&
-                    !state.promotedCallIds.has(callID)
-                ) {
-                    logger.debug("Extract-distill: rejecting protected tool", {
-                        ref,
-                        callID,
-                        tool: metadata.tool,
-                    })
-                    failures.push({ ref, message: authorityReject(ref) })
-                    continue
-                }
+                for (const target of args.targets) {
+                    const ref = target.id
 
-                const filePaths = getFilePathsFromParameters(metadata.tool, metadata.parameters)
-                if (isProtected(filePaths, config.protectedFilePatterns)) {
-                    logger.debug("Extract-distill: rejecting protected file path", {
-                        ref,
-                        callID,
-                        tool: metadata.tool,
-                        filePaths,
-                    })
-                    failures.push({ ref, message: protectedFileReject(ref) })
-                    continue
-                }
+                    // Validate: at least one of extractions or distillation
+                    const hasExtractions =
+                        target.extractions &&
+                        Array.isArray(target.extractions) &&
+                        target.extractions.length > 0
+                    const hasDistillation =
+                        target.distillation &&
+                        typeof target.distillation === "string" &&
+                        target.distillation.trim() !== ""
 
-                // Protected user messages check
-                if (config.protectedUserMessages) {
-                    const containingMessage = messages.find((msg) =>
-                        (Array.isArray(msg.parts) ? msg.parts : []).some(
-                            (part) => part.type === "tool" && part.callID === callID,
-                        ),
-                    )
-                    if (containingMessage && containingMessage.info.role === "user") {
-                        logger.debug("Extract-distill: rejecting user message tool output", {
-                            ref,
-                            callID,
-                        })
-                        failures.push({ ref, message: userMessageReject(ref) })
-                        continue
-                    }
-                }
-
-                // §2.11 gate. Every remaining cause — absent, nonterminal, bodyless,
-                // legacy-opaque, already-a-stub, part-removed, and each unsupported raw form
-                // — is one matrix verdict with its own truthful per-ref string, replacing the
-                // single `Invalid ref:` that stood for all of them.
-                const active = activeOutputFor(activeView, callID)
-                const rejection = matrixReject(ref, active, "extract-distill")
-                if (rejection !== null) {
-                    logger.debug("Extract-distill: matrix rejected target", {
-                        ref,
-                        callID,
-                        variant: active.kind,
-                    })
-                    failures.push({ ref, message: rejection })
-                    continue
-                }
-
-                // Defect 3 (§2.13): boundaries match what the model currently SEES. For an
-                // already-distilled target that is the active distillation, never the raw
-                // output hidden underneath it — `getManageableBody` is gated on the same
-                // matrix verdict just taken, so it cannot hand back a stub or an overlay.
-                const originalContent = getManageableBody(active, "extract-distill")
-                if (typeof originalContent !== "string") {
-                    logger.debug("Extract-distill: supported target exposes no string body", {
-                        ref,
-                        callID,
-                        variant: active.kind,
-                    })
-                    failures.push({ ref, message: identityReject(ref) })
-                    continue
-                }
-
-                // Process extractions if provided (all-or-nothing per target)
-                let extractedRanges: ExtractionRange[] | undefined
-                if (hasExtractions) {
-                    const extractionResult = executeExtractions(
-                        originalContent,
-                        target.extractions!,
-                    )
-                    if ("error" in extractionResult) {
-                        // §4.15.6 — the failure moment is the home of match guidance, and
-                        // E-2's standing-prose version was withdrawn in its favour: an agent
-                        // needs to know WHAT to match against exactly when its match just
-                        // failed, not as background prose it read long before. The two tags
-                        // are named because they are the two ways an agent gets this wrong —
-                        // matching the raw body under an active distillation (the tag is
-                        // present and matchable), or matching the `<icm-id>` tag, which is
-                        // request presentation and never part of the body (AM-4).
-                        //
-                        // `${specific}` is lower-case and unterminated: it now completes this
-                        // sentence rather than standing as its own.
-                        const specific = extractionResult.error.includes("multiple matches")
-                            ? "use more specific boundary strings"
-                            : "expand boundary strings with more surrounding context"
+                    if (!hasExtractions && !hasDistillation) {
                         failures.push({
                             ref,
-                            message: `Extraction failed for ${ref} range ${extractionResult.rangeIndex}: ${extractionResult.error}. No changes applied to this target. Match the text exactly as it appears in the output now — including the [extract-distill output] tag when present, not the trailing <icm-id> tag; ${specific}.`,
+                            message:
+                                "At least one of extractions or distillation must be provided.",
                         })
                         continue
                     }
-                    extractedRanges = extractionResult.ranges
-                }
 
-                // Build replacement text
-                const replacementText = buildReplacementText(
-                    extractedRanges,
-                    hasDistillation ? target.distillation : undefined,
-                )
+                    // CP-040 §3.5.2 — REGION DISPATCH, before identity resolution. A region has no
+                    // callID and so no `manageableIdMap` entry; letting it reach the lookup below is
+                    // exactly how it used to earn a rejection pointing at a list that can never
+                    // contain it. Dispatch is on the ref's GRAMMAR — membership is decided later,
+                    // from classification evidence.
+                    if (compoundRefFragmentKind(ref) === "region") {
+                        if (!regionContext) regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
+                        const outcome = resolveRegionDistillTarget(
+                            state,
+                            regionContext,
+                            ref,
+                            config.tools.settings.protectedTools.includes("task"),
+                            config.contextAwareness.promotion.enabled,
+                            config.tools.compress.protectedTools.includes("task"),
+                            hasExtractions ? target.extractions : undefined,
+                            hasDistillation ? target.distillation : undefined,
+                        )
+                        if (!outcome.ok) {
+                            failures.push({ ref, message: outcome.message })
+                            continue
+                        }
+                        // LAST-WRITE-WINS, not first — §10.6's contract is that two body operations
+                        // against one callback yield LWW on one `AsyncRegionKey`, "exactly as for a
+                        // tool output". This previously `continue`d on a key it had already seen,
+                        // which collapsed TARGET identity into OPERATION identity: the second call
+                        // may carry a different replacement, and a matching key is no evidence that
+                        // no new decision exists. Probed before the repair — `FIRST, SECOND` in one
+                        // call staged FIRST, while the same two in separate calls correctly left
+                        // SECOND, so the queue's keyed LWW was live and only this pre-dedup defeated
+                        // it.
+                        //
+                        // THE REASON THE DEDUP EXISTS SURVIVES, which is why this supersedes in place
+                        // rather than dropping the guard: `normalizeDraft` deduplicates by key at
+                        // stage time, but `totalTokensSaved` is summed HERE, so letting both reach the
+                        // sum would double-count one region's saving. Superseding discounts the
+                        // replaced operation's delta and keeps the surviving plan's, so the displayed
+                        // total is computed from what will actually stage. Position is held so a
+                        // repeat cannot reorder unrelated regions in the result.
+                        const supersededIndex = regionSuccesses.findIndex(
+                            (existing) =>
+                                existing.target.regionKey === outcome.success.target.regionKey,
+                        )
+                        if (supersededIndex >= 0) {
+                            const superseded = regionSuccesses[supersededIndex]
+                            totalTokensSaved -=
+                                superseded.target.beforeTokens - superseded.target.afterTokens
+                            regionSuccesses[supersededIndex] = outcome.success
+                        } else {
+                            regionSuccesses.push(outcome.success)
+                        }
+                        totalTokensSaved +=
+                            outcome.success.target.beforeTokens - outcome.success.target.afterTokens
+                        logger.info("Extract-distill region target processed", {
+                            ref,
+                            region: outcome.success.target.region,
+                            description: outcome.success.description,
+                            beforeTokens: outcome.success.target.beforeTokens,
+                            afterTokens: outcome.success.target.afterTokens,
+                        })
+                        continue
+                    }
 
-                // Estimate token savings
-                const originalTokens = countTokens(originalContent)
-                const replacementTokens = countTokens(replacementText)
-                const saved = originalTokens - replacementTokens
-                totalTokensSaved += saved
-                refsByCallID.set(callID, ref)
+                    // §3.2's SCALE-MISMATCH cause, the sibling of the region dispatch above. A bare
+                    // `msgNNNN` is not a missing tool output; the generic identity cause below would
+                    // send the agent to <manageable-outputs> for a form that can never appear there.
+                    if (parseMessageRef(ref) !== null) {
+                        if (!regionContext) regionContext = buildAsyncRegionContext(state, messages, undefined, compression)
+                        const rawId = state.messageRefs.byRef.get(ref)
+                        failures.push({
+                            ref,
+                            message: scaleMismatchReject(
+                                ref,
+                                exposedRegionForMessage(regionContext, rawId) ?? undefined,
+                            ),
+                        })
+                        continue
+                    }
 
-                // Build description for result
-                let description = ""
-                if (hasExtractions && hasDistillation) {
-                    description = `${extractedRanges!.length} extraction${extractedRanges!.length > 1 ? "s" : ""} + distillation`
-                } else if (hasExtractions) {
-                    description = `${extractedRanges!.length} extraction${extractedRanges!.length > 1 ? "s" : ""} only`
-                } else {
-                    description = "distillation only"
-                }
+                    // Resolve compound ref via manageableIdMap
+                    const callID = state.manageableIdMap.get(ref)
+                    if (!callID) {
+                        failures.push({ ref, message: identityReject(ref) })
+                        continue
+                    }
 
-                successes.push({
-                    ref,
-                    callID,
-                    description,
-                    replacementText,
-                    tokensSaved: saved,
-                    originalTokens,
-                    replacementTokens,
-                })
+                    // Defense-in-depth: re-check protection
+                    const metadata = state.toolParameters.get(callID)
+                    if (!metadata) {
+                        logger.debug(
+                            "Extract-distill: callID not in tool cache (stale manageableIdMap entry)",
+                            { ref, callID },
+                        )
+                        failures.push({ ref, message: identityReject(ref) })
+                        continue
+                    }
 
-                logger.info("Extract-distill target processed", {
-                    ref,
-                    callID,
-                    description,
-                    originalTokens,
-                    replacementTokens,
-                    saved,
-                })
-            }
+                    // C1 fix: honor allPromoted (reset) and promotedCallIds (promotion)
+                    const allProtectedTools = config.tools.settings.protectedTools
+                    if (
+                        allProtectedTools.includes(metadata.tool) &&
+                        !state.allPromoted &&
+                        !state.promotedCallIds.has(callID)
+                    ) {
+                        logger.debug("Extract-distill: rejecting protected tool", {
+                            ref,
+                            callID,
+                            tool: metadata.tool,
+                        })
+                        failures.push({
+                            ref,
+                            message: authorityReject(
+                                ref,
+                                config.contextAwareness.promotion.enabled,
+                                config.tools.compress.protectedTools.includes(metadata.tool),
+                            ),
+                        })
+                        continue
+                    }
 
-            // At least one success in EITHER domain means the operation succeeded. Both gates
-            // widen together: a region-only call is a successful call, and leaving these keyed
-            // on `successes` alone would report it as a total failure while its record staged.
-            const anySuccess = successes.length > 0 || regionSuccesses.length > 0
-            if (anySuccess) {
-                state.lastManagementSucceeded = true
+                    const filePaths = getFilePathsFromParameters(metadata.tool, metadata.parameters)
+                    if (isProtected(filePaths, config.protectedFilePatterns)) {
+                        logger.debug("Extract-distill: rejecting protected file path", {
+                            ref,
+                            callID,
+                            tool: metadata.tool,
+                            filePaths,
+                        })
+                        failures.push({ ref, message: protectedFileReject(ref) })
+                        continue
+                    }
 
-                // §2.14 authored position, resolved ONCE for the whole call: one
-                // extract-distill invocation stages one operation per target, and §6.1
-                // expects a single authored key to yield several target revisions.
-                const authoredKey =
-                    resolveAuthoredKey(
-                        messages,
-                        toolCtx.messageID,
-                        "extract-distill",
-                        invocationCallId(toolCtx),
-                    ) ?? undefined
+                    // Protected user messages check
+                    if (config.protectedUserMessages) {
+                        const containingMessage = messages.find((msg) =>
+                            (Array.isArray(msg.parts) ? msg.parts : []).some(
+                                (part) => part.type === "tool" && part.callID === callID,
+                            ),
+                        )
+                        if (containingMessage && containingMessage.info.role === "user") {
+                            logger.debug("Extract-distill: rejecting user message tool output", {
+                                ref,
+                                callID,
+                            })
+                            failures.push({ ref, message: userMessageReject(ref) })
+                            continue
+                        }
+                    }
 
-                // CP-040 §3.5.2 — one record per region target, mirroring the tool-output loop
-                // below. `origins` is empty rather than fabricated: `ManageOrigin` is keyed by
-                // callID and a region has none, the same ruling the block prune records.
-                for (const s of regionSuccesses) {
-                    const staged = stageOperation(state, {
-                        tool: "extract-distill",
-                        region: s.target,
-                        replacementText: s.replacementText,
-                        plannedDelta: s.target.beforeTokens - s.target.afterTokens,
-                        origins: new Map(),
-                        authoredKey,
+                    // §2.11 gate. Every remaining cause — absent, nonterminal, bodyless,
+                    // legacy-opaque, already-a-stub, part-removed, and each unsupported raw form
+                    // — is one matrix verdict with its own truthful per-ref string, replacing the
+                    // single `Invalid ref:` that stood for all of them.
+                    const active = activeOutputFor(activeView, callID)
+                    const rejection = matrixReject(ref, active, "extract-distill")
+                    if (rejection !== null) {
+                        logger.debug("Extract-distill: matrix rejected target", {
+                            ref,
+                            callID,
+                            variant: active.kind,
+                        })
+                        failures.push({ ref, message: rejection })
+                        continue
+                    }
+
+                    // Defect 3 (§2.13): boundaries match what the model currently SEES. For an
+                    // already-distilled target that is the active distillation, never the raw
+                    // output hidden underneath it — `getManageableBody` is gated on the same
+                    // matrix verdict just taken, so it cannot hand back a stub or an overlay.
+                    const originalContent = getManageableBody(active, "extract-distill")
+                    if (typeof originalContent !== "string") {
+                        logger.debug("Extract-distill: supported target exposes no string body", {
+                            ref,
+                            callID,
+                            variant: active.kind,
+                        })
+                        failures.push({ ref, message: identityReject(ref) })
+                        continue
+                    }
+
+                    // Process extractions if provided (all-or-nothing per target)
+                    let extractedRanges: ExtractionRange[] | undefined
+                    if (hasExtractions) {
+                        const extractionResult = executeExtractions(
+                            originalContent,
+                            target.extractions!,
+                        )
+                        if ("error" in extractionResult) {
+                            // §4.15.6 — the failure moment is the home of match guidance, and
+                            // E-2's standing-prose version was withdrawn in its favour: an agent
+                            // needs to know WHAT to match against exactly when its match just
+                            // failed, not as background prose it read long before. The two tags
+                            // are named because they are the two ways an agent gets this wrong —
+                            // matching the raw body under an active distillation (the tag is
+                            // present and matchable), or matching the `<icm-id>` tag, which is
+                            // request presentation and never part of the body (AM-4).
+                            //
+                            // `${specific}` is lower-case and unterminated: it now completes this
+                            // sentence rather than standing as its own.
+                            const specific = extractionResult.error.includes("multiple matches")
+                                ? "use more specific boundary strings"
+                                : "expand boundary strings with more surrounding context"
+                            failures.push({
+                                ref,
+                                message: `Extraction failed for ${ref} range ${extractionResult.rangeIndex}: ${extractionResult.error}. No changes applied to this target. Match the text exactly as it appears in the output now — including the [extract-distill output] tag when present, not the trailing <icm-id> tag; ${specific}.`,
+                            })
+                            continue
+                        }
+                        extractedRanges = extractionResult.ranges
+                    }
+
+                    // Build replacement text
+                    const replacementText = buildReplacementText(
+                        extractedRanges,
+                        hasDistillation ? target.distillation : undefined,
+                    )
+
+                    // Estimate token savings
+                    const originalTokens = countTokens(originalContent)
+                    const replacementTokens = countTokens(replacementText)
+                    const saved = originalTokens - replacementTokens
+                    totalTokensSaved += saved
+                    refsByCallID.set(callID, ref)
+
+                    // Build description for result
+                    let description = ""
+                    if (hasExtractions && hasDistillation) {
+                        description = `${extractedRanges!.length} extraction${extractedRanges!.length > 1 ? "s" : ""} + distillation`
+                    } else if (hasExtractions) {
+                        description = `${extractedRanges!.length} extraction${extractedRanges!.length > 1 ? "s" : ""} only`
+                    } else {
+                        description = "distillation only"
+                    }
+
+                    successes.push({
+                        ref,
+                        callID,
+                        description,
+                        replacementText,
+                        tokensSaved: saved,
+                        originalTokens,
+                        replacementTokens,
                     })
-                    stagedSuperseded.push(...staged.superseded)
-                    logger.debug("Operation staged", {
-                        tool: "extract-distill",
-                        seq: staged.operation.seq,
-                        region: s.target.region,
-                        plannedTokens: s.target.beforeTokens - s.target.afterTokens,
-                        superseded: staged.superseded.length,
+
+                    logger.info("Extract-distill target processed", {
+                        ref,
+                        callID,
+                        description,
+                        originalTokens,
+                        replacementTokens,
+                        saved,
                     })
                 }
 
-                for (const s of successes) {
-                    const origins = new Map<string, ManageOrigin>()
-                    if (originMessageId) {
-                        origins.set(s.callID, {
-                            source: "extract-distill",
-                            originMessageId,
+                // At least one success in EITHER domain means the operation succeeded. Both gates
+                // widen together: a region-only call is a successful call, and leaving these keyed
+                // on `successes` alone would report it as a total failure while its record staged.
+                const anySuccess = successes.length > 0 || regionSuccesses.length > 0
+                if (anySuccess) {
+                    state.lastManagementSucceeded = true
+
+                    // §2.14 authored position, resolved ONCE for the whole call: one
+                    // extract-distill invocation stages one operation per target, and §6.1
+                    // expects a single authored key to yield several target revisions.
+                    const authoredKey =
+                        resolveAuthoredKey(
+                            messages,
+                            toolCtx.messageID,
+                            "extract-distill",
+                            invocationCallId(toolCtx),
+                        ) ?? undefined
+
+                    // CP-040 §3.5.2 — one record per region target, mirroring the tool-output loop
+                    // below. `origins` is empty rather than fabricated: `ManageOrigin` is keyed by
+                    // callID and a region has none, the same ruling the block prune records.
+                    for (const s of regionSuccesses) {
+                        const staged = stageOperation(state, {
+                            tool: "extract-distill",
+                            region: s.target,
+                            replacementText: s.replacementText,
+                            plannedDelta: s.target.beforeTokens - s.target.afterTokens,
+                            origins: new Map(),
+                            authoredKey,
+                        })
+                        stagedSuperseded.push(...staged.superseded)
+                        logger.debug("Operation staged", {
+                            tool: "extract-distill",
+                            seq: staged.operation.seq,
+                            region: s.target.region,
+                            plannedTokens: s.target.beforeTokens - s.target.afterTokens,
+                            superseded: staged.superseded.length,
                         })
                     }
-                    const staged = stageOperation(state, {
-                        tool: "extract-distill",
-                        callID: s.callID,
-                        replacementText: s.replacementText,
-                        originalTokens: s.originalTokens,
-                        replacementTokens: s.replacementTokens,
-                        plannedDelta: s.tokensSaved,
-                        origins,
-                        authoredKey,
-                    })
-                    stagedSuperseded.push(...staged.superseded)
-                    logger.debug("Operation staged", {
-                        tool: "extract-distill",
-                        seq: staged.operation.seq,
-                        callID: s.callID,
-                        plannedTokens: s.tokensSaved,
-                        superseded: staged.superseded.length,
-                    })
-                }
-            }
 
-            // §5.3 row 1 — ONE tool call is one plan revision, so the plan recomposes once
-            // after the whole batch has staged rather than per target. A multi-target
-            // extract-distill stages one record per target (that is what `Queue executed
-            // count=N` counts), but the agent made a single decision, and `planGeneration`
-            // must date plan revisions rather than count staged records.
-            if (anySuccess) {
-                recomposeStagedPlan(
-                    state,
-                    messages,
-                    resolveQueueCurrencyIdentity(state, config, messages),
-                )
-            }
-
-            if (failures.length > 0) {
-                state.turnHasUnresolvedManagementRetry = true
-            }
-
-            // Toolbox output: surface the validated queued plan in the user-visible channel.
-            //
-            // CP-040 §3.5.2 — GATED ON `anySuccess`, NOT ON `successes`. The former gate meant a
-            // REGION-ONLY call sent no rich notification at all: the user-visible channel went
-            // silent for work that had in fact staged, and a MIXED call reported only its
-            // callID targets, under-stating the plan it had just made.
-            //
-            // The regions join the SAME array rather than getting a second call. Its element
-            // type carries `ref` and treats `callID` as optional, so a region renders through
-            // `formatDistilledItemsList`'s ref arm — the compound ref IS its display form
-            // (§4.2), so nothing is lost by having no metadata. One call also keeps the header's
-            // target count and planned total over the whole plan; two calls would print two
-            // partial headers for one agent decision.
-            //
-            // NOT SYMMETRIC WITH PRUNE, and that asymmetry is structural rather than an
-            // oversight. `sendPruneNotification` takes a bare `string[]` of call IDs and resolves
-            // every one through `toolMetadata`, so a region has no slot to occupy and no truthful
-            // rendering to fall back to — which is why `stageRegionPrune` records skipping it as
-            // a determination. This notification's element type already carries the ref, so the
-            // region has both.
-            if (anySuccess) {
-                const distillToolMetadata = new Map<string, ToolParameterEntry>()
-                for (const s of successes) {
-                    const md = state.toolParameters.get(s.callID)
-                    if (md) distillToolMetadata.set(s.callID, md)
-                }
-                const distillParams = getCurrentParams(state, messages, logger)
-                await sendDistillNotification(
-                    client,
-                    logger,
-                    config,
-                    state,
-                    sessionId,
-                    [
-                        ...successes,
-                        // Valued over the COMPLETE canonical part, matching the result line at
-                        // §3.5.3: the envelope survives the operation, so the interior's
-                        // before/after would advertise a reduction the queue cannot deliver.
-                        ...regionSuccesses.map((s) => ({
-                            ref: s.ref,
-                            description: s.description,
-                            tokensSaved: s.target.beforeTokens - s.target.afterTokens,
-                            originalTokens: s.target.beforeTokens,
-                            replacementTokens: s.target.afterTokens,
-                        })),
-                    ],
-                    distillToolMetadata,
-                    workingDirectory,
-                    distillParams,
-                )
-            }
-
-            state.contextAwareness.lastManagementTimestamp = Date.now()
-
-            // Build result string
-            let result: string
-            if (anySuccess) {
-                result = `Queued extract-distill for ${successes.length + regionSuccesses.length} target(s):`
-                for (const s of successes) {
-                    result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)} planned`
-                }
-                // The same line shape, over the COMPLETE canonical part rather than the body:
-                // the envelope survives, so reporting the interior's before/after would show a
-                // reduction larger than the one the queue will actually deliver (§3.5.3).
-                for (const s of regionSuccesses) {
-                    result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.target.beforeTokens, false)} → ~${formatTokens(s.target.afterTokens)} planned`
+                    for (const s of successes) {
+                        const origins = new Map<string, ManageOrigin>()
+                        if (originMessageId) {
+                            origins.set(s.callID, {
+                                source: "extract-distill",
+                                originMessageId,
+                            })
+                        }
+                        const staged = stageOperation(state, {
+                            tool: "extract-distill",
+                            callID: s.callID,
+                            replacementText: s.replacementText,
+                            originalTokens: s.originalTokens,
+                            replacementTokens: s.replacementTokens,
+                            plannedDelta: s.tokensSaved,
+                            origins,
+                            authoredKey,
+                        })
+                        stagedSuperseded.push(...staged.superseded)
+                        logger.debug("Operation staged", {
+                            tool: "extract-distill",
+                            seq: staged.operation.seq,
+                            callID: s.callID,
+                            plannedTokens: s.tokensSaved,
+                            superseded: staged.superseded.length,
+                        })
+                    }
                 }
 
-                for (const f of failures) {
-                    result += `\nFailed: ${f.message}`
-                }
-
-                result += `\nPlanned reduction: ~${formatTokenCount(totalTokensSaved)}.`
-                result += `\n${buildQueuedProjectionLines(state, config).join("\n")}`
-                const notes = [
-                    ...formatSupersessionNotes(stagedSuperseded, refsByCallID),
-                    ...formatQueuedCompressSubsumptionNotes(
+                // §5.3 row 1 — ONE tool call is one plan revision, so the plan recomposes once
+                // after the whole batch has staged rather than per target. A multi-target
+                // extract-distill stages one record per target (that is what `Queue executed
+                // count=N` counts), but the agent made a single decision, and `planGeneration`
+                // must date plan revisions rather than count staged records.
+                if (anySuccess) {
+                    recomposeStagedPlan(
                         state,
-                        successes,
-                        "extract-distill",
-                        regionSuccesses.map((s) => ({
-                            ref: s.ref,
-                            parentMessageId: s.target.parentMessageId,
-                        })),
-                    ),
-                ]
-                if (notes.length > 0) {
-                    result += `\n${notes.join("\n")}`
+                        messages,
+                        resolveQueueCurrencyIdentity(state, config, messages),
+                    )
                 }
-            } else {
-                result = `Extract-distill failed for all targets:`
-                for (const f of failures) {
-                    result += `\nFailed: ${f.message}`
-                }
-            }
 
-            // Persist the staging mutation directly; staged records themselves are process-local
-            // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
-            // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
-            // already applied in memory, so a failed write must not fail the tool call — surface
-            // it and re-arm the coalesced flush instead of diverging from disk permanently.
-            if (!(await saveSessionState(state, logger))) {
-                logger.error("Failed to persist state", { sessionId: state.sessionId })
-                markPersistPending(state, "extract-distill-stage-save-failed")
-            }
+                if (failures.length > 0) {
+                    state.turnHasUnresolvedManagementRetry = true
+                }
+
+                // Toolbox output: surface the validated queued plan in the user-visible channel.
+                //
+                // CP-040 §3.5.2 — GATED ON `anySuccess`, NOT ON `successes`. The former gate meant a
+                // REGION-ONLY call sent no rich notification at all: the user-visible channel went
+                // silent for work that had in fact staged, and a MIXED call reported only its
+                // callID targets, under-stating the plan it had just made.
+                //
+                // The regions join the SAME array rather than getting a second call. Its element
+                // type carries `ref` and treats `callID` as optional, so a region renders through
+                // `formatDistilledItemsList`'s ref arm — the compound ref IS its display form
+                // (§4.2), so nothing is lost by having no metadata. One call also keeps the header's
+                // target count and planned total over the whole plan; two calls would print two
+                // partial headers for one agent decision.
+                //
+                // NOT SYMMETRIC WITH PRUNE, and that asymmetry is structural rather than an
+                // oversight. `sendPruneNotification` takes a bare `string[]` of call IDs and resolves
+                // every one through `toolMetadata`, so a region has no slot to occupy and no truthful
+                // rendering to fall back to — which is why `stageRegionPrune` records skipping it as
+                // a determination. This notification's element type already carries the ref, so the
+                // region has both.
+                if (anySuccess) {
+                    const distillToolMetadata = new Map<string, ToolParameterEntry>()
+                    for (const s of successes) {
+                        const md = state.toolParameters.get(s.callID)
+                        if (md) distillToolMetadata.set(s.callID, md)
+                    }
+                    const distillParams = getCurrentParams(state, messages, logger)
+                    await sendDistillNotification(
+                        client,
+                        logger,
+                        config,
+                        state,
+                        sessionId,
+                        [
+                            ...successes,
+                            // Valued over the COMPLETE canonical part, matching the result line at
+                            // §3.5.3: the envelope survives the operation, so the interior's
+                            // before/after would advertise a reduction the queue cannot deliver.
+                            ...regionSuccesses.map((s) => ({
+                                ref: s.ref,
+                                description: s.description,
+                                tokensSaved: s.target.beforeTokens - s.target.afterTokens,
+                                originalTokens: s.target.beforeTokens,
+                                replacementTokens: s.target.afterTokens,
+                            })),
+                        ],
+                        distillToolMetadata,
+                        workingDirectory,
+                        distillParams,
+                    )
+                }
+
+                state.contextAwareness.lastManagementTimestamp = Date.now()
+
+                // Build result string
+                let result: string
+                if (anySuccess) {
+                    result = `Queued extract-distill for ${successes.length + regionSuccesses.length} target(s):`
+                    for (const s of successes) {
+                        result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)} planned`
+                    }
+                    // The same line shape, over the COMPLETE canonical part rather than the body:
+                    // the envelope survives, so reporting the interior's before/after would show a
+                    // reduction larger than the one the queue will actually deliver (§3.5.3).
+                    for (const s of regionSuccesses) {
+                        result += `\n- ${s.ref}: ${s.description} → ~${formatTokens(s.target.beforeTokens, false)} → ~${formatTokens(s.target.afterTokens)} planned`
+                    }
+
+                    for (const f of failures) {
+                        result += `\nFailed: ${f.message}`
+                    }
+
+                    result += `\nPlanned reduction: ~${formatTokenCount(totalTokensSaved)}.`
+                    result += `\n${buildQueuedProjectionLines(state, config).join("\n")}`
+                    const notes = [
+                        ...formatSupersessionNotes(stagedSuperseded, refsByCallID),
+                        ...formatQueuedCompressSubsumptionNotes(
+                            state,
+                            successes,
+                            "extract-distill",
+                            regionSuccesses.map((s) => ({
+                                ref: s.ref,
+                                parentMessageId: s.target.parentMessageId,
+                            })),
+                        ),
+                    ]
+                    if (notes.length > 0) {
+                        result += `\n${notes.join("\n")}`
+                    }
+                } else {
+                    result = `Extract-distill failed for all targets:`
+                    for (const f of failures) {
+                        result += `\nFailed: ${f.message}`
+                    }
+                }
+
+                // Persist the staging mutation directly; staged records themselves are process-local
+                // and not serialized. Awaited + checked (CP-038 §2.14 / DD-61 `required` half):
+                // `saveSessionState` never rejects, so the former `.catch()` was dead code. Staging
+                // already applied in memory, so a failed write must not fail the tool call — surface
+                // it and re-arm the coalesced flush instead of diverging from disk permanently.
+                if (!(await saveSessionState(state, logger, messages))) {
+                    logger.error("Failed to persist state", { sessionId: state.sessionId })
+                    markPersistPending(state, "extract-distill-stage-save-failed")
+                }
 
                 return result
             } catch (error) {

@@ -1,10 +1,13 @@
 import { describe, it, after } from "node:test"
 import assert from "node:assert/strict"
+import { buildManagementActiveView } from "../lib/messages/target-classification.js"
+import { getCanonicalBody } from "../lib/messages/active-representation.js"
 import { readFile, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "os"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createSessionState } from "../lib/state/state.js"
+import { seedCurrentOutputRepresentation } from "./output-authority-fixtures.js"
 import {
     installStagedQueue,
     isExplicitQueueApplicationInFlight,
@@ -245,9 +248,10 @@ function seeded(sessionId: string | null = "ses_proj"): SessionState {
  * comparison. Every field install actually produces is still compared.
  */
 function persistedBytes(state: SessionState): string {
-    const { lastUpdated, ...rest } = snapshotPersistedSessionState(state, undefined) as any
+    const snapshot = snapshotPersistedSessionState(state, undefined)
+    const { lastUpdated, ...session } = snapshot.session
     void lastUpdated
-    return JSON.stringify(rest)
+    return JSON.stringify({ ...snapshot, session })
 }
 
 describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
@@ -424,9 +428,9 @@ describe("CP-ctx-052 BIR-1 — explicit queue-application fence", () => {
             __setPhysicalWriteForTests(null)
 
             assert.equal(isExplicitQueueApplicationInFlight(state), false)
-            assert.equal(state.manage.toolIds.has("c1"), true, "the pre-fence prune was applied")
+            assert.equal(buildManagementActiveView(state, rawMessages, ["c1"]).get("c1")?.kind, "journal-prune", "the pre-fence prune was applied")
             assert.equal(
-                state.extractDistillReplacements.get("c2"),
+                getCanonicalBody(buildManagementActiveView(state, rawMessages, ["c2"]).get("c2")!),
                 "distilled",
                 "the pre-fence distill was applied",
             )
@@ -543,7 +547,7 @@ describe("persist-before-install: the persisted projection equals what install p
         const projected = projectPostInstallState(live, prepared, null, now, noEvidence(), makeConfig(), msgs)
 
         // The projection is built BEFORE install, so live must still be untouched here.
-        assert.equal(live.manage.toolIds.size, 0, "prepare/projection must not mutate live")
+        assert.deepEqual(live.outputAuthority.outputs.revisions, {}, "prepare/projection must not mutate live")
 
         installStagedQueue(live, prepared)
         live.lastManagementSucceeded = true
@@ -571,7 +575,7 @@ describe("persist-before-install: the persisted projection equals what install p
 
         // Introduce exactly the kind of divergence the test above must catch: a persisted
         // field present in one and not the other.
-        projected.manage.toolIds.add("c-drifted")
+        seedCurrentOutputRepresentation(projected, { callId: "c-drifted" })
 
         assert.notEqual(
             persistedBytes(projected),
@@ -704,7 +708,7 @@ describe("saveSessionState's boolean carries two meanings", () => {
         // rests on: `false` here means "no sidecar exists", not "the write failed", and
         // treating it as failure would refuse management in any session without an id.
         const noSession = seeded(null)
-        assert.equal(await saveSessionState(noSession, noopLogger), false)
+        assert.equal(await saveSessionState(noSession, noopLogger, messages()), false)
     })
 
     it("POSITIVE CONTROL: the same predicate distinguishes a state that DOES carry an id", () => {
@@ -755,9 +759,10 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
     /** Every persisted path whose value differs, so a NEW field reports itself by name. */
     function persistedDiff(a: SessionState, b: SessionState): string[] {
         const strip = (s: SessionState) => {
-            const { lastUpdated, ...rest } = snapshotPersistedSessionState(s, undefined) as any
+            const snapshot = snapshotPersistedSessionState(s, undefined)
+            const { lastUpdated, ...session } = snapshot.session
             void lastUpdated
-            return rest
+            return { ...snapshot, session }
         }
         const differing: string[] = []
         const walk = (x: any, y: any, path: string): void => {
@@ -805,7 +810,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
 
         assert.deepEqual(
             persistedDiff(projected, live),
-            ["contextAwareness.managementPhaseActive"],
+            ["session.contextAwareness.managementPhaseActive"],
             "the ONE documented write-only diagnostic — any other divergence is a new coupling",
         )
     })
@@ -842,7 +847,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
 
         assert.deepEqual(
             persistedDiff(projected, live),
-            ["contextAwareness.managementCycleCount", "contextAwareness.managementPhaseActive"],
+            ["session.contextAwareness.managementCycleCount", "session.contextAwareness.managementPhaseActive"],
             "a new divergence must report itself BY NAME, or the guard is decorative",
         )
     })
@@ -905,7 +910,7 @@ describe("CP-036 §6.1 (C-06) — reset completion is in the persisted bytes, be
                 assert.equal(live.resetActive, true, "the reset stays active and truthfully repairable")
                 assert.equal(live.resetCount, 0, "no completion was recorded")
                 assert.equal(live.allPromoted, true, "the elevation is intact")
-                assert.equal(live.manage.toolIds.size, 0, "and the queue installed nothing")
+                assert.deepEqual(live.outputAuthority.outputs.revisions, {}, "and the queue installed nothing")
                 assert.equal(live.contextAwareness.managementPhaseActive, true)
             },
         )
@@ -963,7 +968,7 @@ describe("the 1b promote-erasure window, sharpened against the REAL execute path
             "the grant the agent was told succeeded must still be present after the install",
         )
         assert.equal(live.cliManagementOccurredLastStep, true)
-        assert.equal(live.manage.toolIds.has("c1"), true, "the execute's own effect is present too")
+        assert.equal(buildManagementActiveView(live, msgs, ["c1"]).get("c1")?.kind, "journal-prune", "the execute's own effect is present too")
     })
 
     it("the real install mutates IN PLACE, so a concurrent grant is never a swap candidate", () => {
@@ -984,7 +989,7 @@ describe("the 1b promote-erasure window, sharpened against the REAL execute path
             true,
             "in-place install cannot erase state the candidate never knew about; a swap would",
         )
-        assert.equal(live.manage.toolIds.has("c1"), true, "and the queue still applied")
+        assert.equal(buildManagementActiveView(live, msgs, ["c1"]).get("c1")?.kind, "journal-prune", "and the queue still applied")
     })
 })
 

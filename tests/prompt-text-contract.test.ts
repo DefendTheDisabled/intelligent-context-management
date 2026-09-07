@@ -34,6 +34,8 @@ const ALL_TOOLS: ToolFlags = {
     executeManagement: true,
     contextAwareness: true,
     modeOptimize: true,
+    promotionEnabled: true,
+    taskCompressAnchored: true,
 }
 
 const system = () => renderSystemPrompt(ALL_TOOLS)
@@ -51,7 +53,7 @@ const system = () => renderSystemPrompt(ALL_TOOLS)
 const S7 =
     "Prune removes a tool output's content, or an eligible block, when it carries no signal forward."
 const S1 =
-    "Compression flows *around* the whole message containing a protected task return by default \u2014 co-located reasoning and assistant text included. `preserve` extends that same whole-message retention to any output you name. To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
+    "`preserve` keeps the whole message containing any output you name beside your summary — co-located reasoning and assistant text included; name a tool output by its compound ref and a Task callback by its message ref. A protected task return is kept the same way without your naming it: compression flows *around* its whole message. To consolidate a finished Task-bearing message *into* the summary, `icm-cmd promote` it first, then compress."
 
 describe("CP-038 4.15.1 - system.md (S-1, S-6, S-7)", () => {
     it("S-7 + S-1 land as ONE composed edit, S-7 immediately followed by S-1 byte-identical", () => {
@@ -145,9 +147,15 @@ describe("CP-038 4.15.2 + CP-ctx-048 - compress.md", () => {
         assert.ok(c.includes("signal lost is *irreversible*"), "C-5")
         assert.ok(
             c.includes(
+                "An anchor passes through any compress range, keeping its whole containing message, while the eligible surrounding messages consolidate into your summary.",
+            ),
+            "CP-ctx-054 C-2 rule",
+        )
+        assert.ok(
+            !c.includes(
                 "This is why a trajectory-complete delegation-heavy range can be compressed without promoting anything.",
             ),
-            "C-2 sentence 2",
+            "superseded default-Task claim is absent",
         )
         // C-9 rules :53 NO CHANGE; both halves of that line must remain byte-present.
         assert.ok(c.includes("you **must** reference them in your summary using"), "C-9 :53")

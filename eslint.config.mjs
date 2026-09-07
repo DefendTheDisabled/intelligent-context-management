@@ -34,6 +34,9 @@ export default [
                 { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
             ],
             "no-unused-vars": "off", // Use TS version instead
+            // Core no-redeclare mistakes TS overload signatures for duplicate implementations.
+            "no-redeclare": "off",
+            "@typescript-eslint/no-redeclare": "error",
             "no-undef": "off", // TypeScript handles this
             "no-empty": ["error", { allowEmptyCatch: true }], // Empty catches are intentional (config fallbacks, logger)
             "no-useless-assignment": "warn", // Downgrade: pre-existing patterns, not functional bugs

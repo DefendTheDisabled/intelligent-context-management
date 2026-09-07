@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
+import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import {
     ASYNC_CALLBACK_STATES,
     DECLINED_PRIOR_OUTPUT,
@@ -823,20 +824,18 @@ describe("CP-040 4b — §4.8 category: a classified callback's bytes are Tools,
         // `?? []` — that asymmetry is the shared machinery's own statement about which fields are
         // core. Loosening it for a test literal would tolerate malformed state everywhere, and
         // could mask real corruption, to spare one fixture four lines.
-        const state: any = {
-            stats: { totalManageTokens: 0 },
-            manage: {
-                toolIds: new Set<string>(),
-                regionRevisions: {},
-                regionEvidence: {},
-            },
-            compressJournal: [],
-            overflowWithheldRegionKeys: new Set<string>(),
-            compaction: undefined,
-        }
+        const { createSessionState } = await import("../lib/state/state.js")
+        const state = createSessionState()
         const logger: any = { debug() {}, info() {}, warn() {}, error() {} }
         const { handleContextCommand } = await import("../lib/commands/context.js")
-        await handleContextCommand({ client, state, logger, sessionId: PARENT, messages })
+        await handleContextCommand({
+            client,
+            state,
+            config: deepCloneConfig(defaultConfig),
+            logger,
+            sessionId: PARENT,
+            messages,
+        })
         assert.equal(captured.length, 1, "handleContextCommand must emit exactly one report")
         return JSON.parse(captured[0]!).body.parts.map((p: any) => p.text ?? "").join("\n")
     }

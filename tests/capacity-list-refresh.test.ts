@@ -171,6 +171,8 @@ const REARM = /Context remains above the capacity threshold/
 const QUEUE_STATUS = /Queued: \d+ operations \(~\d+K? planned\) — execute-management applies; icm-cmd queue-clear \[tool\] revises\./
 const QUEUE_REARM = /Your queue holds \d+ operations \(~\d+K? planned\) — would executing recover enough capacity for the work to proceed\? Execute to realize them/
 const STATUS = /\[context:/
+const TASK_FOLD_LINE =
+    "Task returns are not compress anchors in this configuration — a range containing one can fold its whole message into your summary; to keep it, name it in `preserve` (a callback by its message ref, `msgNNNN`)."
 
 function stagePrune(state: any, i: number, plannedDelta = 1000): void {
     stageOperation(state, {
@@ -200,6 +202,7 @@ function stageCompressMember(state: any, i: number, plannedDelta = 1000): void {
         expandedSummary: "summary",
         consumedBlockIds: [],
         manageableToolIds: [cidOf(i)],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         manageableMessageIds: [RAW],
         preserveCallIds: [],
         guardCurrentTurn: true,
@@ -489,6 +492,89 @@ describe("batch queue injection surfaces", () => {
 
         assert.match(t, /Your operations stage into a queue — decisions now, transformation at execution\./)
         assert.match(t, /your plan is complete: review what you have queued, then execute\./)
+    })
+
+    it("C=0 ordinary entry discloses the exact Task-fold line before the first action verbs", () => {
+        const { state, messages } = setup({ listInjected: false, toolIndices: [1] })
+        state.managementPhaseEntryThisStep = true
+        const config = makeConfig()
+        config.tools.compress.protectedTools = []
+
+        insertManagementContext(state, config, noopLogger, messages)
+        const text = injectedText(messages)
+
+        assert.ok(text.includes(`the list cannot show. ${TASK_FOLD_LINE} You are mapping`))
+        assert.equal((text.match(new RegExp(TASK_FOLD_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) ?? []).length, 1)
+    })
+
+    it("C=1 ordinary entry omits Task-fold disclosure and E=false omits its promote clause", () => {
+        const { state, messages } = setup({ listInjected: false, toolIndices: [1] })
+        state.managementPhaseEntryThisStep = true
+        const config = makeConfig({ promotion: { enabled: false } })
+
+        insertManagementContext(state, config, noopLogger, messages)
+        const text = injectedText(messages)
+
+        assert.equal(text.includes(TASK_FOLD_LINE), false)
+        assert.equal(
+            text.includes(
+                ", promoting anything protected you *determined* needs to be refined; choose by reach",
+            ),
+            false,
+        )
+        assert.ok(text.includes("against what is eligible; choose by reach"))
+    })
+
+    it("E=false removes promote from the all-queued starvation hint", () => {
+        const { state, messages } = setup({
+            listInjected: false,
+            toolIndices: [1, 2],
+            tokenById: { 1: 200, 2: 100 },
+        })
+        state.managementPhaseEntryThisStep = true
+        const config = makeConfig({ promotion: { enabled: false } })
+        insertManagementContext(state, config, noopLogger, messages)
+        state.managementPhaseEntryThisStep = false
+        stagePrune(state, 1, 1000)
+        stageDistill(state, 2, 1000)
+
+        const next = messagesFor([1, 2])
+        insertManagementContext(state, config, noopLogger, next)
+        const text = injectedText(next)
+
+        assert.ok(
+            text.includes(
+                "All eligible outputs are queued (2 operations, ~2K planned). Execute to apply them; compress handles message ranges.",
+            ),
+        )
+        assert.equal(text.includes("`icm-cmd promote <ref>` can make protected outputs eligible"), false)
+    })
+
+    it("E=false removes promote from both capacity re-arm variants", () => {
+        const config = makeConfig({ promotion: { enabled: false } })
+
+        const noQueue = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
+        noQueue.state.capacitySurfaceCounter = 6
+        insertManagementContext(noQueue.state, config, noopLogger, noQueue.messages)
+        const noQueueText = injectedText(noQueue.messages)
+        assert.ok(
+            noQueueText.includes(
+                "Recoverable capacity may sit in the manageable outputs (extract-distill / prune) or in message ranges (compress)",
+            ),
+        )
+        assert.equal(noQueueText.includes("`icm-cmd promote <ref>` reaches protected outputs"), false)
+
+        const queued = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
+        stageCompressMember(queued.state, 1, 1000)
+        queued.state.capacitySurfaceCounter = 6
+        insertManagementContext(queued.state, config, noopLogger, queued.messages)
+        const queuedText = injectedText(queued.messages)
+        assert.ok(
+            queuedText.includes(
+                "extend the plan if recoverable capacity sits beyond it (compress for message ranges); or `icm-cmd queue-clear` releases it",
+            ),
+        )
+        assert.equal(queuedText.includes("`icm-cmd promote <ref>` for protected outputs"), false)
     })
 })
 

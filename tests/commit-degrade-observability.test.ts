@@ -1,7 +1,13 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
 import { createSessionState } from "../lib/state/state.js"
-import { compileQueue, stageOperation } from "../lib/state/staged-queue.js"
+import {
+    compileQueue,
+    PreserveApplicationError,
+    stageOperation,
+} from "../lib/state/staged-queue.js"
+import { applyOverflowProtection, projectOverflow } from "../lib/messages/overflow-protection.js"
 import { withBoundEffects } from "../lib/tools/execute.js"
 import { applyQueueOnOverflowPreflight, createChatMessageTransformHandler } from "../lib/hooks.js"
 import { COMMIT_BOUNDARY_UNRESOLVED, COMMIT_DEGRADED_USER_WARNING } from "../lib/state/bind.js"
@@ -89,8 +95,9 @@ function capturingLogger() {
  *
  * Cloned per call, so a mutating test cannot corrupt the real defaults for the rest of the
  * process. Everything assigned below is what these cases are tuned against and is unchanged in
- * value — in particular the thin `overflowProtection`, whose numeric production defaults would
- * otherwise move the arithmetic the preflight budgets assume. The tool settings are assigned
+ * value, except that overflow retains its complete numeric defaults. The former enabled-only
+ * object produced NaN thresholds and made preflight tests enter without proving pressure.
+ * Pressure fixtures now establish a real finite threshold crossing. The tool settings are assigned
  * ONTO the production objects rather than replacing them, so `tools` keeps its full shape too.
  */
 function makeConfig(): any {
@@ -98,7 +105,7 @@ function makeConfig(): any {
     config.compactionAuto = false
 
     config.contextAwareness.enabled = true
-    config.contextAwareness.overflowProtection = { enabled: true }
+    config.contextAwareness.overflowProtection.enabled = true
     config.contextAwareness.hardFloor = { enabled: true, retentionPct: 0.5 }
     config.contextAwareness.stepProtection = 0
 
@@ -172,7 +179,7 @@ function seededWithCompress(withAuthoredKey: boolean): SessionState {
     const state = createSessionState()
     state.sessionId = "ses_degrade"
     state.modelContextLimit = 200_000
-    state.contextAwareness.lastTokenCount = 50_000
+    state.contextAwareness.lastTokenCount = 199_000
     stageOperation(state, {
         tool: "compress",
         plannedDelta: 400,
@@ -184,6 +191,7 @@ function seededWithCompress(withAuthoredKey: boolean): SessionState {
         manageableToolIds: [],
         manageableMessageIds: ["u1"],
         preserveCallIds: [],
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         newSummaryTokens: 20,
         liveRemoved: 420,
     } as any)
@@ -191,6 +199,95 @@ function seededWithCompress(withAuthoredKey: boolean): SessionState {
 }
 
 describe("F-7: the compile-invalid entrance carries the single-homed degrade signature", () => {
+    it("CP-ctx-054 A-T12: stale preserve retains the queue and actual withholding recovers capacity", () => {
+        const state = seededWithCompress(true)
+        state.contextAwareness.managementPhaseActive = true
+        state.contextAwareness.lastTokenCount = 190_000
+        const op = state.stagedOps[0]
+        assert.ok(op.tool === "compress")
+        op.preserveCallIds = ["call-preserved"]
+        op.outputAuthorityEvidence = { messagePreserveIds: [], externalBases: [] }
+        state.manageableIdMap.set("preserved-ref", "call-preserved")
+        const raw = messagesWithProvableTail()
+        const preserved = {
+            type: "tool",
+            id: "prt_preserved",
+            tool: "read",
+            callID: "call-preserved",
+            state: {
+                status: "completed",
+                input: {},
+                output: "preserve me",
+                time: { start: 0, end: 1 },
+            },
+        }
+        raw[1].parts.push(preserved)
+        raw[1].parts.push({
+            type: "tool",
+            id: "prt_recovery",
+            tool: "read",
+            callID: "call-recovery",
+            state: {
+                status: "completed",
+                input: {},
+                output: "recoverable content ".repeat(30_000),
+                time: { start: 0, end: 1 },
+            },
+        })
+        // The preserve was resolvable in the staged snapshot; only its target disappears.
+        assert.equal(
+            buildRawMessageIndex(raw).toolsByCallId.get("call-preserved")?.parentMessageId,
+            "a1",
+        )
+        raw[1].parts = raw[1].parts.filter((part: any) => part !== preserved)
+        const config = makeConfig()
+        const { logger, warnings } = capturingLogger()
+        const projected = projectOverflow(state, config, raw, new Set())
+        assert.ok(
+            projected && projected.projected > projected.triggerThreshold,
+            "the transport gate must fire",
+        )
+        const before = structuredClone({
+            records: state.outputAuthority.records,
+            revisions: state.outputAuthority.outputs.revisions,
+            block: state.outputAuthority.nextCompressBlockId,
+        })
+        const queue = structuredClone(state.stagedOps)
+        assert.equal(applyQueueOnOverflowPreflight(state, config, logger, raw, new Set()), null)
+        assert.deepEqual(state.stagedOps, queue)
+        assert.deepEqual(
+            {
+                records: state.outputAuthority.records,
+                revisions: state.outputAuthority.outputs.revisions,
+                block: state.outputAuthority.nextCompressBlockId,
+            },
+            before,
+        )
+        assert.equal(state.turnHasUnresolvedManagementRetry, true)
+        assert.equal(state.contextAwareness.managementPhaseActive, true)
+        assert.equal(state.persistPending, true)
+        const failure = warnings.find(
+            (entry) =>
+                entry.message ===
+                "Overflow queue auto-apply failed — withholding instead; queue retained",
+        )
+        assert.ok(failure?.fields.error instanceof PreserveApplicationError)
+        assert.match(failure.fields.error.message, /preserve target preserved-ref/)
+        assert.equal(state.pendingDegradeWarnings, 0, "refusal is not a degraded apply")
+
+        // Same fallback sequence as the transform, not a log-only claim of recovery.
+        const recovery = applyOverflowProtection(state, logger, config, raw, new Set())
+        assert.equal(recovery.triggered, true)
+        assert.ok(recovery.withheldCount > 0)
+        assert.ok(state.overflowWithheldCallIds.has("call-recovery"))
+        assert.ok(recovery.projectedAfter < recovery.projectedBefore)
+        assert.ok(
+            recovery.projectedAfter <= recovery.effectiveBoundary,
+            "synthetic request is sendable under the actual projection",
+        )
+        assert.deepEqual(state.stagedOps, queue, "withholding does not consume the rejected plan")
+    })
+
     it("a queue that does not compile applies WITHOUT records, under the shared signature", () => {
         const state = seededWithCompress(false)
         const { logger, warnings } = capturingLogger()
@@ -207,7 +304,7 @@ describe("F-7: the compile-invalid entrance carries the single-homed degrade sig
         assert.notEqual(applied, null, "the queue applied")
         assert.equal(state.stagedOps.length, 0, "and was consumed")
         assert.equal(
-            Object.keys(state.manage.revisions ?? {}).length,
+            Object.keys(state.outputAuthority.outputs.revisions).length,
             0,
             "but nothing bound — no output revisions were committed",
         )
@@ -242,8 +339,8 @@ describe("F-7: the compile-invalid entrance carries the single-homed degrade sig
             0,
             "no degrade signature on the bound path",
         )
-        assert.equal(state.compressJournal.length, 1, "an exact record was committed")
-        assert.equal(state.compressJournal[0].kind, "exact-compress")
+        assert.equal(state.outputAuthority.records.length, 1, "an exact record was committed")
+        assert.equal(state.outputAuthority.records[0].kind, "exact-compress")
     })
 })
 

@@ -1347,6 +1347,45 @@ describe("materializer fail-closed completeness (§2.9)", () => {
             "MIGRATED-W",
         )
     })
+
+    // Post-audit correction — `null` is the sole raw sentinel in `renderActiveOutputForTarget`;
+    // a runtime-malformed `ToolRevision.representation: undefined` (violating its own required
+    // type) must reach the representation switch and throw, never get coalesced into `null` and
+    // silently rendered as `raw-terminal`. `survivingCommit` (legacy-unanchored) is
+    // always-surviving, so `selectSurvivingRevision` selects this malformed revision rather than
+    // skipping past it — the malformed data genuinely reaches the render layer.
+    it("a malformed live revision with representation: undefined throws at the representation switch rather than silently exposing raw", () => {
+        assert.throws(() =>
+            materializeOne([toolPart({ id: "p1", callID: "c1", tool: "read" })], "c1", [
+                rev(undefined as any),
+            ]),
+        )
+    })
+
+    it("the SAME malformed revision on an ALSO-bodyless (compressed-parent) target still short-circuits without throwing — true AM-5 precedence preserved", () => {
+        const a = materializeOne(
+            [toolPart({ id: "p1", callID: "c1", tool: "read" })],
+            "c1",
+            [rev(undefined as any)],
+            {
+                compressionView: {
+                    ...emptyViews.compressionView,
+                    compressedParentCallIds: new Set(["c1"]),
+                },
+            },
+        )
+        assert.equal(a.kind, "external-bodyless")
+        if (a.kind === "external-bodyless") assert.equal(a.reason, "compressed-parent")
+    })
+
+    it("the SAME malformed revision on a NONTERMINAL target also short-circuits without throwing", () => {
+        const a = materializeOne(
+            [toolPart({ id: "p1", callID: "c1", tool: "read", status: "pending" })],
+            "c1",
+            [rev(undefined as any)],
+        )
+        assert.equal(a.kind, "nonterminal")
+    })
 })
 
 describe("v3 byte parity — the subtle scrub conditions", () => {

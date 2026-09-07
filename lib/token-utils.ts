@@ -1,3 +1,8 @@
+import { buildRawMessageIndex, classifyOperation } from "./messages/active-representation"
+import { materializeCandidateActiveTable } from "./state/output-authority-candidate-render"
+import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "./state/current-compression"
+import { computeOrderedPartIdsFingerprint } from "./state/fingerprints"
+import type { ActiveOutput, ActiveRepresentationTable, ToolRevisionStreamJournal } from "./state/types"
 import { SessionState, WithParts } from "./state"
 import { AssistantMessage, UserMessage } from "@opencode-ai/sdk/v2"
 import { Logger } from "./logger"
@@ -376,81 +381,50 @@ export function countToolTokens(part: any): number {
 }
 
 /**
- * Value the live token reduction a management op actually produces, per tool type
- * (CP-ICM-compress-accuracy-and-planning §1.3.6). The previous implementation summed
- * input + output + overhead for EVERY managed tool, but applyManagement() stubs OUTPUTS ONLY for normal
- * completed tools (input + wrapper survive). That over-credited the lifetime stat AND prune's
- * own post-op sticky-baseline estimate. This mirrors what applyManagement() removes:
- *   - edit / write          → whole part removed (removeManagedFullTools): input + output + envelope
- *   - normal completed tool → output stubbed (removeManagedToolOutputs): output − stub; input survives
- *   - question (completed)  → questions input replaced (removeManagedToolInputs): input delta; output survives
- *   - errored tool          → string inputs replaced (removeManagedToolErrors): input delta; error survives
- *   - already extract-distilled → management keeps the replacement (skipped): 0 (delta credited to distill)
+ * Value a prune's reduction from complete canonical before/after parts, not raw bytes behind
+ * an unavailable form or a flat managed mark. The common renderer supplies output stubbing,
+ * question/error input scrubbing and edit/write part removal. A prior extract-distill body is
+ * valued from its current replacement; retained input/envelope bytes receive no removal credit.
+ * This is a non-installed successor calculation, not cumulative accounting or current visibility.
  */
 export const calculateTokensSaved = (
     state: SessionState,
     messages: WithParts[],
     managedToolIds: string[],
     compressionOmittedMessageIds: ReadonlySet<string>,
+    current?: { compression: CurrentCompressionSnapshot; active: ActiveRepresentationTable },
 ): number => {
     try {
-        const idSet = new Set(managedToolIds)
-        const stubTokens = countTokens(REMOVED_TOOL_OUTPUT_REPLACEMENT)
-        const questionStubTokens = countTokens(REMOVED_QUESTION_INPUT_REPLACEMENT)
-        const errorStubTokens = countTokens(REMOVED_TOOL_ERROR_INPUT_REPLACEMENT)
-        // Structural overhead: API counts tool_use + tool_result wrappers, base64 IDs, and
-        // content block markers not in text content. Only recovered when the whole part is removed.
-        const TOOL_OVERHEAD = 65
-        let saved = 0
-        for (const msg of messages) {
-            if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
-                continue
-            }
-            const parts = Array.isArray(msg.parts) ? msg.parts : []
-            for (const part of parts) {
-                const p = part as any
-                if (p.type !== "tool" || !idSet.has(p.callID)) {
-                    continue
-                }
-                // Already extract-distilled: management keeps the replacement (removeManagedToolOutputs skips
-                // it), so management frees nothing further — the original→replacement delta was
-                // already credited to the distill op.
-                if (state.extractDistillReplacements.has(p.callID)) {
-                    continue
-                }
-                const status = p.state?.status
-                if (p.tool === "edit" || p.tool === "write") {
-                    // removeManagedFullTools removes the entire part regardless of status.
-                    saved += estimateTokensBatch(extractToolContent(p)) + TOOL_OVERHEAD
-                } else if (status === "error") {
-                    // removeManagedToolErrors replaces every string input; output/error survives.
-                    const input = p.state?.input
-                    if (input && typeof input === "object") {
-                        for (const key of Object.keys(input)) {
-                            if (typeof input[key] === "string") {
-                                saved += Math.max(0, countTokens(input[key]) - errorStubTokens)
-                            }
-                        }
-                    }
-                } else if (status === "completed" && p.tool === "question") {
-                    // removeManagedToolInputs replaces input.questions; output survives.
-                    const questions = p.state?.input?.questions
-                    if (questions !== undefined) {
-                        const originalQ =
-                            typeof questions === "string" ? questions : JSON.stringify(questions)
-                        saved += Math.max(0, countTokens(originalQ) - questionStubTokens)
-                    }
-                } else if (status === "completed") {
-                    // Normal completed tool: removeManagedToolOutputs stubs the output; input survives.
-                    const output = p.state?.output
-                    if (output !== undefined && output !== null) {
-                        const outStr = typeof output === "string" ? output : JSON.stringify(output)
-                        saved += Math.max(0, countTokens(outStr) - stubTokens)
-                    }
-                }
-                // else (pending / running): applyManagement() removes nothing → 0
-            }
+        // Production prune/sweep hand over their certified before-view. The hypothetical
+        // successor still materializes separately, over the same raw index and survival memo.
+        const compression = current ? certifiedCurrentCompressionSnapshot(state, messages, current.compression) : undefined
+        const raw = compression?.raw ?? buildRawMessageIndex(messages)
+        const compactedCallIds = new Set(raw.orderedToolCallIds.filter((id) => {
+            const location = raw.toolsByCallId.get(id)!
+            return raw.messagesById.get(location.parentMessageId)!.info.time.created < state.lastCompaction
+        }))
+        const snapshot = {
+            raw, targetCallIds: [...new Set(managedToolIds)],
+            compressionView: compression?.view ?? { omittedMessageIds: compressionOmittedMessageIds, compressedParentCallIds: new Set<string>(), activeBlocks: new Map() },
+            withholdingView: { withheldCallIds: state.overflowWithheldCallIds, storageOnlyCallIds: new Set<string>() },
+            nativeCompactionView: { compactedCallIds },
         }
+        const before = current?.active ?? materializeCandidateActiveTable({ ...snapshot, state: state.outputAuthority.outputs }, computeOrderedPartIdsFingerprint)
+        const revisions: ToolRevisionStreamJournal = { ...state.outputAuthority.outputs.revisions }
+        const applicable: string[] = []
+        for (const id of snapshot.targetCallIds) {
+            const active = before.get(id)
+            if (!active) continue
+            if (classifyOperation(active, "prune").kind === "reject") continue
+            applicable.push(id)
+            // Valuation-only successor; never installed or serialized.
+            revisions[id] = { renderFrom: 0, revisions: [{ source: "prune", representation: { kind: "prune" }, commit: { kind: "legacy-unanchored" } }] }
+        }
+        const after = materializeCandidateActiveTable({ ...snapshot, targetCallIds: applicable, state: { ...state.outputAuthority.outputs, revisions } }, computeOrderedPartIdsFingerprint, compression?.commitSurvives)
+        const cost = (active: ActiveOutput): number =>
+            "canonicalPart" in active ? estimateTokensBatch(extractToolContent(active.canonicalPart)) + 65 : 0
+        let saved = 0
+        for (const id of applicable) saved += Math.max(0, cost(before.get(id)!) - cost(after.get(id)!))
         return saved
     } catch {
         return 0

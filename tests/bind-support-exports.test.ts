@@ -315,6 +315,7 @@ function compressDraft(over: Record<string, unknown> = {}): StagedOperationDraft
     return {
         tool: "compress",
         plannedDelta: 900,
+        outputAuthorityEvidence: { messagePreserveIds: [], externalBases: [] },
         origins: new Map(),
         authoredKey: key(3, 0, "cmp"),
         anchorMessageId: "m2",

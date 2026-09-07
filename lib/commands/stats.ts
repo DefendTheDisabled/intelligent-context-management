@@ -3,6 +3,10 @@
  * Shows management statistics for the current session and all-time totals.
  */
 
+import { buildManagementActiveView } from "../messages/target-classification"
+import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
+import { activeManagedCallIds } from "../state/output-authority-candidate-render"
+import { readHostMessages } from "../shared-utils"
 import type { Logger } from "../logger"
 import type { SessionState, WithParts } from "../state"
 import { sendIgnoredMessage } from "../ui/notification"
@@ -34,22 +38,23 @@ function formatStatsMessage(
     lines.push("")
     lines.push("Session:")
     lines.push("─".repeat(60))
-    lines.push(`  Tokens managed:  ~${formatTokenCount(sessionTokens)}`)
-    lines.push(`  Tools managed:    ${sessionTools}`)
+    lines.push(`  Cumulative tokens managed: ~${formatTokenCount(sessionTokens)}`)
+    lines.push(`  Active managed tool outputs: ${sessionTools}`)
     lines.push(`  Messages omitted now: ${sessionMessages === null ? "unavailable" : sessionMessages}`)
     const lastMgmt = lastManagementTimestamp
         ? new Date(lastManagementTimestamp).toISOString()
         : "none"
     lines.push(`  Last managed:    ${lastMgmt}`)
     lines.push("")
-    lines.push("All-time:")
+    lines.push("Readable saved sessions:")
     lines.push("─".repeat(60))
-    lines.push(`  Tokens managed:  ~${formatTokenCount(allTime.totalTokens)}`)
-    lines.push(`  Tools managed:    ${allTime.totalTools}`)
+    lines.push(`  Cumulative tokens managed: ~${formatTokenCount(allTime.totalTokens)}`)
+    lines.push(`  Active managed tool outputs: ${allTime.totalTools}`)
     lines.push(
-        `  Distinct messages represented in retained compression history: ${allTime.totalMessages}`,
+        `  Present messages omitted now: ${allTime.totalMessages}`,
     )
-    lines.push(`  Sessions:         ${allTime.sessionCount}`)
+    lines.push(`  Sessions included: ${allTime.sessionCount}`)
+    lines.push(`  Sessions excluded: ${allTime.unavailableSessionCount ?? 0} (raw evidence or saved state unavailable; excluded from all totals)`)
 
     return lines.join("\n")
 }
@@ -59,11 +64,13 @@ export async function handleStatsCommand(ctx: StatsCommandContext): Promise<void
 
     // Session stats from in-memory state
     const sessionTokens = state.stats.totalManageTokens
-    const sessionTools = state.manage.toolIds.size
-    const sessionMessages = deriveCommandCompressionView(state, messages).messagesOmittedNow
+    const compression = deriveCurrentCompressionSnapshot(state, messages)
+    const sessionTools = activeManagedCallIds(buildManagementActiveView(state, messages,
+        compression.raw.orderedToolCallIds, undefined, compression)).size
+    const sessionMessages = deriveCommandCompressionView(state, messages, compression).messagesOmittedNow
 
     // All-time stats from storage files
-    const allTime = await loadAllSessionStats(logger)
+    const allTime = await loadAllSessionStats(logger, (id) => readHostMessages(client, id))
 
     const message = formatStatsMessage(
         sessionTokens,

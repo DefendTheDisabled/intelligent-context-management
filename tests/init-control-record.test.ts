@@ -79,7 +79,7 @@ function activatedState(): any {
 
 function ctxFor(state: any, invoker: any = INVOKER): any {
     return {
-        client: {},
+        client: { session: { messages: async () => ({ data: messagesWithInvoker() }) } },
         state,
         config: cfg(),
         logger: noopLogger,
@@ -117,19 +117,19 @@ describe("CP-038 §4.12 — init-management persists its candidate before the li
         assert.equal(result.success, true)
         assert.ok(observed, "the candidate write must have happened")
         const seen = observed
-        assert.deepEqual(seen.written.initControlRecord, {
+        assert.deepEqual(seen.written.session.initControlRecord, {
             invoker: INVOKER,
             preCommandInitManagementUsedThisEpoch: false,
             checkpointEpoch: 0,
         })
-        assert.equal(seen.written.initManagementUsedThisEpoch, true, "latch projected on disk")
+        assert.equal(seen.written.session.initManagementUsedThisEpoch, true, "latch projected on disk")
         assert.equal(seen.livePhaseActive, false, "live phase must NOT be swapped yet")
         assert.equal(seen.liveLatch, false, "live latch must NOT be set yet")
 
         // ...and installed afterwards.
         assert.equal(state.contextAwareness.managementPhaseActive, true)
         assert.equal(state.initManagementUsedThisEpoch, true)
-        assert.deepEqual(state.initControlRecord, seen.written.initControlRecord)
+        assert.deepEqual(state.initControlRecord, seen.written.session.initControlRecord)
     })
 
     it("a failed persist installs NOTHING and reports the command unsuccessful", async () => {
@@ -289,10 +289,10 @@ describe("CP-038 QF-3 — the one persisted branch control", () => {
 
     it("the snapshot carries the record, and omits the key when there is none", () => {
         const state = activatedState()
-        assert.equal("initControlRecord" in snapshotPersistedSessionState(state), false)
+        assert.equal("initControlRecord" in snapshotPersistedSessionState(state).session, false)
 
         state.initControlRecord = record
-        assert.deepEqual(snapshotPersistedSessionState(state).initControlRecord, record)
+        assert.deepEqual(snapshotPersistedSessionState(state).session.initControlRecord, record)
     })
 
     it("validation accepts absent and null, and REFUSES a malformed record", () => {

@@ -268,10 +268,9 @@ describe("CP-038 AM-6 — canonical and presentation mutation are confined", () 
             // `active-representation.ts`, the async-region class in `async-task-return.ts`, and
             // BOTH render through `apply-management.ts`. This entry is what makes a third
             // derivation site fail rather than pass unnoticed.
-            "lib/messages/apply-management.ts#applyExtractDistillReplacements×1",
+            // Lane 6 deletes the three flat body mutators; withOutput above remains
+            // the canonical body writer. Reintroducing a retired site now fails this census.
             "lib/messages/apply-management.ts#filterCompressedRanges×1",
-            "lib/messages/apply-management.ts#removeManagedFullTools×1",
-            "lib/messages/apply-management.ts#removeManagedToolOutputs×1",
             "lib/messages/apply-management.ts#writeCanonicalAsyncRegions×1",
             // --- presentation: the whole of §4.16's reach, in one module ---
             //   applyRequestPresentation      append-message + replace-tool-output
