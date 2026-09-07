@@ -1170,6 +1170,25 @@ export function computeLiveRemoved(
         // existing operation's commit still stands. Without it, an exact prune/distill executed
         // from a message outside this range read as dead and its already-replaced raw body was
         // priced back into both M and L (Gate C B1).
+        //
+        // `preManagementClassifications` is the SECOND domain with the same shape, and Gate C
+        // re-audit R1-C is the proof that it needed the same treatment (B1 fixed survival and left
+        // this open). Correlating an async callback to its Task-start stub is a fact about the
+        // TRANSCRIPT, not about the range being removed. Classified from the subset clone, a
+        // callback whose stub sits outside the range simply fails to classify, the canonical region
+        // writer skips the uncorroborated record, and the clone keeps its RAW body — so a committed
+        // refinement is priced at the bytes it already replaced, in both currencies.
+        //
+        // The error is NOT one-directional, which is why this is closed rather than documented: a
+        // shrinking refinement over-states the compress's saving, and because the applied baseline
+        // SUBTRACTS that saving, an over-stated saving under-states the remaining context —
+        // measured at an L base of 89,901 where 99,886 was correct. A growing refinement reaches
+        // the opposite sign. The earlier note here claiming this residue "remains an
+        // over-statement — never an under-statement" conflated saving with remaining count.
+        //
+        // Gated on the region journal for the reason `applyManagement` gates its own use of this
+        // input: with no region revisions the verdict is never consulted, and a full-transcript
+        // classification pass per compress staging would be paid for nothing.
         const estimateSnapshot = applyManagement(
             estimateState,
             new Logger(false),
@@ -1179,6 +1198,10 @@ export function computeLiveRemoved(
                 speculative: true,
                 speculativeOmissionOverlay: stagedEstimate.speculativeOmissionOverlay,
                 speculativeSurvivalSource: authoritativeRaw,
+                preManagementClassifications:
+                    Object.keys(estimateState.manage.regionRevisions).length > 0
+                        ? classifyAsyncCallbacks(rawMessages)
+                        : undefined,
             },
         )
         omittedMessageIds = estimateSnapshot.view.omittedMessageIds
@@ -1226,11 +1249,19 @@ export function computeLiveRemoved(
  * `plannedDelta` was derived from, so the compress term and the region term cannot disagree about
  * what the region weighs, and partial supersession (`removeSupersededRegion`) moves both together.
  *
- * EXACT IN THE ORDINARY CASE, and bounded in the other. With no committed revision the clone
- * counts the raw part text, which IS `beforeTokens`' basis, so the subtraction yields exactly
- * `afterTokens`. With a committed revision the clone counts the canonical text only if the stub
- * happened to fall inside the removed subset; where it did not, the residue is the already-
- * disclosed imprecision above, and it remains an over-statement — never an under-statement.
+ * EXACT IN BOTH CASES since Gate C re-audit R1-C. With no committed revision the clone counts the
+ * raw part text, which IS `beforeTokens`' basis, so the subtraction yields exactly `afterTokens`.
+ * With a committed revision the clone counts the canonical text — unconditionally now, because
+ * `computeLiveRemoved` supplies the AUTHORITATIVE correlation verdict, so the callback classifies
+ * whether or not its Task-start stub fell inside the removed subset.
+ *
+ * The former qualifier here — that where the stub fell outside, the residue "remains an
+ * over-statement — never an under-statement" — was WRONG IN BOTH HALVES and is recorded rather
+ * than quietly dropped. It was not one-directional: a shrinking refinement over-states the
+ * saving and a growing one under-states it. And an over-stated SAVING is not the safe direction,
+ * because the applied baseline subtracts it, so the remaining context is under-stated — measured
+ * at an L base of 89,901 where 99,886 was correct. Saving and remaining count are not the same
+ * quantity, and only the latter is what the model input limit is compared against.
  *
  * BOTH REGION VARIANTS, verified rather than assumed: `StagedRegionExtractDistillOperation` holds
  * one `StagedRegionTarget` and `StagedRegionPruneOperation` holds an array of them, and the pair
