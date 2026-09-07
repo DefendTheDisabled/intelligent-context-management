@@ -17,7 +17,7 @@ import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
 import { isNativelyCompacted, getLastUserMessage } from "../shared-utils"
 import { collectMessageContents } from "../token-utils"
-import { resolveStepOverflowCounter } from "./overflow-protection"
+import { resolveStepOverflowCounter, settleObsoleteWithholding } from "./overflow-protection"
 // Fix 3: COMPRESS_SUMMARY_PREFIX no longer needed here — prefix stored at creation time in compress.ts
 import { createSyntheticUserMessage, generateStableId, isIgnoredUserMessage } from "./utils"
 import type { UserMessage } from "@opencode-ai/sdk/v2"
@@ -173,16 +173,32 @@ export const applyManagement = (
         withholdingView: { withheldCallIds: state.overflowWithheldCallIds, storageOnlyCallIds: new Set<string>() },
         nativeCompactionView: { compactedCallIds },
     }
-    const active = materializeCandidateActiveTable(materialization, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
     // Same post-queue raw/graph snapshot, different withholding policy. No replay over the
     // rendered array; no table retained across requests or a subsequent authority install.
-    let unwithheld = state.overflowWithheldCallIds.size === 0 ? active : undefined
+    const materializeUnwithheld = () => materializeCandidateActiveTable({
+        ...materialization,
+        withholdingView: { withheldCallIds: new Set(), storageOnlyCallIds: new Set() },
+    }, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
+    // Gate C re-audit R4 — settle obsolete withholding BEFORE the table the projection renders
+    // from is built, so an output that became ordinarily managed while withheld renders its
+    // managed canonical form rather than host raw. `settleObsoleteWithholding` carries the full
+    // rationale; the ordering IS the fix, because withholding outranks the revision in AM-5 and
+    // the reapply walk that owns the clear runs after projection. Never on the speculative
+    // valuation pass: that one prices a message SUBSET and must not mutate the live registry.
+    let unwithheld = !speculative && state.overflowWithheldCallIds.size > 0
+        ? materializeUnwithheld()
+        : undefined
+    if (unwithheld) settleObsoleteWithholding(state, unwithheld)
+    // Reuse rather than rebuild when settlement emptied the registry: `materialization` now
+    // carries the same two empty withholding sets `materializeUnwithheld` supplies, so the two
+    // tables are built from identical inputs.
+    const active = unwithheld && state.overflowWithheldCallIds.size === 0
+        ? unwithheld
+        : materializeCandidateActiveTable(materialization, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
+    if (unwithheld === undefined && state.overflowWithheldCallIds.size === 0) unwithheld = active
     const resolveUnwithheldActive = () => {
         if (state.outputAuthority !== authority) throw new Error("Output authority changed after render snapshot")
-        return unwithheld ??= materializeCandidateActiveTable({
-            ...materialization,
-            withholdingView: { withheldCallIds: new Set(), storageOnlyCallIds: new Set() },
-        }, computeOrderedPartIdsFingerprint, replaySnapshot.commitSurvives)
+        return unwithheld ??= materializeUnwithheld()
     }
     filterCompressedRanges(state, logger, messages, compressionView)
     const canonical = projectCandidateModelView(messages, active, compressionView.omittedMessageIds)

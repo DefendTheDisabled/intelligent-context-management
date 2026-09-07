@@ -1044,6 +1044,48 @@ function enterOverflowPhase(state: SessionState, projectedAfter: number, logger:
     })
 }
 
+/**
+ * Retire withholding records the post-queue authority has already made obsolete, BEFORE the
+ * canonical projection renders this request's bytes. Owned here because the withholding
+ * registry is this module's state; called from `applyManagement` because that is where the
+ * decision has to land to be effective.
+ *
+ * WHY IT CANNOT STAY IN THE REAPPLY WALK (Gate C re-audit R4). Withholding outranks the
+ * revision in AM-5 precedence (`active-representation.ts#renderActiveOutputForTarget`), so an
+ * output that is BOTH withheld and ordinarily managed materializes `external-bodyless{overflow-
+ * withheld}` — which `modelPartDispositionFor` maps to `leave-for-presentation`, i.e. "the host
+ * raw bytes stay, a notice writer downstream owns them". The walk then reads the unwithheld
+ * table, sees a managed form, correctly concludes the record is obsolete, deletes it — and
+ * `continue`s. Nobody writes the notice, because there is none to write; and nobody renders the
+ * managed form, because canonical projection already ran. The provider receives the raw body for
+ * one request, and new candidacy cannot re-withhold it (a managed form is not
+ * `candidateOverflowRecoverable`). Reached in production by compress's retained-parent sibling
+ * effect (CI-1), which manages an output the body tools themselves cannot touch while withheld.
+ *
+ * Settling here instead means the disposition is decided ONCE, by the machinery that already
+ * owns every canonical form — stub, full-part removal, input-scrub — rather than by a second
+ * presentation path that would have to re-derive them. `reapplyWithheldNotices` keeps its own
+ * clear rules for everything this pass cannot see (native compaction of a part already dropped
+ * from the array, records whose call no longer appears at all); this only removes the class
+ * where its clear arrives too late to matter.
+ *
+ * THE INPUT IS THE UNWITHHELD TABLE, deliberately: the withheld table answers "is it withheld",
+ * which is the question being asked, not evidence for it. `candidateOverflowRecoverable` is the
+ * same predicate the walk and new candidacy consult, so all three agree by construction.
+ */
+export function settleObsoleteWithholding(
+    state: SessionState,
+    unwithheldActive: ActiveRepresentationTable,
+): void {
+    for (const callID of [...state.overflowWithheldCallIds]) {
+        const form = unwithheldActive.get(callID)
+        if (form && candidateOverflowRecoverable(form)) continue
+        state.overflowWithheldCallIds.delete(callID)
+        state.overflowWithheldOutputs.delete(callID)
+        markPersistPending(state, "overflow-withholding-cleared")
+    }
+}
+
 function reapplyWithheldNotices(
     state: SessionState,
     logger: Logger,
