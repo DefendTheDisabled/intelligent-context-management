@@ -284,8 +284,12 @@ export function resetOnCompaction(state: SessionState, logger?: Logger): void {
     state.accumulationAnchorNeedsReset = true
     // DO NOT RESET: checkpointEpoch, resetCount.
     // CP-ctx-056 §4.5 (R-7): these are preserved for DIFFERENT reasons. checkpointEpoch is the
-    // scope key of initControlRecord (`init-control.ts:78-86`), so resetting it here would orphan
-    // a live record's scope; resetCount is a session-lifetime diagnostic counter.
+    // scope key of initControlRecord (`init-control.ts:78-86`). The reason is FORWARD-looking,
+    // not protective of anything live: `clearInitControlRecord` already ran above (:255) and set
+    // the record to null, so there is no live scope left here to orphan. What preservation buys
+    // is monotonicity across the compaction boundary - a record minted afterwards must not
+    // receive a scope key this session has already issued, which is exactly what resetting the
+    // epoch to zero would permit. resetCount is a session-lifetime diagnostic counter.
     // Preserving resetCount across compaction is deliberate and carries no claim: it is a
     // MIXED, non-authorizing diagnostic (see types.ts), and compaction of an unapplied reset
     // is a cancellation that must not increment it.

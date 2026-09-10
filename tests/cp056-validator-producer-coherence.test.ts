@@ -38,8 +38,14 @@ import type { AsyncRegionTarget } from "../lib/messages/async-task-return.js"
 /**
  * CP-ctx-056 — validator/producer coherence.
  *
- * Six bounded repairs, verified to §6's standards. Three of those standards shape almost every
- * case below and are worth stating once:
+ * Six bounded repairs. These cases establish each repair's REFUSAL and its adjacent preservation
+ * controls, and every one is mutation-discriminated with its named victim asserted
+ * (`scripts/cp056-mutation-survival.mjs`). They do NOT discharge all of §6: the independent audit
+ * recorded open gaps - R-1 is driven through `bindCommitCandidate` directly rather than through
+ * the real body tools and the overflow auto-apply caller, R-3 has no cold-load path case, R-8
+ * stops at the discard rather than a flush/cold-reload cycle, and R-6 does not exercise the real
+ * fork handler. Those are named in the implementation report rather than implied to be covered
+ * here. Three standards shape almost every case below and are worth stating once:
  *
  *  1. AN ACCEPTANCE TEST DRIVES THE PRODUCER. Where a record is produced by ICM, it is produced
  *     here by the real producer — the real classifier, the real evidence resolver, the real
@@ -383,16 +389,35 @@ describe("CP-ctx-056 R-1 — unrecordable source identity is refused at bind", (
 
     it("discloses no callback content, prompt, description or summary", () => {
         const e = episode("")
+        const state = createSessionState()
+        // ALL FOUR CLASSES ARE PUT GENUINELY IN SCOPE, because an assertion against a class the
+        // fixture never carried is vacuous - it would pass just as well against a build that
+        // leaked freely. The description and callback body arrive with the episode; the prompt is
+        // the human message's text; the summary is seeded here so there is one to leak.
+        const SUMMARY_SENTINEL = "SUMMARY-SENTINEL-DO-NOT-LEAK-8f3a"
+        state.compressSummaries = [
+            { blockId: 1, anchorMessageId: "msg_a", summary: SUMMARY_SENTINEL },
+        ]
         assert.throws(
-            () => bindEpisode(e, createSessionState()),
+            () => bindEpisode(e, state),
             (error: any) => {
-                // The envelope's own body and the source Task's description are both in scope at
-                // the throw site; neither may appear.
-                assert.ok(!error.message.includes("run the analysis"), "no source description")
-                assert.ok(
-                    !error.message.includes(CALLBACK_TEXT.slice(0, 40)),
-                    "no callback body",
-                )
+                const m: string = error.message
+                assert.ok(!m.includes("run the analysis"), "no source description")
+                assert.ok(!m.includes("THE ACTUAL INSTRUCTION"), "no user prompt")
+                assert.ok(!m.includes(SUMMARY_SENTINEL), "no compression summary")
+                // THE WHOLE BODY, not a 40-character prefix. A prefix check passes a leak of the
+                // middle or the tail, which is most of what there is to leak.
+                const mid = Math.floor(CALLBACK_TEXT.length / 2)
+                for (const [label, slice] of [
+                    ["head", CALLBACK_TEXT.slice(0, 40)],
+                    ["middle", CALLBACK_TEXT.slice(mid, mid + 40)],
+                    ["tail", CALLBACK_TEXT.slice(-40)],
+                ] as const) {
+                    // The slice itself is asserted non-trivial: a degenerate slice would make the
+                    // check below pass without testing anything.
+                    assert.ok(slice.length >= 20, `fixture: the ${label} slice is substantial`)
+                    assert.ok(!m.includes(slice), `no callback body (${label})`)
+                }
                 return true
             },
         )
@@ -785,7 +810,10 @@ describe("CP-ctx-056 R-7 — the checkpoint epoch admits one domain at both site
         // The repaired case. A negative nested epoch could never equal the live epoch, so the
         // record would be cleared as "epoch advanced" on the first transform after every resume
         // — a restored branch control that silently self-destructs instead of being refused.
-        for (const bad of [-1, -0.5, 1.5, Number.NaN, "3", null]) {
+        // `MAX_SAFE_INTEGER + 1` is a PRESERVATION control at this gate: the pre-fix nested rule
+        // already required a safe integer, so it was refused before and after. It is listed
+        // because it is the value that separates the two gates' domains (see the top-level case).
+        for (const bad of [-1, -0.5, 1.5, Number.NaN, "3", null, Number.MAX_SAFE_INTEGER + 1]) {
             assert.throws(
                 () => validatePersistedV4(withInitControl(bad), 6, "s", "/tmp/f.json"),
                 (error: any) =>
@@ -819,7 +847,10 @@ describe("CP-ctx-056 R-7 — the checkpoint epoch admits one domain at both site
         // The repaired incoherence: a FRACTIONAL epoch was admitted here while the nested twin
         // required an integer — one scope key with two admission domains depending on which copy
         // a reader reached.
-        for (const bad of [3.5, -1, Number.NaN]) {
+        // `MAX_SAFE_INTEGER + 1` DISCRIMINATES here and nowhere else: it is finite and
+        // non-negative, so the pre-fix top-level rule (`isFinite && >= 0`) admitted it while the
+        // nested twin refused it. It is the exact value at which the two domains disagreed.
+        for (const bad of [3.5, -1, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
             assert.throws(
                 () => decodeCandidateV7(producedBytes(bad), []),
                 (error: any) => /Malformed checkpointEpoch/.test(error.message),
