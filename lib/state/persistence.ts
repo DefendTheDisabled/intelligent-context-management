@@ -957,7 +957,28 @@ export async function loadSessionState(
         return envelope
     } catch (error) {
         logger.error("Refused canonical saved state", { sessionId })
-        if (error instanceof PersistedStateError) throw error
+        if (error instanceof PersistedStateError) {
+            // BIND THE REAL SIDECAR PATH, because the refusal's recovery sentence is the user's
+            // whole route back. `PersistedStateError` bakes its `filePath` argument into that
+            // sentence at construction ("restore the verified backup of ${filePath}"), and the
+            // candidate module's inner validators hold no path of their own, so they pass a
+            // LABEL there (`output-authority-transaction-candidate.ts:307,362,443`). A refusal
+            // raised through them therefore told the user to restore `injected-sidecar` - a file
+            // that does not exist. These validators trade availability for integrity, so a
+            // recovery instruction naming a nonexistent file is the worst moment to be wrong.
+            //
+            // Bound HERE because this is the first frame holding the real path, and DELIBERATELY
+            // NARROW: only a recognized synthetic label is rebound, so an error already carrying
+            // a genuine path (every `persistence.ts` construction site) is rethrown untouched and
+            // no other error handling changes. `detail` is preserved exactly; the session id is
+            // taken from this frame because the inner sites pass a synthetic one too ("candidate",
+            // "historical-upgrade") and carrying that forward would preserve a second falsehood.
+            const syntheticPath =
+                error.filePath === "injected-sidecar" || error.filePath === "original-sidecar"
+            throw syntheticPath
+                ? new PersistedStateError(error.detail, sessionId, path)
+                : error
+        }
         if (error instanceof DuplicateHistoricalBlockIdsError) {
             logger.warn("Refused duplicate block IDs in historical saved state", { sessionId, duplicateBlockIds: error.blockIds })
             throw new PersistedStateError(error.message, sessionId, path)

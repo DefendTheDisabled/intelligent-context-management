@@ -19,6 +19,7 @@ import { PersistedStateError, validatePersistedV4 } from "../lib/state/migration
 import {
     decodeLegacySessionBytes,
     getSessionFilePath,
+    loadSessionState,
     snapshotPersistedSessionState,
 } from "../lib/state/persistence.js"
 import { decodeCandidateV7 } from "../lib/state/output-authority-transaction-candidate.js"
@@ -632,6 +633,15 @@ describe("CP-ctx-056 R-3 — malformed pre-v6 summaries are refused, not filtere
         )
         assert.equal(decoded.compressSummaries.length, 1)
         assert.equal(decoded.compressSummaries[0].summary, "kept")
+        // THE ASSIGNED ID, asserted. This fixture deliberately omits `blockId`, so the decoder
+        // must allocate one - and without this line the case would stay green if allocation
+        // stopped entirely, which is the failure it is positioned to catch.
+        assert.equal(typeof decoded.compressSummaries[0].blockId, "number")
+        assert.ok(
+            Number.isInteger(decoded.compressSummaries[0].blockId) &&
+                decoded.compressSummaries[0].blockId >= 1,
+            "an id was allocated, not left undefined",
+        )
     })
 
     it("refuses a malformed summary rather than silently dropping it", () => {
@@ -961,5 +971,86 @@ describe("CP-ctx-056 R-8 — a discarded carryless baseline dirties the state", 
         await restoreFromPersistence(state, id, noopLogger, [])
         assert.equal(state.contextAwareness.postManagementBaseline, null)
         assert.equal(state.persistPending, false)
+    })
+})
+
+/* ------------------------------------------------------------------------------------------ *
+ * R-3 ON COLD LOAD - the refusal a user actually meets, and the path it tells them to restore
+ *
+ * The in-memory cases above drive `decodeLegacySessionBytes` directly with a real path argument.
+ * That is not the path a user reaches: `loadSessionState` routes any non-v7 sidecar through
+ * `CandidateSidecarTransaction`, whose inner decode passes the LABEL "original-sidecar" where a
+ * path belongs. `PersistedStateError` bakes that argument into its recovery sentence at
+ * construction, so before the outer loader bound the real path this refusal told the user to
+ * "restore the verified backup of original-sidecar" - a file that does not exist. These
+ * validators trade availability for integrity, so the recovery instruction IS the route back.
+ * ------------------------------------------------------------------------------------------ */
+describe("CP-ctx-056 R-3 - a malformed pre-v6 sidecar is refused through the real loader", () => {
+    const writeSidecar = async (sessionId: string, envelope: unknown): Promise<{ path: string; bytes: Buffer }> => {
+        const path = getSessionFilePath(sessionId)
+        await fs.mkdir(dirname(path), { recursive: true })
+        const bytes = Buffer.from(JSON.stringify(envelope), "utf8")
+        await fs.writeFile(path, bytes)
+        return { path, bytes }
+    }
+
+    it("refuses on cold load, names the exact field, and names the REAL sidecar path", async () => {
+        const sessionId = `ses_cp056_coldload_bad_${process.pid}`
+        const { path, bytes } = await writeSidecar(
+            sessionId,
+            legacyEnvelope({
+                compressSummaries: [
+                    { anchorMessageId: "msg_a", summary: "kept" },
+                    { anchorMessageId: 7, summary: "s" },
+                ],
+            }),
+        )
+
+        await assert.rejects(
+            () => loadSessionState(sessionId, noopLogger, []),
+            (error: any) => {
+                assert.ok(error instanceof PersistedStateError, "refused as a persisted-state error")
+                assert.ok(
+                    /compressSummaries\[1\]\.anchorMessageId/.test(error.message),
+                    `names the offending field: ${error.message}`,
+                )
+                assert.ok(
+                    error.message.includes(path),
+                    `names the real sidecar path: ${error.message}`,
+                )
+                assert.doesNotMatch(
+                    error.message,
+                    /injected-sidecar|original-sidecar/,
+                    "no synthetic label reaches the user",
+                )
+                return true
+            },
+        )
+
+        // The refusal trades availability for integrity, so the bytes it refused must still be
+        // there to restore: no truncation, no rewrite, no publication of a repaired form.
+        assert.deepEqual(await fs.readFile(path), bytes, "the original bytes are untouched")
+    })
+
+    it("CONTROL: the same envelope with VALID summaries is not refused for its summaries", async () => {
+        // Without this the case above could pass because the envelope is unloadable for some
+        // other reason, which would make the field assertion above accidental.
+        const sessionId = `ses_cp056_coldload_ok_${process.pid}`
+        const { path, bytes } = await writeSidecar(
+            sessionId,
+            legacyEnvelope({
+                compressSummaries: [{ anchorMessageId: "msg_a", summary: "kept" }],
+            }),
+        )
+        try {
+            await loadSessionState(sessionId, noopLogger, [])
+        } catch (error: any) {
+            assert.doesNotMatch(
+                String(error?.message ?? ""),
+                /compressSummaries/,
+                "a valid summary collection is never the reason",
+            )
+        }
+        assert.deepEqual(await fs.readFile(path), bytes, "the loader did not rewrite the sidecar")
     })
 })
