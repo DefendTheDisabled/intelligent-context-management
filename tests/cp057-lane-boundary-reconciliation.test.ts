@@ -76,6 +76,24 @@ function stagedState() {
         plannedDelta: 100,
         origins: new Map(),
     } as unknown as StagedOperationDraft)
+
+    // SEEDED SO THE PRESERVATION CLAIM HAS SOMETHING TO LOSE.
+    //
+    // §7.4 item 5 claims the compression high-water, journals, evidence and queue survive
+    // settlement. On a default state every one of those is empty or 1, so "unchanged" and
+    // "wiped" are the same observation and the claim cannot fail. These are opaque sentinels:
+    // settlement reads none of them, and their only job is to be still there afterwards.
+    state.outputAuthority.nextCompressBlockId = 7
+    state.outputAuthority.records.push({ sentinel: "cp057-sf3-record" } as any)
+    state.outputAuthority.legacyCompressedMessageIds.push("msg_sf3_legacy" as any)
+    state.compressSummaries.push({ sentinel: "cp057-sf3-summary" } as any)
+    ;(state.manage.regionEvidence as any)["msg_sf3|prt_sf3|task_result"] = {
+        sentinel: "cp057-sf3-evidence",
+    }
+    ;(state.manage.regionRevisions as any)["msg_sf3|prt_sf3|task_result"] = [
+        { sentinel: "cp057-sf3-revision" },
+    ]
+
     return state
 }
 
@@ -283,7 +301,27 @@ describe("CP-ctx-057 C4 — queue-failure diagnostics through the real logger", 
         const logger = new Logger(true).forSession(sess)
         const state = stagedState()
 
-        const seqsBefore = state.stagedOps.map((op) => op.seq)
+        // FIXTURE PRECONDITION: the stores this case claims to protect are genuinely non-empty.
+        // Without this, a fixture regression would silently turn every comparison below into
+        // "empty equals empty" and the case would keep passing while protecting nothing.
+        assert.equal(state.outputAuthority.nextCompressBlockId, 7, "high-water is non-default")
+        assert.equal(state.outputAuthority.records.length, 1, "an output-authority record is present")
+        assert.equal(Object.keys(state.manage.regionRevisions).length, 1, "a region journal is present")
+        assert.equal(Object.keys(state.manage.regionEvidence).length, 1, "region evidence is present")
+
+        // WHOLE SUBTREES, not field spot-checks. The queue capture is the whole operation rather
+        // than its `seq`, because a mutation that rewrote an operation's tool, targets or planned
+        // delta while leaving the sequence numbers alone would pass a seq-only comparison — and
+        // that is precisely the shape of an accidental payload edit.
+        //
+        // Honest limit: `JSON.stringify` renders a Map as `{}`, so `origins` is compared as
+        // present-and-empty rather than by content. The fields settlement could plausibly touch
+        // are all plain data and are covered.
+        const queueBefore = JSON.stringify(state.stagedOps)
+        const authorityBefore = JSON.stringify(state.outputAuthority)
+        const regionJournalBefore = JSON.stringify(state.manage.regionRevisions)
+        const regionEvidenceBefore = JSON.stringify(state.manage.regionEvidence)
+        const summariesBefore = JSON.stringify(state.compressSummaries)
         const statsBefore = JSON.stringify(state.stats)
         const baselineBefore = JSON.stringify(state.contextAwareness.postManagementBaseline ?? null)
         const generationBefore = state.managementActivityGeneration
@@ -294,7 +332,11 @@ describe("CP-ctx-057 C4 — queue-failure diagnostics through the real logger", 
         })
         await flushLogs()
 
-        assert.deepEqual(state.stagedOps.map((op) => op.seq), seqsBefore, "queue retained whole")
+        assert.equal(JSON.stringify(state.stagedOps), queueBefore, "queue retained whole, payloads included")
+        assert.equal(JSON.stringify(state.outputAuthority), authorityBefore, "compression high-water and records untouched")
+        assert.equal(JSON.stringify(state.manage.regionRevisions), regionJournalBefore, "region journals untouched")
+        assert.equal(JSON.stringify(state.manage.regionEvidence), regionEvidenceBefore, "region evidence untouched")
+        assert.equal(JSON.stringify(state.compressSummaries), summariesBefore, "compression summaries untouched")
         assert.equal(JSON.stringify(state.stats), statsBefore, "stats untouched")
         assert.equal(
             JSON.stringify(state.contextAwareness.postManagementBaseline ?? null),
