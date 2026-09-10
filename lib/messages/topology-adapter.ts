@@ -25,8 +25,15 @@
  *    array would let management move a tier that by construction does not move with management.
  *
  * The `fixed` derivation is `/icm context`'s, SHARED not duplicated (D-8): the same
- * `findFirstProviderReading` / `inputSideTotal` seam and the same `deriveFixedTier`, so the two
- * consumers cannot drift. `context.ts:387` is the other caller.
+ * `findFirstProviderReading` / `inputSideTotal` seam and the same `deriveFixedTier`.
+ * `context.ts:387` is the other caller.
+ *
+ * "SO THE TWO CONSUMERS CANNOT DRIFT" USED TO FOLLOW THAT SENTENCE, AND IT DID NOT HOLD. Sharing
+ * the SUBTRACTION never constrained the ENDPOINTS fed into it, and the user-side endpoint had
+ * drifted: this module re-derived "the first real user message" from a local predicate that
+ * rejected any message carrying a synthetic part. Both endpoints now rest on named shared classes
+ * - `findFirstProviderReading` for the reading, `isUserAuthoredMessage` for the user message - so
+ * the claim is narrower and true. One divergence remains and is documented at that helper.
  */
 import type {
     SessionState,
@@ -51,7 +58,7 @@ import {
 import { bodyProtectedColumnApplies, bodyProtectedUnits, type AdmissionInputs } from "./body-protected"
 import { buildTopologyObservation } from "./topology-observation"
 import { renderTopology, renderTopologyUnavailable } from "./topology-surface"
-import { regionGrantKey } from "./utils"
+import { isUserAuthoredMessage, regionGrantKey } from "./utils"
 
 export interface TopologyAdapterInput {
     readonly state: SessionState
@@ -82,26 +89,55 @@ export interface TopologyAdapterInput {
 }
 
 /**
- * §2.6: a hidden or callback user message is not the session's first USER message — it is a
- * delivered tool result. `/icm context` draws the same distinction at `context.ts:331-336`, and
- * getting it wrong shifts the tier's subtraction onto the wrong message.
+ * §2.6's endpoint is "the earliest REAL USER message" — one a human WROTE in, not merely one the
+ * model PAYS for. `messages/utils` already names both classes and states the rule this function
+ * used to break: "Using either as a proxy for the other is the conflation §3.1 forecloses."
+ * `isUserAuthoredMessage` is the authored one, so the endpoint is now asked as a shared question
+ * rather than re-derived here.
+ *
+ * WHAT THE LOCAL PREDICATE GOT WRONG. It rejected a message when ANY part was synthetic, on the
+ * premise that a Task callback "is delivered AS a user message; its parts carry the synthetic
+ * marker". True of a callback, but the quantifier is inverted: a genuine instruction that shares
+ * its message with a host-added expansion carries BOTH kinds, so the opening prompt was refused
+ * and the subtraction shifted onto a later message. CP-040 had already retired exactly this proxy
+ * one module over - `compress.ts:443` records the replacement of "an all-synthetic proxy" by
+ * `isVisibleHostUserMessage`, and names the class that genuinely is host machinery as one holding
+ * "no part that is neither ignored nor synthetic". ALL-synthetic, never ANY-synthetic.
+ *
+ * The shared class also repairs two divergences the local one never intended: `isIcmGeneratedMessage`
+ * excludes ICM's OWN injected carriers by ownership, where `info.hidden === true` did not; and an
+ * empty-parts user message is no longer admitted as an endpoint counting zero, which
+ * `deriveFixedTier` cannot distinguish from a genuinely empty opening prompt.
+ *
+ * THE PRIOR CLAIM HERE WAS FALSE, and is corrected rather than quietly dropped: this docblock said
+ * `/icm context` "draws the same distinction at `context.ts:331-336`". It does not. The CLI's
+ * admission test is `!isHiddenUser && !isTaskOutputMessage` at `context.ts:363`, with
+ * `isTaskOutputMessage` derived from the CLASSIFIER (`:295`, `callbackPartId !== null`) rather than
+ * from the synthetic marker; `:331-336` is inside the text-part branch and is not the admission
+ * decision at all.
+ *
+ * RESIDUAL DIVERGENCE, REPORTED NOT RESOLVED. On an all-synthetic host message that is NOT a
+ * classified Task callback - a compaction continuation, command summary or shell wrapper - the CLI
+ * still admits it as the first user message and this now does not. The authored reading is the one
+ * §2.6's words support, but changing the CLI would move its accounting, so that is left as a
+ * finding rather than taken here.
  */
-const isRealUserMessage = (msg: WithParts): boolean => {
-    if (msg?.info?.role !== "user") return false
-    const info = msg.info as any
-    if (info.hidden === true) return false
-    // A Task callback is delivered AS a user message; its parts carry the synthetic marker.
-    const parts = Array.isArray(msg.parts) ? msg.parts : []
-    if (parts.some((p: any) => p?.synthetic === true)) return false
-    return true
-}
-
-const firstRealUserText = (raw: readonly WithParts[]): string | null => {
+const firstAuthoredUserText = (raw: readonly WithParts[]): string | null => {
     for (const msg of raw) {
-        if (!isRealUserMessage(msg)) continue
+        if (!isUserAuthoredMessage(msg)) continue
         const parts = Array.isArray(msg.parts) ? msg.parts : []
+        // THE SAME FILTER, ONE LEVEL DOWN. Admitting a mixed message and then counting all of its
+        // text would move the defect rather than fix it: the host's expansion bytes would inflate
+        // the endpoint and shift the whole tier. The message qualifies on its authored parts, so
+        // it must be MEASURED on them too.
         return parts
-            .filter((p: any) => p?.type === "text" && typeof p.text === "string")
+            .filter(
+                (p: any) =>
+                    p?.type === "text" &&
+                    typeof p.text === "string" &&
+                    !p.ignored &&
+                    !p.synthetic,
+            )
             .map((p: any) => p.text)
             .join("\n")
     }
@@ -157,7 +193,7 @@ export function buildTopologyBlock(input: TopologyAdapterInput): string {
 
     // --- the fixed tier, from the STORED array's two endpoints (§2.6, D-8) -------------------
     const firstReading = findFirstProviderReading(raw)
-    const firstUserText = firstRealUserText(raw)
+    const firstUserText = firstAuthoredUserText(raw)
     const fixed = deriveFixedTier({
         firstReadingInputSide: firstReading ? inputSideTotal((firstReading.info as any).tokens) : null,
         // `countText("")` is 0 — a real count of an empty opening prompt. Only ABSENCE is a
