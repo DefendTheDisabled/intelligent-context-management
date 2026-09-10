@@ -736,9 +736,6 @@ export function currentPresentationCoordinate(state: SessionState): Presentation
     return coordinate.transformGeneration === state.transformGeneration ? coordinate : null
 }
 
-/** CP-ctx-047 §3.6 — what a disclosing caller renders when no current coordinate exists. */
-export const POSITION_UNAVAILABLE = " (pos unavailable)"
-
 /**
  * Format a continuous context-depth position hint for a manageable ref (F3a,
  * CP-ICM-cache-aware-operations). Renders the item's message position in the CURRENT context as a
@@ -754,32 +751,32 @@ export const POSITION_UNAVAILABLE = " (pos unavailable)"
  * `icm-cmd promote` runs out of band over raw IPC-fetched messages — and for as long as the helper
  * accepted an array, passing the wrong one was both possible and silent. It is now unwritable.
  *
- * `whenUnavailable` is the one place the two callers legitimately differ. The list OMITS, which is
- * the incumbent behaviour for an unresolvable position and the right one for a surface whose
- * coordinate is captured in the very transform that renders it. Promote DISCLOSES: it is a single
- * confirmation line, the agent may have just read `pos ~66%` for that same ref in the list, and
- * silently dropping the suffix there reads as a changed fact rather than a missing one. Neither
- * form substitutes the raw index, which is what §3.6 actually forbids.
+ * An unavailable position renders NOTHING, on every caller and every branch. A disclosing form
+ * (" (pos unavailable)") was implemented first and reviewed out — user ruling 2026-09-10, "pos
+ * unavailable seems uncalled for" — so the `whenUnavailable` parameter is REMOVED rather than
+ * defaulted: a single live value is not a choice, and leaving the knob would invite a second
+ * disclosing caller. What §3.6 forbids is reporting a DIFFERENT number under the same label, which
+ * neither omission nor the withdrawn disclosure did. If field use ever shows the slot must be
+ * represented, the ruled form is `-`, not prose — it matches the `pos N%` schema and the topology
+ * grid's dash for a cell with nothing to report.
  */
 export function formatPositionHint(
     compoundRef: string,
     state: SessionState,
     config: PluginConfig,
-    whenUnavailable: "omit" | "disclose" = "omit",
 ): string {
     if (!config.contextAwareness.positionHints) return ""
     const parsed = parseCompoundRef(compoundRef)
     if (!parsed) return ""
     const rawId = state.messageRefs.byRef.get(parsed.messageRef)
     if (rawId === undefined) return ""
-    // The two resolution failures above stay silent in both modes: they mean the REF names nothing
-    // in this session, which is a different fact from "the position is unavailable" and is already
-    // reported by whatever rejected the ref. Only a missing or superseded COORDINATE discloses.
-    const unavailable = whenUnavailable === "disclose" ? POSITION_UNAVAILABLE : ""
+    // Every early return here renders nothing. They are different facts — an unresolvable ref names
+    // nothing in this session, while a missing coordinate means no current transform captured one —
+    // but the hint is inform-only, so none of them earns a distinct spelling on the line.
     const coordinate = currentPresentationCoordinate(state)
-    if (!coordinate) return unavailable
+    if (!coordinate) return ""
     const idx = coordinate.indexById.get(rawId)
-    if (idx === undefined) return unavailable
+    if (idx === undefined) return ""
     const denom = Math.max(1, coordinate.total - 1)
     return ` (pos ~${Math.round((idx / denom) * 100)}%)`
 }

@@ -209,8 +209,7 @@ describe("F3a: manageable-items list position hints", () => {
         insertManagementContext(state, makeConfig({ positionHints: false }), noopLogger, messages)
         const injected = collectInjectedText(messages)
         assert.match(injected, /<manageable-outputs>/, "list still injected")
-        assert.doesNotMatch(injected, /\(pos ~/, "no position hint when toggled off")
-        assert.doesNotMatch(injected, /\(pos unavailable\)/, "and no disclosure in its place")
+        assert.doesNotMatch(injected, /\(pos /, "no position hint in any spelling when toggled off")
     })
 })
 
@@ -273,10 +272,9 @@ describe("D6: promote confirmation includes the position hint", () => {
         state.messageRefs.byRef.set("msg0001", "a_t")
         const messages = [makeUserMessage("u0"), makeAssistantTool("a_t", callID, "task")]
         // CP-ctx-047 §3.6 — load-bearing for the same reason as the list toggle above: with no
-        // coordinate this assertion passes regardless of the toggle, since promote would then
-        // render `(pos unavailable)`, which `/\(pos ~/` does not match either. Capture one so a
-        // hint is genuinely available, and assert BOTH forms are absent — otherwise the second
-        // outcome hides behind the first.
+        // coordinate the hint is absent anyway, so this would pass regardless of the toggle and
+        // credit it for a suppression the missing coordinate produced. Capture one so a hint is
+        // genuinely available, making the absence below attributable to `positionHints: false`.
         state.transformGeneration++
         capturePresentationCoordinate(state, messages)
         const result = await handlePromote({
@@ -289,8 +287,7 @@ describe("D6: promote confirmation includes the position hint", () => {
             args: [ref],
         })
         assert.equal(result.success, true)
-        assert.doesNotMatch(result.message, /\(pos ~/, "no hint when toggled off")
-        assert.doesNotMatch(result.message, /\(pos unavailable\)/, "and no disclosure in its place")
+        assert.doesNotMatch(result.message, /\(pos /, "no hint in any spelling when toggled off")
     })
 })
 

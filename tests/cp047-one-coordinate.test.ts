@@ -28,6 +28,7 @@
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { createSessionState, resetSessionState, restoreFromPersistence } from "../lib/state/state.js"
 import { resetOnCompaction } from "../lib/state/utils.js"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle.js"
@@ -284,13 +285,19 @@ describe("CP-ctx-047 §3.6 — presented, not raw", () => {
     })
 })
 
-describe("CP-ctx-047 §3.6 — the two unavailable policies, on one state", () => {
+describe("CP-ctx-047 §3.6 — an unavailable position renders nothing, on every caller", () => {
     /**
      * The absent-input case. Every position fixture in the suite supplied an array to measure, so
-     * "no coordinate" was a shape no test could previously reach — and both callers now have to
-     * answer for it, differently and on purpose.
+     * "no coordinate" was a shape no test could previously reach — and both callers have to answer
+     * for it. A disclosing form (" (pos unavailable)") was implemented here first and reviewed out
+     * — user ruling 2026-09-10 — so the answer is now the same on both: render nothing.
+     *
+     * These assert what SHOULD be on the line, not merely that the withdrawn string is absent.
+     * `doesNotMatch(/\(pos unavailable\)/)` is TRIVIALLY TRUE once no such string exists anywhere
+     * in the build, and would credit the omission for a suppression the deletion produced — the
+     * same degenerate shape the `positionHints=false` tests were already caught in.
      */
-    it("promote DISCLOSES when no coordinate was ever captured", async () => {
+    it("promote renders NO position when no coordinate was ever captured", async () => {
         const { state, raw } = promoteFixture()
         assert.equal(state.presentationCoordinate, null, "FIXTURE GUARD: nothing captured")
 
@@ -304,11 +311,15 @@ describe("CP-ctx-047 §3.6 — the two unavailable policies, on one state", () =
             args: [TASK_REF],
         })
         assert.equal(result.success, true, "the grant still lands — display never refuses a promote")
-        assert.match(result.message, /\(pos unavailable\)/, "discloses rather than omitting")
-        assert.doesNotMatch(result.message, /\(pos ~/, "and never substitutes a number")
+        assert.doesNotMatch(result.message, /\(pos /, "no position in any spelling, number or prose")
+        assert.match(
+            result.message,
+            /against compress$/,
+            "the line ENDS at the standing clause — no stray separator, double space or dangling punctuation",
+        )
     })
 
-    it("promote DISCLOSES when the coordinate is stale", async () => {
+    it("promote renders NO position when the coordinate is stale", async () => {
         const { state, raw, presented } = promoteFixture()
         state.transformGeneration++
         capturePresentationCoordinate(state, presented)
@@ -324,8 +335,11 @@ describe("CP-ctx-047 §3.6 — the two unavailable policies, on one state", () =
             args: [TASK_REF],
         })
         assert.equal(result.success, true)
-        assert.match(result.message, /\(pos unavailable\)/, "a superseded coordinate discloses")
-        assert.doesNotMatch(result.message, /\(pos ~17%\)/, "and does not report its stale ordinal")
+        assert.doesNotMatch(result.message, /\(pos /, "no position in any spelling")
+        // Load-bearing: staleness RETIRES the coordinate without erasing it, so 17% is genuinely
+        // sitting in state and reachable. This asserts against a number the handler HAS.
+        assert.doesNotMatch(result.message, /17%/, "and never reports the stale ordinal it still holds")
+        assert.match(result.message, /against compress$/, "the line ends clean at the standing clause")
     })
 
     it("the list OMITS on the very state where promote discloses", () => {
@@ -347,11 +361,13 @@ describe("CP-ctx-047 §3.6 — the two unavailable policies, on one state", () =
         // Guard on the ROW, not the wrapper: the wrapper renders over an empty population, and
         // both absence assertions below would then be true of a list with nothing in it.
         assert.match(injected, /msg0010-bcoord:/, "FIXTURE GUARD: a real list row rendered")
-        assert.doesNotMatch(injected, /\(pos unavailable\)/, "the list does not disclose per line")
-        assert.doesNotMatch(injected, /\(pos ~/, "and manufactures nothing")
+        // Paired with "list reads the coordinate" above, which renders THIS SAME array WITH a
+        // captured coordinate and gets `(pos ~83%)`: the absence here is attributable to the
+        // missing coordinate, not to a list that never annotates anything.
+        assert.doesNotMatch(injected, /\(pos /, "no position in any spelling, and nothing manufactured")
     })
 
-    it("positionHints=false suppresses BOTH forms, on a state that would otherwise render one", async () => {
+    it("positionHints=false suppresses the hint, on a state that would otherwise render one", async () => {
         const { state, raw, presented } = promoteFixture()
         // Load-bearing: with no coordinate this assertion would pass against a disclosure too, so
         // the toggle would be credited for a suppression the missing coordinate produced.
@@ -369,8 +385,66 @@ describe("CP-ctx-047 §3.6 — the two unavailable policies, on one state", () =
             args: [TASK_REF],
         })
         assert.equal(result.success, true)
-        assert.doesNotMatch(result.message, /\(pos ~/, "no percentile when the toggle is off")
-        assert.doesNotMatch(result.message, /\(pos unavailable\)/, "and no disclosure either")
+        assert.doesNotMatch(result.message, /\(pos /, "no position when the toggle is off")
+        // The toggle must suppress to the SAME clean line the unavailable path produces, not to a
+        // differently-truncated one.
+        assert.match(result.message, /against compress$/, "and the line still ends clean")
+    })
+
+    /**
+     * The cleanliness proof, and the only assertion here that can fail on a trailing space:
+     * concatenation must REPRODUCE the hinted line exactly. If omission left a separator behind,
+     * the bare line would end with it and `bare + suffix` would carry a double space.
+     */
+    it("the hint is a pure suffix — omitting it leaves exactly the base line", async () => {
+        const run = async (withCoordinate: boolean) => {
+            const { state, raw, presented } = promoteFixture()
+            if (withCoordinate) {
+                state.transformGeneration++
+                capturePresentationCoordinate(state, presented)
+            }
+            const result = await handlePromote({
+                client: {},
+                state,
+                config: makeConfig({ positionHints: true }),
+                logger: noopLogger,
+                sessionId: SES,
+                messages: raw,
+                args: [TASK_REF],
+            })
+            assert.equal(result.success, true)
+            return result.message
+        }
+
+        const hinted = await run(true)
+        const bare = await run(false)
+        assert.match(hinted, /\(pos ~17%\)$/, "FIXTURE GUARD: the hinted run really rendered one")
+        assert.equal(
+            hinted,
+            `${bare} (pos ~17%)`,
+            "the bare line is the hinted line minus its suffix, byte for byte",
+        )
+    })
+
+    /**
+     * The other three success branches carry the same suffix but are reached only through
+     * different ActiveOutput forms. The property that makes omission clean is TEXTUAL — `hint` is
+     * last on the template — so assert it textually rather than build three materialization
+     * fixtures to observe it indirectly. The COUNT is part of the assertion: a fifth success
+     * branch added without the property fails here, rather than shipping a stranded separator on
+     * a line no behavioural test drives.
+     */
+    it("every promote success line ends with the hint, so omission is clean on all four", () => {
+        const src = readFileSync(new URL("../lib/commands/promote.ts", import.meta.url), "utf8")
+        const suffix = "${standing}${hint}`,"
+        const carriers = src.split(/\r?\n/).filter((l) => l.includes("${hint}"))
+        assert.equal(carriers.length, 4, "all four success branches carry the hint, and nothing else does")
+        for (const line of carriers) {
+            assert.ok(
+                line.trimEnd().endsWith(suffix),
+                `hint must be suffix-final, found: ${line.trim()}`,
+            )
+        }
     })
 })
 
