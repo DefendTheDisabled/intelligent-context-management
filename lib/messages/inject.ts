@@ -1243,11 +1243,12 @@ export const insertManagementContext = (
         // None of above = work phase — context status only (fall through)
     }
 
-    // === CP-ICM-capacity-list-refresh: capacity-scoped map growth + surfacing decision ===
+    // === Capacity SURFACING decision (CP-ICM-capacity-list-refresh) ===
     // capacityActive: a capacity-threshold phase that is active and NOT exiting (MF7 — never on the
-    // cooldown step). Default-on (undefined ⇒ enabled). Map growth is cache-neutral and runs once
-    // the entry list exists (managementListInitialized); SURFACING additionally requires being above
-    // threshold (below it, the phase is exiting — nothing to surface for).
+    // cooldown step). Default-on (undefined ⇒ enabled). Since CP-ctx-047 §7 item 10 this gates the
+    // capacity DELTA SURFACE and its counters ONLY — map growth moved out from under it, below.
+    // SURFACING additionally requires being above threshold (below it, the phase is exiting —
+    // nothing to surface for).
     const capacityRefreshEnabled = config.contextAwareness.capacityListRefresh !== false
     const capacityActive =
         capacityRefreshEnabled &&
@@ -1256,11 +1257,44 @@ export const insertManagementContext = (
         !state.cooldownPending
     const capAboveThreshold =
         thresholds.managementPhase > 0 && thresholdPct >= thresholds.managementPhase
-    if (capacityActive && state.managementListInitialized && (pruneEnabled || distillEnabled)) {
+    // CP-ctx-047 §7 item 10 - GROWTH IS PHASE-WIDE. This is deliberately the same condition as
+    // the build site above, plus map readiness, so build and growth cannot diverge about which
+    // phases own a map. All three conjuncts changed, each for its own reason:
+    //
+    //   phase       capacityActive -> managementPhaseActive. Growth now reaches EVERY management
+    //               phase, optimize and reset included. This is an INTENTIONAL ADMISSION CHANGE:
+    //               more outputs enter the map in those phases than did before. Growth is
+    //               cache-neutral (it mutates only the map, never message bytes), so no phase
+    //               needs excluding. It also drops `capacityRefreshEnabled`, which governs the
+    //               capacity delta surface: a capacity-named key must not decide whether an
+    //               optimize phase can address its own outputs.
+    //   readiness   managementListInitialized -> manageableIdMapFrozen. The list renderer no
+    //               longer owns map lifetime (item 9); the flag the build site sets does.
+    //               `managementListInitialized` is written ONLY inside the list builder, which
+    //               never runs in compress-only, so it could not serve this gate at all.
+    //   capability  (pruneEnabled || distillEnabled) -> anyToolEnabled, the same resolver union
+    //               the build site uses, so every map consumer is covered - compress included.
+    if (
+        state.contextAwareness.managementPhaseActive &&
+        state.manageableIdMapFrozen &&
+        anyToolEnabled
+    ) {
         growManageableIdMap(state, config, logger, messages, active)
     }
     // One derivation feeds entry, capacity delta, and frozen revalidation. Candidate entries are
     // minted only from storage-backed evidence and only on their first eligible encounter.
+    //
+    // CP-ctx-047 §7 item 10 - DISPOSITION for this parallel gate: BOTH conjuncts stay as they are,
+    // and the capability one is deliberately NARROWER than the growth gate's just above.
+    //   phase       already `managementPhaseActive`; it never carried the capacity restriction the
+    //               growth gate did, so there was nothing here to widen.
+    //   capability  stays `(pruneEnabled || distillEnabled)` because `asyncRegionListMap` is a
+    //               BODY-TOOL structure. It has no compress consumer at all: compress reads region
+    //               GRANTS (`promotedCallIds` via `regionGrantKey`, :393/:488) to decide whether a
+    //               Task-held message may be folded, and it REJECTS a region-form `preserve` ref
+    //               outright (:239-245, "compress preserves whole messages"). Widening this to
+    //               `anyToolEnabled` would mint region entries a compress-only session can never
+    //               address.
     if (
         regionInput &&
         state.contextAwareness.managementPhaseActive &&

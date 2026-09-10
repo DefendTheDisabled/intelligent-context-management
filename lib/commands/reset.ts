@@ -143,18 +143,28 @@ export async function handleReset(ctx: ResetContext): Promise<CommandResult> {
     // cleared with them: it is grant-derived, and a retarget re-grants from scratch.
     state.asyncRegionListMap.clear()
     state.promotedCallIds.clear()
-    // F-6 (§13.5 design audit, INFO) — DISMISSED, source-verified. Entry deliberately does NOT
-    // clear `manageableListSurfacedRefs`, `capacitySurfaceCounter` or `capacityRearmCount`,
-    // which `exitManagementPhase` does clear, so a reset that RETARGETS an active capacity
-    // phase carries them. They are inert while it does: every consumer is gated on
-    // `capacityActive` (`inject.ts:917-920`), which requires `phaseReason` to be
-    // `capacity-threshold` or `overflow` — and entry sets it to `in-session-reset`. That gate
-    // covers the map growth, the `manageableListSurfacedRefs` "new" filter, and the
-    // surface/re-arm counters alike. They cannot leak past the phase either: both
-    // `completeAppliedReset` and `cancelUnappliedReset` end in `exitManagementPhase`, which
-    // clears all three. Left uncleared rather than cleared for symmetry, because clearing the
-    // surfaced-refs set would be a real behaviour change for a retarget that later returns to
-    // capacity work, and nothing requires it.
+    // F-6 (§13.5 design audit, INFO) — DISMISSED, source-verified, and RE-VERIFIED under
+    // CP-ctx-047 §7 item 10, which narrowed the REASON without changing the conclusion. Entry
+    // deliberately does NOT clear `manageableListSurfacedRefs`, `capacitySurfaceCounter` or
+    // `capacityRearmCount`, which `exitManagementPhase` does clear, so a reset that RETARGETS an
+    // active capacity phase carries them. They are inert while it does: every consumer of those
+    // three is gated on `capacityActive` (`inject.ts:1253-1257`), which requires `phaseReason` to
+    // be `capacity-threshold` or `overflow` — and entry sets it to `in-session-reset`. That gate
+    // still covers the `manageableListSurfacedRefs` "new" filter (`inject.ts:1312,:1321`) and the
+    // surface/re-arm counters.
+    //
+    // WHAT CHANGED: map growth is NO LONGER one of those consumers. §7 item 10 moved
+    // `growManageableIdMap` out from under `capacityActive` onto a phase-wide gate, so the map
+    // DOES grow during an in-session reset. That is intended: this function clears the map above
+    // and unsets the frozen flag so the next injection rebuilds it under `allPromoted`, and growth
+    // then appends outputs arriving later in the phase. It does not disturb this dismissal -
+    // growth reads and writes only `manageableIdMap`, never the surfaced-refs set and neither
+    // counter, so all three stay inert here.
+    //
+    // They cannot leak past the phase either: both `completeAppliedReset` and
+    // `cancelUnappliedReset` end in `exitManagementPhase`, which clears all three. Left uncleared
+    // rather than cleared for symmetry, because clearing the surfaced-refs set would be a real
+    // behaviour change for a retarget that later returns to capacity work, and nothing requires it.
 
     // allPromoted lifts protected-TOOL-NAME checks for EXISTING content, and (CP-037) the
     // compress veto on user-authored messages. Step protection is NOT its lift: that is

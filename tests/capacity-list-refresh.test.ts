@@ -284,19 +284,31 @@ describe("(d) delta only when there is new content", () => {
     })
 })
 
-// (e) CRITICAL: optimize + reset phases freeze — no growth, no delta.
-describe("(e) optimize/reset phases freeze (no growth, no delta)", () => {
+// (e) CRITICAL: optimize + reset phases GROW the map — CP-ctx-047 §7 item 10's intentional
+// admission change — while still emitting NO delta. Both halves are the point: growth widened,
+// the capacity SURFACE did not. A mutation reinstating capacity-only growth kills the first two
+// assertions; one that widened the delta surface alongside growth would kill the third.
+describe("(e) optimize/reset phases grow the map, emit no delta", () => {
     for (const phaseReason of ["optimization-checkpoint", "in-session-reset"]) {
-        it(`${phaseReason}: map does not grow and no delta is emitted`, () => {
+        it(`${phaseReason}: map grows and no delta is emitted`, () => {
             const { state, messages } = setup({
                 phaseReason,
                 toolIndices: [1, 2],
                 mapEntries: [1],
             })
-            state.isNewTurnThisStep = true // force a status step; capacity behavior must still not fire
+            state.isNewTurnThisStep = true // force a status step; capacity SURFACING must still not fire
             const before = state.manageableIdMap.size
             insertManagementContext(state, makeConfig(), noopLogger, messages)
-            assert.equal(state.manageableIdMap.size, before, "no append growth in non-capacity phase")
+            assert.equal(
+                state.manageableIdMap.size,
+                before + 1,
+                "growth reaches every management phase (§7 item 10 admission change)",
+            )
+            assert.equal(
+                state.manageableIdMap.has(refOf(2)),
+                true,
+                "the newly-eligible output entered the map",
+            )
             assert.doesNotMatch(injectedText(messages), DELTA, "no delta in non-capacity phase")
         })
     }
@@ -630,8 +642,9 @@ describe("(k) capped-out overflow surfaces later (surfaced = displayed)", () => 
     })
 })
 
-// (l) CRITICAL: capacityListRefresh:false fully reverts to the freeze — uncapped AND no growth/delta
-// (MF-C: the cap must NOT apply when disabled, else capped-but-stranded).
+// (l) CRITICAL: capacityListRefresh:false reverts the capacity SURFACE — uncapped list AND no
+// delta (MF-C: the cap must NOT apply when disabled, else capped-but-stranded). Since CP-ctx-047
+// §7 item 10 it no longer reverts map GROWTH, which is phase-wide and not key-gated.
 describe("(l) capacityListRefresh:false reverts to freeze", () => {
     it("disabled at entry → entry list UNCAPPED (no cap, no pagination)", () => {
         const { state, messages } = setup({
@@ -648,12 +661,14 @@ describe("(l) capacityListRefresh:false reverts to freeze", () => {
         }
         assert.doesNotMatch(t, /more eligible/, "no cap truncation when disabled")
     })
-    it("disabled post-entry → no growth, no delta", () => {
+    it("disabled post-entry → growth still runs, no delta", () => {
         const { state, messages } = setup({ toolIndices: [1, 2], mapEntries: [1], surfaced: [1] })
         state.isNewTurnThisStep = true
         const before = state.manageableIdMap.size
         insertManagementContext(state, makeConfig({ capacityListRefresh: false }), noopLogger, messages)
-        assert.equal(state.manageableIdMap.size, before, "disabled → no append growth")
+        // CP-ctx-047 §7 item 10: the key governs the capacity DELTA SURFACE, not map growth. A
+        // capacity-named key must not decide whether a phase can address its own outputs.
+        assert.equal(state.manageableIdMap.size, before + 1, "growth is phase-wide, not key-gated")
         assert.doesNotMatch(injectedText(messages), DELTA, "disabled → no delta")
     })
 })
