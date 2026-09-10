@@ -14,6 +14,11 @@ function tsFiles(directory: string): string[] {
 
 const legacyFixtureFiles = new Set([
     "tests/async-region-context-command.test.ts",
+    // CP-ctx-056 R-3: the loss witness REQUIRES the legacy floor beside a malformed summary —
+    // a pre-v4 envelope whose `manage.messageIds` still names a hidden message is exactly the
+    // input whose summary must not be silently filtered. Historical decode input, never a live
+    // field, which is what this set exists to permit.
+    "tests/cp056-validator-producer-coherence.test.ts",
     "tests/compression-omission-authority.test.ts",
     "tests/fork-state.test.ts",
     "tests/journal-queue-support-exports.test.ts",

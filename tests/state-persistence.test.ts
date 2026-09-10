@@ -49,6 +49,12 @@ let COMPRESSION_OMISSION_AUTHORITY: string
 let checkSession: any
 let asyncRegionKey: any
 let asyncRegionTargetFor: any
+// CP-ctx-056 R-2 / T-10 — the SURVIVAL surface. `regionGraphFixture`'s revision must not merely
+// be well-formed; it must actually survive, or every downstream negative built on it is
+// unreachable. See the fixture's own note for why presence is not survival.
+let commitSurvives: any
+let buildRawMessageIndex: any
+let computeOrderedPartIdsFingerprint: any
 
 const noopLogger: any = { info() {}, debug() {}, warn() {}, error() {} }
 
@@ -110,6 +116,10 @@ before(async () => {
     ;({ asyncRegionKey, asyncRegionTargetFor } = await import(
         "../lib/messages/async-task-return.js"
     ))
+    ;({ buildRawMessageIndex, commitSurvives } = await import(
+        "../lib/messages/active-representation.js"
+    ))
+    ;({ computeOrderedPartIdsFingerprint } = await import("../lib/state/fingerprints.js"))
     const epochFixture = await import("./ordinary-epoch-fixture.js")
     const epochModule = await import("../lib/state/ordinary-counter-epoch.js")
     establishTestOrdinaryEpoch = epochFixture.establishTestOrdinaryEpoch
@@ -554,7 +564,63 @@ function toolMessages(callID: string): any[] {
 const REGION_PARENT_MSG = "msg_region00000000000000000000000"
 const REGION_PART = "prt_region0000000000000000000000"
 
-/** A graph that satisfies `validateRegionGraphShape`, so it survives a real save/restore. */
+// CP-ctx-056 R-2 / T-10 — THE AUTHORING COORDINATES, which are not the target's.
+//
+// The old fixture conflated the two: it put the CALLBACK's parent/part into `authoredKey` and
+// left `commit` as a bare `{kind:"tool-call"}`. Both fields identify the AUTHOR — the
+// execute-management tool call that wrote the revision — never the callback being managed. These
+// constants exist so the distinction is visible in the fixture rather than only in the validator.
+const REGION_AUTHOR_MSG = "msg_regionauthor0000000000000000"
+const REGION_AUTHOR_PART = "prt_regionauthor000000000000000"
+const REGION_AUTHOR_CALL = "toolu_regionauthor0001"
+const REGION_AUTHOR_CREATED = 1_700_000_000_000
+
+/**
+ * Raw messages in which `regionGraphFixture`'s commit boundary RESOLVES.
+ *
+ * Supply this as the raw array wherever the revision must be live. `commitSurvives` looks the
+ * boundary's `messageId` up in the raw index and then requires a tool part matching BOTH its
+ * `partId` and its `callID` (`active-representation.ts:247-259`), so all three identifiers have
+ * to be present together — a message alone is not enough.
+ */
+function regionAuthoringMessages(): any[] {
+    return [
+        {
+            info: {
+                id: REGION_AUTHOR_MSG,
+                role: "assistant",
+                time: { created: REGION_AUTHOR_CREATED },
+            },
+            parts: [
+                {
+                    id: REGION_AUTHOR_PART,
+                    type: "tool",
+                    tool: "execute-management",
+                    callID: REGION_AUTHOR_CALL,
+                    state: { status: "completed" },
+                },
+            ],
+        },
+    ]
+}
+
+/**
+ * A graph that satisfies `validateRegionGraphShape`, so it survives a real save/restore.
+ *
+ * CP-ctx-056 R-2 / T-10 — CORRECTED, and the correction is not cosmetic. The former fixture
+ * carried `commit: {kind:"tool-call"}` with no identifiers and a TARGET-shaped `authoredKey`.
+ * Both are now refused by the validator, but the deeper problem was that it silently made the
+ * revision INERT: `commitSurvives` does `raw.messagesById.get(commit.messageId)` and returns
+ * false when the lookup misses, and region materialization selects on `commitSurvives` alone —
+ * so a revision built on the old fixture could never be selected as active, and any test whose
+ * subject is "what does a surviving region revision do" had no reachable subject at all.
+ *
+ * PRESENCE IS NOT SURVIVAL. A fixture that merely passes shape validation would satisfy R-2 and
+ * still leave that class of negative unreachable — the assertion would read identically before
+ * and after the behaviour it is meant to pin. So the commit names real authoring coordinates,
+ * `regionAuthoringMessages()` supplies raw in which they resolve, and the premise is asserted
+ * directly below rather than assumed.
+ */
 function regionGraphFixture(): { key: string; evidence: any; revisions: any[] } {
     const target = asyncRegionTargetFor({
         parentMessageId: REGION_PARENT_MSG,
@@ -581,17 +647,73 @@ function regionGraphFixture(): { key: string; evidence: any; revisions: any[] } 
         revisions: [
             {
                 representation: { kind: "prune" },
-                commit: { kind: "tool-call" },
+                // CB-3: the exact authoring tool-call part. All three identifiers are required —
+                // `commitSurvives` matches the part by id AND callID, so a boundary missing
+                // either cannot be evaluated against raw at all.
+                commit: {
+                    kind: "tool-call",
+                    messageId: REGION_AUTHOR_MSG,
+                    partId: REGION_AUTHOR_PART,
+                    callId: REGION_AUTHOR_CALL,
+                },
+                // A real `AuthoredMutationKey` (types.ts): the author's ordinal position, not the
+                // target's identity. `remapAuthoredKey` resolves `messageId`/`callId`, and a fork
+                // that cannot resolve them DROPS the revision rather than forging a key.
                 authoredKey: {
-                    kind: "async-task-return-region",
-                    parentMessageId: REGION_PARENT_MSG,
-                    partId: REGION_PART,
-                    region: "task_result",
+                    messageOrdinal: 0,
+                    messageCreatedAt: REGION_AUTHOR_CREATED,
+                    messageId: REGION_AUTHOR_MSG,
+                    partIndex: 0,
+                    partId: REGION_AUTHOR_PART,
+                    callId: REGION_AUTHOR_CALL,
                 },
             },
         ],
     }
 }
+
+describe("CP-ctx-056 T-10 — the region fixture's own premise", () => {
+    it("PREMISE: the fixture's revision SURVIVES against its authoring raw", () => {
+        const g = regionGraphFixture()
+        const commit = g.revisions[0].commit
+        // The positive: with the authoring message present, the boundary resolves and the
+        // revision is live. Without this, every consumer that needs a surviving revision is
+        // asserting against an inert record and cannot tell a fix from a no-op.
+        assert.equal(
+            commitSurvives(
+                commit,
+                buildRawMessageIndex(regionAuthoringMessages()),
+                computeOrderedPartIdsFingerprint,
+            ),
+            true,
+            "the fixture's commit must resolve in its own authoring raw",
+        )
+        // NEGATIVE CONTROL — the confusable case, and the exact state the OLD fixture was
+        // permanently in. If this returned true the positive above would prove nothing, because
+        // survival would not depend on the raw at all.
+        assert.equal(
+            commitSurvives(commit, buildRawMessageIndex([]), computeOrderedPartIdsFingerprint),
+            false,
+            "control: with no authoring raw the same commit must NOT survive",
+        )
+    })
+
+    it("PREMISE: each authoring identifier is load-bearing, not decorative", () => {
+        const raw = buildRawMessageIndex(regionAuthoringMessages())
+        const base = regionGraphFixture().revisions[0].commit
+        // Drop each identifier in turn. A fixture whose survival did not actually depend on all
+        // three would keep passing here — which is how the old one read as valid while being
+        // inert. This is the discrimination check, not extra coverage.
+        for (const field of ["messageId", "partId", "callId"] as const) {
+            const mutated = { ...base, [field]: `${base[field]}-wrong` }
+            assert.equal(
+                commitSurvives(mutated, raw, computeOrderedPartIdsFingerprint),
+                false,
+                `survival must depend on ${field}`,
+            )
+        }
+    })
+})
 
 /** What `findLastCompactionTimestamp` actually looks for: an assistant message with `summary`. */
 const compactionMarker = (created: number): any => ({

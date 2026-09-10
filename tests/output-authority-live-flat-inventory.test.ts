@@ -95,7 +95,11 @@ test("block scratch direct/literal accesses are limited to historical APIs, init
         "lib/state/migration.ts:migratePersistedStateToV4:compressSummaries": 3,
         "lib/state/output-authority-transaction-candidate.ts:normalizeCandidateV6Bytes:compressSummaries": 6,
         "lib/state/output-authority-transaction-candidate.ts:normalizeHistoricalSidecarBytes:compressSummaries": 2,
-        "lib/state/persistence.ts:decodeLegacySessionBytes:compressSummaries": 7,
+        // CP-ctx-056 R-3: 7 -> 8. The added access is the pre-v6 validator's single read of the
+        // PRESENT collection, immediately before the historical filter it guards. It is a new
+        // reader of the historical field by construction — the repair exists to inspect those
+        // bytes before they are silently filtered — so the count moves rather than the site.
+        "lib/state/persistence.ts:decodeLegacySessionBytes:compressSummaries": 8,
         "lib/state/state.ts:resetSessionState:compressSummaries": 1,
         "lib/state/state.ts:restoreFromPersistence:compressSummaries": 1,
         "lib/state/utils.ts:resetOnCompaction:compressSummaries": 1,

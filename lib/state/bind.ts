@@ -78,6 +78,11 @@ import type {
     AsyncRegionTargetEvidence,
 } from "../messages/async-task-return"
 import { membershipFromPersistedMessages } from "../messages/target-classification"
+// CP-ctx-056 R-1 — the strict message-ref predicate, reused rather than re-implemented, for the
+// refusal-only target label below. `ref-grammar.ts` imports nothing at all, so this edge closes
+// no cycle; and reusing the predicate is what keeps the label's spelling rule identical to the
+// one that minted the ref the agent actually saw.
+import { isMessageRef } from "../ref-grammar"
 
 /**
  * CP-038 §6.1 — **bind**: turn one unbound plan plus one prepared application into the
@@ -886,6 +891,56 @@ export function bindCommitCandidate(input: BindInput): BoundCommit {
                     `Region evidence re-derived for ${draft.target.parentMessageId} identifies a ` +
                         `different target than the draft names; bind fails closed rather than ` +
                         `choosing between two identities (§3.5.1).`,
+                )
+            }
+            // CP-ctx-056 §4.1 (R-1) — the source Task's identifier must be RECORDABLE before
+            // this evidence is appended, and the check sits exactly here: after the resolver
+            // returned non-null evidence, before that evidence enters the batch.
+            //
+            // The failure is real and is ICM's own: a finalized Task-start part can carry
+            // `callID: ""`, and pairing consumes it through a POSITIONAL fallback
+            // (`async-task-return.ts:493,498` key `consumed` on `callId || "@position"`) while
+            // `:502` writes the original empty string into the witness. The loader requires a
+            // non-empty `sourceTaskCallId` (`migration.ts:383-394`), so without this branch the
+            // record is admitted here and refused only at the codec — explicit execute fails at
+            // persistence, and healthy overflow, which binds and installs SYNCHRONOUSLY
+            // (`hooks.ts:427-454`) without passing the explicit pre-save gate, installs an
+            // in-memory record that no later complete save can accept.
+            //
+            // WHY NOT AT STAGING. The empty identifier is not the agent's input — the agent named
+            // a region ref for a callback that genuinely resolves, so there is nothing malformed
+            // in the staged operation to reject. A staging check is sound in principle (a source
+            // Task's call ID is a static property of a message that already exists, so it would
+            // still hold at commit) but it could not REPLACE this one, because overflow never
+            // passes through it; and a second validator that must agree with this one is the
+            // precise failure class this CP is named for. Reach is source-derived, not an
+            // observed field incidence, so one floor is what the case has earned.
+            if (
+                typeof evidence.witness.sourceTaskCallId !== "string" ||
+                evidence.witness.sourceTaskCallId.length === 0
+            ) {
+                // Derived ONLY on refusal, and only from mappings that already exist. The ref is
+                // trusted only when the reciprocal mapping agrees, so a stale or one-sided entry
+                // degrades to an honest raw-parent description rather than naming a ref the agent
+                // never saw. Nothing is allocated, no message order is scanned, and no durable or
+                // draft field is added. Neither form discloses callback content, source prompt,
+                // description or summary.
+                const rawParent = draft.target.parentMessageId
+                const knownRef = state.messageRefs.byRawId.get(rawParent)
+                const targetLabel =
+                    typeof knownRef === "string" &&
+                    isMessageRef(knownRef) &&
+                    state.messageRefs.byRef.get(knownRef) === rawParent
+                        ? `${knownRef}-${draft.target.region}`
+                        : `raw callback ${JSON.stringify(rawParent)} (${draft.target.region})`
+                // "no queued management changes" is deliberately narrower than "no changes":
+                // overflow may still withhold recoverable output afterwards. "retrying unchanged"
+                // describes the retry, not a claim that host data is immutable.
+                throw new UnboundDraftError(
+                    `Cannot commit the queued task-return operation for ${targetLabel}: its ` +
+                        `source Task has no call identifier. No queued management changes were ` +
+                        `applied and the queue is retained; retrying unchanged cannot supply ` +
+                        `the identifier.`,
                 )
             }
             evidencedRegionKeys.add(key)

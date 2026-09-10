@@ -137,8 +137,30 @@ function hasEarnedReadingAfter(messages: WithParts[], cutoff: number): boolean {
  */
 export function inheritedReadingCutoffFor(messages: WithParts[]): number | undefined {
     const reading = findNewestTokenizedAssistant(messages)
-    const created = (reading?.info as any)?.time?.created
-    return typeof created === "number" && Number.isFinite(created) ? created : undefined
+    // CP-ctx-056 §4.4 (R-6) — A PRESENT UNUSABLE READING IS NOT "NO READING".
+    //
+    // The two answers mean opposite things. No reading at all is a real `undefined`: there is no
+    // stale projection base to distrust, so the session takes its first reading against its own
+    // view and needs no correction (the paragraph above). A reading that EXISTS but whose
+    // creation time cannot be read is the opposite case — the stale base is there, the correction
+    // IS owed, and returning `undefined` would silently disarm the guard at exactly the moment it
+    // is needed. The former single expression collapsed both into `undefined`.
+    if (!reading) return undefined
+    const created = (reading.info as any)?.time?.created
+    // Non-negative safe integer, matching what destination validation requires of the value this
+    // produces (`migration.ts:703-708`) — so a cutoff that would be refused on arrival is refused
+    // at extraction instead of travelling. The decisive case is a present tokenized assistant with
+    // MISSING time; a negative finite value was already refused downstream, and is folded in here
+    // only so one domain governs both ends rather than two that must agree.
+    if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0) {
+        // Fixed and value-free: the caller's existing catch (`fork.ts:139-162`) reports that no
+        // inherited ICM state was written, leaves the source untouched and does not publish the
+        // target candidate. No new result union or user operation is needed.
+        throw new Error(
+            "Inherited reading has no usable creation timestamp; refusing reduced ICM state transfer.",
+        )
+    }
+    return created
 }
 
 /**

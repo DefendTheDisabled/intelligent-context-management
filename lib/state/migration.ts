@@ -130,6 +130,24 @@ function isPositiveSafeInteger(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0
 }
 
+/**
+ * CP-ctx-056 (R-2, R-7) — the one nonnegative-integer domain these repairs share.
+ *
+ * EXPORTED for `output-authority-transaction-candidate.ts`'s top-level `checkpointEpoch` gate,
+ * which must admit exactly what the nested `initControlRecord` gate below admits: the two values
+ * are the SAME scope key, and an admission domain that differs between them is the incoherence
+ * R-7 exists to remove. The import direction is the existing one — that module already imports
+ * `validatePersistedV4` and friends from here — so this shares a predicate without adding an
+ * edge, and without the reverse import (a producer into its importing migration module) that
+ * would close a cycle.
+ *
+ * Distinct from `isPositiveSafeInteger` because zero is legal for both consumers: a session's
+ * first checkpoint epoch is 0, and a request-tail boundary's first part index is 0.
+ */
+export function isNonNegativeSafeInteger(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
 function isStringArray(value: unknown): value is string[] {
     return Array.isArray(value) && value.every((entry) => typeof entry === "string")
 }
@@ -313,8 +331,14 @@ function validateInitControlRecordShape(value: unknown): void {
     if (typeof record.preCommandInitManagementUsedThisEpoch !== "boolean") {
         throw new Error("initControlRecord.preCommandInitManagementUsedThisEpoch is not a boolean")
     }
-    if (typeof record.checkpointEpoch !== "number" || !Number.isSafeInteger(record.checkpointEpoch)) {
-        throw new Error("initControlRecord.checkpointEpoch is not an integer")
+    // CP-ctx-056 §4.5 (R-7) — the SAME domain as the top-level epoch, through the same predicate.
+    // The former check required a safe integer but permitted a NEGATIVE one, which no epoch can
+    // be: the counter starts at 0 and only advances. A negative nested epoch could never equal
+    // the live `state.checkpointEpoch`, so `reconcileInitControlRecord` would clear the record as
+    // "epoch advanced" (`init-control.ts:78-86`) on the first transform after every resume — a
+    // restored branch control that silently self-destructs instead of one that is refused.
+    if (!isNonNegativeSafeInteger(record.checkpointEpoch)) {
+        throw new Error("initControlRecord.checkpointEpoch is not a non-negative integer")
     }
 }
 
@@ -445,16 +469,90 @@ function validateRegionGraphShape(rawEvidence: unknown, rawJournal: unknown): vo
                     `region revision in ${key} has representation kind ${String(representation.kind)}`,
                 )
             }
+            // CP-ctx-056 §4.2 (R-2) — validate the fields REPLAY AND FORK ACTUALLY CONSUME,
+            // and only those. The former check admitted a bare `{kind:"tool-call"}`: the kind was
+            // in the shared set, and no identifier was required. That is silent loss rather than
+            // a crash — `commitSurvives` returns false for a commit whose message/part it cannot
+            // find (`active-representation.ts:247-275`), and `remapRegionRevision` returns null
+            // when the author cannot be remapped (`fork.ts:1667-1677`), so the revision simply
+            // stops applying and the body it removed comes back.
+            //
+            // THE KIND RESTRICTION IS IMPOSED LOCALLY, NOT BY NARROWING `KNOWN_COMMIT_KINDS`.
+            // That set is shared with the compression-record validators above (`:209`, `:269`),
+            // whose historical boundary kinds are legitimate; withdrawing them there to tighten
+            // regions would refuse valid compression history. The two REAL region commit
+            // producers are explicit execute (CB-3, `tool-call`) and overflow auto-apply (CB-4,
+            // `request-tail`). Region compilation has no sweep or historical/migration boundary
+            // producer at all, so `after-part` / `legacy-message` / `legacy-unanchored` are not
+            // merely unused here — `legacy-unanchored` in particular ALWAYS survives replay
+            // (`active-representation.ts:241-242`), so admitting it would make an invalid region
+            // revision permanently unfalsifiable.
             const commit = revision.commit
-            if (!isPlainRecord(commit) || !KNOWN_COMMIT_KINDS.has(commit.kind as string)) {
+            if (!isPlainRecord(commit)) {
                 throw new Error(`region revision in ${key} has an unknown commit boundary`)
             }
+            if (commit.kind === "tool-call") {
+                // All three: `commitSurvives` matches the part by id AND its callID, so a
+                // boundary missing either cannot be evaluated against raw.
+                for (const field of ["messageId", "partId", "callId"] as const) {
+                    if (!isNonEmptyString(commit[field])) {
+                        throw new Error(
+                            `region revision in ${key} has a tool-call commit lacking ${field}`,
+                        )
+                    }
+                }
+            } else if (commit.kind === "request-tail") {
+                for (const field of [
+                    "messageId",
+                    "tailPartId",
+                    "orderedPartIdsFingerprint",
+                ] as const) {
+                    if (!isNonEmptyString(commit[field])) {
+                        throw new Error(
+                            `region revision in ${key} has a request-tail commit lacking ${field}`,
+                        )
+                    }
+                }
+                // Replay INDEXES and SLICES the part array with this value
+                // (`active-representation.ts:267-275`), so a fractional or negative position has
+                // no recorded meaning — it would read `parts[-1]` as undefined and fail the
+                // boundary rather than evaluate it.
+                if (!isNonNegativeSafeInteger(commit.tailPartIndex)) {
+                    throw new Error(
+                        `region revision in ${key} has a request-tail commit whose tailPartIndex ` +
+                            `is not a non-negative integer`,
+                    )
+                }
+            } else {
+                throw new Error(
+                    `region revision in ${key} has commit boundary kind ` +
+                        `${String(commit.kind)}, which no region commit produces`,
+                )
+            }
+            // `messageCreatedAt` and the other carried provenance stay BYTE-PRESERVED and
+            // unchecked: their producers still populate them, fork re-derives the child's
+            // coordinates, and no replay/fork consumer requires a domain for them. This
+            // validator does not claim to fully validate `AuthoredMutationKey`, and adds no
+            // historical rejection for its unconsumed numeric/part fields. `revision.source`
+            // likewise remains written and carried unchanged — region replay does not branch on
+            // it, so a new mandatory discriminator has earned no behavioral warrant.
+            //
             // REQUIRED here where `ToolRevision`'s is optional, and the asymmetry is the point:
             // that field is optional only to admit a MIGRATED LEGACY baseline, and this class
             // has none — every region revision that can exist is authored post-v6
             // (`AsyncRegionRevision`'s own note). An absent key would read as migrated.
             if (!isPlainRecord(revision.authoredKey)) {
                 throw new Error(`region revision in ${key} lacks an authored key`)
+            }
+            // The two persisted author identities `remapAuthoredKey` actually resolves. They
+            // identify the AUTHORING TOOL — not the callback and not the source Task — and a
+            // fork that cannot resolve them drops the revision silently (`fork.ts:1674-1675`).
+            for (const field of ["messageId", "callId"] as const) {
+                if (!isNonEmptyString(revision.authoredKey[field])) {
+                    throw new Error(
+                        `region revision in ${key} has an authored key lacking ${field}`,
+                    )
+                }
             }
         }
     }

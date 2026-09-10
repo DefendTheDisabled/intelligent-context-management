@@ -11,7 +11,7 @@ import {
     composeLegacyCompressionJournal,
     convertUnmarkedFloor,
 } from "./compress-journal"
-import { validatePersistedV4, recomputeRecordIntegrity, migratePersistedStateToV4, type LegacyV3MigrationState } from "./migration"
+import { validatePersistedV4, recomputeRecordIntegrity, migratePersistedStateToV4, isNonNegativeSafeInteger, type LegacyV3MigrationState } from "./migration"
 import { findLastCompactionTimestamp } from "./compaction-timestamp"
 import { Logger } from "../logger"
 import {
@@ -143,7 +143,20 @@ function validateMetadata(s: Record<string, unknown>): void {
         if (Object.hasOwn(s, key) && typeof s[key] !== "boolean")
             throw new Error(`Malformed ${key}`)
     }
-    for (const key of ["checkpointEpoch", "resetCount", "accumulationAnchor"]) {
+    // CP-ctx-056 §4.5 (R-7) — `checkpointEpoch` leaves this loop because it is not a statistic.
+    // It is the SCOPE of `initControlRecord`: `reconcileInitControlRecord` compares the record's
+    // epoch against the live one and clears the record when they differ (`init-control.ts:78-86`),
+    // so the value is a branch control. Its nested twin has always required an integer
+    // (`migration.ts`'s `validateInitControlRecordShape`), so admitting a fractional value here
+    // meant ONE key with TWO admission domains depending on which copy a reader reached — the
+    // incoherence this repair removes. Both now go through the same predicate.
+    //
+    // `resetCount` and `accumulationAnchor` keep their existing finite-non-negative rule: R-7
+    // repairs the epoch's admission, and `resetCount` keeps its own meaning as a MIXED,
+    // non-authorizing diagnostic. The diagnostic string is unchanged and discloses no value.
+    if (Object.hasOwn(s, "checkpointEpoch") && !isNonNegativeSafeInteger(s.checkpointEpoch))
+        throw new Error("Malformed checkpointEpoch")
+    for (const key of ["resetCount", "accumulationAnchor"]) {
         if (
             Object.hasOwn(s, key) &&
             (typeof s[key] !== "number" || !Number.isFinite(s[key]) || s[key] < 0)

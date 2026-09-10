@@ -1033,6 +1033,71 @@ export function decodeLegacySessionBytes(bytes: Uint8Array, sessionId: string, l
             throw new PersistedStateError("invalid saved-state envelope", sessionId, filePath)
         }
 
+        // CP-ctx-056 §4.3 (R-3) — VALIDATE THE PRE-v6 SUMMARY INPUT BEFORE THE FILTER BELOW.
+        //
+        // The filter is lossy and silent by construction: it drops entries whose anchor or body
+        // is not a string, and replaces a present non-array collection with `[]`. Once that has
+        // run, no later validator can know a summary was discarded — every downstream gate sees a
+        // well-formed shorter list. The loss is not recoverable from the surviving bytes either:
+        // migration keeps the omission floor whole (`migrateLegacyFloor`), and
+        // `legacyRecordsFromV3` has no per-summary omission set, so a pre-v4 envelope carrying one
+        // malformed summary and a non-empty legacy omission floor yields a v7 candidate that omits
+        // messages with no summary record standing for them. Neither deleting "its" floor entries
+        // nor inventing a summary is possible from these bytes, so refusal is the only honest
+        // outcome — the file keeps its exact original bytes for a separately authorized recovery.
+        //
+        // SCOPED TO VERSIONS 0-5 BY THE ENVELOPE'S OWN VERSION, not by call site. Version 6 has
+        // its own strict entrance (`normalizeCandidateV6Bytes`, which rejects malformed PRESENT
+        // summaries before bridging and high-water recovery), and that entrance is an absorbed
+        // boundary and a preservation control — not a surface this repair tightens. Gating on the
+        // version rather than on the caller is what keeps the separate legacy-v6 projection
+        // (`loadLegacySessionState`, which has no current `lib/` caller) unaffected even though
+        // this helper's filter is not itself version-limited.
+        //
+        // ABSENT stays absent: a missing collection keeps its historical empty default below.
+        // Empty summary TEXT stays legal — renderability and suppression govern it, and adding a
+        // text-nonemptiness policy here would be a new rule smuggled in as a shape check.
+        if ((state.persistedVersion ?? 0) <= 5 && Object.hasOwn(state, "compressSummaries")) {
+            const summaries = state.compressSummaries as unknown
+            if (!Array.isArray(summaries)) {
+                throw new PersistedStateError(
+                    "compressSummaries is present but is not an array",
+                    sessionId,
+                    filePath,
+                )
+            }
+            summaries.forEach((entry: unknown, index: number) => {
+                // Field path and index plus a type/shape reason — never the summary value, which
+                // is agent-authored content and has no place in an error string.
+                const at = `compressSummaries[${index}]`
+                if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+                    throw new PersistedStateError(`${at} is not an object`, sessionId, filePath)
+                }
+                const summary = entry as Record<string, unknown>
+                if (typeof summary.anchorMessageId !== "string") {
+                    throw new PersistedStateError(
+                        `${at}.anchorMessageId is not a string`,
+                        sessionId,
+                        filePath,
+                    )
+                }
+                if (summary.anchorMessageId.length === 0) {
+                    throw new PersistedStateError(
+                        `${at}.anchorMessageId is empty`,
+                        sessionId,
+                        filePath,
+                    )
+                }
+                if (typeof summary.summary !== "string") {
+                    throw new PersistedStateError(
+                        `${at}.summary is not a string`,
+                        sessionId,
+                        filePath,
+                    )
+                }
+            })
+        }
+
         if (Array.isArray(state.compressSummaries)) {
             const validSummaries = state.compressSummaries.filter(
                 (s): s is CompressSummary =>

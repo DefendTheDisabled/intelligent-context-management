@@ -589,6 +589,19 @@ export async function restoreFromPersistence(
         if (typeof pb.overflowReasoningCarry !== "number") {
             state.contextAwareness.postManagementBaseline = null
             state.contextAwareness.overflowReasoningCarry = 0
+            // CP-ctx-056 §4.6 (R-8) — DIRTY THE STATE WHERE THE DISCARD HAPPENS.
+            //
+            // The discard above is a decision about what disk should hold, but nothing marked the
+            // state pending, so the stale baseline survived on disk and was re-read (and
+            // re-discarded) on every subsequent resume. `validateRestoredBaseline` cannot clean it
+            // either: it dirties only the ACTIVE-baseline/absent-anchor case
+            // (`post-management-baseline.ts:87-100`), and by this point the baseline is already
+            // null, so its guard cannot fire. Marking here lets the next NORMAL coalesced save
+            // omit it — no extra write is forced, and the correction lands once.
+            //
+            // Scoped to this branch on purpose: the deferred-validation flag is set on the healthy
+            // path too, and a flag alone does not prove disk needs correcting.
+            markPersistPending(state, "baseline-carryless-discarded")
             // Uniform one-shot handling/logging (baseline already null → validate is a no-op clear).
             state.postManagementBaselineNeedsValidation = true
         } else {
@@ -654,9 +667,13 @@ export async function restoreFromPersistence(
     }
 
     // === ICM v2.0 persisted fields ===
-    // checkpointEpoch, resetCount: session-lifetime diagnostic counters (survive compaction).
-    // resetCount is a MIXED, non-authorizing diagnostic — see its declaration in types.ts;
-    // never infer reset history or authority from a restored value.
+    // CP-ctx-056 §4.5 (R-7): checkpointEpoch is NOT a diagnostic counter. It is the SCOPE KEY of
+    // initControlRecord — `reconcileInitControlRecord` compares the record's epoch against this
+    // value and clears the record when they differ (`init-control.ts:78-86`) — so it is a branch
+    // control that must restore paired with the record and its latch, never normalized alone.
+    // resetCount IS a session-lifetime diagnostic counter (both survive compaction), and is a
+    // MIXED, non-authorizing one — see its declaration in types.ts; never infer reset history or
+    // authority from a restored value.
     // accumulationCounter, capacityManagementOccurred: management state continuity
     // Other v2 fields (assessmentCheckpointActive, phaseReason, managementEntryTokenCount,
     // promotedCallIds, etc.) are NOT persisted — per-phase scope or management-phase-dependent
