@@ -56,6 +56,14 @@
  */
 
 import type { ActiveOutput, ActiveRepresentationTable, WithParts } from "../state/types"
+import type { SessionState } from "../state/types"
+import type { OrdinaryBodyCounter } from "../accounting/ordinary-body-counter"
+import { LEGACY_ONLY_REGISTRY } from "../accounting/legacy-body-counter"
+import { bodyCounterId, countBody, resolveEpochBodyCounter } from "../state/ordinary-accounting"
+import {
+    isProvisionalAnthropicModel,
+    requestMatchesOrdinaryReading,
+} from "../state/ordinary-counter-epoch"
 
 /** §2.6's value grammar for this tier. A quantity, or a named absence - never a substituted zero. */
 export type FixedTierValue =
@@ -419,4 +427,150 @@ export function managedOverlayChars(
         totals[column] += unit.text.length
     }
     return totals
+}
+
+/* ============================================================================================== *
+ * VALUATION (2.7) - one declared counter identity per observation
+ * ============================================================================================== */
+
+/**
+ * 2.7's ordered decision, implemented as an ordered decision.
+ *
+ * THE WARNING THE SECTION OPENS WITH IS THE WHOLE DESIGN: "Epoch acceptance, request matching and
+ * `not provisional` do not by themselves identify a validated counter." A matching GPT reading has
+ * an accepted legacy epoch and is not a provisional Anthropic registration, so every one of those
+ * three checks passes for it - and it is still a LEGACY count that must be labelled as such.
+ * `classifyOrdinaryEpochRelation` classifies continuity, not profile qualification. The controlling
+ * facts are descriptor equality and the registry's actual selection, which is why steps 4 and 5
+ * exist and why neither can be folded into the checks above them.
+ *
+ * THE THREE STATES ARE SEPARATELY LABELLED, never collapsed to two. `declared fallback` is a real
+ * answer carrying a real count; `unavailable` withholds the number. Reporting a legacy count under
+ * a validated label, or substituting zero for an unresolvable one, are the two failures the
+ * hard constraints forbid outright.
+ *
+ * THIS FUNCTION READS STATE AND MUTATES NOTHING. It never rekeys an epoch, never stamps statistics,
+ * and never changes what `activeOrdinaryCounter` would return. Note the deliberate divergence from
+ * that function: on an unresolvable epoch `activeOrdinaryCounter` THROWS, because ordinary
+ * accounting must not proceed on a guess - a diagnostic must not take the process down for a
+ * number nobody asked for, so this reports `unavailable` instead. Same evidence, different duty.
+ */
+export const COUNTER_CAUSE_MAX_CODE_POINTS = 80
+
+export const COUNTER_CAUSES = {
+    /** Step 2: a retained modern epoch that this process cannot resolve is NOT silently legacy. */
+    epochUnresolvable: "accepted epoch does not resolve to a counter",
+    noAcceptedReading: "no accepted reading for this session",
+    noCurrentRequest: "no current request to screen against",
+    requestMismatch: "current request does not match the accepted reading",
+    /** Step 5: a retained modern HOLD over a now-provisional registration is not validated. */
+    provisionalRegistration: "accepted identity is a provisional registration",
+    registrySelectionDiffers: "registry does not prefer the retained descriptor",
+    /** Step 6: an operation-time failure withholds the number, not the identity. */
+    countFailed: "body count failed",
+} as const
+
+export type CounterDecision =
+    | {
+          readonly kind: "validated" | "declared-fallback"
+          readonly counter: OrdinaryBodyCounter
+          readonly counterId: string
+      }
+    | { readonly kind: "unavailable"; readonly cause: string }
+
+export function decideObservationCounter(state: SessionState): CounterDecision {
+    const registry = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
+    const legacyId = bodyCounterId(registry.legacy)
+
+    // 1. No epoch: the known registry legacy counter, exactly as `activeOrdinaryCounter` does.
+    if (state.ordinaryCounterEpoch === null) {
+        return { kind: "declared-fallback", counter: registry.legacy, counterId: legacyId }
+    }
+
+    // 2. Resolve the epoch. Absent/malformed/unsupported IN THIS PROCESS is unavailable - never a
+    //    substituted legacy count under a retained modern epoch.
+    const resolved = resolveEpochBodyCounter(state, state.ordinaryCounterEpoch)
+    if (!resolved) return { kind: "unavailable", cause: COUNTER_CAUSES.epochUnresolvable }
+
+    // 3. Screen the accepted reading against the current request.
+    const identity = state.ordinaryReadingIdentity
+    if (!identity) return { kind: "unavailable", cause: COUNTER_CAUSES.noAcceptedReading }
+    if (!state.modelLimitsFor) return { kind: "unavailable", cause: COUNTER_CAUSES.noCurrentRequest }
+    if (!requestMatchesOrdinaryReading(state.modelLimitsFor, identity)) {
+        return { kind: "unavailable", cause: COUNTER_CAUSES.requestMismatch }
+    }
+
+    // 4. The registry's legacy descriptor is a DECLARED FALLBACK, not a validated profile. This is
+    //    the matched-GPT route: everything above passed, and the answer is still legacy.
+    const resolvedId = bodyCounterId(resolved)
+    if (resolvedId === legacyId) {
+        return { kind: "declared-fallback", counter: resolved, counterId: resolvedId }
+    }
+
+    // 5. A nonlegacy descriptor must be BOTH non-provisional AND the registry's actual preference.
+    if (isProvisionalAnthropicModel(identity)) {
+        return { kind: "unavailable", cause: COUNTER_CAUSES.provisionalRegistration }
+    }
+    if (bodyCounterId(registry.resolvePreferred(identity)) !== resolvedId) {
+        return { kind: "unavailable", cause: COUNTER_CAUSES.registrySelectionDiffers }
+    }
+
+    // 6.
+    return { kind: "validated", counter: resolved, counterId: resolvedId }
+}
+
+export type ValuedCensus =
+    | {
+          readonly kind: "valued"
+          readonly counterState: "validated" | "declared-fallback"
+          readonly counterId: string
+          readonly columns: Readonly<Record<BaseColumn, number>>
+          readonly overlay: Readonly<Record<Exclude<BaseColumn, "text">, number>>
+      }
+    | { readonly kind: "unavailable"; readonly cause: string }
+
+/**
+ * Value a completed census under one declared counter identity.
+ *
+ * TWO GATES, IN ORDER. A non-empty `incomplete` withholds the numbers before any counting happens:
+ * 2.6 forbids totalling a visited prefix, and no counter identity makes an unbounded gap bounded.
+ * Only then does the counter decision apply.
+ *
+ * A COUNTING FAILURE WITHHOLDS THE NUMBER, NOT THE PROCESS. `countBody` throws
+ * `OrdinaryAccountingError` by design, because ordinary accounting must fail loudly. A diagnostic
+ * has the opposite duty - "Diagnostic unavailability never fails transport" - so the throw is
+ * caught here and converted, leaving the selected identity and every accounting field untouched.
+ */
+export function valueCensus(
+    census: CensusComposition,
+    decision: CounterDecision,
+    incompleteCause = "census walk incomplete",
+): ValuedCensus {
+    if (census.incomplete.length > 0) {
+        return { kind: "unavailable", cause: incompleteCause }
+    }
+    if (decision.kind === "unavailable") {
+        return { kind: "unavailable", cause: decision.cause }
+    }
+
+    const columns: Record<BaseColumn, number> = { text: 0, tools: 0, regions: 0, blocks: 0 }
+    const overlay = { tools: 0, regions: 0, blocks: 0 }
+    try {
+        for (const unit of census.units) {
+            const value = countBody(decision.counter, unit.text)
+            const column = CHANNEL_COLUMN[unit.channel]
+            columns[column] += value
+            if (unit.managed && column !== "text") overlay[column] += value
+        }
+    } catch {
+        return { kind: "unavailable", cause: COUNTER_CAUSES.countFailed }
+    }
+
+    return {
+        kind: "valued",
+        counterState: decision.kind,
+        counterId: decision.counterId,
+        columns,
+        overlay,
+    }
 }
