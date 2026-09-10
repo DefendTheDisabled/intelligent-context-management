@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import * as fs from "node:fs/promises"
 
-import { buildRawMessageIndex } from "../lib/messages/active-representation.js"
+import { buildRawMessageIndex, commitSurvives } from "../lib/messages/active-representation.js"
+import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints.js"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return.js"
 import {
     bindCommitCandidate,
@@ -131,8 +132,37 @@ const humanMessage = (): any => ({
 })
 
 /** instruction, task start, callback — the shape a real async episode produces. */
+const authoringMessage = (partId: string, callId: string): any => ({
+    info: {
+        id: `msg_authoring${String(++seq).padStart(17, "0")}`,
+        role: "assistant",
+        sessionID: PARENT,
+        time: { created: 1_756_000_200_000 },
+    },
+    parts: [
+        { id: nextPartId(), type: "step-start" },
+        {
+            id: partId,
+            type: "tool",
+            tool: "execute-management",
+            callID: callId,
+            state: { status: "completed" },
+        },
+    ],
+})
+
 const episode = (startCallId: string) => {
-    const messages = [humanMessage(), taskStartMessage(startCallId), callbackMessage()]
+    // THE AUTHORING CALL IS A REAL PART. `commitSurvives`'s `tool-call` arm requires `partId`
+    // AND `callId` to match on the SAME part (`active-representation.ts:247-258`). An earlier
+    // revision of this file pointed the boundary at the TASK-START part while giving it a
+    // separate authoring call id, so the two identities could never agree and every revision
+    // built here was permanently inert - under a case titled "a genuinely produced region graph
+    // validates". Building the authoring part is what makes the boundary name something that
+    // actually survives.
+    const authorPartId = nextPartId()
+    const authorCallId = `toolu_authoring${String(++seq).padStart(8, "0")}`
+    const authoring = authoringMessage(authorPartId, authorCallId)
+    const messages = [humanMessage(), taskStartMessage(startCallId), callbackMessage(), authoring]
     const raw = buildRawMessageIndex(messages)
     const callback = messages[2]
     const target: AsyncRegionTarget = {
@@ -149,6 +179,9 @@ const episode = (startCallId: string) => {
         callbackMessageId: callback.info.id,
         startMessageId: messages[1].info.id,
         startPartId: messages[1].parts[1].id,
+        authorMessageId: authoring.info.id,
+        authorPartId,
+        authorCallId,
         classifications: classifyAsyncCallbacks(messages),
         /** The REAL production closure, not a reconstruction of it. */
         resolveRegionEvidence: regionEvidenceResolver(messages, raw),
@@ -158,19 +191,19 @@ const episode = (startCallId: string) => {
 type Episode = ReturnType<typeof episode>
 
 const authoredKey = (e: Episode): AuthoredMutationKey => ({
-    messageOrdinal: 1,
-    messageCreatedAt: 1_756_000_050_000,
-    messageId: e.startMessageId,
+    messageOrdinal: 3,
+    messageCreatedAt: 1_756_000_200_000,
+    messageId: e.authorMessageId,
     partIndex: 1,
-    partId: e.startPartId,
-    callId: "toolu_authoring_execute_0001",
+    partId: e.authorPartId,
+    callId: e.authorCallId,
 })
 
 const toolCallBoundary = (e: Episode): CommitBoundary => ({
     kind: "tool-call",
-    messageId: e.startMessageId,
-    partId: e.startPartId,
-    callId: "toolu_authoring_execute_0001",
+    messageId: e.authorMessageId,
+    partId: e.authorPartId,
+    callId: e.authorCallId,
 })
 
 const stagedTarget = (t: AsyncRegionTarget): StagedRegionTarget => ({
@@ -392,6 +425,17 @@ function producedRegionState(): { persisted: any; key: string } {
     const evidenceEntry = bound.regionEvidence[0]
     const revisionEntry = bound.regionRevisions[0]
     assert.ok(evidenceEntry && revisionEntry, "PREMISE: bind really produced a region graph")
+    // PRESENCE IS NOT SURVIVAL, and only survival makes this a live positive. A commit whose
+    // `partId`/`callId` cannot both resolve on one part is shape-valid but permanently inert:
+    // `materializeActiveAsyncRegion` selects on `commitSurvives` ALONE, so an inert revision is
+    // never the active form and any downstream case built on it would pass identically whether
+    // or not the code under test worked. Asserted here so a fixture regression fails AS A
+    // FIXTURE rather than surfacing as a defect somewhere else.
+    assert.equal(
+        commitSurvives(revisionEntry.revision.commit, e.raw, computeOrderedPartIdsFingerprint),
+        true,
+        "PREMISE: the produced revision's commit boundary actually survives in this array",
+    )
     return {
         key: String(evidenceEntry.key),
         persisted: {
