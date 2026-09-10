@@ -224,11 +224,38 @@ describe("event-gated: plain in-loop step injects nothing (a)", () => {
         state.managementPhaseEntryThisStep = false
         state.phaseReason = "optimization-checkpoint"
         const messages = inLoopMessages()
-        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
-        assert.doesNotMatch(
-            collectInjectedText(messages),
+        const logger = captureLogger()
+        insertManagementContext(state, makeConfig("event-gated"), logger, messages)
+        // DISPOSITION (CP-ctx-047 §3.4). This asserted NO figure on a management non-op step.
+        // The figure now rides the U1 carrier on EVERY management step, by design.
+        //
+        // OBSERVE THE PATH, NOT THE OUTPUT. §3.4 routes BOTH the event-gated status and the
+        // carrier's own pure figure into U1, so output alone can no longer tell them apart - and
+        // the property these tests exist for is precisely that the VOLATILE path stayed silent.
+        // `buildContextStatus` logs "Context status injected" only when the event gate opened, so
+        // its absence is the surviving proof that no volatile injection occurred.
+        assert.equal(
+            logger.entries.some((e: any) => e.message === "Context status injected"),
+            false,
+            "the volatile/event-gated path did NOT fire (S85's burn stays suppressed)",
+        )
+        //
+        // WHAT IT GUARDED: S85's per-step burn - unbounded volatile tail growth, the M1 cache
+        // collapse. WHY SUPERSEDED: OpenCode marks the request-only tail ephemeral and excludes
+        // it from breakpoint selection, so tail content is bounded to its own tokens with NO
+        // prefix cascade; frequency therefore does not compound (CP-047 §8.5 owns the grounding
+        // §6.2/§6.4/§6.6 correction). WHAT GUARDS IT NOW: the MEASURED 3,000-token allowance in
+        // `tests/cp047-carrier-allowance.test.ts` - three counter arms with real numbers. A
+        // measured per-request bound replaces a categorical prohibition, which is why this is an
+        // upgrade rather than a removal. LIMIT: that bound is per request, not cumulative across
+        // a phase; §3.2/§3.3 accept the recurring cost deliberately.
+        //
+        // The test stays discriminating by asserting the CARRIER specifically: a figure wrongly
+        // routed back to the volatile bucket fails here.
+        assert.match(
+            collectInjectedText([messages[2]]),
             STATUS,
-            "no VOLATILE status on a management non-op step (cache-clean)",
+            "§3.4: the figure rides the U1 carrier every management step",
         )
         // B6: the durable base IS re-emitted every management step — here the starvation guard,
         // since entryListLines is empty in this fixture.
@@ -1310,11 +1337,22 @@ describe("threshold-notice protection under event-gated (f / must-have #1)", () 
         state.managementListInitialized = true
         // not entry, no op, no cooldown → crossing false (already shown) → suppressed
         const messages = inLoopMessages()
-        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
-        assert.doesNotMatch(
-            collectInjectedText(messages),
+        const logger = captureLogger()
+        insertManagementContext(state, makeConfig("event-gated"), logger, messages)
+        // DISPOSITION (CP-ctx-047 §3.4) - full rationale at the S85 test above. D2's property is
+        // NOT superseded: once the management-tier notice has shown, the event-gated path must
+        // not re-fire. Only its OBSERVATION broke, because §3.4 routes the carrier's own figure
+        // into U1 too, and this tier's "notice" is a plain bracket indistinguishable from it.
+        // Observing the path preserves D2 exactly.
+        assert.equal(
+            logger.entries.some((e: any) => e.message === "Context status injected"),
+            false,
+            "D2 preserved: no event-path re-injection once the notice has shown",
+        )
+        assert.match(
+            collectInjectedText([messages[2]]),
             STATUS,
-            "no re-injection once the notice has shown",
+            "§3.4: the carrier still renders its figure every management step",
         )
     })
 })
@@ -1350,11 +1388,21 @@ describe("H1: direct-to-critical entry does not reintroduce per-step injection (
         state.contextAwareness.managementPhaseShown = false // never consumed (the H1 trap)
         // No event flags. A flat-OR predicate would inject here; branch-priority must not.
         const messages = inLoopMessages()
-        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
-        assert.doesNotMatch(
-            collectInjectedText(messages),
+        const logger = captureLogger()
+        insertManagementContext(state, makeConfig("event-gated"), logger, messages)
+        // DISPOSITION (CP-ctx-047 §3.4) - full rationale at the S85 test above. H1's property is
+        // NOT superseded: a flat-OR predicate would re-inject here every step at >=critical, and
+        // branch-priority must not. That is a property of the EVENT PREDICATE, which §3.4 does
+        // not touch - so it is observed at the path, where it remains fully discriminating.
+        assert.equal(
+            logger.entries.some((e: any) => e.message === "Context status injected"),
+            false,
+            "H1 preserved: branch-priority keeps the event path silent once criticalShown",
+        )
+        assert.match(
+            collectInjectedText([messages[2]]),
             STATUS,
-            "no per-step injection once the critical notice has shown",
+            "§3.4: the carrier still renders its figure every management step",
         )
     })
 
@@ -2130,10 +2178,21 @@ describe("hooks: CLI management status events in the real transform (audit M1/M2
         // managementStatusDueThisStep stays false → proves the old single-flag path was silent
         const out = { messages: tokenMessages("u1") }
         await driver(state)({}, out)
-        assert.doesNotMatch(
-            collectInjectedText(out.messages),
-            STATUS,
-            "old single-flag path injects no status (flag cleared before inject)",
+        // DISPOSITION (CP-ctx-047 §3.4) - full rationale at the S85 test above. M1's property is
+        // NOT superseded: the old single-flag path must not carry status. Its subject is the FLAG
+        // path, so it is asserted on the flags directly - stronger than the output proxy it
+        // replaces, which §3.4 made blind by routing the carrier's own figure into U1 as well.
+        // (`driver` builds its own logger, so the path is observed through state here rather than
+        // through the debug record used by the direct-injection tests above.)
+        assert.equal(
+            state.cliManagementOccurredLastStep,
+            false,
+            "sunset flag consumed by updateContextUsage before inject",
+        )
+        assert.equal(
+            state.managementStatusDueThisStep,
+            false,
+            "M1 preserved: the old single-flag path never raised the status trigger",
         )
     })
 
@@ -2282,7 +2341,18 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         )
     })
 
-    it("management entry: list rides U1 (with phase indicator); status rides U2", () => {
+    // DISPOSITION (CP-ctx-047 P-6): this test asserted `status rides U2`. That contract is
+    // INVERTED - during a management phase the figure rides the U1 carrier (§3.3's fixed order:
+    // phase indicator, figure, topology, queue line, footer).
+    //
+    // WHAT IT GUARDED, AND WHAT GUARDS IT NOW: it pinned a BUCKET, not a cache class. U1 and U2
+    // are two assembly buckets, not two transport classes - both are synthetic user messages from
+    // the same `createSyntheticUserMessage` (`lib/messages/utils.ts:39-75`), appended through the
+    // same boundary (`request-presentation.ts:110-116`), with no differing model-facing role and
+    // no differing cache privilege. Both are request-only, so both sit AFTER the last cache
+    // breakpoint; moving content between them changes nothing a cache can observe. The bucket
+    // separation itself is what still matters, and it is asserted below in both directions.
+    it("management entry: list AND status ride U1 (with phase indicator); U2 keeps event content", () => {
         const state = makeActivatedState(200_000)
         state.contextAwareness.managementPhaseActive = true
         state.managementPhaseEntryThisStep = true
@@ -2293,9 +2363,33 @@ describe("Option-2 vehicle: U1/U2 trailing user messages", () => {
         const u1Text = collectInjectedText([messages[2]])
         assert.match(u1Text, /MANAGEMENT PHASE/, "U1 carries the phase indicator")
         assert.match(u1Text, /<manageable-outputs>/, "U1 carries the manageable-items list surface")
+        assert.match(u1Text, STATUS, "P-6: the figure now rides the U1 carrier")
         const u2Text = collectInjectedText([messages[3]])
-        assert.match(u2Text, STATUS, "U2 carries the status line")
+        assert.doesNotMatch(u2Text, STATUS, "§3.4: never two figures - U2 does not also carry one")
         assert.doesNotMatch(u2Text, /<manageable-outputs>/, "the list is NOT in U2")
+    })
+
+    // CP-ctx-047 §9 row 5: "a missing reading yields no manufactured figure". Found UNCOVERED by
+    // a mutation - replacing the carrier's `|| null` with a hardcoded bracket killed nothing,
+    // because every management fixture supplies a reading. The carrier's pure-formatter arm is
+    // the one place that could invent a figure from nothing, so this is where it is pinned.
+    it("§9 row 5: a management step with NO reading yields no manufactured figure", () => {
+        const state = makeActivatedState(200_000)
+        state.contextAwareness.managementPhaseActive = true
+        state.managementListInitialized = true
+        state.managementPhaseEntryThisStep = false
+        state.phaseReason = "optimization-checkpoint"
+        // FIXTURE GUARD: the premise is a management step that would otherwise carry a figure.
+        assert.equal(state.contextAwareness.managementPhaseActive, true, "premise: management step")
+        state.contextAwareness.lastTokenCount = null
+        state.contextAwareness.lastUsagePct = null
+        const messages = inLoopMessages()
+        insertManagementContext(state, makeConfig("event-gated"), noopLogger, messages)
+        assert.doesNotMatch(
+            collectInjectedText(messages),
+            STATUS,
+            "no figure is manufactured when the reading is absent",
+        )
     })
 })
 

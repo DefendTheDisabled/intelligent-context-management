@@ -318,10 +318,30 @@ describe("(e) optimize/reset phases grow the map, emit no delta", () => {
 describe("(f) plain capacity step is silent", () => {
     it("no event, nothing new, counter below interval → no synthetic part", () => {
         const { state, messages } = setup({ toolIndices: [1], mapEntries: [1], surfaced: [1] })
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
-        assert.doesNotMatch(injectedText(messages), STATUS, "no status on a plain capacity step")
+        const seen: string[] = []
+        const logger: any = { info() {}, debug(m: string) { seen.push(m) }, warn() {}, error() {} }
+        insertManagementContext(state, makeConfig(), logger, messages)
+        // DISPOSITION (CP-ctx-047 §3.4). This asserted NO status on a plain capacity step.
+        // The figure now rides the U1 carrier on EVERY management step, and a capacity-threshold
+        // phase is a management phase.
+        //
+        // WHAT IT GUARDED: per-step volatile injection - the M1 cache-collapse floor. WHY
+        // SUPERSEDED: the request-only tail is ephemeral and excluded from breakpoint selection,
+        // so it is bounded to its own tokens with no prefix cascade (CP-047 §8.5 owns the
+        // grounding §6.2/§6.4/§6.6 correction). WHAT GUARDS IT NOW: the measured 3,000-token
+        // allowance in `tests/cp047-carrier-allowance.test.ts` - a measured per-request bound in
+        // place of a categorical prohibition. LIMIT: per request, not cumulative across a phase.
+        //
+        // The event-gating property itself is NOT superseded and is preserved by observing the
+        // path: `buildContextStatus` logs only when the event gate opened, and §3.4 otherwise
+        // makes the two paths indistinguishable in the output.
+        assert.equal(
+            seen.includes("Context status injected"),
+            false,
+            "the event-gated path stayed silent on a plain capacity step",
+        )
         assert.doesNotMatch(injectedText(messages), DELTA, "no delta")
-        assert.equal(messages[1].parts.length, 1, "no synthetic part appended (cache-clean)")
+        assert.equal(messages[1].parts.length, 1, "no synthetic part appended to the assistant message")
     })
 })
 
@@ -704,10 +724,23 @@ describe("(MF-A) FIFO-evicted ref does not phantom-fire", () => {
         state.capacitySurfaceCounter = 6 // would fire IF hasNew were true
         state.capacityRearmCount = 2 // == maxRearms → re-arm off, isolates the phantom
         const messages = messagesFor([9]) // tool part exists; toolParameters does not
-        insertManagementContext(state, makeConfig(), noopLogger, messages)
+        const seen: string[] = []
+        const logger: any = { info() {}, debug(m: string) { seen.push(m) }, warn() {}, error() {} }
+        insertManagementContext(state, makeConfig(), logger, messages)
         const t = injectedText(messages)
         assert.doesNotMatch(t, DELTA, "no phantom delta for an evicted ref")
-        assert.doesNotMatch(t, STATUS, "no self-sustaining status injection (M1 regression)")
+        // DISPOSITION (CP-ctx-047 §3.4). The M1 property here is SELF-SUSTAINING injection - a
+        // phantom `hasNew` driving status, which drives the next step's status, and so on. That
+        // property is NOT superseded, and the carrier does not reintroduce it: `carrierFigure` is
+        // unconditional during management and reads no flag, so it cannot sustain itself. What
+        // broke was only the OBSERVATION - §3.4 routes the carrier's figure into U1 too, so the
+        // absence of `[context:` no longer distinguishes "no loop" from "no figure at all".
+        // Observing the event path restores the discrimination exactly.
+        assert.equal(
+            seen.includes("Context status injected"),
+            false,
+            "M1 preserved: an evicted ref raises no phantom trigger, so the event path stays silent",
+        )
     })
 })
 

@@ -1401,15 +1401,38 @@ export const insertManagementContext = (
 
     // Context status leads (when this step qualifies). Build it ONLY inside the gate so the
     // *Shown latch side-effects never fire on a suppressed step.
+    //
+    // CP-ctx-047 §3.4 - during a management phase the figure RIDES THE CARRIER (U1) rather than
+    // U2, and this stays the ONE place it is built. The result is STASHED rather than re-derived
+    // later, because `buildContextStatus`'s threshold branches are one-shot latches: a second
+    // call on the same step returns a bare figure and SILENTLY DROPS the notice text the first
+    // call produced. That is exactly what §3.4's "does not discard a latch-mutating call" guards,
+    // and it is why the carrier reuses this value instead of asking for its own.
+    //
+    // The placement decision is taken HERE, beside the build, so U2's ordering is untouched: on a
+    // management step nothing is pushed to `contentParts`, so the status cannot both lead U2 and
+    // ride U1. Exactly one figure per carrier (§3.4), by construction rather than by assertion.
+    const carrierTakesFigure = state.contextAwareness.managementPhaseActive
+    let carrierFigure: string | null = null
     if (statusInjectThisStep) {
         const contextStatus = buildContextStatus(state, config, thresholds, thresholdPct)
         if (contextStatus) {
-            contentParts.push(contextStatus)
+            if (carrierTakesFigure) carrierFigure = contextStatus
+            else contentParts.push(contextStatus)
             logger.debug("Context status injected", {
                 status: contextStatus,
                 statusInjection: config.contextAwareness.statusInjection,
+                carrier: carrierTakesFigure,
             })
         }
+    } else if (carrierTakesFigure) {
+        // §3.4: on a management step with NO existing trigger the carrier calls the PURE
+        // formatter once. `formatContextFigure` is documented non-mutating, so no latch fires on
+        // a step that did not qualify for status - the same discipline the gate above enforces,
+        // reached from the other side. It returns "" without a reading or a positive limit, which
+        // is how §9 row 5's "a missing reading yields no manufactured figure" is satisfied: the
+        // empty string becomes null and nothing is pushed.
+        carrierFigure = formatContextFigure(state, config) || null
     }
 
     // === ASSESSMENT CHECKPOINT NOTICE (E.1) ===
@@ -1818,8 +1841,12 @@ export const insertManagementContext = (
         u1Parts.push(phaseIndicator)
     }
     // §3.3's fixed carrier order is phase indicator, figure, topology, queue line, footer. The
-    // figure (B) and the queue line (E) have not moved yet, so the topology sits directly after
-    // the phase indicator and ahead of the list content that still carries them.
+    // figure (B) has now moved; the queue line (E) has not, so it still rides the list content
+    // below. `carrierFigure` was decided beside its build above - never re-derived here, because
+    // a second `buildContextStatus` call would drop the notice text the first one produced.
+    if (carrierFigure) {
+        u1Parts.push(carrierFigure)
+    }
     if (topologyBlock) {
         u1Parts.push(topologyBlock)
     }
