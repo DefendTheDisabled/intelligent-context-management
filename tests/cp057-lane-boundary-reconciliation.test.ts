@@ -230,7 +230,7 @@ describe("CP-ctx-057 C4 — queue-failure diagnostics through the real logger", 
 
         const seqsBefore = state.stagedOps.map((op) => op.seq)
         const statsBefore = JSON.stringify(state.stats)
-        const baselineBefore = JSON.stringify(state.postManagementBaseline ?? null)
+        const baselineBefore = JSON.stringify(state.contextAwareness.postManagementBaseline ?? null)
         const generationBefore = state.managementActivityGeneration
 
         settleFailedManagementAttempt(state, logger as any, {
@@ -241,7 +241,11 @@ describe("CP-ctx-057 C4 — queue-failure diagnostics through the real logger", 
 
         assert.deepEqual(state.stagedOps.map((op) => op.seq), seqsBefore, "queue retained whole")
         assert.equal(JSON.stringify(state.stats), statsBefore, "stats untouched")
-        assert.equal(JSON.stringify(state.postManagementBaseline ?? null), baselineBefore, "baseline untouched")
+        assert.equal(
+            JSON.stringify(state.contextAwareness.postManagementBaseline ?? null),
+            baselineBefore,
+            "baseline untouched",
+        )
         assert.equal(state.managementActivityGeneration, generationBefore, "generation untouched")
 
         // The settlement acts themselves are unchanged by C4.
