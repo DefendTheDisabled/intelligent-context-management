@@ -1404,6 +1404,25 @@ describe("CP-ctx-057 C3 — a contradicted stored record refuses body operations
         assertNoRegionOpStaged(s.state)
     })
 
+    it("AUTHORITY: S=1 ungranted keeps its protection response at DISTILL too", async () => {
+        // BOTH CALLERS, per §7.3 item 7. The prune case above cannot cover this: the ordering is
+        // implemented separately in each body tool, so a mutation that moves distill's integrity
+        // branch above its S gate is invisible to any prune-driven case. This exact gap was found
+        // by the mutation campaign — the ordering mutation killed nothing until this case existed.
+        const s = scenario({ promote: false })
+        installRegionRecord(s, { kind: "extract-distill", text: "STORED" })
+
+        const message = await distill(
+            s.state,
+            withCallbackText(s.messages, CHANGED()),
+            [{ id: REGION_REF, distillation: "short core" }],
+            protectedTaskConfig(),
+        )
+        assert.match(message, /protected/, message)
+        assert.doesNotMatch(message, /no longer matches its content/, message)
+        assertNoRegionOpStaged(s.state)
+    })
+
     it("AUTHORITY: S=1 WITH the grant reaches the integrity refusal", async () => {
         const s = scenario()
         installRegionRecord(s, { kind: "extract-distill", text: "STORED" })
