@@ -117,14 +117,24 @@ describe("CP-ctx-047 §2.7: the decision works on production shapes", () => {
         establishTestOrdinaryEpoch(s)
         s.modelLimitsFor = TEST_REQUEST_OBSERVATION
         const d = decideObservationCounter(s)
-        assert.ok(
-            d.kind === "validated" || d.kind === "declared-fallback" || d.kind === "unavailable",
-            "the real registry must yield one of the three declared states",
+        // AUDIT C1 — this asserted `validated || declared-fallback || unavailable`, which is EVERY
+        // kind the type has: a tautology that could not fail, and so could not detect the fixture
+        // reaching a different decision. The production fixture's identity is the alias-only story
+        // (`unknown-provider`/`unknown-model`, `apiModelId: null`), which resolves through the real
+        // registry to the legacy counter — a DECLARED FALLBACK, not a validated modern one. Naming
+        // it is what makes a change in that resolution visible here.
+        assert.equal(
+            d.kind,
+            "declared-fallback",
+            "the alias-only fixture identity resolves to the legacy counter; a different kind means " +
+                "the registry or the fixture's identity story moved",
         )
-        if (d.kind !== "unavailable") {
-            assert.equal(typeof d.counterId, "string")
-            assert.ok(d.counterId.length > 0, "a usable state carries its counter identity")
-        }
+        // The guard that stood here (`if (d.kind !== "unavailable")`) is now UNREACHABLE and the
+        // compiler says so: once the kind is asserted, TS narrows it and the comparison has no
+        // overlap (TS2367). The tautology above was what kept it looking live. A usable state
+        // always carries its counter identity, so this is asserted unconditionally.
+        assert.equal(typeof d.counterId, "string")
+        assert.ok(d.counterId.length > 0, "a usable state carries its counter identity")
     })
 })
 
@@ -189,12 +199,28 @@ describe("CP-ctx-047 §2.7: counter-compatibility states that read alike and mus
     it("PAIR: provisional registration vs. registry no longer prefers the retained descriptor", () => {
         // Both are `unavailable`, and a naive implementation would give them one cause. Step 5 has
         // two limbs and they are different facts about the world.
+        // AUDIT C1 — the previous fixture supplied `apiModelId: null`, for which
+        // `isProvisionalAnthropicModel` returns false at its FIRST guard
+        // (`ordinary-counter-epoch.ts:270`), so the limb this half exists to exercise was never
+        // reached. `claude-sonnet-5` is a genuinely provisional registration
+        // (`model-registrations.ts:36`), confirmed through the real predicate rather than assumed
+        // from the name.
+        const provisionalIdentity = {
+            ...TEST_ORDINARY_READING,
+            providerId: "anthropic",
+            apiModelId: "claude-sonnet-5",
+        }
         const provisional = stateWith({
             legacy: LEGACY,
             known: [LEGACY, MODERN],
             preferred: MODERN,
             epochCounter: MODERN,
-            identity: { ...TEST_ORDINARY_READING, providerId: "anthropic", apiModelId: null },
+            identity: provisionalIdentity,
+            // ONE COHERENT IDENTITY STORY. Changing the identity alone is not enough: the request
+            // still observed the default model, so the EARLIER request-match limb fired and
+            // returned "current request does not match the accepted reading" — step 5 was never
+            // reached and the test would have been repaired into testing a different limb.
+            request: { ...provisionalIdentity },
         })
         const notPreferred = decideObservationCounter(
             stateWith({
@@ -212,10 +238,24 @@ describe("CP-ctx-047 §2.7: counter-compatibility states that read alike and mus
             "a retained modern descriptor the registry no longer prefers is NOT validated, and " +
                 "is not silently converted to fallback either",
         )
-        // The provisional limb is exercised through the real predicate; with a null apiModelId it
-        // is not provisional, so this asserts the limb ORDER rather than a contrived positive.
+        // AUDIT C1 — this accepted `validated || unavailable`, i.e. either outcome, on a fixture
+        // that was not provisional in the first place. It therefore asserted nothing: not the
+        // limb's result, and not the limb ORDER it claimed to be checking. With a genuinely
+        // provisional registration the limb is reached, and its SPECIFIC cause is required — which
+        // is what makes this a PAIR, two limbs of step 5 carrying two different facts rather than
+        // one shared `unavailable`.
         const d = decideObservationCounter(provisional)
-        assert.ok(d.kind === "validated" || d.kind === "unavailable")
+        assert.equal(d.kind, "unavailable")
+        assert.equal(
+            (d as any).cause,
+            COUNTER_CAUSES.provisionalRegistration,
+            "a provisional registration must carry its OWN cause, not the sibling limb's",
+        )
+        assert.notEqual(
+            (d as any).cause,
+            COUNTER_CAUSES.registrySelectionDiffers,
+            "the two limbs must not collapse onto one cause - the whole point of this pair",
+        )
     })
 
     it("PAIR: matched vs. mismatched request identity", () => {
