@@ -262,10 +262,12 @@ export function partitionToolInput(input: unknown): readonly InputSpan[] | null 
  * the gap this mapping closes.
  *
  * `raw-terminal` is UNMANAGED - it is the untransformed body. The journal kinds are the recorded
- * transformations: `journal-body` is an extract-distill replacement, `journal-prune` a prune, and
- * `journal-part-removed` a whole-part removal. `legacy-opaque-question` is managed only when its
- * INPUT was actually scrubbed, which is why it is decided per channel below rather than per
- * occurrence.
+ * transformations: `journal-body` is an extract-distill replacement and `journal-part-removed` a
+ * whole-part removal. `journal-prune` is NOT uniform - it is answered per REPRESENTATION, because
+ * only its `ordinary-stub` form transforms the result, while the three scrub forms retain the
+ * host's output or error and transform the input instead. `legacy-opaque-question` is likewise
+ * managed only when its INPUT was actually scrubbed, which is why both are decided per channel
+ * below rather than per occurrence.
  *
  * Whole-part removal is deliberately absent from the result-side answer: §2.4 says such a part has
  * NO current units at all, so the walk never reaches this function for it.
@@ -274,8 +276,16 @@ function resultChannelManaged(active: ActiveOutput | undefined): boolean {
     if (!active) return false
     switch (active.kind) {
         case "journal-body":
-        case "journal-prune":
             return true
+        case "journal-prune":
+            // AUDIT B2 — NOT every prune. `journal-prune` spans four representations and only ONE
+            // of them transforms the result: `ordinary-stub` carries the replacement `text`
+            // (`active-representation.ts:566-568`). The other three carry `retained` — the type
+            // itself says the host's output or error SURVIVED — and they transform the INPUT
+            // instead (`:569-571`). Returning `true` for all four marked a retained answer, and a
+            // retained error, as ICM-managed mass: the exact inversion the auditor reproduced
+            // through `renderActiveOutputForTarget`.
+            return active.representation.kind === "ordinary-stub"
         case "raw-terminal":
         case "legacy-opaque-edit-write":
         case "legacy-opaque-question":
@@ -288,19 +298,62 @@ function resultChannelManaged(active: ActiveOutput | undefined): boolean {
 }
 
 /**
- * Which top-level input member a recorded transformation actually replaced, if any.
+ * Which top-level input members a recorded transformation actually replaced, if any.
  *
  * §2.2 is explicit that an input transformation "marks only the value units it actually replaces",
- * so question pruning's changed `questions` value must NOT drag untouched keys, punctuation or
- * other values into the overlay. Returning a single key rather than a boolean is what keeps that
- * true at the unit level.
+ * so a scrub's changed values must NOT drag untouched keys, punctuation or other values into the
+ * overlay. Returning the exact key SET rather than a boolean is what keeps that true at the unit
+ * level - and a SET rather than the single key this once returned, because the error scrub reaches
+ * every string-valued member, which one key cannot express.
  */
-function managedInputKey(active: ActiveOutput | undefined): string | null {
-    if (!active) return null
-    if (active.kind === "legacy-opaque-question" && active.questionInput === "scrubbed") {
-        return "questions"
+const NO_INPUT_KEYS: ReadonlySet<string> = new Set<string>()
+
+/**
+ * The member `withScrubbedQuestions` replaces: `questions`, and ONLY when it is already defined
+ * (`active-representation.ts:305-309`). A tool whose input carries no `questions` member had
+ * nothing replaced, so nothing is attributable.
+ */
+function questionInputKeys(input: unknown): ReadonlySet<string> {
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return NO_INPUT_KEYS
+    return (input as Record<string, unknown>).questions !== undefined ? new Set(["questions"]) : NO_INPUT_KEYS
+}
+
+/**
+ * The members `withScrubbedErrorInputs` replaces: EVERY string-valued key
+ * (`active-representation.ts:313-322`, "v3 parity: `removeManagedToolErrors` replaces EVERY
+ * string-valued input key"). Read off the MATERIALIZED input, which is what this walk sees: a
+ * replaced member is still a string, and a member the scrub skipped is still a non-string, so the
+ * set computed here is exactly the set that was rewritten.
+ */
+function stringValuedInputKeys(input: unknown): ReadonlySet<string> {
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return NO_INPUT_KEYS
+    const keys = new Set<string>()
+    for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+        if (typeof value === "string") keys.add(key)
     }
-    return null
+    return keys
+}
+
+function managedInputKeys(active: ActiveOutput | undefined, input: unknown): ReadonlySet<string> {
+    if (!active) return NO_INPUT_KEYS
+    if (active.kind === "legacy-opaque-question") {
+        return active.questionInput === "scrubbed" ? questionInputKeys(input) : NO_INPUT_KEYS
+    }
+    if (active.kind !== "journal-prune") return NO_INPUT_KEYS
+    switch (active.representation.kind) {
+        // The stub replaces the RESULT and leaves the input alone.
+        case "ordinary-stub":
+            return NO_INPUT_KEYS
+        case "question-input-scrub":
+            return questionInputKeys(input)
+        // AUDIT B2 - both of these route to `withScrubbedErrorInputs`, NOT the question scrub
+        // (`active-representation.ts:569-571`: only `question-input-scrub` takes the question
+        // branch; `question-error-input-scrub` falls through to the error branch with it despite
+        // the "question" in its name). Keying on "is this a question form" would get it wrong.
+        case "question-error-input-scrub":
+        case "error-input-scrub":
+            return stringValuedInputKeys(input)
+    }
 }
 
 /** A part whose whole body was removed contributes NOTHING - not to a column, not to the overlay. */
@@ -488,13 +541,14 @@ export function censusComposition(input: CensusInput): CensusComposition {
                         chars: 0,
                     })
                 } else if (spans) {
-                    const scrubbedKey = managedInputKey(active)
+                    const scrubbedKeys = managedInputKeys(active, state.input)
                     for (const span of spans) {
                         units.push({
                             owner: owner({ callId }),
                             channel: span.kind === "value" ? "tool-input" : "tool-input-framing",
                             text: span.text,
-                            managed: span.kind === "value" && span.key === scrubbedKey,
+                            managed:
+                                span.kind === "value" && span.key !== undefined && scrubbedKeys.has(span.key),
                             inputKey: span.key,
                         })
                     }

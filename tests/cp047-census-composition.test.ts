@@ -32,7 +32,13 @@ import type { ActiveRepresentationTable } from "../lib/state/types.js"
 
 const SES = "ses_census_composition"
 
-/** The census reads only `kind` (+ `questionInput`); test 0 pins that. */
+/**
+ * The census reads `kind`, `questionInput`, and - for `journal-prune` - `representation`; test 0
+ * pins that. AUDIT B2 corrected this: the helper's cast lets a fixture omit `representation`, which
+ * the type marks REQUIRED and `materializeActiveOutput` always sets (`active-representation.ts:573`,
+ * its single construction site). A repr-less `journal-prune` is therefore unreachable in production
+ * and is a fixture artifact, not a shape the predicate must tolerate.
+ */
 const table = (entries: Record<string, any>): ActiveRepresentationTable =>
     new Map(Object.entries(entries)) as unknown as ActiveRepresentationTable
 
@@ -67,15 +73,42 @@ const byChannel = (units: readonly any[], channel: string) =>
 // 0. What the census actually depends on
 // ===============================================================================================
 
-describe("CP-ctx-047 §2.4: the managed predicate reads exactly `kind` and `questionInput`", () => {
-    it("a representation carrying ONLY those members drives the overlay correctly", () => {
+describe("CP-ctx-047 §2.4: the managed predicate reads `kind`, `questionInput` and the prune REPRESENTATION", () => {
+    it("a journal-prune is answered per representation, not per kind", () => {
         const parts = [toolPart("c1", { a: 1 }, "RESULT BODY")]
-        const pruned = walk(parts, table({ c1: { kind: "journal-prune" } }))
+        const stub = walk(
+            parts,
+            table({
+                c1: {
+                    kind: "journal-prune",
+                    representation: { kind: "ordinary-stub", form: "ordinary-completed", text: "RESULT BODY" },
+                },
+            }),
+        )
+        const scrub = walk(
+            parts,
+            table({
+                c1: {
+                    kind: "journal-prune",
+                    representation: {
+                        kind: "question-input-scrub",
+                        form: "question-completed",
+                        retained: "host-output",
+                    },
+                },
+            }),
+        )
         const raw = walk(parts, table({ c1: { kind: "raw-terminal" } }))
         assert.equal(
-            byChannel(pruned.units, "tool-result")[0].managed,
+            byChannel(stub.units, "tool-result")[0].managed,
             true,
-            "journal-prune is a recorded transformation of the result",
+            "the ordinary-stub REPLACED the result, so the result is managed",
+        )
+        assert.equal(
+            byChannel(scrub.units, "tool-result")[0].managed,
+            false,
+            "AUDIT B2: a scrub RETAINED the host answer - `retained` says so in the type - so " +
+                "marking it managed reported an untouched answer as ICM-managed mass",
         )
         assert.equal(
             byChannel(raw.units, "tool-result")[0].managed,
@@ -197,7 +230,15 @@ describe("CP-ctx-047 §10.2: confusable pairs - composition", () => {
         const big = "DELEGATION PROMPT ".repeat(1200)
         const stub = "[pruned]"
         const parts = [toolPart("c1", { description: "review", prompt: big }, stub)]
-        const result = walk(parts, table({ c1: { kind: "journal-prune" } }))
+        const result = walk(
+            parts,
+            table({
+                c1: {
+                    kind: "journal-prune",
+                    representation: { kind: "ordinary-stub", form: "ordinary-completed", text: stub },
+                },
+            }),
+        )
 
         const base = baseColumnChars(result.units)
         const overlay = managedOverlayChars(result.units)
@@ -265,7 +306,12 @@ describe("CP-ctx-047 §10.2: confusable pairs - composition", () => {
         )
         const prune = walk(
             [toolPart("p1", { filePath: "/f" }, "[pruned]")],
-            table({ p1: { kind: "journal-prune" } }),
+            table({
+                p1: {
+                    kind: "journal-prune",
+                    representation: { kind: "ordinary-stub", form: "ordinary-completed", text: "[pruned]" },
+                },
+            }),
         )
 
         const channelsOf = (r: any) =>
@@ -287,7 +333,12 @@ describe("CP-ctx-047 §10.2: confusable pairs - composition", () => {
         )
         const pruned = walk(
             [toolPart("r1", { filePath: "/f" }, "[pruned]")],
-            table({ r1: { kind: "journal-prune" } }),
+            table({
+                r1: {
+                    kind: "journal-prune",
+                    representation: { kind: "ordinary-stub", form: "ordinary-completed", text: "[pruned]" },
+                },
+            }),
         )
 
         assert.equal(removed.units.length, 0, "a removed part has NO current units at all")
