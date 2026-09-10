@@ -1,4 +1,4 @@
-import type { ActiveRepresentationTable } from "../state/types"
+import type { ActiveRepresentationTable, MatrixOperation } from "../state/types"
 import { buildManagementActiveView } from "./target-classification"
 import { classifyOperation } from "./active-representation"
 import { countToolTokens } from "../token-utils"
@@ -47,7 +47,7 @@ import {
 import { buildOverflowDirectiveText } from "./overflow-protection"
 import { applyRequestPresentation } from "./request-presentation"
 import { TASK_FOLD_LINE } from "./task-fold-line"
-import { buildStarvationFooter, type EligiblePopulation } from "./starvation-footer"
+import { buildStarvationFooter, type EligiblePopulation, type EnabledBodyOperations } from "./starvation-footer"
 
 // Utility: format raw token counts for display (e.g., 168432 → "168K")
 export const formatTokenCount = (tokens: number): string => {
@@ -319,7 +319,7 @@ function buildManageableIdMap(
     state.toolParameters.forEach((entry, callID) => {
         // CP-ICM-capacity-list-refresh (MF5): shared eligibility predicate + ref minter, so the
         // entry build here and growManageableIdMap (capacity append) cannot drift.
-        if (!isManageableEligible(state, config, callID, entry, messages, active)) return
+        if (!isManageableEligible(state, config, callID, entry, messages, active, LIST_ADMISSION_OPS)) return
         const compoundRef = addManageableEntry(state, callID, messages, fragmentsByMessage)
         if (compoundRef) {
             logger.debug(
@@ -352,8 +352,9 @@ function isManageableEligible(
     entry: { tool: string; parameters: any },
     messages: WithParts[],
     active: ActiveRepresentationTable,
+    ops: readonly MatrixOperation[],
 ): boolean {
-    if (!bodyFormEligible(state, callID, active)) return false
+    if (!bodyFormEligible(state, callID, active, ops)) return false
     // Withholding removes the live body from this request; both body tools reject the resulting
     // external-bodyless form, so the eligibility map must not advertise it.
     if (state.overflowWithheldCallIds.has(callID)) return false
@@ -454,7 +455,7 @@ function growManageableIdMap(
     let appended = 0
     state.toolParameters.forEach((entry, callID) => {
         if (existingCallIDs.has(callID)) return
-        if (!isManageableEligible(state, config, callID, entry, messages, active)) return
+        if (!isManageableEligible(state, config, callID, entry, messages, active, LIST_ADMISSION_OPS)) return
         const ref = addManageableEntry(state, callID, messages, fragmentsByMessage)
         if (ref) appended++
     })
@@ -571,18 +572,52 @@ export function deriveAsyncRegionListEntries(
 // counter never resets → capacitySurfaceDueThisStep self-sustains → per-step injection (M1).
 // Returns the callID iff renderable (in map, not managed, in toolIdList, AND present in
 // toolParameters), else null.
-function bodyFormEligible(state: SessionState, callID: string, table: ActiveRepresentationTable): boolean {
+/**
+ * CP-ctx-047 B3: `ops` is a REQUIRED argument, never a default.
+ *
+ * The prior form hardcoded `classifyOperation(active, "prune")`, so a distill-only configuration
+ * evaluated every form against an operation the agent does not have — and the starvation footer,
+ * whose claim names the enabled operations, was answered from that prune-shaped population. A
+ * default would preserve exactly that silent substitution at the next call site; requiring the
+ * argument makes each caller declare which question it is asking.
+ */
+function bodyFormEligible(
+    state: SessionState,
+    callID: string,
+    table: ActiveRepresentationTable,
+    ops: readonly MatrixOperation[],
+): boolean {
     const active = table.get(callID)
     if (!active) return false
     if (active.kind === "journal-body" && !state.allPromoted && !state.promotedCallIds.has(callID)) return false
-    return classifyOperation(active, "prune").kind !== "reject" && active.kind !== "journal-prune" && active.kind !== "journal-part-removed"
+    if (active.kind === "journal-prune" || active.kind === "journal-part-removed") return false
+    return ops.some((op) => classifyOperation(active, op).kind !== "reject")
+}
+
+/**
+ * The list-admission operation set. The manageable list and the capacity delta advertise refs for
+ * management generally, and that contract is UNCHANGED by B3: these sites keep evaluating forms
+ * against `prune` exactly as before, stated explicitly rather than buried in a hardcoded literal.
+ *
+ * Whether the LIST should itself become operation-qualified in a distill-only configuration is a
+ * real question this constant makes visible — but it changes which refs are advertised, so it is
+ * reported for decision rather than settled here. B3's finding was scoped to the footer.
+ */
+const LIST_ADMISSION_OPS: readonly MatrixOperation[] = ["prune"]
+
+/** The enabled body operations as the matrix names them, for an operation-qualified population. */
+function enabledMatrixOperations(enabled: EnabledBodyOperations): MatrixOperation[] {
+    const ops: MatrixOperation[] = []
+    if (enabled.prune) ops.push("prune")
+    if (enabled.distill) ops.push("extract-distill")
+    return ops
 }
 
 function renderableCallID(state: SessionState, ref: string, active: ActiveRepresentationTable): string | null {
     const callID = state.manageableIdMap.get(ref)
     if (!callID) return null
     if (state.stagedPrimaryTargets.has(callID)) return null
-    if (!bodyFormEligible(state, callID, active)) return null
+    if (!bodyFormEligible(state, callID, active, LIST_ADMISSION_OPS)) return null
     if (state.overflowWithheldCallIds.has(callID)) return null
     if (!state.toolIdList.includes(callID)) return null
     if (!state.toolParameters.has(callID)) return null
@@ -625,8 +660,30 @@ function renderableRegionRef(
 ): AsyncRegionListEntry | null {
     const entry = state.asyncRegionListMap.get(ref)
     if (!entry) return null
-    if (!input) return null
     if (stagedRegionToolFor(state, entry.regionKey)) return null
+    return regionListMembership(state, config, ref, messages, input)
+}
+
+/**
+ * CP-ctx-047 B3: `renderableRegionRef` minus its staging arm — every LIVE eligibility arm, with
+ * the queue question left to the caller.
+ *
+ * The split exists because two consumers ask different questions of the same relation. The list
+ * renders what an agent can act on, so a staged region is not renderable. The starvation footer
+ * must count a staged region as an eligible target that IS queued — if staging suppressed
+ * membership, `queued === total` could never be reached and the footer's whole claim would be
+ * unreachable. One definition of region eligibility serves both; only the staging arm moves.
+ */
+function regionListMembership(
+    state: SessionState,
+    config: PluginConfig,
+    ref: string,
+    messages: WithParts[],
+    input: AsyncRegionListInput | undefined,
+): AsyncRegionListEntry | null {
+    const entry = state.asyncRegionListMap.get(ref)
+    if (!entry) return null
+    if (!input) return null
     if (messageIndexOf(state, ref, messages) < 0) return null
     const rawMessageId = state.messageRefs.byRef.get(entry.messageRef)
     if (!rawMessageId) return null
@@ -858,25 +915,51 @@ function eligibleBodyPopulation(
     messages: WithParts[],
     active: ActiveRepresentationTable,
     regionEvidenceReadFailed: boolean,
+    enabled: EnabledBodyOperations,
+    regionInput: AsyncRegionListInput | undefined,
 ): EligiblePopulation {
+    // B3: the population must answer the question the FOOTER asks. Its claims name the enabled
+    // operations, so membership is qualified by those same operations rather than by `prune`.
+    const ops = enabledMatrixOperations(enabled)
     for (const callID of state.manageableIdMap.values()) {
-        if (!state.toolParameters.has(callID)) {
-            return { kind: "unknown", cause: "an admitted output was evicted from the tool cache" }
-        }
+        if (state.toolParameters.has(callID)) continue
+        // B3: the eviction check is CONDITIONAL, not unconditional. Losing the cache entry loses
+        // the tool NAME, so only the protected-name and protected-path relations become
+        // unevaluable. An occurrence already excluded by a name-independent gate is decidably a
+        // non-member without the name and cannot change any count, so it must not make the whole
+        // population unknown. These arms mirror the name-independent gates of
+        // `isManageableEligible`; if one is added there and not here, this walk reports `unknown`
+        // more often than needed, which SUPPRESSES a claim rather than asserting a false one.
+        if (!bodyFormEligible(state, callID, active, ops)) continue
+        if (state.overflowWithheldCallIds.has(callID)) continue
+        if (!state.toolIdList.includes(callID)) continue
+        return { kind: "unknown", cause: "an admitted output was evicted from the tool cache" }
     }
     if (regionEvidenceReadFailed) {
+        return { kind: "unknown", cause: "region eligibility evidence could not be read" }
+    }
+    // B3: region membership is not knowable without this step's classification input, and
+    // `asyncRegionListMap` is a MINT-ONCE cache, not a live set. Entries present with no input is
+    // the same undetermined state as a failed evidence read, so it takes the same answer.
+    if (state.asyncRegionListMap.size > 0 && !regionInput) {
         return { kind: "unknown", cause: "region eligibility evidence could not be read" }
     }
     let total = 0
     let queued = 0
     for (const [callID, entry] of state.toolParameters) {
-        if (!isManageableEligible(state, config, callID, entry, messages, active)) continue
+        if (!isManageableEligible(state, config, callID, entry, messages, active, ops)) continue
         total++
         if (state.stagedPrimaryTargets.has(callID)) queued++
     }
-    for (const ref of state.asyncRegionListMap.keys()) {
+    // B3: every live region arm, then the queue's OWN region domain. The prior walk counted every
+    // minted ref unconditionally — so a region since pruned, withheld or removed still counted as
+    // eligible — and asked `stagedPrimaryTargets.has(ref)`, testing a region DISPLAY ref against a
+    // CALLID-only set, so a genuinely queued region always counted as unqueued. Both errors push
+    // toward "some eligible, not all queued", which renders no footer at all.
+    for (const [ref, entry] of state.asyncRegionListMap) {
+        if (!regionListMembership(state, config, ref, messages, regionInput)) continue
         total++
-        if (state.stagedPrimaryTargets.has(ref)) queued++
+        if (stagedRegionToolFor(state, entry.regionKey)) queued++
     }
     return { kind: "known", total, queued }
 }
@@ -1940,14 +2023,20 @@ export const insertManagementContext = (
     // the footer's question is INAPPLICABLE rather than answered "none", and skipping the
     // population walk is what that means in code.
     if (state.contextAwareness.managementPhaseActive && (pruneEnabled || distillEnabled)) {
+        // B3: ONE enabled set, bound to the claim AND the population. The defect was precisely
+        // that the footer's claim named the enabled operations while its population was computed
+        // from a hardcoded `prune`; deriving both from the same value is what keeps them agreeing.
+        const enabledBodyOps: EnabledBodyOperations = { distill: distillEnabled, prune: pruneEnabled }
         const starvationFooter = buildStarvationFooter({
-            enabled: { distill: distillEnabled, prune: pruneEnabled },
+            enabled: enabledBodyOps,
             population: eligibleBodyPopulation(
                 state,
                 config,
                 messages,
                 active,
                 regionEvidenceReadFailed,
+                enabledBodyOps,
+                regionInput,
             ),
         })
         if (starvationFooter) {
